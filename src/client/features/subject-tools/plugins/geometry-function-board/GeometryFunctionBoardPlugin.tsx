@@ -1,12 +1,17 @@
-import { useCallback, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type WheelEvent } from "react";
 import {
-  Circle as CircleIcon,
-  Eye,
-  EyeOff,
-  Minus,
-  Plus,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent,
+  type WheelEvent,
+} from "react";
+import {
+  Grid3X3,
+  Redo2,
   RotateCcw,
   Trash2,
+  Undo2,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -20,14 +25,22 @@ import type {
   FunctionCurveItem,
   GeometryFunctionBoardState,
   GeometryPresetId,
-  GeometryShapeItem,
   SubjectToolContextProps,
 } from "../../types";
+import {
+  createCircumcirclePresetScene,
+  solveGeometryScene,
+  type DynamicGeoObject,
+  type DynamicGeometryScene,
+  type GeoPoint2D,
+  type LineEquation,
+  type SolvedGeoEntry,
+} from "./geometry-engine";
 import { GEOMETRY_BOARD_PRESETS, getGeometryPresetState } from "./presets";
 import { compileSafeMathExpression } from "./safe-math-eval";
 
-const SVG_WIDTH = 640;
-const SVG_HEIGHT = 400;
+const SVG_WIDTH = 720;
+const SVG_HEIGHT = 460;
 
 const CURVE_STROKE_VARS: Record<FunctionCurveItem["color"], string> = {
   "ink-you": "var(--ll-ink-you, #2b5b84)",
@@ -36,21 +49,63 @@ const CURVE_STROKE_VARS: Record<FunctionCurveItem["color"], string> = {
   red: "var(--ll-red, #c94a3c)",
 };
 
-const COLOR_CYCLE: readonly FunctionCurveItem["color"][] = [
-  "ink-you",
-  "marker",
-  "green",
-  "red",
+type GeoToolId =
+  | "move"
+  | "free-point"
+  | "midpoint"
+  | "intersection"
+  | "segment"
+  | "line"
+  | "ray"
+  | "circle-two-points"
+  | "circle-radius"
+  | "polygon"
+  | "perpendicular-bisector"
+  | "angle-bisector"
+  | "perpendicular-line"
+  | "parallel-line"
+  | "translated"
+  | "rotated"
+  | "reflected"
+  | "measure-distance"
+  | "measure-angle"
+  | "measure-polygon";
+
+interface ToolMeta {
+  id: GeoToolId;
+  label: string;
+  group: "basic" | "construct" | "transform" | "measure";
+  hint: string;
+}
+
+const GEO_TOOLS: readonly ToolMeta[] = [
+  { id: "move", label: "选择/拖动", group: "basic", hint: "拖动任意自由点实时联动，或拖拽空白处平移画布" },
+  { id: "free-point", label: "自由点", group: "basic", hint: "点击画布空白处放置自由点" },
+  { id: "segment", label: "线段", group: "basic", hint: "依次选择 2 个点构造线段" },
+  { id: "line", label: "直线", group: "basic", hint: "依次选择 2 个点构造直线" },
+  { id: "ray", label: "射线", group: "basic", hint: "依次选择起点与经过点构造射线" },
+  { id: "circle-two-points", label: "圆(两点)", group: "basic", hint: "先选圆心，再选圆上一点" },
+  { id: "circle-radius", label: "圆(定半径)", group: "basic", hint: "选择圆心，按设定半径作圆" },
+  { id: "polygon", label: "多边形", group: "basic", hint: "依次点击多个顶点，再点「闭合多边形」" },
+  { id: "midpoint", label: "中点", group: "construct", hint: "选择 2 个点构造中点" },
+  { id: "intersection", label: "交点", group: "construct", hint: "选择 2 个直线/线段/圆构造交点" },
+  { id: "perpendicular-bisector", label: "垂直平分线", group: "construct", hint: "选择 2 个点构造垂直平分线" },
+  { id: "angle-bisector", label: "角平分线", group: "construct", hint: "依次选择 3 个点 A-B-C 构造 ∠ABC 平分线" },
+  { id: "perpendicular-line", label: "垂线", group: "construct", hint: "先选 1 个点，再选 1 条直线/线段/射线" },
+  { id: "parallel-line", label: "平行线", group: "construct", hint: "先选 1 个点，再选 1 条直线/线段/射线" },
+  { id: "translated", label: "平移", group: "transform", hint: "先选源对象，再选向量起点与终点" },
+  { id: "rotated", label: "旋转", group: "transform", hint: "先选源对象，再选旋转中心（角度在右侧调整）" },
+  { id: "reflected", label: "轴对称", group: "transform", hint: "先选源对象，再选对称轴直线/线段" },
+  { id: "measure-distance", label: "测距离", group: "measure", hint: "选择 2 个点测量距离" },
+  { id: "measure-angle", label: "测角度", group: "measure", hint: "依次选择 3 个点 A-B-C 测量 ∠ABC" },
+  { id: "measure-polygon", label: "测周长面积", group: "measure", hint: "点击任意多边形测量周长与面积" },
 ];
 
 function formatNum(v: number): string {
   if (!Number.isFinite(v)) return "0";
-  const rounded = Math.round(v * 100) / 100;
+  const clean = Math.abs(v) < 1e-6 ? 0 : v;
+  const rounded = Math.round(clean * 100) / 100;
   return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2).replace(/0$/, "");
-}
-
-function calcSegmentLength(x1: number, y1: number, x2: number, y2: number): number {
-  return Math.hypot(x2 - x1, y2 - y1);
 }
 
 function computeNiceStep(span: number): number {
@@ -63,22 +118,105 @@ function computeNiceStep(span: number): number {
   return 10 * pow;
 }
 
+function extractDynamicScene(state: GeometryFunctionBoardState): DynamicGeometryScene {
+  const raw = state.dynamicScene;
+  if (raw && typeof raw === "object" && Array.isArray((raw as { objects?: unknown }).objects)) {
+    return raw as unknown as DynamicGeometryScene;
+  }
+  if (state.functions.length === 0 && state.shapes.length === 0) {
+    return createCircumcirclePresetScene();
+  }
+  return { objects: [] };
+}
+
+function nextPointLabel(objects: readonly DynamicGeoObject[]): string {
+  const used = new Set(
+    objects
+      .map((o) => ("label" in o && o.label ? o.label : ""))
+      .filter(Boolean),
+  );
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  for (const ch of alphabet) {
+    if (!used.has(ch)) return ch;
+  }
+  let idx = 1;
+  while (used.has(`P${idx}`)) idx += 1;
+  return `P${idx}`;
+}
+
+function clipInfiniteLine(
+  line: LineEquation,
+  viewport: BoardViewport,
+): [GeoPoint2D, GeoPoint2D] | null {
+  const pad = Math.max(viewport.xMax - viewport.xMin, viewport.yMax - viewport.yMin) * 2;
+  const dx = -line.b;
+  const dy = line.a;
+  return [
+    { x: line.p1.x - dx * pad, y: line.p1.y - dy * pad },
+    { x: line.p1.x + dx * pad, y: line.p1.y + dy * pad },
+  ];
+}
+
+function isLineLike(entry: SolvedGeoEntry): boolean {
+  return (
+    entry.defined &&
+    (entry.value?.type === "line" ||
+      entry.value?.type === "segment" ||
+      entry.value?.type === "ray")
+  );
+}
+
+function isIntersectable(entry: SolvedGeoEntry): boolean {
+  return isLineLike(entry) || (entry.defined && entry.value?.type === "circle");
+}
+
+function isTransformable(entry: SolvedGeoEntry): boolean {
+  if (!entry.defined || !entry.value) return false;
+  return (
+    entry.value.type === "point" ||
+    entry.value.type === "segment" ||
+    entry.value.type === "line" ||
+    entry.value.type === "ray" ||
+    entry.value.type === "circle" ||
+    entry.value.type === "polygon"
+  );
+}
+
 export function GeometryFunctionBoardPlugin({
   mode,
   initialState,
   onStateChange,
 }: SubjectToolContextProps<GeometryFunctionBoardState>) {
   const isReadonly = mode === "readonly";
-  const [state, setState] = useState<GeometryFunctionBoardState>(() =>
-    deserializeGeometryBoardState(initialState),
-  );
-  const [newExprInput, setNewExprInput] = useState("");
-  const [dragOrigin, setDragOrigin] = useState<{
+  const [state, setState] = useState<GeometryFunctionBoardState>(() => {
+    const parsed = deserializeGeometryBoardState(initialState);
+    // 若外部未传入初始状态（空对象或 undefined），默认加载动态几何外接圆经典演示
+    if (!initialState) {
+      return getGeometryPresetState("circumcircle");
+    }
+    return parsed;
+  });
+
+  const [activeTool, setActiveTool] = useState<GeoToolId>("move");
+  const [pendingIds, setPendingIds] = useState<string[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [circleRadiusInput, setCircleRadiusInput] = useState("2.5");
+  const [rotateAngleDeg, setRotateAngleDeg] = useState(60);
+  const [showGrid, setShowGrid] = useState(true);
+  const [undoStack, setUndoStack] = useState<DynamicGeometryScene[]>([]);
+  const [redoStack, setRedoStack] = useState<DynamicGeometryScene[]>([]);
+
+  const [draggingPointId, setDraggingPointId] = useState<string | null>(null);
+  const [panOrigin, setPanOrigin] = useState<{
     clientX: number;
     clientY: number;
     viewport: BoardViewport;
   } | null>(null);
+
   const svgRef = useRef<SVGSVGElement | null>(null);
+
+  const scene = useMemo(() => extractDynamicScene(state), [state]);
+  const solved = useMemo(() => solveGeometryScene(scene), [scene]);
 
   const updateState = useCallback(
     (updater: (prev: GeometryFunctionBoardState) => GeometryFunctionBoardState) => {
@@ -91,13 +229,49 @@ export function GeometryFunctionBoardPlugin({
     [onStateChange],
   );
 
-  const paramVars = useMemo(() => {
-    const vars: Record<string, number> = {};
-    for (const p of state.parameters) {
-      vars[p.name] = p.value;
-    }
-    return vars;
-  }, [state.parameters]);
+  const commitScene = useCallback(
+    (nextScene: DynamicGeometryScene, pushUndo = true) => {
+      if (pushUndo) {
+        setUndoStack((u) => [...u.slice(-30), scene]);
+        setRedoStack([]);
+      }
+      updateState((prev) => ({
+        ...prev,
+        presetId: prev.presetId,
+        dynamicScene: nextScene as unknown as Record<string, unknown>,
+      }));
+    },
+    [scene, updateState],
+  );
+
+  const handleUndo = () => {
+    if (isReadonly || undoStack.length === 0) return;
+    const prevScene = undoStack[undoStack.length - 1];
+    setUndoStack((u) => u.slice(0, -1));
+    setRedoStack((r) => [...r, scene]);
+    updateState((prev) => ({
+      ...prev,
+      dynamicScene: prevScene as unknown as Record<string, unknown>,
+    }));
+  };
+
+  const handleRedo = () => {
+    if (isReadonly || redoStack.length === 0) return;
+    const nextScene = redoStack[redoStack.length - 1];
+    setRedoStack((r) => r.slice(0, -1));
+    setUndoStack((u) => [...u, scene]);
+    updateState((prev) => ({
+      ...prev,
+      dynamicScene: nextScene as unknown as Record<string, unknown>,
+    }));
+  };
+
+  const handleClearCanvas = () => {
+    if (isReadonly) return;
+    setPendingIds([]);
+    setSelectedId(null);
+    commitScene({ objects: [] }, true);
+  };
 
   const toSvgX = useCallback(
     (x: number) =>
@@ -111,7 +285,22 @@ export function GeometryFunctionBoardPlugin({
     [state.viewport.yMax, state.viewport.yMin],
   );
 
-  // 计算网格刻度
+  const clientToMath = useCallback(
+    (clientX: number, clientY: number): GeoPoint2D | null => {
+      if (!svgRef.current) return null;
+      const rect = svgRef.current.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      const relX = (clientX - rect.left) / rect.width;
+      const relY = (clientY - rect.top) / rect.height;
+      return {
+        x: Number((state.viewport.xMin + relX * (state.viewport.xMax - state.viewport.xMin)).toFixed(2)),
+        y: Number((state.viewport.yMax - relY * (state.viewport.yMax - state.viewport.yMin)).toFixed(2)),
+      };
+    },
+    [state.viewport],
+  );
+
+  // 网格刻度
   const gridTicks = useMemo(() => {
     const xStep = computeNiceStep(state.viewport.xMax - state.viewport.xMin);
     const yStep = computeNiceStep(state.viewport.yMax - state.viewport.yMin);
@@ -128,48 +317,385 @@ export function GeometryFunctionBoardPlugin({
     return { xs, ys };
   }, [state.viewport]);
 
-  // 采样每条可见函数曲线
-  const compiledCurves = useMemo(() => {
-    const samples = 240;
+  // 兼容旧版函数曲线预设
+  const paramVars = useMemo(() => {
+    const vars: Record<string, number> = {};
+    for (const p of state.parameters) vars[p.name] = p.value;
+    return vars;
+  }, [state.parameters]);
+
+  const legacyCurves = useMemo(() => {
+    if (state.functions.length === 0) return [];
+    const samples = 220;
     const xSpan = state.viewport.xMax - state.viewport.xMin;
     const ySpan = state.viewport.yMax - state.viewport.yMin;
     const jumpLimit = ySpan * 2.5;
-
     return state.functions.map((fn) => {
       const compiled = compileSafeMathExpression(fn.expression);
-      if (!compiled.ok) {
-        return { fn, error: compiled.error, paths: [] as string[] };
-      }
-      if (!fn.visible) {
-        return { fn, error: null as string | null, paths: [] as string[] };
-      }
-
+      if (!compiled.ok || !fn.visible) return { fn, paths: [] as string[] };
       const paths: string[] = [];
-      let currentSeg: string[] = [];
+      let seg: string[] = [];
       let prevY: number | null = null;
-
       for (let i = 0; i <= samples; i += 1) {
         const x = state.viewport.xMin + (i / samples) * xSpan;
         const y = compiled.evaluate({ ...paramVars, x });
         if (!Number.isFinite(y) || Math.abs(y) > 1e5) {
-          if (currentSeg.length > 1) paths.push(currentSeg.join(" "));
-          currentSeg = [];
+          if (seg.length > 1) paths.push(seg.join(" "));
+          seg = [];
           prevY = null;
           continue;
         }
         if (prevY !== null && Math.abs(y - prevY) > jumpLimit) {
-          if (currentSeg.length > 1) paths.push(currentSeg.join(" "));
-          currentSeg = [];
+          if (seg.length > 1) paths.push(seg.join(" "));
+          seg = [];
         }
-        const sx = toSvgX(x);
-        const sy = toSvgY(y);
-        currentSeg.push(`${currentSeg.length === 0 ? "M" : "L"}${sx.toFixed(1)},${sy.toFixed(1)}`);
+        seg.push(`${seg.length === 0 ? "M" : "L"}${toSvgX(x).toFixed(1)},${toSvgY(y).toFixed(1)}`);
         prevY = y;
       }
-      if (currentSeg.length > 1) paths.push(currentSeg.join(" "));
-      return { fn, error: null as string | null, paths };
+      if (seg.length > 1) paths.push(seg.join(" "));
+      return { fn, paths };
     });
   }, [paramVars, state.functions, state.viewport, toSvgX, toSvgY]);
+
+  const addObjects = useCallback(
+    (newObjs: DynamicGeoObject[]) => {
+      commitScene({ objects: [...scene.objects, ...newObjs] }, true);
+      setPendingIds([]);
+    },
+    [commitScene, scene.objects],
+  );
+
+  const handleObjectClick = (entry: SolvedGeoEntry) => {
+    if (isReadonly) return;
+    const id = entry.object.id;
+
+    if (activeTool === "move") {
+      setSelectedId(id);
+      return;
+    }
+
+    const isPt = entry.defined && entry.value?.type === "point";
+
+    if (activeTool === "segment" && isPt) {
+      if (pendingIds.length === 0) setPendingIds([id]);
+      else if (pendingIds[0] !== id) {
+        addObjects([
+          { id: `seg-${Date.now()}`, kind: "segment", p1Id: pendingIds[0], p2Id: id, showLength: true },
+        ]);
+      }
+      return;
+    }
+
+    if (activeTool === "line" && isPt) {
+      if (pendingIds.length === 0) setPendingIds([id]);
+      else if (pendingIds[0] !== id) {
+        addObjects([{ id: `line-${Date.now()}`, kind: "line", p1Id: pendingIds[0], p2Id: id }]);
+      }
+      return;
+    }
+
+    if (activeTool === "ray" && isPt) {
+      if (pendingIds.length === 0) setPendingIds([id]);
+      else if (pendingIds[0] !== id) {
+        addObjects([{ id: `ray-${Date.now()}`, kind: "ray", p1Id: pendingIds[0], p2Id: id }]);
+      }
+      return;
+    }
+
+    if (activeTool === "midpoint" && isPt) {
+      if (pendingIds.length === 0) setPendingIds([id]);
+      else if (pendingIds[0] !== id) {
+        addObjects([
+          {
+            id: `mid-${Date.now()}`,
+            kind: "midpoint",
+            p1Id: pendingIds[0],
+            p2Id: id,
+            label: nextPointLabel(scene.objects),
+          },
+        ]);
+      }
+      return;
+    }
+
+    if (activeTool === "perpendicular-bisector" && isPt) {
+      if (pendingIds.length === 0) setPendingIds([id]);
+      else if (pendingIds[0] !== id) {
+        addObjects([
+          {
+            id: `pb-${Date.now()}`,
+            kind: "perpendicular-bisector",
+            p1Id: pendingIds[0],
+            p2Id: id,
+            label: "中垂线",
+          },
+        ]);
+      }
+      return;
+    }
+
+    if (activeTool === "circle-two-points" && isPt) {
+      if (pendingIds.length === 0) setPendingIds([id]);
+      else if (pendingIds[0] !== id) {
+        addObjects([
+          {
+            id: `cir-${Date.now()}`,
+            kind: "circle-two-points",
+            centerId: pendingIds[0],
+            edgePointId: id,
+          },
+        ]);
+      }
+      return;
+    }
+
+    if (activeTool === "circle-radius" && isPt) {
+      const r = Math.max(0.2, Math.min(30, Number(circleRadiusInput) || 2.5));
+      addObjects([
+        {
+          id: `cirr-${Date.now()}`,
+          kind: "circle-radius",
+          centerId: id,
+          radius: r,
+          label: `r=${r}`,
+        },
+      ]);
+      return;
+    }
+
+    if (activeTool === "polygon" && isPt) {
+      if (!pendingIds.includes(id)) {
+        setPendingIds([...pendingIds, id]);
+      }
+      return;
+    }
+
+    if (activeTool === "angle-bisector" && isPt) {
+      const next = [...pendingIds, id];
+      if (next.length < 3) setPendingIds(next);
+      else {
+        addObjects([
+          {
+            id: `ab-${Date.now()}`,
+            kind: "angle-bisector",
+            p1Id: next[0],
+            vertexId: next[1],
+            p3Id: next[2],
+            label: "角平分线",
+          },
+        ]);
+      }
+      return;
+    }
+
+    if ((activeTool === "perpendicular-line" || activeTool === "parallel-line")) {
+      if (pendingIds.length === 0 && isPt) {
+        setPendingIds([id]);
+      } else if (pendingIds.length === 1 && isLineLike(entry)) {
+        addObjects([
+          {
+            id: `${activeTool}-${Date.now()}`,
+            kind: activeTool,
+            pointId: pendingIds[0],
+            lineId: id,
+            label: activeTool === "perpendicular-line" ? "垂线" : "平行线",
+          },
+        ]);
+      }
+      return;
+    }
+
+    if (activeTool === "intersection" && isIntersectable(entry)) {
+      if (pendingIds.length === 0) setPendingIds([id]);
+      else if (pendingIds[0] !== id) {
+        const lbl1 = nextPointLabel(scene.objects);
+        const firstEntry = solved.byId.get(pendingIds[0]);
+        const needsTwo =
+          firstEntry?.value?.type === "circle" || entry.value?.type === "circle";
+        const newObjs: DynamicGeoObject[] = [
+          {
+            id: `int0-${Date.now()}`,
+            kind: "intersection",
+            obj1Id: pendingIds[0],
+            obj2Id: id,
+            index: 0,
+            label: lbl1,
+          },
+        ];
+        if (needsTwo) {
+          newObjs.push({
+            id: `int1-${Date.now() + 1}`,
+            kind: "intersection",
+            obj1Id: pendingIds[0],
+            obj2Id: id,
+            index: 1,
+            label: `${lbl1}'`,
+          });
+        }
+        addObjects(newObjs);
+      }
+      return;
+    }
+
+    if (activeTool === "translated") {
+      if (pendingIds.length === 0 && isTransformable(entry)) {
+        setPendingIds([id]);
+      } else if (pendingIds.length === 1 && isPt) {
+        setPendingIds([...pendingIds, id]);
+      } else if (pendingIds.length === 2 && isPt) {
+        addObjects([
+          {
+            id: `tr-${Date.now()}`,
+            kind: "translated",
+            sourceId: pendingIds[0],
+            fromId: pendingIds[1],
+            toId: id,
+            label: "平移像",
+          },
+        ]);
+      }
+      return;
+    }
+
+    if (activeTool === "rotated") {
+      if (pendingIds.length === 0 && isTransformable(entry)) {
+        setPendingIds([id]);
+      } else if (pendingIds.length === 1 && isPt) {
+        addObjects([
+          {
+            id: `rot-${Date.now()}`,
+            kind: "rotated",
+            sourceId: pendingIds[0],
+            centerId: id,
+            angleDeg: rotateAngleDeg,
+            label: `旋转 ${rotateAngleDeg}°`,
+          },
+        ]);
+      }
+      return;
+    }
+
+    if (activeTool === "reflected") {
+      if (pendingIds.length === 0 && isTransformable(entry)) {
+        setPendingIds([id]);
+      } else if (pendingIds.length === 1 && isLineLike(entry)) {
+        addObjects([
+          {
+            id: `ref-${Date.now()}`,
+            kind: "reflected",
+            sourceId: pendingIds[0],
+            axisLineId: id,
+            label: "轴对称像",
+          },
+        ]);
+      }
+      return;
+    }
+
+    if (activeTool === "measure-distance" && isPt) {
+      if (pendingIds.length === 0) setPendingIds([id]);
+      else if (pendingIds[0] !== id) {
+        addObjects([
+          {
+            id: `md-${Date.now()}`,
+            kind: "measure-distance",
+            p1Id: pendingIds[0],
+            p2Id: id,
+          },
+        ]);
+      }
+      return;
+    }
+
+    if (activeTool === "measure-angle" && isPt) {
+      const next = [...pendingIds, id];
+      if (next.length < 3) setPendingIds(next);
+      else {
+        addObjects([
+          {
+            id: `ma-${Date.now()}`,
+            kind: "measure-angle",
+            p1Id: next[0],
+            vertexId: next[1],
+            p3Id: next[2],
+          },
+        ]);
+      }
+      return;
+    }
+
+    if (activeTool === "measure-polygon" && entry.value?.type === "polygon") {
+      addObjects([
+        {
+          id: `mp-${Date.now()}`,
+          kind: "measure-polygon",
+          polygonId: id,
+          label: entry.object.kind === "polygon" ? entry.object.label : undefined,
+        },
+      ]);
+    }
+  };
+
+  const handleCanvasPointerDown = (e: PointerEvent<SVGSVGElement>) => {
+    if (activeTool === "free-point" && !isReadonly) {
+      const pt = clientToMath(e.clientX, e.clientY);
+      if (pt) {
+        const label = nextPointLabel(scene.objects);
+        addObjects([
+          { id: `pt-${Date.now()}`, kind: "free-point", x: pt.x, y: pt.y, label },
+        ]);
+      }
+      return;
+    }
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setPanOrigin({
+      clientX: e.clientX,
+      clientY: e.clientY,
+      viewport: { ...state.viewport },
+    });
+  };
+
+  const handleCanvasPointerMove = (e: PointerEvent<SVGSVGElement>) => {
+    if (draggingPointId && !isReadonly) {
+      const pt = clientToMath(e.clientX, e.clientY);
+      if (!pt) return;
+      const nextObjects = scene.objects.map((o) =>
+        o.id === draggingPointId && o.kind === "free-point"
+          ? { ...o, x: pt.x, y: pt.y }
+          : o,
+      );
+      updateState((prev) => ({
+        ...prev,
+        dynamicScene: { objects: nextObjects } as unknown as Record<string, unknown>,
+      }));
+      return;
+    }
+
+    if (panOrigin && svgRef.current) {
+      const rect = svgRef.current.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const dxPx = e.clientX - panOrigin.clientX;
+      const dyPx = e.clientY - panOrigin.clientY;
+      const xSpan = panOrigin.viewport.xMax - panOrigin.viewport.xMin;
+      const ySpan = panOrigin.viewport.yMax - panOrigin.viewport.yMin;
+      const dxMath = (-dxPx / rect.width) * xSpan;
+      const dyMath = (dyPx / rect.height) * ySpan;
+      updateState((prev) => ({
+        ...prev,
+        viewport: {
+          xMin: Number((panOrigin.viewport.xMin + dxMath).toFixed(2)),
+          xMax: Number((panOrigin.viewport.xMax + dxMath).toFixed(2)),
+          yMin: Number((panOrigin.viewport.yMin + dyMath).toFixed(2)),
+          yMax: Number((panOrigin.viewport.yMax + dyMath).toFixed(2)),
+        },
+      }));
+    }
+  };
+
+  const handleCanvasPointerUp = () => {
+    setDraggingPointId(null);
+    setPanOrigin(null);
+  };
 
   const handleZoom = (factor: number) => {
     updateState((prev) => {
@@ -189,701 +715,747 @@ export function GeometryFunctionBoardPlugin({
     });
   };
 
-  const handlePanByFraction = (dxFrac: number, dyFrac: number) => {
-    updateState((prev) => {
-      const dx = (prev.viewport.xMax - prev.viewport.xMin) * dxFrac;
-      const dy = (prev.viewport.yMax - prev.viewport.yMin) * dyFrac;
-      return {
-        ...prev,
-        viewport: {
-          xMin: Number((prev.viewport.xMin + dx).toFixed(2)),
-          xMax: Number((prev.viewport.xMax + dx).toFixed(2)),
-          yMin: Number((prev.viewport.yMin + dy).toFixed(2)),
-          yMax: Number((prev.viewport.yMax + dy).toFixed(2)),
-        },
-      };
-    });
-  };
-
-  const handleResetViewport = () => {
-    const presetViewport =
-      state.presetId !== "custom"
-        ? getGeometryPresetState(state.presetId).viewport
-        : { xMin: -8, xMax: 8, yMin: -6, yMax: 8 };
-    updateState((prev) => ({
-      ...prev,
-      viewport: presetViewport,
-    }));
-  };
-
-  const handleApplyPreset = (presetId: GeometryPresetId) => {
-    if (isReadonly) return;
-    const next = getGeometryPresetState(presetId);
-    setState(next);
-    onStateChange?.(next);
-  };
-
-  const handlePointerDown = (e: PointerEvent<SVGSVGElement>) => {
-    e.currentTarget.setPointerCapture(e.pointerId);
-    setDragOrigin({
-      clientX: e.clientX,
-      clientY: e.clientY,
-      viewport: { ...state.viewport },
-    });
-  };
-
-  const handlePointerMove = (e: PointerEvent<SVGSVGElement>) => {
-    if (!dragOrigin || !svgRef.current) return;
-    const rect = svgRef.current.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const dxPx = e.clientX - dragOrigin.clientX;
-    const dyPx = e.clientY - dragOrigin.clientY;
-    const xSpan = dragOrigin.viewport.xMax - dragOrigin.viewport.xMin;
-    const ySpan = dragOrigin.viewport.yMax - dragOrigin.viewport.yMin;
-    const dxMath = (-dxPx / rect.width) * xSpan;
-    const dyMath = (dyPx / rect.height) * ySpan;
-    updateState((prev) => ({
-      ...prev,
-      viewport: {
-        xMin: Number((dragOrigin.viewport.xMin + dxMath).toFixed(2)),
-        xMax: Number((dragOrigin.viewport.xMax + dxMath).toFixed(2)),
-        yMin: Number((dragOrigin.viewport.yMin + dyMath).toFixed(2)),
-        yMax: Number((dragOrigin.viewport.yMax + dyMath).toFixed(2)),
-      },
-    }));
-  };
-
-  const handlePointerUp = () => {
-    setDragOrigin(null);
-  };
-
   const handleWheel = (e: WheelEvent<SVGSVGElement>) => {
     e.preventDefault();
     handleZoom(e.deltaY > 0 ? 1.15 : 0.85);
   };
 
-  const handleBoardKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === "ArrowLeft") {
-      e.preventDefault();
-      handlePanByFraction(-0.1, 0);
-    } else if (e.key === "ArrowRight") {
-      e.preventDefault();
-      handlePanByFraction(0.1, 0);
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      handlePanByFraction(0, 0.1);
-    } else if (e.key === "ArrowDown") {
-      e.preventDefault();
-      handlePanByFraction(0, -0.1);
-    } else if (e.key === "+" || e.key === "=") {
-      e.preventDefault();
-      handleZoom(0.85);
-    } else if (e.key === "-") {
-      e.preventDefault();
-      handleZoom(1.15);
-    }
-  };
-
-  const handleAddFunction = () => {
+  const handleApplyPreset = (presetId: GeometryPresetId) => {
     if (isReadonly) return;
-    const expr = newExprInput.trim();
-    if (!expr) return;
-    updateState((prev) => ({
-      ...prev,
-      presetId: "custom",
-      functions: [
-        ...prev.functions,
-        {
-          id: `fn-${Date.now()}`,
-          expression: expr,
-          color: COLOR_CYCLE[prev.functions.length % COLOR_CYCLE.length],
-          visible: true,
-          label: `y = ${expr}`,
-        },
-      ],
-    }));
-    setNewExprInput("");
+    setPendingIds([]);
+    setSelectedId(null);
+    setUndoStack((u) => [...u.slice(-30), scene]);
+    setRedoStack([]);
+    const next = getGeometryPresetState(presetId);
+    setState(next);
+    onStateChange?.(next);
   };
 
-  const handleAddQuickShape = (kind: "point" | "segment" | "circle") => {
+  const handleDeleteObject = (id: string) => {
     if (isReadonly) return;
-    updateState((prev) => {
-      const idx = prev.shapes.length + 1;
-      let nextShape: GeometryShapeItem;
-      if (kind === "point") {
-        nextShape = { id: `pt-${Date.now()}`, type: "point", x: idx % 4, y: 2, label: `P${idx}` };
-      } else if (kind === "segment") {
-        nextShape = {
-          id: `seg-${Date.now()}`,
-          type: "segment",
-          x1: -2,
-          y1: 0,
-          x2: 2,
-          y2: 3,
-          showLength: true,
-        };
-      } else {
-        nextShape = {
-          id: `cir-${Date.now()}`,
-          type: "circle",
-          cx: 0,
-          cy: 0,
-          r: 2.5,
-          label: `圆 C${idx}`,
-        };
-      }
-      return {
-        ...prev,
-        presetId: "custom",
-        shapes: [...prev.shapes, nextShape],
-      };
-    });
+    commitScene(
+      { objects: scene.objects.filter((o) => o.id !== id) },
+      true,
+    );
+    if (selectedId === id) setSelectedId(null);
   };
 
-  const axisX = toSvgY(0);
-  const axisY = toSvgX(0);
-
-  // 若当前为二次函数预设，自动随 a,b,c 动态更新顶点位置展示
-  const dynamicShapes = useMemo(() => {
-    if (state.presetId === "quadratic" && typeof paramVars.a === "number" && Math.abs(paramVars.a) > 1e-6) {
-      const a = paramVars.a;
-      const b = paramVars.b ?? 0;
-      const c = paramVars.c ?? 0;
-      const vx = -b / (2 * a);
-      const vy = a * vx * vx + b * vx + c;
-      return state.shapes.map((s) =>
-        s.type === "point" && (s.id === "pt-vertex" || s.id === "pt-v")
-          ? { ...s, x: vx, y: vy }
-          : s,
-      );
-    }
-    if (state.presetId === "linear" && typeof paramVars.b === "number") {
-      return state.shapes.map((s) =>
-        s.type === "point" && s.id === "pt-intercept"
-          ? { ...s, x: 0, y: paramVars.b }
-          : s,
-      );
-    }
-    if (state.presetId === "pythagorean" && typeof paramVars.k === "number") {
-      const k = paramVars.k;
-      return state.shapes.map((s) =>
-        s.type === "polygon" && s.id === "tri-pyth"
-          ? {
-              ...s,
-              points: [
-                { x: 0, y: 0, label: "C(0,0)" },
-                { x: Number((4 * k).toFixed(2)), y: 0, label: `B(${formatNum(4 * k)},0)` },
-                { x: 0, y: Number((3 * k).toFixed(2)), label: `A(0,${formatNum(3 * k)})` },
-              ],
-            }
-          : s,
-      );
-    }
-    return state.shapes;
-  }, [paramVars, state.presetId, state.shapes]);
-
-  const xPixelScale = SVG_WIDTH / (state.viewport.xMax - state.viewport.xMin);
-  const yPixelScale = SVG_HEIGHT / (state.viewport.yMax - state.viewport.yMin);
+  const activeToolMeta = GEO_TOOLS.find((t) => t.id === activeTool) ?? GEO_TOOLS[0];
+  const measurementEntries = solved.entries.filter(
+    (e) =>
+      e.defined &&
+      (e.value?.type === "measure-distance" ||
+        e.value?.type === "measure-angle" ||
+        e.value?.type === "measure-polygon" ||
+        (e.value?.type === "segment" && e.object.kind === "segment" && e.object.showLength)),
+  );
 
   return (
-    <div className="space-y-4" data-testid="geometry-function-board-plugin">
-      {/* K12 预设模板与视口缩放条 */}
+    <div className="space-y-3" data-testid="geometry-function-board-plugin">
+      {/* 经典 K12 几何教学预设栏 */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="K12 教学预设模板">
-          {GEOMETRY_BOARD_PRESETS.map((preset) => {
-            const active = state.presetId === preset.id;
-            return (
-              <Button
-                key={preset.id}
-                type="button"
-                size="sm"
-                variant={active ? "secondary" : "outline"}
-                disabled={isReadonly}
-                data-testid={`geo-preset-${preset.id}`}
-                onClick={() => handleApplyPreset(preset.id)}
-                className={`h-7 px-2.5 text-xs ${active ? "border-ink-you font-bold" : ""}`}
-              >
-                {preset.labelZh}
-              </Button>
-            );
-          })}
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="几何教学预设">
+          {GEOMETRY_BOARD_PRESETS.map((preset) => (
+            <Button
+              key={preset.id}
+              type="button"
+              size="sm"
+              variant={state.presetId === preset.id ? "secondary" : "outline"}
+              disabled={isReadonly}
+              data-testid={`geo-preset-${preset.id}`}
+              onClick={() => handleApplyPreset(preset.id)}
+              className="h-7 px-2.5 text-xs"
+            >
+              {preset.labelZh}
+            </Button>
+          ))}
         </div>
 
         <div className="flex items-center gap-1">
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            aria-label="放大坐标系"
-            data-testid="geo-zoom-in"
-            onClick={() => handleZoom(0.8)}
-            className="h-7 px-2 text-xs"
-          >
-            <ZoomIn className="size-3.5" />
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            aria-label="缩小坐标系"
-            data-testid="geo-zoom-out"
-            onClick={() => handleZoom(1.25)}
-            className="h-7 px-2 text-xs"
-          >
-            <ZoomOut className="size-3.5" />
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            aria-label="重置坐标系视口"
-            data-testid="geo-reset-viewport"
-            onClick={handleResetViewport}
-            className="h-7 gap-1 px-2 text-xs"
-          >
-            <RotateCcw className="size-3.5" />
-            <span>重置视口</span>
-          </Button>
+          {!isReadonly ? (
+            <>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={undoStack.length === 0}
+                data-testid="geo-undo-btn"
+                onClick={handleUndo}
+                className="h-7 gap-1 px-2 text-xs"
+              >
+                <Undo2 className="size-3.5" />
+                <span>撤销</span>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={redoStack.length === 0}
+                data-testid="geo-redo-btn"
+                onClick={handleRedo}
+                className="h-7 gap-1 px-2 text-xs"
+              >
+                <Redo2 className="size-3.5" />
+                <span>重做</span>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                data-testid="geo-clear-btn"
+                onClick={handleClearCanvas}
+                className="h-7 gap-1 px-2 text-xs text-red"
+              >
+                <Trash2 className="size-3.5" />
+                <span>清空</span>
+              </Button>
+            </>
+          ) : null}
         </div>
       </div>
 
-      {/* 主体：上方全宽 SVG 坐标系画布 + 下方宽屏双栏参数/函数/图元控制区（零侧栏输入） */}
-      <div className="flex flex-col gap-4">
-        <div>
-          <div
-            tabIndex={0}
-            role="application"
-            aria-label="交互式平面直角坐标系画布，支持鼠标拖拽平移、滚轮缩放或方向键移动视口"
-            onKeyDown={handleBoardKeyDown}
-            className="overflow-hidden rounded-sm border border-line-soft bg-paper-shade/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-you"
+      {/* 尺规作图、几何变换与度量工具栏 */}
+      {!isReadonly ? (
+        <Paper stock="paper" seed="geo-toolbar" className="space-y-2 p-2.5">
+          <div className="flex flex-wrap gap-1" role="group" aria-label="尺规作图工具栏">
+            {GEO_TOOLS.map((tool) => {
+              const active = activeTool === tool.id;
+              return (
+                <Button
+                  key={tool.id}
+                  type="button"
+                  size="sm"
+                  variant={active ? "secondary" : "outline"}
+                  aria-pressed={active}
+                  data-testid={`geo-tool-${tool.id}`}
+                  onClick={() => {
+                    setActiveTool(tool.id);
+                    setPendingIds([]);
+                  }}
+                  className={`h-7 px-2 text-xs ${active ? "border-ink-you font-bold" : ""}`}
+                >
+                  {tool.label}
+                </Button>
+              );
+            })}
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
+            <span>
+              当前工具：<strong className="text-ink">{activeToolMeta.label}</strong> — {activeToolMeta.hint}
+              {pendingIds.length > 0 ? `（已选 ${pendingIds.length} 项）` : ""}
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {activeTool === "circle-radius" ? (
+                <label className="flex items-center gap-1">
+                  <span>定半径 r=</span>
+                  <Input
+                    type="number"
+                    step="0.5"
+                    min="0.2"
+                    max="30"
+                    value={circleRadiusInput}
+                    onChange={(e) => setCircleRadiusInput(e.target.value)}
+                    className="h-6 w-16 font-mono text-xs"
+                  />
+                </label>
+              ) : null}
+              {activeTool === "rotated" ? (
+                <label className="flex items-center gap-1">
+                  <span>旋转角</span>
+                  <input
+                    type="range"
+                    min={-180}
+                    max={180}
+                    step={5}
+                    value={rotateAngleDeg}
+                    onChange={(e) => setRotateAngleDeg(Number(e.target.value))}
+                    className="w-24 accent-ink-you"
+                  />
+                  <span className="font-mono font-bold text-ink">{rotateAngleDeg}°</span>
+                </label>
+              ) : null}
+              {activeTool === "polygon" && pendingIds.length >= 3 ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="geo-finish-polygon-btn"
+                  onClick={() =>
+                    addObjects([
+                      {
+                        id: `poly-${Date.now()}`,
+                        kind: "polygon",
+                        pointIds: pendingIds,
+                        label: `多边形`,
+                        showMetrics: true,
+                      },
+                    ])
+                  }
+                  className="h-6 px-2 text-xs"
+                >
+                  闭合多边形（{pendingIds.length} 顶点）
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        </Paper>
+      ) : null}
+
+      {/* 主区域：宽幅动态几何画布 + 下方双栏度量与对象控制区 */}
+      <div className="space-y-4">
+        <div className="overflow-hidden rounded-sm border border-line-soft bg-paper">
+          <div className="flex items-center justify-between border-b border-line-soft bg-paper-shade/40 px-3 py-1.5">
+            <span className="font-mono text-xs text-ink-muted tabular-nums">
+              对象数 {scene.objects.length} · 拖动自由点实时联动重算
+            </span>
+            <div className="flex items-center gap-1">
+              <Button
+                type="button"
+                size="sm"
+                variant={showGrid ? "secondary" : "ghost"}
+                aria-label="切换坐标网格"
+                onClick={() => setShowGrid((g) => !g)}
+                className="size-7 p-0"
+              >
+                <Grid3X3 className="size-3.5" />
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-label="放大"
+                onClick={() => handleZoom(0.8)}
+                className="size-7 p-0"
+              >
+                <ZoomIn className="size-3.5" />
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-label="缩小"
+                onClick={() => handleZoom(1.25)}
+                className="size-7 p-0"
+              >
+                <ZoomOut className="size-3.5" />
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-label="复位视图"
+                onClick={() =>
+                  updateState((prev) => ({
+                    ...prev,
+                    viewport:
+                      prev.presetId !== "custom"
+                        ? getGeometryPresetState(prev.presetId).viewport
+                        : { xMin: -7, xMax: 7, yMin: -5, yMax: 5.5 },
+                  }))
+                }
+                className="h-7 gap-1 px-2 text-xs"
+              >
+                <RotateCcw className="size-3.5" />
+                <span>复位</span>
+              </Button>
+            </div>
+          </div>
+
+          <svg
+            ref={svgRef}
+            viewBox={`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`}
+            data-testid="geo-svg-canvas"
+            className="mx-auto block h-[440px] max-h-[54vh] w-full touch-none select-none"
+            onPointerDown={handleCanvasPointerDown}
+            onPointerMove={handleCanvasPointerMove}
+            onPointerUp={handleCanvasPointerUp}
+            onPointerLeave={handleCanvasPointerUp}
+            onWheel={handleWheel}
           >
-            <svg
-              ref={svgRef}
-              viewBox={`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`}
-              className="block h-auto w-full cursor-grab select-none active:cursor-grabbing"
-              onPointerDown={handlePointerDown}
-              onPointerMove={handlePointerMove}
-              onPointerUp={handlePointerUp}
-              onPointerCancel={handlePointerUp}
-              onWheel={handleWheel}
-              data-testid="geo-svg-canvas"
-            >
-              {/* 网格线 */}
-              <g stroke="var(--ll-rule-blue, #9bb2c9)" strokeOpacity="0.28" strokeWidth="1">
+            {/* 严格对齐坐标网格 */}
+            {showGrid ? (
+              <g>
                 {gridTicks.xs.map((x) => {
                   const sx = toSvgX(x);
-                  return <line key={`gx-${x}`} x1={sx} y1={0} x2={sx} y2={SVG_HEIGHT} />;
+                  return (
+                    <line
+                      key={`gx-${x}`}
+                      x1={sx}
+                      y1={0}
+                      x2={sx}
+                      y2={SVG_HEIGHT}
+                      stroke="var(--ll-line-soft, #d4cec2)"
+                      strokeWidth={Math.abs(x) < 1e-6 ? 1.4 : 0.65}
+                      strokeOpacity={Math.abs(x) < 1e-6 ? 0.85 : 0.5}
+                    />
+                  );
                 })}
                 {gridTicks.ys.map((y) => {
                   const sy = toSvgY(y);
-                  return <line key={`gy-${y}`} x1={0} y1={sy} x2={SVG_WIDTH} y2={sy} />;
+                  return (
+                    <line
+                      key={`gy-${y}`}
+                      x1={0}
+                      y1={sy}
+                      x2={SVG_WIDTH}
+                      y2={sy}
+                      stroke="var(--ll-line-soft, #d4cec2)"
+                      strokeWidth={Math.abs(y) < 1e-6 ? 1.4 : 0.65}
+                      strokeOpacity={Math.abs(y) < 1e-6 ? 0.85 : 0.5}
+                    />
+                  );
                 })}
               </g>
+            ) : null}
 
-              {/* 坐标轴 */}
-              <g stroke="var(--ll-ink-muted, #463f38)" strokeWidth="1.6">
-                {axisX >= 0 && axisX <= SVG_HEIGHT ? (
-                  <line x1={0} y1={axisX} x2={SVG_WIDTH} y2={axisX} />
-                ) : null}
-                {axisY >= 0 && axisY <= SVG_WIDTH ? (
-                  <line x1={axisY} y1={0} x2={axisY} y2={SVG_HEIGHT} />
-                ) : null}
-              </g>
-
-              {/* 刻度标签 */}
-              <g fill="var(--ll-ink-muted, #463f38)" fontSize="11" fontFamily="var(--font-mono)">
-                {gridTicks.xs
-                  .filter((x) => Math.abs(x) > 1e-6)
-                  .map((x) => (
-                    <text
-                      key={`tx-${x}`}
-                      x={toSvgX(x)}
-                      y={Math.min(SVG_HEIGHT - 6, Math.max(14, axisX + 14))}
-                      textAnchor="middle"
-                    >
-                      {formatNum(x)}
-                    </text>
-                  ))}
-                {gridTicks.ys
-                  .filter((y) => Math.abs(y) > 1e-6)
-                  .map((y) => (
-                    <text
-                      key={`ty-${y}`}
-                      x={Math.min(SVG_WIDTH - 24, Math.max(20, axisY - 8))}
-                      y={toSvgY(y) + 4}
-                      textAnchor="end"
-                    >
-                      {formatNum(y)}
-                    </text>
-                  ))}
-              </g>
-
-              {/* 函数曲线 */}
-              {compiledCurves.map(({ fn, paths }) =>
-                paths.map((d, segIdx) => (
+            {/* 兼容旧版函数曲线渲染 */}
+            {legacyCurves.map(({ fn, paths }) => (
+              <g key={fn.id}>
+                {paths.map((d, i) => (
                   <path
-                    key={`${fn.id}-${segIdx}`}
+                    key={i}
                     d={d}
                     fill="none"
                     stroke={CURVE_STROKE_VARS[fn.color]}
-                    strokeWidth="2.4"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
+                    strokeWidth={2.2}
                   />
-                )),
-              )}
+                ))}
+              </g>
+            ))}
 
-              {/* 几何图元：圆、多边形、线段、点 */}
-              {dynamicShapes.map((shape) => {
-                if (shape.type === "circle") {
-                  const cx = toSvgX(shape.cx);
-                  const cy = toSvgY(shape.cy);
-                  const rx = shape.r * xPixelScale;
-                  const ry = shape.r * yPixelScale;
-                  return (
-                    <g key={shape.id}>
-                      <ellipse
-                        cx={cx}
-                        cy={cy}
-                        rx={rx}
-                        ry={ry}
-                        fill="var(--ll-ink-you, #2b5b84)"
-                        fillOpacity="0.06"
-                        stroke="var(--ll-ink-you, #2b5b84)"
-                        strokeWidth="2"
-                      />
-                      {shape.label ? (
-                        <text
-                          x={cx + 6}
-                          y={cy - ry - 6}
-                          fill="var(--ll-ink, #1e1b18)"
-                          fontSize="12"
-                          fontWeight="600"
-                        >
-                          {shape.label}
-                        </text>
-                      ) : null}
-                    </g>
-                  );
-                }
+            {/* 1. 多边形面层 */}
+            {solved.entries.map((entry) => {
+              if (!entry.defined || entry.value?.type !== "polygon") return null;
+              const ptsStr = entry.value.points
+                .map((p) => `${toSvgX(p.x).toFixed(1)},${toSvgY(p.y).toFixed(1)}`)
+                .join(" ");
+              const isTransformed =
+                entry.object.kind === "translated" ||
+                entry.object.kind === "rotated" ||
+                entry.object.kind === "reflected";
+              return (
+                <polygon
+                  key={entry.object.id}
+                  points={ptsStr}
+                  fill={isTransformed ? "var(--ll-marker, #d96b38)" : "var(--ll-ink-you, #2b5b84)"}
+                  fillOpacity={0.14}
+                  stroke={isTransformed ? "var(--ll-marker, #d96b38)" : "var(--ll-ink-you, #2b5b84)"}
+                  strokeWidth={2}
+                  className="cursor-pointer"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleObjectClick(entry);
+                  }}
+                />
+              );
+            })}
 
-                if (shape.type === "polygon") {
-                  const ptsAttr = shape.points
-                    .map((p) => `${toSvgX(p.x).toFixed(1)},${toSvgY(p.y).toFixed(1)}`)
-                    .join(" ");
-                  return (
-                    <g key={shape.id}>
-                      <polygon
-                        points={ptsAttr}
-                        fill="var(--ll-green, #2f7d4d)"
-                        fillOpacity="0.12"
-                        stroke="var(--ll-green, #2f7d4d)"
-                        strokeWidth="2.2"
-                      />
-                      {shape.points.map((pt, i) => {
-                        const next = shape.points[(i + 1) % shape.points.length];
-                        const len = calcSegmentLength(pt.x, pt.y, next.x, next.y);
-                        const mx = toSvgX((pt.x + next.x) / 2);
-                        const my = toSvgY((pt.y + next.y) / 2);
-                        return (
-                          <g key={`${shape.id}-v-${i}`}>
-                            <circle
-                              cx={toSvgX(pt.x)}
-                              cy={toSvgY(pt.y)}
-                              r="4"
-                              fill="var(--ll-marker, #d96b38)"
-                            />
-                            {pt.label ? (
-                              <text
-                                x={toSvgX(pt.x) + 6}
-                                y={toSvgY(pt.y) - 6}
-                                fill="var(--ll-ink, #1e1b18)"
-                                fontSize="12"
-                                fontWeight="600"
-                              >
-                                {pt.label}
-                              </text>
-                            ) : null}
-                            {shape.showLengths ? (
-                              <text
-                                x={mx}
-                                y={my - 5}
-                                textAnchor="middle"
-                                fill="var(--ll-ink-you, #2b5b84)"
-                                fontSize="12"
-                                fontFamily="var(--font-mono)"
-                                fontWeight="600"
-                              >
-                                {formatNum(len)}
-                              </text>
-                            ) : null}
-                          </g>
-                        );
-                      })}
-                    </g>
-                  );
-                }
+            {/* 2. 圆层 */}
+            {solved.entries.map((entry) => {
+              if (!entry.defined || entry.value?.type !== "circle") return null;
+              const cx = toSvgX(entry.value.center.x);
+              const cy = toSvgY(entry.value.center.y);
+              const rx =
+                (entry.value.radius / (state.viewport.xMax - state.viewport.xMin)) * SVG_WIDTH;
+              const ry =
+                (entry.value.radius / (state.viewport.yMax - state.viewport.yMin)) * SVG_HEIGHT;
+              return (
+                <ellipse
+                  key={entry.object.id}
+                  cx={cx}
+                  cy={cy}
+                  rx={Math.max(1, rx)}
+                  ry={Math.max(1, ry)}
+                  fill="none"
+                  stroke="var(--ll-green, #2f7d4d)"
+                  strokeWidth={1.9}
+                  className="cursor-pointer"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleObjectClick(entry);
+                  }}
+                />
+              );
+            })}
 
-                if (shape.type === "segment") {
-                  const sx1 = toSvgX(shape.x1);
-                  const sy1 = toSvgY(shape.y1);
-                  const sx2 = toSvgX(shape.x2);
-                  const sy2 = toSvgY(shape.y2);
-                  const len = calcSegmentLength(shape.x1, shape.y1, shape.x2, shape.y2);
-                  return (
-                    <g key={shape.id}>
-                      <line
-                        x1={sx1}
-                        y1={sy1}
-                        x2={sx2}
-                        y2={sy2}
-                        stroke="var(--ll-marker, #d96b38)"
-                        strokeWidth="2"
-                      />
-                      {shape.showLength ? (
-                        <text
-                          x={(sx1 + sx2) / 2}
-                          y={(sy1 + sy2) / 2 - 6}
-                          textAnchor="middle"
-                          fill="var(--ll-ink, #1e1b18)"
-                          fontSize="12"
-                          fontFamily="var(--font-mono)"
-                        >
-                          {shape.label ? `${shape.label} ` : ""}L={formatNum(len)}
-                        </text>
-                      ) : null}
-                    </g>
-                  );
-                }
+            {/* 3. 直线、射线、线段层 */}
+            {solved.entries.map((entry) => {
+              if (!entry.defined || !entry.value) return null;
+              const isSelected =
+                selectedId === entry.object.id || pendingIds.includes(entry.object.id);
 
-                // point
-                const px = toSvgX(shape.x);
-                const py = toSvgY(shape.y);
+              if (entry.value.type === "line") {
+                const clipped = clipInfiniteLine(entry.value.line, state.viewport);
+                if (!clipped) return null;
+                const isAux =
+                  entry.object.kind === "perpendicular-bisector" ||
+                  entry.object.kind === "angle-bisector" ||
+                  entry.object.kind === "perpendicular-line" ||
+                  entry.object.kind === "parallel-line";
                 return (
-                  <g key={shape.id}>
+                  <line
+                    key={entry.object.id}
+                    x1={toSvgX(clipped[0].x)}
+                    y1={toSvgY(clipped[0].y)}
+                    x2={toSvgX(clipped[1].x)}
+                    y2={toSvgY(clipped[1].y)}
+                    stroke={isSelected ? "var(--ll-red, #c94a3c)" : isAux ? "var(--ll-marker, #d96b38)" : "var(--ll-ink-you, #2b5b84)"}
+                    strokeWidth={isSelected ? 2.6 : 1.6}
+                    strokeDasharray={isAux ? "6 4" : undefined}
+                    className="cursor-pointer"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleObjectClick(entry);
+                    }}
+                  />
+                );
+              }
+
+              if (entry.value.type === "ray") {
+                const dx = entry.value.through.x - entry.value.origin.x;
+                const dy = entry.value.through.y - entry.value.origin.y;
+                const len = Math.hypot(dx, dy) || 1;
+                const far = {
+                  x: entry.value.origin.x + (dx / len) * 200,
+                  y: entry.value.origin.y + (dy / len) * 200,
+                };
+                return (
+                  <line
+                    key={entry.object.id}
+                    x1={toSvgX(entry.value.origin.x)}
+                    y1={toSvgY(entry.value.origin.y)}
+                    x2={toSvgX(far.x)}
+                    y2={toSvgY(far.y)}
+                    stroke={isSelected ? "var(--ll-red, #c94a3c)" : "var(--ll-ink-you, #2b5b84)"}
+                    strokeWidth={isSelected ? 2.6 : 2}
+                    className="cursor-pointer"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleObjectClick(entry);
+                    }}
+                  />
+                );
+              }
+
+              if (entry.value.type === "segment") {
+                const x1 = toSvgX(entry.value.p1.x);
+                const y1 = toSvgY(entry.value.p1.y);
+                const x2 = toSvgX(entry.value.p2.x);
+                const y2 = toSvgY(entry.value.p2.y);
+                return (
+                  <g
+                    key={entry.object.id}
+                    className="cursor-pointer"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleObjectClick(entry);
+                    }}
+                  >
+                    <line
+                      x1={x1}
+                      y1={y1}
+                      x2={x2}
+                      y2={y2}
+                      stroke={isSelected ? "var(--ll-red, #c94a3c)" : "var(--ll-ink, #23201c)"}
+                      strokeWidth={isSelected ? 2.8 : 2}
+                    />
+                    {entry.object.kind === "segment" && entry.object.showLength ? (
+                      <text
+                        x={(x1 + x2) / 2 + 4}
+                        y={(y1 + y2) / 2 - 5}
+                        fontSize={10.5}
+                        fill="var(--ll-ink, #23201c)"
+                        className="font-mono font-bold"
+                      >
+                        {entry.object.label ? `${entry.object.label}=` : ""}
+                        {formatNum(entry.value.length)}
+                      </text>
+                    ) : null}
+                  </g>
+                );
+              }
+              return null;
+            })}
+
+            {/* 4. 度量标注层 */}
+            {solved.entries.map((entry) => {
+              if (!entry.defined || !entry.value) return null;
+              if (entry.value.type === "measure-angle") {
+                const vx = toSvgX(entry.value.vertex.x);
+                const vy = toSvgY(entry.value.vertex.y);
+                return (
+                  <g key={entry.object.id}>
                     <circle
-                      cx={px}
-                      cy={py}
-                      r="5"
+                      cx={vx}
+                      cy={vy}
+                      r={16}
                       fill="var(--ll-marker, #d96b38)"
-                      stroke="var(--ll-paper, #f8f7f4)"
-                      strokeWidth="1.5"
+                      fillOpacity={0.14}
+                      stroke="var(--ll-marker, #d96b38)"
+                      strokeWidth={1}
                     />
                     <text
-                      x={px + 8}
-                      y={py - 6}
-                      fill="var(--ll-ink, #1e1b18)"
-                      fontSize="12"
-                      fontFamily="var(--font-mono)"
-                      fontWeight="600"
+                      x={vx + 18}
+                      y={vy - 6}
+                      fontSize={11}
+                      fill="var(--ll-marker, #d96b38)"
+                      className="font-mono font-bold"
                     >
-                      {shape.label}({formatNum(shape.x)}, {formatNum(shape.y)})
+                      {formatNum(entry.value.angleDeg)}°
                     </text>
                   </g>
                 );
-              })}
-            </svg>
-          </div>
-          <p className="mt-1.5 text-xs text-ink-muted tabular-nums">
-            当前视口：x ∈ [{formatNum(state.viewport.xMin)}, {formatNum(state.viewport.xMax)}]，y ∈ [
-            {formatNum(state.viewport.yMin)}, {formatNum(state.viewport.yMax)}]（支持拖拽平移、滚轮或方向键微调）
-          </p>
+              }
+              if (entry.value.type === "measure-distance") {
+                const mx = (toSvgX(entry.value.p1.x) + toSvgX(entry.value.p2.x)) / 2;
+                const my = (toSvgY(entry.value.p1.y) + toSvgY(entry.value.p2.y)) / 2;
+                return (
+                  <g key={entry.object.id}>
+                    <line
+                      x1={toSvgX(entry.value.p1.x)}
+                      y1={toSvgY(entry.value.p1.y)}
+                      x2={toSvgX(entry.value.p2.x)}
+                      y2={toSvgY(entry.value.p2.y)}
+                      stroke="var(--ll-green, #2f7d4d)"
+                      strokeWidth={1.2}
+                      strokeDasharray="3 3"
+                    />
+                    <text
+                      x={mx + 4}
+                      y={my - 4}
+                      fontSize={10.5}
+                      fill="var(--ll-green, #2f7d4d)"
+                      className="font-mono font-bold"
+                    >
+                      {entry.object.label ? `${entry.object.label}=` : "d="}
+                      {formatNum(entry.value.distance)}
+                    </text>
+                  </g>
+                );
+              }
+              return null;
+            })}
+
+            {/* 5. 点层（最顶层，自由点可拖动） */}
+            {solved.entries.map((entry) => {
+              if (!entry.defined || entry.value?.type !== "point") return null;
+              const sx = toSvgX(entry.value.point.x);
+              const sy = toSvgY(entry.value.point.y);
+              const isFree = entry.object.kind === "free-point";
+              const isSelected =
+                selectedId === entry.object.id || pendingIds.includes(entry.object.id);
+              const label = "label" in entry.object ? entry.object.label : "";
+
+              return (
+                <g
+                  key={entry.object.id}
+                  data-testid={`geo-point-${entry.object.id}`}
+                  className={isFree && activeTool === "move" ? "cursor-move" : "cursor-pointer"}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    if (isFree && activeTool === "move" && !isReadonly) {
+                      setUndoStack((u) => [...u.slice(-30), scene]);
+                      setRedoStack([]);
+                      setDraggingPointId(entry.object.id);
+                    }
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleObjectClick(entry);
+                  }}
+                >
+                  <circle
+                    cx={sx}
+                    cy={sy}
+                    r={isSelected ? 7.5 : isFree ? 5.8 : 4.5}
+                    fill={
+                      isSelected
+                        ? "var(--ll-red, #c94a3c)"
+                        : isFree
+                          ? "var(--ll-ink-you, #2b5b84)"
+                          : "var(--ll-marker, #d96b38)"
+                    }
+                    stroke="var(--ll-paper, #f7f4ec)"
+                    strokeWidth={1.8}
+                  />
+                  {label ? (
+                    <text
+                      x={sx + 8}
+                      y={sy - 7}
+                      fontSize={11.5}
+                      fontWeight="bold"
+                      fill="var(--ll-ink, #23201c)"
+                      className="font-mono"
+                    >
+                      {label}
+                    </text>
+                  ) : null}
+                </g>
+              );
+            })}
+          </svg>
         </div>
 
-        {/* 下方主工作区宽屏双栏控制面板 */}
+        {/* 下方宽屏双栏：实时度量与参数滑块 + 对象列表 */}
         <div
-          className="grid grid-cols-1 gap-3 md:grid-cols-2"
           data-testid="geo-controls-panel"
+          className="grid grid-cols-1 gap-3 lg:grid-cols-2"
         >
-          {/* 参数滑块区 */}
+          {/* 兼容旧版参数滑块（如二次函数预设的 a/b/c） */}
           {state.parameters.length > 0 ? (
-            <Paper stock="index-card" seed="geo-params-card" className="space-y-2.5 p-3">
-              <div className="text-xs font-bold text-ink">动态参数滑块</div>
+            <Paper stock="paper" seed="geo-legacy-params" className="space-y-2 p-3">
+              <div className="text-xs font-bold text-ink">动态参数调节</div>
               {state.parameters.map((param) => (
                 <div key={param.name} className="space-y-1">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-mono font-bold text-ink">{param.name}</span>
-                    <Badge variant="secondary" className="font-mono text-xs tabular-nums">
-                      {formatNum(param.value)}
-                    </Badge>
+                  <div className="flex items-center justify-between text-xs font-mono">
+                    <span>{param.name}</span>
+                    <span className="font-bold tabular-nums">{param.value}</span>
                   </div>
                   <input
                     type="range"
+                    disabled={isReadonly}
+                    data-testid={`geo-param-${param.name}`}
                     min={param.min}
                     max={param.max}
                     step={param.step}
                     value={param.value}
-                    disabled={isReadonly}
-                    aria-label={`调节参数 ${param.name}`}
-                    data-testid={`geo-param-${param.name}`}
                     onChange={(e) => {
-                      const nextVal = Number(e.target.value);
+                      const val = Number(e.target.value);
                       updateState((prev) => ({
                         ...prev,
                         parameters: prev.parameters.map((p) =>
-                          p.name === param.name ? { ...p, value: nextVal } : p,
+                          p.name === param.name ? { ...p, value: val } : p,
                         ),
                       }));
                     }}
-                    className="h-2 w-full cursor-pointer accent-ink-you disabled:cursor-not-allowed disabled:opacity-50"
+                    className="w-full accent-ink-you"
                   />
                 </div>
               ))}
             </Paper>
           ) : null}
 
-          {/* 函数曲线管理 */}
-          <Paper stock="index-card" seed="geo-functions-card" className="space-y-2.5 p-3">
-            <div className="text-xs font-bold text-ink">函数表达式列表</div>
-            <div className="space-y-2">
-              {compiledCurves.map(({ fn, error }) => (
-                <div
-                  key={fn.id}
-                  className="space-y-1 rounded-sm border border-line-soft bg-paper/70 p-2"
-                >
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-mono text-xs font-bold text-ink-you">y =</span>
-                    <Input
-                      value={fn.expression}
-                      disabled={isReadonly}
-                      aria-label={`编辑函数 ${fn.id} 表达式`}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        updateState((prev) => ({
-                          ...prev,
-                          presetId: "custom",
-                          functions: prev.functions.map((item) =>
-                            item.id === fn.id ? { ...item, expression: val } : item,
-                          ),
-                        }));
-                      }}
-                      className="h-7 flex-1 font-mono text-xs"
-                    />
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      aria-label={fn.visible ? "隐藏曲线" : "显示曲线"}
-                      onClick={() =>
-                        updateState((prev) => ({
-                          ...prev,
-                          functions: prev.functions.map((item) =>
-                            item.id === fn.id ? { ...item, visible: !item.visible } : item,
-                          ),
-                        }))
-                      }
-                      className="h-7 w-7 p-0"
-                    >
-                      {fn.visible ? <Eye className="size-3.5" /> : <EyeOff className="size-3.5 text-ink-muted" />}
-                    </Button>
+          {/* 实时度量读数卡 */}
+          <Paper
+            stock="index-card"
+            seed="geo-measurements"
+            data-testid="geo-measurements-panel"
+            className="space-y-2 p-3"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-ink">实时几何度量</span>
+              <Badge variant="outline" className="text-xs tabular-nums">
+                {measurementEntries.length} 项
+              </Badge>
+            </div>
+            {measurementEntries.length === 0 ? (
+              <p className="text-xs text-ink-muted">
+                使用上方「测距离」「测角度」「测周长面积」工具点击图形即可实时标注。
+              </p>
+            ) : (
+              <div className="space-y-1.5">
+                {measurementEntries.map((entry) => {
+                  const val = entry.value!;
+                  if (val.type === "measure-distance") {
+                    return (
+                      <div
+                        key={entry.object.id}
+                        className="flex items-center justify-between rounded-sm border border-line-soft bg-paper/75 px-2.5 py-1.5 font-mono text-xs"
+                      >
+                        <span>{entry.object.label || "距离"}</span>
+                        <strong className="tabular-nums">{formatNum(val.distance)}</strong>
+                      </div>
+                    );
+                  }
+                  if (val.type === "measure-angle") {
+                    return (
+                      <div
+                        key={entry.object.id}
+                        className="flex items-center justify-between rounded-sm border border-line-soft bg-paper/75 px-2.5 py-1.5 font-mono text-xs"
+                      >
+                        <span>{entry.object.label || "夹角"}</span>
+                        <strong className="tabular-nums">{formatNum(val.angleDeg)}°</strong>
+                      </div>
+                    );
+                  }
+                  if (val.type === "measure-polygon") {
+                    return (
+                      <div
+                        key={entry.object.id}
+                        className="space-y-0.5 rounded-sm border border-line-soft bg-paper/75 px-2.5 py-1.5 font-mono text-xs"
+                      >
+                        <div className="font-bold text-ink">
+                          {entry.object.label || "多边形"}
+                        </div>
+                        <div className="flex items-center justify-between text-ink-soft tabular-nums">
+                          <span>周长 C = {formatNum(val.perimeter)}</span>
+                          <span>面积 S = {formatNum(val.area)}</span>
+                        </div>
+                      </div>
+                    );
+                  }
+                  if (val.type === "segment") {
+                    return (
+                      <div
+                        key={entry.object.id}
+                        className="flex items-center justify-between rounded-sm border border-line-soft bg-paper/75 px-2.5 py-1.5 font-mono text-xs"
+                      >
+                        <span>线段 {entry.object.label || entry.object.id}</span>
+                        <strong className="tabular-nums">{formatNum(val.length)}</strong>
+                      </div>
+                    );
+                  }
+                  return null;
+                })}
+              </div>
+            )}
+          </Paper>
+
+          {/* 构造对象列表 */}
+          <Paper stock="paper" seed="geo-objects" className="space-y-2 p-3">
+            <div className="text-xs font-bold text-ink">构造依赖对象列表</div>
+            <div className="max-h-52 space-y-1 overflow-y-auto">
+              {solved.entries.map((entry) => {
+                const label =
+                  "label" in entry.object && entry.object.label
+                    ? entry.object.label
+                    : entry.object.id;
+                const coordText =
+                  entry.defined && entry.value?.type === "point"
+                    ? `(${formatNum(entry.value.point.x)}, ${formatNum(entry.value.point.y)})`
+                    : entry.defined
+                      ? entry.object.kind
+                      : "未定义";
+                return (
+                  <div
+                    key={entry.object.id}
+                    className="flex items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/35 px-2 py-1 text-xs"
+                  >
+                    <span className="truncate font-mono text-ink">
+                      <strong>{label}</strong>{" "}
+                      <span className="text-ink-muted">{coordText}</span>
+                    </span>
                     {!isReadonly ? (
                       <Button
                         type="button"
                         size="sm"
                         variant="ghost"
-                        aria-label="删除函数"
-                        onClick={() =>
-                          updateState((prev) => ({
-                            ...prev,
-                            presetId: "custom",
-                            functions: prev.functions.filter((item) => item.id !== fn.id),
-                          }))
-                        }
-                        className="h-7 w-7 p-0 text-red"
+                        aria-label={`删除 ${label}`}
+                        onClick={() => handleDeleteObject(entry.object.id)}
+                        className="size-6 p-0 text-red"
                       >
-                        <Trash2 className="size-3.5" />
+                        <Trash2 className="size-3" />
                       </Button>
                     ) : null}
                   </div>
-                  {error ? <p className="text-xs text-red">{error}</p> : null}
-                </div>
-              ))}
+                );
+              })}
             </div>
-
-            {!isReadonly ? (
-              <div className="flex items-center gap-1.5">
-                <Input
-                  value={newExprInput}
-                  onChange={(e) => setNewExprInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      handleAddFunction();
-                    }
-                  }}
-                  placeholder="输入新函数，如 sin(x) 或 0.5*x^2"
-                  aria-label="新增函数表达式"
-                  data-testid="geo-add-fn-input"
-                  className="h-7 flex-1 font-mono text-xs"
-                />
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  data-testid="geo-add-fn-btn"
-                  onClick={handleAddFunction}
-                  className="h-7 gap-1 px-2 text-xs"
-                >
-                  <Plus className="size-3.5" />
-                  <span>添加</span>
-                </Button>
-              </div>
-            ) : null}
           </Paper>
-
-          {/* 快捷几何图元添加 */}
-          {!isReadonly ? (
-            <Paper stock="index-card" seed="geo-shapes-card" className="space-y-2 p-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-ink">几何图元标注（{dynamicShapes.length}）</span>
-                {state.shapes.length > 0 ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    onClick={() =>
-                      updateState((prev) => ({ ...prev, presetId: "custom", shapes: [] }))
-                    }
-                    className="h-6 px-1.5 text-xs text-ink-muted"
-                  >
-                    清空图元
-                  </Button>
-                ) : null}
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => handleAddQuickShape("point")}
-                  className="h-7 gap-1 px-2 text-xs"
-                >
-                  <Plus className="size-3" />
-                  <span>标点</span>
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => handleAddQuickShape("segment")}
-                  className="h-7 gap-1 px-2 text-xs"
-                >
-                  <Minus className="size-3" />
-                  <span>线段</span>
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => handleAddQuickShape("circle")}
-                  className="h-7 gap-1 px-2 text-xs"
-                >
-                  <CircleIcon className="size-3" />
-                  <span>画圆</span>
-                </Button>
-              </div>
-            </Paper>
-          ) : null}
         </div>
       </div>
     </div>

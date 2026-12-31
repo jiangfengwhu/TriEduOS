@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import {
   Award,
-  Compass,
+  ChevronDown,
+  ChevronRight,
   Dices,
-  ExternalLink,
+  Loader2,
   Pause,
   Play,
   RotateCcw,
@@ -12,6 +13,7 @@ import {
   Sparkles,
   Timer,
   Users,
+  Wrench,
 } from "lucide-react";
 import type {
   ClassBehaviorSummaryResponse,
@@ -24,8 +26,18 @@ import {
   listClassStudents,
 } from "@/api";
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
+import {
+  getSubjectTagLabel,
+  partitionSubjectToolPluginsBySubject,
+} from "@/features/subject-tools/registry";
+import type { SubjectToolId, SubjectToolPlugin } from "@/features/subject-tools/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import { FlipCard, FlipCardBack, FlipCardFront } from "@/components/ui/flip-card";
 import {
   IndexCard,
@@ -66,44 +78,11 @@ export interface TeacherClassroomToolkitProps {
 
 const DEFAULT_DEMO_NAMES = ["林星辰", "周子墨", "陈雨桐", "王浩然", "苏明月", "陆嘉禾"];
 
-export interface ExternalSubjectToolLink {
-  id: string;
-  name: string;
-  subjectLabel: string;
-  description: string;
-  url: string;
-}
-
-export const EXTERNAL_SUBJECT_TOOL_LINKS: readonly ExternalSubjectToolLink[] = [
-  {
-    id: "geogebra",
-    name: "GeoGebra 动态数学",
-    subjectLabel: "数学",
-    description: "平面几何、立体几何、函数图像与概率统计交互作图",
-    url: "https://www.geogebra.org/calculator",
-  },
-  {
-    id: "desmos",
-    name: "Desmos 图形计算器",
-    subjectLabel: "数学",
-    description: "高精度函数绘图、参数滑块与课堂即时图像演示",
-    url: "https://www.desmos.com/calculator?lang=zh-CN",
-  },
-  {
-    id: "phet",
-    name: "PhET 科学仿真实验",
-    subjectLabel: "物理 / 化学",
-    description: "科罗拉多大学开源互动实验，覆盖电路、力学、光学与化学反应",
-    url: "https://phet.colorado.edu/zh_CN/",
-  },
-  {
-    id: "ptable",
-    name: "Ptable 元素周期表",
-    subjectLabel: "化学",
-    description: "完整元素性质、电子排布、同位素与化合物交互查询",
-    url: "https://ptable.com/?lang=zh-hans",
-  },
-];
+const LazySubjectToolHost = lazy(() =>
+  import("@/features/subject-tools/SubjectToolHost").then((m) => ({
+    default: m.SubjectToolHost,
+  })),
+);
 
 export function TeacherClassroomToolkit({
   classes,
@@ -135,6 +114,60 @@ export function TeacherClassroomToolkit({
   const [totalSeconds, setTotalSeconds] = useState(180);
   const [remainingSeconds, setRemainingSeconds] = useState(180);
   const [running, setRunning] = useState(false);
+
+  // 原生站内学科互动教具工作台状态
+  const [activeSubjectToolId, setActiveSubjectToolId] = useState<SubjectToolId | null>(null);
+  const [otherToolsExpanded, setOtherToolsExpanded] = useState(false);
+
+  const partitionedSubjectTools = useMemo(
+    () => partitionSubjectToolPluginsBySubject(activeClass?.subject, "teacher"),
+    [activeClass?.subject],
+  );
+
+  const allTeacherTools = useMemo(
+    () => [...partitionedSubjectTools.matched, ...partitionedSubjectTools.others],
+    [partitionedSubjectTools.matched, partitionedSubjectTools.others],
+  );
+
+  const activeSubjectPlugin = useMemo(
+    () => allTeacherTools.find((p) => p.id === activeSubjectToolId) ?? null,
+    [allTeacherTools, activeSubjectToolId],
+  );
+
+  const renderSubjectToolButton = (plugin: SubjectToolPlugin, pinned: boolean) => {
+    const Icon = plugin.icon;
+    return (
+      <button
+        key={plugin.id}
+        type="button"
+        data-testid={`toolkit-subject-tool-${plugin.id}`}
+        onClick={() => setActiveSubjectToolId(plugin.id)}
+        className="flex items-start justify-between gap-2.5 rounded-sm border border-line-soft bg-paper/80 p-3 text-left transition-[background-color,border-color,transform] motion-reduce:transition-none hover:border-ink-you hover:bg-paper-shade/60 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ink-you"
+      >
+        <div className="flex min-w-0 items-start gap-2.5">
+          <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-sm border border-line-soft bg-paper-shade text-ink-you">
+            <Icon className="size-4" />
+          </span>
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-hand text-sm font-bold text-ink">{plugin.name}</span>
+              {plugin.subjects.map((tag) => (
+                <Badge key={tag} variant="secondary" className="text-xs">
+                  {getSubjectTagLabel(tag)}
+                </Badge>
+              ))}
+              {pinned ? (
+                <Badge variant="outline" className="text-xs">
+                  本班推荐
+                </Badge>
+              ) : null}
+            </div>
+            <p className="line-clamp-2 text-xs text-ink-muted">{plugin.description}</p>
+          </div>
+        </div>
+      </button>
+    );
+  };
 
   const loadClassData = useCallback(async (classId: string) => {
     if (!classId) return;
@@ -460,54 +493,142 @@ export function TeacherClassroomToolkit({
         )}
       </Paper>
 
-      {/* 外部专业学科工具导航（轻量只读外链，不占用首屏与主包体积） */}
+      {/* 站内原生学科互动教具工作台（按需 React.lazy 分包加载，零外部跳转） */}
       <Paper
         stock="paper"
-        seed="toolkit-external-tools"
-        data-testid="toolkit-external-tools-section"
+        seed="toolkit-subject-tools"
+        data-testid="toolkit-subject-tools-section"
         className="space-y-3 p-5"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="flex items-center gap-1.5 font-hand text-lg font-bold text-ink">
-              <Compass className="size-4 text-ink-you" />
-              <span>外部专业学科工具导航</span>
+              <Wrench className="size-4 text-ink-you" />
+              <span>站内原生学科互动教具</span>
             </h3>
             <p className="text-xs text-ink-muted">
-              如需动态几何、函数绘图或理化仿真实验，可按需打开以下成熟专业工具（新标签页打开）。
+              {partitionedSubjectTools.normalizedSubject
+                ? `已根据当前班级学科「${activeClass?.subject ?? getSubjectTagLabel(partitionedSubjectTools.normalizedSubject)}」置顶推荐教具，点击即在宽工作台开启交互演示。`
+                : "站内原生交互式元素周期表、函数绘图与科学计算器、动态几何尺规画板与直流电路实验台，零外部跳转。"}
             </p>
           </div>
           {activeClass?.subject ? (
-            <Badge variant="outline" className="text-xs">
-              当前班级：{activeClass.subject}
+            <Badge variant="secondary" className="text-xs">
+              当前学科：{activeClass.subject}
             </Badge>
           ) : null}
         </div>
 
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-          {EXTERNAL_SUBJECT_TOOL_LINKS.map((tool) => (
-            <a
-              key={tool.id}
-              href={tool.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              data-testid={`toolkit-external-tool-${tool.id}`}
-              className="flex items-start justify-between gap-2.5 rounded-sm border border-line-soft bg-paper/80 p-3 text-left transition-[background-color,border-color,transform] motion-reduce:transition-none hover:border-ink-you hover:bg-paper-shade/60 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ink-you"
+        {partitionedSubjectTools.matched.length > 0 ? (
+          <div
+            className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
+            data-testid="toolkit-subject-tools-matched"
+          >
+            {partitionedSubjectTools.matched.map((plugin) =>
+              renderSubjectToolButton(plugin, Boolean(partitionedSubjectTools.normalizedSubject)),
+            )}
+          </div>
+        ) : (
+          <p className="rounded-sm border border-dashed border-line-soft bg-paper-shade/40 px-3 py-2 text-xs text-ink-muted">
+            当前学科暂无专属置顶教具，可展开下方其他学科教具一键打开。
+          </p>
+        )}
+
+        {partitionedSubjectTools.others.length > 0 ? (
+          <Collapsible open={otherToolsExpanded} onOpenChange={setOtherToolsExpanded}>
+            <CollapsibleTrigger asChild>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                data-testid="toolkit-other-subject-tools-toggle"
+                className="h-7 w-full justify-between px-2 text-xs text-ink-muted"
+              >
+                <span>其他学科教具（{partitionedSubjectTools.others.length} 款）</span>
+                {otherToolsExpanded ? (
+                  <ChevronDown className="size-3.5" />
+                ) : (
+                  <ChevronRight className="size-3.5" />
+                )}
+              </Button>
+            </CollapsibleTrigger>
+            <CollapsibleContent
+              className="mt-2 grid grid-cols-1 gap-2.5 sm:grid-cols-2"
+              data-testid="toolkit-subject-tools-others"
             >
-              <div className="min-w-0 space-y-1">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-hand text-sm font-bold text-ink">{tool.name}</span>
-                  <Badge variant="secondary" className="text-xs">
-                    {tool.subjectLabel}
-                  </Badge>
-                </div>
-                <p className="line-clamp-2 text-xs text-ink-muted">{tool.description}</p>
-              </div>
-              <ExternalLink className="mt-1 size-3.5 shrink-0 text-ink-muted" />
-            </a>
-          ))}
-        </div>
+              {partitionedSubjectTools.others.map((plugin) =>
+                renderSubjectToolButton(plugin, false),
+              )}
+            </CollapsibleContent>
+          </Collapsible>
+        ) : null}
       </Paper>
+
+      {/* 站内原生学科教具宽居中演示工作台 */}
+      <Dialog
+        open={activeSubjectToolId !== null}
+        onOpenChange={(open) => {
+          if (!open) setActiveSubjectToolId(null);
+        }}
+      >
+        <DialogContent
+          data-testid="teacher-subject-tool-workbench-dialog"
+          data-layout-mode="workspace"
+          className="flex h-[92vh] max-h-[92vh] w-full max-w-[min(96vw,1320px)] flex-col gap-3 overflow-hidden p-5 sm:max-w-[min(96vw,1320px)]"
+        >
+          <DialogHeader className="shrink-0 space-y-1 pr-8 text-left">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <DialogTitle className="font-hand text-xl font-bold text-ink">
+                {activeSubjectPlugin?.name ?? "学科互动教具演示工作台"}
+              </DialogTitle>
+              <div className="flex flex-wrap items-center gap-1" role="group" aria-label="切换学科教具">
+                {allTeacherTools.map((plugin) => (
+                  <Button
+                    key={plugin.id}
+                    type="button"
+                    size="sm"
+                    variant={activeSubjectToolId === plugin.id ? "secondary" : "outline"}
+                    data-testid={`workbench-switch-tool-${plugin.id}`}
+                    className="h-7 px-2 text-xs"
+                    onClick={() => setActiveSubjectToolId(plugin.id)}
+                  >
+                    {plugin.name.split("与")[0]}
+                  </Button>
+                ))}
+              </div>
+            </div>
+            <DialogDescription className="text-xs text-ink-muted">
+              {activeSubjectPlugin?.description ?? "站内原生交互式学科教学演示工作台，支持课堂全屏推演与实时度量。"}
+            </DialogDescription>
+          </DialogHeader>
+
+          <ScrollCueContainer
+            direction="vertical"
+            showScrollButtons={false}
+            className="min-h-0 flex-1"
+            viewportClassName="h-full pr-1 pb-2"
+          >
+            {activeSubjectToolId ? (
+              <Suspense
+                fallback={
+                  <div className="flex min-h-64 flex-col items-center justify-center gap-2 rounded-sm border border-dashed border-line-soft bg-paper-shade/40 p-8 text-xs text-ink-muted">
+                    <Loader2 className="size-5 animate-spin text-ink-you motion-reduce:animate-none" />
+                    <span>正在按需加载学科教具工作台...</span>
+                  </div>
+                }
+              >
+                <LazySubjectToolHost
+                  key={activeSubjectToolId}
+                  toolId={activeSubjectToolId}
+                  subject={activeClass?.subject}
+                  mode="interactive"
+                  showHeader={false}
+                />
+              </Suspense>
+            ) : null}
+          </ScrollCueContainer>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
@@ -530,8 +651,8 @@ export function TeacherClassroomToolkitSheet({
         className="flex h-[88vh] max-h-[88vh] w-full max-w-[min(94vw,960px)] flex-col overflow-x-hidden sm:max-w-[min(94vw,960px)]"
       >
         <DialogHeader className="min-w-0">
-          <DialogTitle className="font-hand text-xl">课堂工具箱</DialogTitle>
-          <DialogDescription>随机翻牌点名、讨论倒计时、即席分组、小红花表扬印章与外部专业学科工具导航。</DialogDescription>
+          <DialogTitle className="font-hand text-xl">课堂工具箱与学科教具</DialogTitle>
+          <DialogDescription>随机翻牌点名、讨论倒计时、即席分组、小红花表扬印章与站内原生学科互动教具。</DialogDescription>
         </DialogHeader>
         <ScrollCueContainer
           direction="vertical"

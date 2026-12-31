@@ -5,6 +5,7 @@ import type { ComponentType } from "react";
  */
 export type BuiltinSubjectToolId =
   | "periodic-table"
+  | "math-function-grapher"
   | "geometry-function-board"
   | "circuit-lab";
 
@@ -102,6 +103,8 @@ export type ElementCategoryKey =
   | "lanthanide"
   | "actinide";
 
+export type ElementPhaseFilter = "all" | "solid" | "liquid" | "gas";
+
 export interface PeriodicTableToolState {
   /** 高亮展示的元素符号列表（如 ["Na", "Cl"]） */
   highlightedElements: string[];
@@ -111,6 +114,58 @@ export interface PeriodicTableToolState {
   categoryFilter: ElementCategoryKey;
   /** 搜索关键词 */
   searchQuery: string;
+  /** 常温状态筛选 */
+  phaseFilter?: ElementPhaseFilter;
+  /** 周期筛选（1-7，null 表示全部） */
+  periodFilter?: number | null;
+  /** 族筛选（1-18，null 表示全部） */
+  groupFilter?: number | null;
+  /** 摩尔质量化学式输入框 */
+  formulaInput?: string;
+}
+
+export type GraphCoordinateMode = "cartesian" | "polar" | "parametric";
+
+export type GraphCurveColor = "ink-you" | "marker" | "green" | "red" | "purple" | "teal";
+
+export interface GraphCurveItem {
+  id: string;
+  /** 直角坐标 f(x)、极坐标 r(theta) 或参数方程 x(t) */
+  expression: string;
+  /** 参数方程 y(t) */
+  expressionY?: string;
+  color: GraphCurveColor;
+  visible: boolean;
+  label?: string;
+  /** 是否叠加显示一阶导数曲线 f'(x) */
+  showDerivative?: boolean;
+  /** 参数/极角下界 */
+  tMin?: number;
+  /** 参数/极角上界 */
+  tMax?: number;
+}
+
+export interface GraphIntegralConfig {
+  enabled: boolean;
+  curveId: string;
+  x1: number;
+  x2: number;
+}
+
+export interface SciCalcHistoryItem {
+  expression: string;
+  result: string;
+}
+
+export interface FunctionGrapherToolState {
+  coordinateMode: GraphCoordinateMode;
+  viewport: BoardViewport;
+  curves: GraphCurveItem[];
+  parameters: ParameterSliderItem[];
+  showKeyPoints: boolean;
+  integral: GraphIntegralConfig;
+  angleMode: "rad" | "deg";
+  calcHistory: SciCalcHistoryItem[];
 }
 
 export interface FunctionCurveItem {
@@ -177,7 +232,9 @@ export type GeometryPresetId =
   | "linear"
   | "trigonometric"
   | "pythagorean"
-  | "inscribed-angle";
+  | "inscribed-angle"
+  | "circumcircle"
+  | "incircle";
 
 export interface GeometryFunctionBoardState {
   presetId: GeometryPresetId | "custom";
@@ -185,6 +242,8 @@ export interface GeometryFunctionBoardState {
   functions: FunctionCurveItem[];
   parameters: ParameterSliderItem[];
   shapes: GeometryShapeItem[];
+  /** 动态几何尺规作图场景（对象依赖图、变换与度量） */
+  dynamicScene?: Record<string, unknown>;
 }
 
 export type CircuitPresetId = "series" | "parallel" | "ohms-law" | "mixed";
@@ -213,6 +272,7 @@ export interface CircuitLabToolState {
 
 export interface SubjectToolStateMap {
   "periodic-table": PeriodicTableToolState;
+  "math-function-grapher": FunctionGrapherToolState;
   "geometry-function-board": GeometryFunctionBoardState;
   "circuit-lab": CircuitLabToolState;
 }

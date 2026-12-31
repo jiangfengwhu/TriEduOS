@@ -63,6 +63,7 @@ describe("可扩展学科互动教具插件系统（第一阶段）", () => {
     it("内置首批三大插件元数据完整，且全部按需懒加载不静态引入插件实现", () => {
       expect(BUILTIN_SUBJECT_TOOL_IDS).toEqual([
         "periodic-table",
+        "math-function-grapher",
         "geometry-function-board",
         "circuit-lab",
       ]);
@@ -82,6 +83,9 @@ describe("可扩展学科互动教具插件系统（第一阶段）", () => {
       const indexSrc = readFileSync(resolve(SUBJECT_TOOLS_DIR, "index.ts"), "utf8");
       expect(registrySrc).toContain('import("./plugins/periodic-table/PeriodicTablePlugin")');
       expect(registrySrc).toContain(
+        'import("./plugins/function-grapher/FunctionGrapherPlugin")',
+      );
+      expect(registrySrc).toContain(
         'import("./plugins/geometry-function-board/GeometryFunctionBoardPlugin")',
       );
       expect(registrySrc).toContain('import("./plugins/circuit-lab/CircuitLabPlugin")');
@@ -100,12 +104,16 @@ describe("可扩展学科互动教具插件系统（第一阶段）", () => {
       expect(chemPartition.normalizedSubject).toBe("chemistry");
       expect(chemPartition.matched.map((p) => p.id)).toEqual(["periodic-table"]);
       expect(chemPartition.others.map((p) => p.id)).toEqual([
+        "math-function-grapher",
         "geometry-function-board",
         "circuit-lab",
       ]);
 
       const mathOrdered = listSubjectToolPlugins({ role: "teacher", subject: "数学" });
-      expect(mathOrdered[0]?.id).toBe("geometry-function-board");
+      expect(mathOrdered.slice(0, 2).map((p) => p.id)).toEqual([
+        "math-function-grapher",
+        "geometry-function-board",
+      ]);
 
       const slashMatched = filterSubjectToolSlashCommands("电路", "数学", "teacher");
       expect(slashMatched.map((p) => p.id)).toEqual(["circuit-lab"]);
@@ -239,11 +247,13 @@ describe("可扩展学科互动教具插件系统（第一阶段）", () => {
       expect(malicious.ok).toBe(false);
 
       expect(GEOMETRY_BOARD_PRESETS.map((p) => p.id)).toEqual([
+        "circumcircle",
+        "incircle",
+        "inscribed-angle",
+        "pythagorean",
         "quadratic",
         "linear",
         "trigonometric",
-        "pythagorean",
-        "inscribed-angle",
       ]);
 
       const badBoard = deserializeGeometryBoardState({
@@ -418,12 +428,13 @@ describe("可扩展学科互动教具插件系统（第一阶段）", () => {
         }),
       );
 
-      expect(html).not.toContain('data-testid="toolkit-subject-tools-section"');
-      expect(html).toContain('data-testid="toolkit-external-tools-section"');
-      expect(html).toContain("GeoGebra");
-      expect(html).toContain("Desmos");
-      expect(html).toContain("PhET");
-      expect(html).toContain("Ptable");
+      expect(html).toContain('data-testid="toolkit-subject-tools-section"');
+      expect(html).toContain('data-testid="toolkit-subject-tool-periodic-table"');
+      expect(html).not.toContain('data-testid="toolkit-external-tools-section"');
+      expect(html).not.toContain("geogebra.org");
+      expect(html).not.toContain("desmos.com");
+      expect(html).not.toContain("phet.colorado.edu");
+      expect(html).not.toContain("ptable.com");
     });
 
     it("SubjectToolContentRenderer 按需懒加载只读兼容，并停止教案与作业新建自研教具入口", () => {
