@@ -518,15 +518,22 @@ func (r *AssignmentRepository) GetLessonPlanPacing(
 		}
 	}
 
+	hasChildren := make(map[string]bool)
+	for _, ch := range chapters {
+		if ch.ParentID != nil && *ch.ParentID != "" {
+			hasChildren[*ch.ParentID] = true
+		}
+	}
+
 	summary := LessonPlanPacingSummary{
-		TotalChapters:    len(chapters),
 		TotalLessonPlans: totalLessonPlans,
 		TotalAssignments: totalAssignments,
 	}
 	for _, ch := range chapters {
-		if ch.NodeType == "unit" && ch.LessonPlanCount == 0 {
+		if ch.NodeType == "unit" && hasChildren[ch.ChapterID] {
 			continue
 		}
+		summary.TotalChapters++
 		switch ch.PacingStatus {
 		case "taught":
 			summary.TaughtCount++
