@@ -1,6 +1,7 @@
 package router
 
 import (
+	"context"
 	"net/http"
 	"testing"
 )
@@ -9,7 +10,7 @@ func TestWave15A_PreInvitesAutoEnroll_MultiGuardianReuse_AndBatchParentLinks(t *
 	env := setupPhase2AEnv(t)
 
 	// 1. Register teacher, other teacher, and one already-registered student
-	_, teacherToken, _ := env.registerUser("w15a.teacher@trieduos.edu", "SecurePass123!", "李老师", "teacher")
+	teacherID, teacherToken, _ := env.registerUser("w15a.teacher@trieduos.edu", "SecurePass123!", "李老师", "teacher")
 	_, otherTeacherToken, _ := env.registerUser("w15a.other.teacher@trieduos.edu", "SecurePass123!", "王老师", "teacher")
 	_, existingStuToken, _ := env.registerUser("w15a.existing@trieduos.edu", "SecurePass123!", "已注册同学", "student")
 
@@ -26,7 +27,7 @@ func TestWave15A_PreInvitesAutoEnroll_MultiGuardianReuse_AndBatchParentLinks(t *
 	}
 	classID := decodeJSONMap(t, createClassRec)["class"].(map[string]any)["id"].(string)
 
-	// 3. Batch import with mixed rows: existing student, unregistered student (pre-invite), invalid email
+	// 3. Batch import with mixed rows: existing student, unregistered students (unclaimed placeholder), invalid email
 	importRec := env.doJSON(http.MethodPost, "/api/classes/"+classID+"/students/import", map[string]any{
 		"items": []map[string]any{
 			{"row": 2, "email": "w15a.existing@trieduos.edu", "displayName": "已注册同学"},
@@ -40,14 +41,25 @@ func TestWave15A_PreInvitesAutoEnroll_MultiGuardianReuse_AndBatchParentLinks(t *
 	}
 	importData := decodeJSONMap(t, importRec)
 	added := importData["added"].([]any)
+	unclaimedCreated := importData["unclaimedCreated"].([]any)
 	preInvited := importData["preInvited"].([]any)
 	rowErrors := importData["errors"].([]any)
-	if len(added) != 1 || len(preInvited) != 2 || len(rowErrors) != 1 {
-		t.Fatalf("unexpected import counts: added=%d preInvited=%d errors=%d body=%s",
-			len(added), len(preInvited), len(rowErrors), importRec.Body.String())
+	if len(added) != 3 || len(unclaimedCreated) != 2 || len(preInvited) != 0 || len(rowErrors) != 1 {
+		t.Fatalf("unexpected import counts: added=%d unclaimedCreated=%d preInvited=%d errors=%d body=%s",
+			len(added), len(unclaimedCreated), len(preInvited), len(rowErrors), importRec.Body.String())
+	}
+	var revokeStudentID string
+	for _, raw := range unclaimedCreated {
+		m := raw.(map[string]any)
+		if m["email"].(string) == "w15a.revoke@trieduos.edu" {
+			revokeStudentID = m["studentId"].(string)
+		}
+	}
+	if revokeStudentID == "" {
+		t.Fatalf("could not find unclaimed studentId for w15a.revoke@trieduos.edu")
 	}
 
-	// 4. Re-importing same rows is idempotent (existing -> alreadyEnrolled, pending -> upserted without duplicate)
+	// 4. Re-importing same rows is idempotent (both existing and unclaimed student -> alreadyEnrolled)
 	importAgainRec := env.doJSON(http.MethodPost, "/api/classes/"+classID+"/students/import", map[string]any{
 		"items": []map[string]any{
 			{"row": 2, "email": "w15a.existing@trieduos.edu"},
@@ -58,29 +70,34 @@ func TestWave15A_PreInvitesAutoEnroll_MultiGuardianReuse_AndBatchParentLinks(t *
 		t.Fatalf("second batch import failed: %d %s", importAgainRec.Code, importAgainRec.Body.String())
 	}
 	importAgainData := decodeJSONMap(t, importAgainRec)
-	if len(importAgainData["alreadyEnrolled"].([]any)) != 1 {
-		t.Fatalf("expected 1 alreadyEnrolled, got %v", importAgainData["alreadyEnrolled"])
+	if len(importAgainData["alreadyEnrolled"].([]any)) != 2 {
+		t.Fatalf("expected 2 alreadyEnrolled, got %v", importAgainData["alreadyEnrolled"])
 	}
 
-	// 5. List pre-invites and revoke one of them
+	// 5a. Remove the unwanted unclaimed student from class roster (other teacher -> 403, owner teacher -> 200)
+	if r := env.doJSON(http.MethodDelete, "/api/classes/"+classID+"/students/"+revokeStudentID, nil, otherTeacherToken); r.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for other teacher removing unclaimed student, got %d", r.Code)
+	}
+	if r := env.doJSON(http.MethodDelete, "/api/classes/"+classID+"/students/"+revokeStudentID, nil, teacherToken); r.Code != http.StatusOK {
+		t.Fatalf("remove unclaimed student failed: %d %s", r.Code, r.Body.String())
+	}
+
+	// 5b. Legacy class_student_pre_invites listing & revocation RBAC still work for historical rows
+	if _, err := env.pool.Exec(context.Background(), `
+		INSERT INTO class_student_pre_invites (id, school_id, class_id, email, display_name, created_by, status)
+		VALUES ('pre_w15a_legacy_1', 'sch_triedu_01', $1, 'w15a.legacy.revoke@trieduos.edu', '历史预邀请', $2, 'pending')
+	`, classID, teacherID); err != nil {
+		t.Fatalf("seed legacy pre-invite failed: %v", err)
+	}
 	listPreRec := env.doJSON(http.MethodGet, "/api/classes/"+classID+"/pre-invites", nil, teacherToken)
 	if listPreRec.Code != http.StatusOK {
 		t.Fatalf("list pre-invites failed: %d %s", listPreRec.Code, listPreRec.Body.String())
 	}
 	preList := decodeJSONMap(t, listPreRec)["preInvites"].([]any)
-	if len(preList) != 2 {
-		t.Fatalf("expected 2 pending pre-invites, got %d", len(preList))
+	if len(preList) != 1 {
+		t.Fatalf("expected 1 legacy pending pre-invite, got %d", len(preList))
 	}
-	var revokeID string
-	for _, raw := range preList {
-		m := raw.(map[string]any)
-		if m["email"].(string) == "w15a.revoke@trieduos.edu" {
-			revokeID = m["id"].(string)
-		}
-	}
-	if revokeID == "" {
-		t.Fatalf("could not find revoke target pre-invite")
-	}
+	revokeID := preList[0].(map[string]any)["id"].(string)
 	// Other teacher cannot revoke
 	if r := env.doJSON(http.MethodDelete, "/api/classes/"+classID+"/pre-invites/"+revokeID, nil, otherTeacherToken); r.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for other teacher revoking pre-invite, got %d", r.Code)
@@ -89,7 +106,7 @@ func TestWave15A_PreInvitesAutoEnroll_MultiGuardianReuse_AndBatchParentLinks(t *
 		t.Fatalf("revoke pre-invite failed: %d %s", r.Code, r.Body.String())
 	}
 
-	// 6. Unregistered student registers with pre-invited email -> automatically enrolled in class
+	// 6. Unregistered student registers with imported email -> automatically claims unclaimed account & stays enrolled
 	_, _, _ = env.registerUser("w15a.pending@trieduos.edu", "SecurePass123!", "待激活同学", "student")
 
 	studentsRec := env.doJSON(http.MethodGet, "/api/classes/"+classID+"/students", nil, teacherToken)
@@ -98,7 +115,13 @@ func TestWave15A_PreInvitesAutoEnroll_MultiGuardianReuse_AndBatchParentLinks(t *
 	}
 	students := decodeJSONMap(t, studentsRec)["students"].([]any)
 	if len(students) != 2 {
-		t.Fatalf("expected 2 enrolled students after pre-invite auto-enroll, got %d: %s", len(students), studentsRec.Body.String())
+		t.Fatalf("expected 2 enrolled students after unclaimed email claim, got %d: %s", len(students), studentsRec.Body.String())
+	}
+	for _, raw := range students {
+		m := raw.(map[string]any)
+		if m["status"].(string) != "active" {
+			t.Fatalf("expected all enrolled students to be active after claim, got %+v", m)
+		}
 	}
 
 	// Pending pre-invites should now be 0
