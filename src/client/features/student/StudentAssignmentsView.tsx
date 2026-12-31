@@ -1,4 +1,4 @@
-import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertCircle,
   ArrowDown,
@@ -224,20 +224,27 @@ export const ExamCountdownBadge = memo(function ExamCountdownBadge({
   }, [deadlineMs, clockOffsetMs]);
 
   const isUrgent = remainingSeconds < 300;
+  const formattedTime = formatSecondsClock(remainingSeconds);
+  const inkTone = isUrgent ? "red" : "ink-you";
 
   return (
-    <Stamp
-      text={formatSecondsClock(remainingSeconds)}
-      shape="rect"
-      ink={isUrgent ? "red" : "ink-you"}
-      w={84}
-      h={30}
-      tilt={-2}
-      seed="quiz-countdown-stamp"
-      className="ll-num tabular-nums"
+    <span
+      role="timer"
+      aria-label={
+        isUrgent ? `剩余时间 ${formattedTime}（不足 5 分钟）` : `剩余时间 ${formattedTime}`
+      }
       data-testid="exam-countdown-badge"
       data-urgent={isUrgent ? "true" : "false"}
-    />
+      data-text={formattedTime}
+      data-ink={inkTone}
+      className={`ll-num inline-flex h-[30px] min-w-[84px] shrink-0 -rotate-2 items-center justify-center rounded-[3px] border-[1.5px] px-2.5 font-mono text-xs font-bold tabular-nums shadow-[inset_0_0_0_1px_color-mix(in_srgb,currentColor_28%,transparent)] transition-colors select-none ${
+        isUrgent
+          ? "border-red bg-red/5 text-red"
+          : "border-ink-you bg-ink-you/5 text-ink-you"
+      }`}
+    >
+      {formattedTime}
+    </span>
   );
 });
 
@@ -310,8 +317,24 @@ const STEM_LATEX_TEMPLATES: readonly StemLatexTemplate[] = [
 
 type StemEditorMode = "split" | "edit" | "preview";
 
-const PREVIEW_DEBOUNCE_MS = 200;
 const SUBJECTIVE_DRAFT_COMMIT_MS = 300;
+
+const STUDENT_ASSIGNMENT_CARD_SEED_POOL = [
+  "student-asg-card-pool-0",
+  "student-asg-card-pool-1",
+  "student-asg-card-pool-2",
+  "student-asg-card-pool-3",
+  "student-asg-card-pool-4",
+  "student-asg-card-pool-5",
+] as const;
+
+export function getAssignmentCardPoolSeed(assignmentId: string): string {
+  let hash = 0;
+  for (let i = 0; i < assignmentId.length; i += 1) {
+    hash = (hash * 31 + assignmentId.charCodeAt(i)) >>> 0;
+  }
+  return STUDENT_ASSIGNMENT_CARD_SEED_POOL[hash % STUDENT_ASSIGNMENT_CARD_SEED_POOL.length];
+}
 
 function safeBuildStorageUrl(key: string, disposition: "inline" | "attachment"): string {
   if (typeof buildStorageDownloadUrl === "function") {
@@ -804,6 +827,365 @@ export const QuizQuestionCard = memo(function QuizQuestionCard({
   );
 });
 
+export interface AnswerEditorHandle {
+  applyExternalValue: (value: string) => void;
+}
+
+export interface AnswerEditorPaneProps {
+  assignmentId: string;
+  initialAnswer: string;
+  hydrationKey: string;
+  defaultStemEditorMode: StemEditorMode;
+  hasQuestions: boolean;
+  isReturned: boolean;
+  showRevisionCompare: boolean;
+  baselineContent: string;
+  canEditAnswers: boolean;
+  canUseSubjectTools: boolean;
+  assignmentSubject: string;
+  revisionLeftPane?: ReactNode;
+  onDraftMirrorChange: (value: string) => void;
+  onCommitAnswer: (value: string) => void;
+  onEssayFocus: () => void;
+  onRegisterTextarea: (el: HTMLTextAreaElement | null) => void;
+  onRegisterHandle: (handle: AnswerEditorHandle | null) => void;
+}
+
+/**
+ * 综合主观作答区独立编辑边界（React.memo 隔离）：
+ * - 内部维护本地输入草稿态与 useDeferredValue 延迟预览，逐键输入零根组件重渲染；
+ * - 仅在预览区实际可见（非 edit 模式或移动端切至 preview 页签）时挂载 SubjectToolContentRenderer，
+ *   避免默认编辑态在后台持续解析 KaTeX；
+ * - 暴露命令式句柄供 STEM 公式模板、符号栏与互动教具外部回写，并稳定化下游块编辑回调。
+ */
+export const AnswerEditorPane = memo(function AnswerEditorPane({
+  assignmentId,
+  initialAnswer,
+  hydrationKey,
+  defaultStemEditorMode,
+  hasQuestions,
+  isReturned,
+  showRevisionCompare,
+  baselineContent,
+  canEditAnswers,
+  canUseSubjectTools,
+  assignmentSubject,
+  revisionLeftPane,
+  onDraftMirrorChange,
+  onCommitAnswer,
+  onEssayFocus,
+  onRegisterTextarea,
+  onRegisterHandle,
+}: AnswerEditorPaneProps) {
+  const [localValue, setLocalValue] = useState<string>(initialAnswer);
+  const localValueRef = useRef<string>(initialAnswer);
+  const lastCommittedRef = useRef<string>(initialAnswer);
+  const prevHydrationKeyRef = useRef<string>(hydrationKey);
+  const commitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const [stemEditorMode, setStemEditorMode] = useState<StemEditorMode>(defaultStemEditorMode);
+  const [mobileEditorTab, setMobileEditorTab] = useState<"edit" | "preview">("edit");
+  const prevAssignmentIdRef = useRef<string>(assignmentId);
+
+  const clearCommitTimer = useCallback(() => {
+    if (commitTimerRef.current !== null) {
+      clearTimeout(commitTimerRef.current);
+      commitTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (prevAssignmentIdRef.current !== assignmentId) {
+      prevAssignmentIdRef.current = assignmentId;
+      setStemEditorMode(defaultStemEditorMode);
+      setMobileEditorTab("edit");
+    }
+  }, [assignmentId, defaultStemEditorMode]);
+
+  useEffect(() => {
+    if (prevHydrationKeyRef.current !== hydrationKey) {
+      prevHydrationKeyRef.current = hydrationKey;
+      clearCommitTimer();
+      localValueRef.current = initialAnswer;
+      lastCommittedRef.current = initialAnswer;
+      setLocalValue(initialAnswer);
+    }
+  }, [clearCommitTimer, hydrationKey, initialAnswer]);
+
+  useEffect(() => {
+    const handle: AnswerEditorHandle = {
+      applyExternalValue: (nextVal: string) => {
+        clearCommitTimer();
+        localValueRef.current = nextVal;
+        lastCommittedRef.current = nextVal;
+        setLocalValue(nextVal);
+      },
+    };
+    onRegisterHandle(handle);
+    return () => {
+      clearCommitTimer();
+      onRegisterHandle(null);
+    };
+  }, [clearCommitTimer, onRegisterHandle]);
+
+  const deferredValue = useDeferredValue(localValue);
+
+  const handleChange = useCallback(
+    (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+      const next = e.target.value;
+      localValueRef.current = next;
+      setLocalValue(next);
+      onDraftMirrorChange(next);
+      clearCommitTimer();
+      commitTimerRef.current = setTimeout(() => {
+        commitTimerRef.current = null;
+        const latest = localValueRef.current;
+        if (latest !== lastCommittedRef.current) {
+          lastCommittedRef.current = latest;
+          onCommitAnswer(latest);
+        }
+      }, SUBJECTIVE_DRAFT_COMMIT_MS);
+    },
+    [clearCommitTimer, onCommitAnswer, onDraftMirrorChange],
+  );
+
+  const handleBlur = useCallback(() => {
+    clearCommitTimer();
+    const latest = localValueRef.current;
+    if (latest !== lastCommittedRef.current) {
+      lastCommittedRef.current = latest;
+      onCommitAnswer(latest);
+    }
+  }, [clearCommitTimer, onCommitAnswer]);
+
+  const handleBlockStateChange = useCallback(
+    (match: SubjectToolBlockMatch, nextState: unknown) => {
+      const next = replaceSubjectToolBlockAt(localValueRef.current, match, nextState);
+      if (next === localValueRef.current) return;
+      clearCommitTimer();
+      localValueRef.current = next;
+      lastCommittedRef.current = next;
+      setLocalValue(next);
+      onDraftMirrorChange(next);
+      onCommitAnswer(next);
+    },
+    [clearCommitTimer, onCommitAnswer, onDraftMirrorChange],
+  );
+
+  const handleRemoveBlock = useCallback(
+    (match: SubjectToolBlockMatch) => {
+      const next = removeSubjectToolBlockAt(localValueRef.current, match);
+      if (next === localValueRef.current) return;
+      clearCommitTimer();
+      localValueRef.current = next;
+      lastCommittedRef.current = next;
+      setLocalValue(next);
+      onDraftMirrorChange(next);
+      onCommitAnswer(next);
+    },
+    [clearCommitTimer, onCommitAnswer, onDraftMirrorChange],
+  );
+
+  const isEssayModifiedFromBaseline =
+    isReturned && localValue.trim() !== baselineContent.trim();
+  const isPreviewVisible = stemEditorMode !== "edit" || mobileEditorTab === "preview";
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Label
+            htmlFor="student-assignment-essay"
+            className="font-hand text-base font-bold text-ink"
+          >
+            {hasQuestions ? "补充解答过程 / 纸质作业说明" : "活页作答区"}
+          </Label>
+          {isEssayModifiedFromBaseline ? (
+            <Badge variant="secondary" data-testid="essay-modified-badge">
+              已修改
+            </Badge>
+          ) : null}
+        </div>
+
+        {/* 桌面端三模式切换 + 移动端双标签页切换 */}
+        {canEditAnswers ? (
+          <div className="flex items-center gap-1.5">
+            <div
+              className="hidden items-center gap-1 md:flex"
+              data-testid="stem-editor-mode-toggle"
+            >
+              {(
+                [
+                  { id: "split", label: "分栏实时预览" },
+                  { id: "edit", label: "仅编辑" },
+                  { id: "preview", label: "仅预览" },
+                ] as const
+              ).map((opt) => (
+                <Button
+                  key={opt.id}
+                  type="button"
+                  size="sm"
+                  variant={stemEditorMode === opt.id ? "secondary" : "ghost"}
+                  className="h-7 px-2 text-xs"
+                  data-testid={`stem-mode-${opt.id}`}
+                  onClick={() => setStemEditorMode(opt.id)}
+                >
+                  {opt.label}
+                </Button>
+              ))}
+            </div>
+            <div
+              className="flex items-center gap-1 md:hidden"
+              data-testid="stem-mobile-tab-toggle"
+            >
+              <Button
+                type="button"
+                size="sm"
+                variant={mobileEditorTab === "edit" ? "secondary" : "ghost"}
+                className="h-7 px-2.5 text-xs"
+                onClick={() => setMobileEditorTab("edit")}
+              >
+                编辑
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={mobileEditorTab === "preview" ? "secondary" : "ghost"}
+                className="h-7 px-2.5 text-xs"
+                onClick={() => setMobileEditorTab("preview")}
+              >
+                实时预览
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </div>
+
+      {/* 打回订正并排对照模式 vs 常规理科分栏模式 vs 只读态 */}
+      {isReturned && showRevisionCompare ? (
+        <div
+          className="grid grid-cols-1 gap-4 lg:grid-cols-2"
+          data-testid="revision-compare-panel"
+        >
+          {revisionLeftPane}
+
+          {/* 右侧：本次订正编辑区与实时预览 */}
+          <div className="space-y-3" data-testid="revision-current-editor">
+            <Textarea
+              ref={onRegisterTextarea}
+              id="student-assignment-essay"
+              value={localValue}
+              onFocus={onEssayFocus}
+              onChange={handleChange}
+              onBlur={handleBlur}
+              disabled={!canEditAnswers}
+              rows={6}
+              placeholder="对照左侧上次答案与老师批注，在此完成订正作答（支持 $LaTeX$ 公式）..."
+            />
+            {deferredValue.trim() ? (
+              <div
+                data-testid="stem-live-preview-pane"
+                className="rounded-sm border border-line-soft bg-paper-shade/30 p-3.5"
+              >
+                <p className="mb-1.5 text-xs font-bold text-ink-muted">
+                  本次订正实时公式与教具预览
+                </p>
+                <SubjectToolContentRenderer
+                  content={deferredValue}
+                  subject={assignmentSubject}
+                  mode={canUseSubjectTools ? "interactive" : "readonly"}
+                  onBlockStateChange={canUseSubjectTools ? handleBlockStateChange : undefined}
+                  onRemoveBlock={canUseSubjectTools ? handleRemoveBlock : undefined}
+                />
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : canEditAnswers ? (
+        <div
+          className={
+            stemEditorMode === "split"
+              ? "grid grid-cols-1 gap-4 md:grid-cols-2"
+              : "grid grid-cols-1 gap-4"
+          }
+        >
+          <div
+            className={
+              stemEditorMode === "preview"
+                ? "hidden"
+                : mobileEditorTab === "preview"
+                  ? "hidden md:block"
+                  : "block"
+            }
+          >
+            <Textarea
+              ref={onRegisterTextarea}
+              id="student-assignment-essay"
+              value={localValue}
+              onFocus={onEssayFocus}
+              onChange={handleChange}
+              onBlur={handleBlur}
+              rows={6}
+              placeholder="在这里写出你的解题思路、推导过程或作业心得（支持 $y = kx + b$ 数学公式）..."
+            />
+          </div>
+
+          <div
+            data-testid="stem-live-preview-pane"
+            className={
+              stemEditorMode === "edit"
+                ? mobileEditorTab === "preview"
+                  ? "block md:hidden"
+                  : "hidden"
+                : stemEditorMode === "split"
+                  ? mobileEditorTab === "edit"
+                    ? "hidden md:block"
+                    : "block"
+                  : "block"
+            }
+          >
+            {isPreviewVisible ? (
+              <div className="min-h-[156px] rounded-sm border border-line-soft bg-paper-shade/30 p-3.5">
+                <p className="mb-2 text-xs font-bold text-ink-muted">
+                  实时公式与教具预览
+                </p>
+                {deferredValue.trim() ? (
+                  <SubjectToolContentRenderer
+                    content={deferredValue}
+                    subject={assignmentSubject}
+                    mode={canUseSubjectTools ? "interactive" : "readonly"}
+                    onBlockStateChange={canUseSubjectTools ? handleBlockStateChange : undefined}
+                    onRemoveBlock={canUseSubjectTools ? handleRemoveBlock : undefined}
+                  />
+                ) : (
+                  <p className="text-xs leading-relaxed text-ink-muted">
+                    在左侧输入文字或点击上方公式模板（例如 $y = kx + b$），这里将实时渲染数学公式与互动教具。
+                  </p>
+                )}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : (
+        <div
+          data-testid="submitted-answer-readonly-view"
+          className="rounded-sm border border-line-soft bg-paper-shade/30 p-4"
+        >
+          {localValue.trim() ? (
+            <SubjectToolContentRenderer
+              content={localValue}
+              subject={assignmentSubject}
+              mode="readonly"
+            />
+          ) : (
+            <p className="text-xs text-ink-muted">（未填写文本作答内容）</p>
+          )}
+        </div>
+      )}
+    </>
+  );
+});
+
 export const StudentAssignmentsView = memo(function StudentAssignmentsView({
   assignments,
   userId,
@@ -877,8 +1259,10 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
 
   // Exam / homework draft state
   const MAX_STUDENT_ATTACHMENTS = 20;
-  const [answerText, setAnswerText] = useState("");
-  const [debouncedAnswerPreview, setDebouncedAnswerPreview] = useState("");
+  const [hydratedAnswerText, setHydratedAnswerText] = useState("");
+  const [hasEssayText, setHasEssayText] = useState(false);
+  const latestAnswerTextRef = useRef("");
+  const answerEditorHandleRef = useRef<AnswerEditorHandle | null>(null);
   const [quizAnswers, setQuizAnswers] = useState<Record<string, string>>({});
   const [attachmentKeys, setAttachmentKeys] = useState<string[]>([]);
   const attachmentKey = attachmentKeys[0] ?? null;
@@ -901,11 +1285,10 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
   const [draftStatus, setDraftStatus] = useState<"idle" | "saving" | "saved">("idle");
   const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
   const [localDraftRecovered, setLocalDraftRecovered] = useState(false);
-  const [draftDirtyVersion, setDraftDirtyVersion] = useState(0);
   const draftDirtyVersionRef = useRef(0);
+  const scheduleAutosaveRef = useRef<() => void>(() => {});
+  const clearAutosaveTimerRef = useRef<() => void>(() => {});
   const [stemBarOpen, setStemBarOpen] = useState(false);
-  const [stemEditorMode, setStemEditorMode] = useState<StemEditorMode>("edit");
-  const [mobileEditorTab, setMobileEditorTab] = useState<"edit" | "preview">("edit");
   const [subjectToolsDrawerOpen, setSubjectToolsDrawerOpen] = useState(false);
   const [previewAttachmentKey, setPreviewAttachmentKey] = useState<string | null>(null);
   const [lastPreviewAttachmentKey, setLastPreviewAttachmentKey] = useState<string | null>(null);
@@ -1068,12 +1451,18 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
 
     hydrationSeqRef.current += 1;
     setHydrationKey(`${activeAssignmentId}:${hydrationSeqRef.current}`);
+    latestAnswerTextRef.current = nextAnswerText;
     latestQuizAnswersRef.current = { ...nextQuizAnswers };
+    latestDraftRef.current.assignmentId = activeAssignmentId;
+    latestDraftRef.current.answerText = nextAnswerText;
     latestDraftRef.current.quizAnswers = latestQuizAnswersRef.current;
+    latestDraftRef.current.attachmentKeys = nextAttachmentKeys;
+    latestAutoSubmitContextRef.current.answerText = nextAnswerText;
     latestAutoSubmitContextRef.current.quizAnswers = latestQuizAnswersRef.current;
+    latestAutoSubmitContextRef.current.attachmentKeys = nextAttachmentKeys;
 
-    setAnswerText(nextAnswerText);
-    setDebouncedAnswerPreview(nextAnswerText);
+    setHydratedAnswerText(nextAnswerText);
+    setHasEssayText(nextAnswerText.trim().length > 0);
     setQuizAnswers(nextQuizAnswers);
     setAttachmentKeys(nextAttachmentKeys);
     setDraftStatus("idle");
@@ -1082,11 +1471,11 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
 
     if (recoveredFromLocal) {
       draftDirtyVersionRef.current = 1;
-      setDraftDirtyVersion(1);
+      scheduleAutosaveRef.current();
       toast.info("已为你自动恢复上次未同步的本地草稿，正在续传云端");
     } else {
       draftDirtyVersionRef.current = 0;
-      setDraftDirtyVersion(0);
+      clearAutosaveTimerRef.current();
     }
 
     if (isNewAssignment) {
@@ -1100,8 +1489,6 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
         !hasGradedRubricScores && isPendingOrReturned && rubricCount > 0 && rubricCount <= 4,
       );
       setStemBarOpen(isStem);
-      setStemEditorMode(isStem ? "split" : "edit");
-      setMobileEditorTab("edit");
       setShowRevisionCompare(asg.submissionStatus === "returned");
       setSelectedVersionId("latest");
       setSubmissionVersions([]);
@@ -1123,14 +1510,6 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
     isSandbox,
     needsQuizStartGate,
   ]);
-
-  // 200ms 防抖同步实时公式与教具预览内容，避免高频输入导致卡顿
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setDebouncedAnswerPreview(answerText);
-    }, PREVIEW_DEBOUNCE_MS);
-    return () => clearTimeout(timer);
-  }, [answerText]);
 
   // 打回订正态按需加载提交历史版本，供学生回溯多轮订正
   const activeSubmissionId = activeAssignment?.submissionId ?? null;
@@ -1261,7 +1640,7 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
   const latestAutoSubmitContextRef = useRef({
     activeAssignment,
     effectiveUserId,
-    answerText,
+    answerText: latestAnswerTextRef.current,
     quizAnswers: latestQuizAnswersRef.current,
     attachmentKeys,
     isExamLocked,
@@ -1276,7 +1655,7 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
     latestAutoSubmitContextRef.current = {
       activeAssignment,
       effectiveUserId,
-      answerText,
+      answerText: latestAnswerTextRef.current,
       quizAnswers: latestQuizAnswersRef.current,
       attachmentKeys,
       isExamLocked,
@@ -1288,7 +1667,6 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
     };
   }, [
     activeAssignment,
-    answerText,
     attachmentKeys,
     effectiveUserId,
     guardWrite,
@@ -1327,7 +1705,7 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
       }),
     );
     void submitStudentAssignment(assignmentId, {
-      content: ctx.answerText.trim(),
+      content: latestAnswerTextRef.current.trim(),
       quizAnswers: formattedQuizAnswers.length > 0 ? formattedQuizAnswers : undefined,
       attachmentKey: ctx.attachmentKeys[0] ?? null,
       attachmentKeys: ctx.attachmentKeys,
@@ -1335,7 +1713,7 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
       .then(() => {
         clearStudentAssignmentDraft(ctx.effectiveUserId, assignmentId);
         draftDirtyVersionRef.current = 0;
-        setDraftDirtyVersion(0);
+        clearAutosaveTimerRef.current();
         toast.warning("限时测验时间已到，系统已自动为你交卷");
         ctx.onRefreshHub?.();
       })
@@ -1393,7 +1771,7 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
   const latestDraftRef = useRef({
     assignmentId: activeAssignment?.id ?? null,
     effectiveUserId,
-    answerText,
+    answerText: latestAnswerTextRef.current,
     quizAnswers: latestQuizAnswersRef.current,
     attachmentKeys,
     canEditAnswers,
@@ -1404,13 +1782,20 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
   latestDraftRef.current = {
     assignmentId: activeAssignment?.id ?? null,
     effectiveUserId,
-    answerText,
+    answerText: latestAnswerTextRef.current,
     quizAnswers: latestQuizAnswersRef.current,
     attachmentKeys,
     canEditAnswers,
     isSandbox,
     submitting,
   };
+
+  const clearAutosaveTimer = useCallback(() => {
+    if (autosaveTimerRef.current !== null) {
+      clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+  }, []);
 
   const flushLocalDraftNow = useCallback(() => {
     const cur = latestDraftRef.current;
@@ -1432,9 +1817,125 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
     });
   }, []);
 
+  const handleSaveDraft = useCallback(
+    async (
+      silent = false,
+      override?: {
+        answerText?: string;
+        quizAnswers?: Record<string, string>;
+        attachmentKey?: string | null;
+        attachmentKeys?: string[];
+      },
+    ) => {
+      const cur = latestDraftRef.current;
+      if (!cur.assignmentId || !cur.canEditAnswers) return;
+      if (cur.isSandbox) {
+        if (!silent) guardWrite("保存作业草稿");
+        return;
+      }
+      if (autoSubmitInFlightRef.current) return;
+      const targetAssignmentId = cur.assignmentId;
+      const resolvedAttachmentKeys =
+        override && "attachmentKeys" in override
+          ? normalizeDraftAttachmentKeys(override.attachmentKeys, override.attachmentKey)
+          : override && "attachmentKey" in override
+            ? normalizeDraftAttachmentKeys(undefined, override.attachmentKey)
+            : cur.attachmentKeys;
+      const payload = {
+        answerText: override?.answerText ?? cur.answerText,
+        quizAnswers: override?.quizAnswers ?? cur.quizAnswers,
+        attachmentKey: resolvedAttachmentKeys[0] ?? null,
+        attachmentKeys: resolvedAttachmentKeys,
+        flaggedQuestionIds: [] as string[],
+      };
+      const saveVersion = draftDirtyVersionRef.current;
+      setDraftStatus("saving");
+      try {
+        const res = await saveAssignmentDraft(targetAssignmentId, payload);
+        setDraftStatus("saved");
+        setDraftSavedAt(res.draftUpdatedAt);
+        setLocalDraftRecovered(false);
+        if (draftDirtyVersionRef.current === saveVersion) {
+          draftDirtyVersionRef.current = 0;
+          clearAutosaveTimer();
+          clearStudentAssignmentDraft(cur.effectiveUserId, targetAssignmentId);
+        }
+        if (!silent) toast.success("草稿已自动同步到云端活页本");
+      } catch (err) {
+        setDraftStatus("idle");
+        writeStudentAssignmentDraft(cur.effectiveUserId, targetAssignmentId, {
+          answerText: payload.answerText,
+          quizAnswers: payload.quizAnswers,
+          attachmentKey: payload.attachmentKey,
+          attachmentKeys: payload.attachmentKeys,
+        });
+        if (!silent) {
+          toast.error(err instanceof Error ? err.message : "草稿保存失败，已暂存到本地防丢缓存");
+        }
+      }
+    },
+    [clearAutosaveTimer, guardWrite],
+  );
+
+  // 独立命令式自动保存调度器：避免逐键调用根组件 setDraftDirtyVersion 触发全树重渲染
+  const scheduleAutosave = useCallback(() => {
+    clearAutosaveTimer();
+    const cur = latestDraftRef.current;
+    if (
+      !cur.assignmentId ||
+      !cur.canEditAnswers ||
+      cur.isSandbox ||
+      cur.submitting ||
+      autoSubmitInFlightRef.current ||
+      draftDirtyVersionRef.current === 0
+    ) {
+      return;
+    }
+    flushLocalDraftNow();
+    const timer = setTimeout(() => {
+      autosaveTimerRef.current = null;
+      void handleSaveDraft(true);
+    }, DRAFT_AUTOSAVE_DEBOUNCE_MS);
+    autosaveTimerRef.current = timer;
+  }, [clearAutosaveTimer, flushLocalDraftNow, handleSaveDraft]);
+
+  scheduleAutosaveRef.current = scheduleAutosave;
+  clearAutosaveTimerRef.current = clearAutosaveTimer;
+
   const markDraftDirty = useCallback(() => {
     draftDirtyVersionRef.current += 1;
-    setDraftDirtyVersion(draftDirtyVersionRef.current);
+    scheduleAutosave();
+  }, [scheduleAutosave]);
+
+  const handleEssayDraftMirrorChange = useCallback(
+    (value: string) => {
+      latestAnswerTextRef.current = value;
+      latestDraftRef.current.answerText = value;
+      latestAutoSubmitContextRef.current.answerText = value;
+      draftDirtyVersionRef.current += 1;
+      scheduleAutosave();
+    },
+    [scheduleAutosave],
+  );
+
+  const handleCommitEssayAnswer = useCallback((value: string) => {
+    latestAnswerTextRef.current = value;
+    latestDraftRef.current.answerText = value;
+    latestAutoSubmitContextRef.current.answerText = value;
+    const nextHasText = value.trim().length > 0;
+    setHasEssayText((prev) => (prev === nextHasText ? prev : nextHasText));
+  }, []);
+
+  const handleEssayFocus = useCallback(() => {
+    activeQuestionIdRef.current = null;
+  }, []);
+
+  const handleRegisterEssayTextarea = useCallback((el: HTMLTextAreaElement | null) => {
+    essayTextareaRef.current = el;
+  }, []);
+
+  const handleRegisterEssayHandle = useCallback((handle: AnswerEditorHandle | null) => {
+    answerEditorHandleRef.current = handle;
   }, []);
 
   const handleQuestionDraftMirrorChange = useCallback((questionId: string, value: string) => {
@@ -1477,72 +1978,9 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
     [],
   );
 
-  const handleSaveDraft = useCallback(
-    async (
-      silent = false,
-      override?: {
-        answerText?: string;
-        quizAnswers?: Record<string, string>;
-        attachmentKey?: string | null;
-        attachmentKeys?: string[];
-      },
-    ) => {
-      const cur = latestDraftRef.current;
-      if (!cur.assignmentId || !cur.canEditAnswers) return;
-      if (cur.isSandbox) {
-        if (!silent) guardWrite("保存作业草稿");
-        return;
-      }
-      if (autoSubmitInFlightRef.current) return;
-      const targetAssignmentId = cur.assignmentId;
-      const resolvedAttachmentKeys =
-        override && "attachmentKeys" in override
-          ? normalizeDraftAttachmentKeys(override.attachmentKeys, override.attachmentKey)
-          : override && "attachmentKey" in override
-            ? normalizeDraftAttachmentKeys(undefined, override.attachmentKey)
-            : cur.attachmentKeys;
-      const payload = {
-        answerText: override?.answerText ?? cur.answerText,
-        quizAnswers: override?.quizAnswers ?? cur.quizAnswers,
-        attachmentKey: resolvedAttachmentKeys[0] ?? null,
-        attachmentKeys: resolvedAttachmentKeys,
-        flaggedQuestionIds: [] as string[],
-      };
-      const saveVersion = draftDirtyVersionRef.current;
-      setDraftStatus("saving");
-      try {
-        const res = await saveAssignmentDraft(targetAssignmentId, payload);
-        setDraftStatus("saved");
-        setDraftSavedAt(res.draftUpdatedAt);
-        setLocalDraftRecovered(false);
-        if (draftDirtyVersionRef.current === saveVersion) {
-          draftDirtyVersionRef.current = 0;
-          setDraftDirtyVersion(0);
-          clearStudentAssignmentDraft(cur.effectiveUserId, targetAssignmentId);
-        }
-        if (!silent) toast.success("草稿已自动同步到云端活页本");
-      } catch (err) {
-        setDraftStatus("idle");
-        writeStudentAssignmentDraft(cur.effectiveUserId, targetAssignmentId, {
-          answerText: payload.answerText,
-          quizAnswers: payload.quizAnswers,
-          attachmentKey: payload.attachmentKey,
-          attachmentKeys: payload.attachmentKeys,
-        });
-        if (!silent) {
-          toast.error(err instanceof Error ? err.message : "草稿保存失败，已暂存到本地防丢缓存");
-        }
-      }
-    },
-    [guardWrite],
-  );
-
   // 返回作业列表前即时落盘待保存草稿，防止 1.5s 防抖窗口内静默丢失
   const flushPendingDraft = useCallback(async () => {
-    if (autosaveTimerRef.current !== null) {
-      clearTimeout(autosaveTimerRef.current);
-      autosaveTimerRef.current = null;
-    }
+    clearAutosaveTimer();
     const cur = latestDraftRef.current;
     if (
       !cur.assignmentId ||
@@ -1556,44 +1994,24 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
     }
     flushLocalDraftNow();
     await handleSaveDraft(true);
-  }, [flushLocalDraftNow, handleSaveDraft]);
+  }, [clearAutosaveTimer, flushLocalDraftNow, handleSaveDraft]);
 
   const handleExitAssignment = useCallback(async () => {
     await flushPendingDraft();
     setActiveId(null);
   }, [flushPendingDraft]);
 
-  // 区分初始 hydrate 与用户编辑：用户修改答案/附件停顿 1.5 秒后静默自动保存（沙箱只读态及未开考门禁态静默跳过）
+  // 切换作业、提交或卸载时清理防抖定时器并兜底本地容灾落盘
   useEffect(() => {
-    if (
-      !activeAssignmentId ||
-      !canEditAnswers ||
-      isSandbox ||
-      submitting ||
-      autoSubmitInFlightRef.current ||
-      draftDirtyVersion === 0
-    ) {
-      return;
-    }
-    flushLocalDraftNow();
-    const timer = setTimeout(() => {
-      autosaveTimerRef.current = null;
-      void handleSaveDraft(true);
-    }, DRAFT_AUTOSAVE_DEBOUNCE_MS);
-    autosaveTimerRef.current = timer;
     return () => {
-      clearTimeout(timer);
-      if (autosaveTimerRef.current === timer) {
-        autosaveTimerRef.current = null;
-      }
+      clearAutosaveTimer();
       flushLocalDraftNow();
     };
   }, [
     activeAssignmentId,
     canEditAnswers,
-    draftDirtyVersion,
+    clearAutosaveTimer,
     flushLocalDraftNow,
-    handleSaveDraft,
     isSandbox,
     submitting,
   ]);
@@ -1686,11 +2104,15 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
             : { ...prev, [targetQuestionId]: computed.next },
         );
       } else {
-        setAnswerText((prev) => {
-          const computed = computeNext(prev);
-          rangeToSelect = { start: computed.selStart, end: computed.selEnd };
-          return computed.next;
-        });
+        const prevVal = latestAnswerTextRef.current;
+        const computed = computeNext(prevVal);
+        rangeToSelect = { start: computed.selStart, end: computed.selEnd };
+        latestAnswerTextRef.current = computed.next;
+        latestDraftRef.current.answerText = computed.next;
+        latestAutoSubmitContextRef.current.answerText = computed.next;
+        answerEditorHandleRef.current?.applyExternalValue(computed.next);
+        const nextHasText = computed.next.trim().length > 0;
+        setHasEssayText((prev) => (prev === nextHasText ? prev : nextHasText));
       }
       markDraftDirty();
 
@@ -1932,14 +2354,14 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
         }),
       );
       await submitStudentAssignment(submittedAssignmentId, {
-        content: answerText.trim(),
+        content: latestAnswerTextRef.current.trim(),
         quizAnswers: formattedQuizAnswers.length > 0 ? formattedQuizAnswers : undefined,
         attachmentKey: attachmentKeys[0] ?? null,
         attachmentKeys,
       });
       clearStudentAssignmentDraft(effectiveUserId, submittedAssignmentId);
       draftDirtyVersionRef.current = 0;
-      setDraftDirtyVersion(0);
+      clearAutosaveTimer();
       setLocalDraftRecovered(false);
       toast.success("作业已成功提交，等待老师红笔批阅", {
         action: allowUndoToast
@@ -2055,7 +2477,7 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
     for (const g of questionGrades) {
       questionGradeMap[g.questionId] = g;
     }
-    const hasEssayOrAttachment = answerText.trim().length > 0 || attachmentKeys.length > 0;
+    const hasEssayOrAttachment = hasEssayText || attachmentKeys.length > 0;
     const answeredCount = questions.filter((q) => (quizAnswers[q.id] ?? "").trim().length > 0).length;
     const unansweredCount =
       questions.length > 0
@@ -2094,8 +2516,6 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
     for (const item of selectedHistoryVersion?.answers ?? activeAssignment.quizAnswers ?? []) {
       baselineQuizMap[item.questionId] = item.answer;
     }
-    const isEssayModifiedFromBaseline =
-      isReturned && answerText.trim() !== baselineContent.trim();
 
     const renderAttachmentCard = (
       key: string,
@@ -3075,279 +3495,63 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
           {/* 综合主观作答区（支持理科分栏实时公式预览 + 打回订正新旧并排对照 + 附件管理） */}
           {!needsQuizStartGate ? (
             <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Label
-                    htmlFor="student-assignment-essay"
-                    className="font-hand text-base font-bold text-ink"
-                  >
-                    {questions.length > 0 ? "补充解答过程 / 纸质作业说明" : "活页作答区"}
-                  </Label>
-                  {isEssayModifiedFromBaseline ? (
-                    <Badge variant="secondary" data-testid="essay-modified-badge">
-                      已修改
-                    </Badge>
-                  ) : null}
-                </div>
-
-                {/* 桌面端三模式切换 + 移动端双标签页切换 */}
-                {canEditAnswers ? (
-                  <div className="flex items-center gap-1.5">
-                    <div
-                      className="hidden items-center gap-1 md:flex"
-                      data-testid="stem-editor-mode-toggle"
+              <AnswerEditorPane
+                assignmentId={activeAssignment.id}
+                initialAnswer={hydratedAnswerText}
+                hydrationKey={hydrationKey}
+                defaultStemEditorMode={isStemAssignment(activeAssignment) ? "split" : "edit"}
+                hasQuestions={questions.length > 0}
+                isReturned={isReturned}
+                showRevisionCompare={showRevisionCompare}
+                baselineContent={baselineContent}
+                canEditAnswers={canEditAnswers}
+                canUseSubjectTools={canUseSubjectTools}
+                assignmentSubject={assignmentSubject}
+                revisionLeftPane={
+                  isReturned && showRevisionCompare ? (
+                    <Paper
+                      stock="slip"
+                      seed={`revision-prev-${activeAssignment.id}`}
+                      className="space-y-3 p-4"
+                      data-testid="revision-previous-submission"
                     >
-                      {(
-                        [
-                          { id: "split", label: "分栏实时预览" },
-                          { id: "edit", label: "仅编辑" },
-                          { id: "preview", label: "仅预览" },
-                        ] as const
-                      ).map((opt) => (
-                        <Button
-                          key={opt.id}
-                          type="button"
-                          size="sm"
-                          variant={stemEditorMode === opt.id ? "secondary" : "ghost"}
-                          className="h-7 px-2 text-xs"
-                          data-testid={`stem-mode-${opt.id}`}
-                          onClick={() => setStemEditorMode(opt.id)}
-                        >
-                          {opt.label}
-                        </Button>
-                      ))}
-                    </div>
-                    <div
-                      className="flex items-center gap-1 md:hidden"
-                      data-testid="stem-mobile-tab-toggle"
-                    >
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant={mobileEditorTab === "edit" ? "secondary" : "ghost"}
-                        className="h-7 px-2.5 text-xs"
-                        onClick={() => setMobileEditorTab("edit")}
-                      >
-                        编辑
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant={mobileEditorTab === "preview" ? "secondary" : "ghost"}
-                        className="h-7 px-2.5 text-xs"
-                        onClick={() => setMobileEditorTab("preview")}
-                      >
-                        实时预览
-                      </Button>
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-
-              {/* 打回订正并排对照模式 vs 常规理科分栏模式 vs 只读态 */}
-              {isReturned && showRevisionCompare ? (
-                <div
-                  className="grid grid-cols-1 gap-4 lg:grid-cols-2"
-                  data-testid="revision-compare-panel"
-                >
-                  {/* 左侧：上次提交原答案（只读） */}
-                  <Paper
-                    stock="slip"
-                    seed={`revision-prev-${activeAssignment.id}`}
-                    className="space-y-3 p-4"
-                    data-testid="revision-previous-submission"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-soft pb-2">
-                      <span className="font-hand text-sm font-bold text-ink">
-                        {selectedHistoryVersion
-                          ? `历史版本 v${selectedHistoryVersion.versionNumber}（${formatVersionTriggerLabel(selectedHistoryVersion.triggerEvent)}）`
-                          : "上次提交原答案"}
-                      </span>
-                      <Badge variant="outline" className="text-xs">
-                        只读对照
-                      </Badge>
-                    </div>
-                    {baselineContent.trim() ? (
-                      <SubjectToolContentRenderer
-                        content={baselineContent}
-                        subject={assignmentSubject}
-                        mode="readonly"
-                      />
-                    ) : (
-                      <p className="text-xs text-ink-muted">（上次提交未填写文本答案）</p>
-                    )}
-                    {baselineAttachmentKey ? (
-                      <div className="pt-1">
-                        {renderAttachmentCard(baselineAttachmentKey, {
-                          editable: false,
-                          testIdPrefix: "revision-prev-attachment",
-                          label: "上次提交附件",
-                        })}
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-soft pb-2">
+                        <span className="font-hand text-sm font-bold text-ink">
+                          {selectedHistoryVersion
+                            ? `历史版本 v${selectedHistoryVersion.versionNumber}（${formatVersionTriggerLabel(selectedHistoryVersion.triggerEvent)}）`
+                            : "上次提交原答案"}
+                        </span>
+                        <Badge variant="outline" className="text-xs">
+                          只读对照
+                        </Badge>
                       </div>
-                    ) : null}
-                  </Paper>
-
-                  {/* 右侧：本次订正编辑区与实时预览 */}
-                  <div className="space-y-3" data-testid="revision-current-editor">
-                    <Textarea
-                      ref={essayTextareaRef}
-                      id="student-assignment-essay"
-                      value={answerText}
-                      onFocus={() => {
-                        activeQuestionIdRef.current = null;
-                      }}
-                      onChange={(e) => {
-                        setAnswerText(e.target.value);
-                        markDraftDirty();
-                      }}
-                      disabled={!canEditAnswers}
-                      rows={6}
-                      placeholder="对照左侧上次答案与老师批注，在此完成订正作答（支持 $LaTeX$ 公式）..."
-                    />
-                    {debouncedAnswerPreview.trim() ? (
-                      <div
-                        data-testid="stem-live-preview-pane"
-                        className="rounded-sm border border-line-soft bg-paper-shade/30 p-3.5"
-                      >
-                        <p className="mb-1.5 text-xs font-bold text-ink-muted">
-                          本次订正实时公式与教具预览
-                        </p>
+                      {baselineContent.trim() ? (
                         <SubjectToolContentRenderer
-                          content={debouncedAnswerPreview}
+                          content={baselineContent}
                           subject={assignmentSubject}
-                          mode={canUseSubjectTools ? "interactive" : "readonly"}
-                          onBlockStateChange={
-                            canUseSubjectTools
-                              ? (match: SubjectToolBlockMatch, nextState: unknown) => {
-                                  const updated = replaceSubjectToolBlockAt(
-                                    answerText,
-                                    match,
-                                    nextState,
-                                  );
-                                  if (updated !== answerText) {
-                                    setAnswerText(updated);
-                                    markDraftDirty();
-                                  }
-                                }
-                              : undefined
-                          }
-                          onRemoveBlock={
-                            canUseSubjectTools
-                              ? (match: SubjectToolBlockMatch) => {
-                                  setAnswerText(removeSubjectToolBlockAt(answerText, match));
-                                  markDraftDirty();
-                                }
-                              : undefined
-                          }
-                        />
-                      </div>
-                    ) : null}
-                  </div>
-                </div>
-              ) : canEditAnswers ? (
-                <div
-                  className={
-                    stemEditorMode === "split"
-                      ? "grid grid-cols-1 gap-4 md:grid-cols-2"
-                      : "grid grid-cols-1 gap-4"
-                  }
-                >
-                  <div
-                    className={
-                      stemEditorMode === "preview"
-                        ? "hidden"
-                        : mobileEditorTab === "preview"
-                          ? "hidden md:block"
-                          : "block"
-                    }
-                  >
-                    <Textarea
-                      ref={essayTextareaRef}
-                      id="student-assignment-essay"
-                      value={answerText}
-                      onFocus={() => {
-                        activeQuestionIdRef.current = null;
-                      }}
-                      onChange={(e) => {
-                        setAnswerText(e.target.value);
-                        markDraftDirty();
-                      }}
-                      rows={6}
-                      placeholder="在这里写出你的解题思路、推导过程或作业心得（支持 $y = kx + b$ 数学公式）..."
-                    />
-                  </div>
-
-                  <div
-                    data-testid="stem-live-preview-pane"
-                    className={
-                      stemEditorMode === "edit"
-                        ? mobileEditorTab === "preview"
-                          ? "block md:hidden"
-                          : "hidden"
-                        : stemEditorMode === "split"
-                          ? mobileEditorTab === "edit"
-                            ? "hidden md:block"
-                            : "block"
-                          : "block"
-                    }
-                  >
-                    <div className="min-h-[156px] rounded-sm border border-line-soft bg-paper-shade/30 p-3.5">
-                      <p className="mb-2 text-xs font-bold text-ink-muted">
-                        实时公式与教具预览
-                      </p>
-                      {debouncedAnswerPreview.trim() ? (
-                        <SubjectToolContentRenderer
-                          content={debouncedAnswerPreview}
-                          subject={assignmentSubject}
-                          mode={canUseSubjectTools ? "interactive" : "readonly"}
-                          onBlockStateChange={
-                            canUseSubjectTools
-                              ? (match: SubjectToolBlockMatch, nextState: unknown) => {
-                                  const updated = replaceSubjectToolBlockAt(
-                                    answerText,
-                                    match,
-                                    nextState,
-                                  );
-                                  if (updated !== answerText) {
-                                    setAnswerText(updated);
-                                    markDraftDirty();
-                                  }
-                                }
-                              : undefined
-                          }
-                          onRemoveBlock={
-                            canUseSubjectTools
-                              ? (match: SubjectToolBlockMatch) => {
-                                  setAnswerText(removeSubjectToolBlockAt(answerText, match));
-                                  markDraftDirty();
-                                }
-                              : undefined
-                          }
+                          mode="readonly"
                         />
                       ) : (
-                        <p className="text-xs leading-relaxed text-ink-muted">
-                          在左侧输入文字或点击上方公式模板（例如 $y = kx + b$），这里将实时渲染数学公式与互动教具。
-                        </p>
+                        <p className="text-xs text-ink-muted">（上次提交未填写文本答案）</p>
                       )}
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <div
-                  data-testid="submitted-answer-readonly-view"
-                  className="rounded-sm border border-line-soft bg-paper-shade/30 p-4"
-                >
-                  {answerText.trim() ? (
-                    <SubjectToolContentRenderer
-                      content={answerText}
-                      subject={assignmentSubject}
-                      mode="readonly"
-                    />
-                  ) : (
-                    <p className="text-xs text-ink-muted">（未填写文本作答内容）</p>
-                  )}
-                </div>
-              )}
+                      {baselineAttachmentKey ? (
+                        <div className="pt-1">
+                          {renderAttachmentCard(baselineAttachmentKey, {
+                            editable: false,
+                            testIdPrefix: "revision-prev-attachment",
+                            label: "上次提交附件",
+                          })}
+                        </div>
+                      ) : null}
+                    </Paper>
+                  ) : null
+                }
+                onDraftMirrorChange={handleEssayDraftMirrorChange}
+                onCommitAnswer={handleCommitEssayAnswer}
+                onEssayFocus={handleEssayFocus}
+                onRegisterTextarea={handleRegisterEssayTextarea}
+                onRegisterHandle={handleRegisterEssayHandle}
+              />
 
               {/* 交互式多页附件队列（缩略图/灯箱预览、调序、下载与单张删除）与多页原卷浏览 */}
               {!canEditAnswers &&
@@ -3515,10 +3719,12 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
                         const latestAnsweredCount = questions.filter(
                           (q) => (latestQuizAnswersRef.current[q.id] ?? "").trim().length > 0,
                         ).length;
+                        const latestHasEssayOrAttachment =
+                          latestAnswerTextRef.current.trim().length > 0 || attachmentKeys.length > 0;
                         const latestUnansweredCount =
                           questions.length > 0
                             ? Math.max(0, questions.length - latestAnsweredCount)
-                            : hasEssayOrAttachment
+                            : latestHasEssayOrAttachment
                               ? 0
                               : 1;
                         const latestCanDirectSubmit =
@@ -3526,6 +3732,7 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
                         if (latestCanDirectSubmit) {
                           void handleConfirmSubmit();
                         } else {
+                          setHasEssayText(latestAnswerTextRef.current.trim().length > 0);
                           setQuizAnswers({ ...latestQuizAnswersRef.current });
                           setSubmitConfirmOpen(true);
                         }
@@ -3752,7 +3959,7 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
           {filteredAssignments.map((asg) => {
             const stamp = getStatusStamp(asg);
             return (
-              <IndexCard key={asg.id} seed={`student-asg-card-${asg.id}`} hole>
+              <IndexCard key={asg.id} seed={getAssignmentCardPoolSeed(asg.id)} hole>
                 <IndexCardHeader className="h-auto min-h-[49px] flex-row items-start justify-between gap-3 pt-2 pb-2.5">
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -3786,7 +3993,7 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
                     w={72}
                     h={28}
                     tilt={-3}
-                    seed={`card-stamp-${asg.id}`}
+                    seed={`card-stamp-${stamp.text}`}
                   />
                 </IndexCardHeader>
 
