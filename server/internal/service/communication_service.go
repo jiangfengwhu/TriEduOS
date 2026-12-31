@@ -24,6 +24,26 @@ import (
 
 var reHHMM = regexp.MustCompile(`^([01]\d|2[0-3]):[0-5]\d$`)
 
+const (
+	maxWeakItemsPerSubject = 10
+
+	childHubWeakMistakesTopNQuery = `
+		WITH ranked_weak_mistakes AS (
+			SELECT id, subject, knowledge_point, mastery_status, error_reason,
+			       ROW_NUMBER() OVER (
+			           PARTITION BY subject
+			           ORDER BY updated_at DESC, created_at DESC, id DESC
+			       ) AS rn
+			FROM student_mistakes
+			WHERE student_user_id = $1
+			  AND mastery_status IN ('unmastered', 'reviewing')
+		)
+		SELECT id, subject, knowledge_point, mastery_status, error_reason
+		FROM ranked_weak_mistakes
+		WHERE rn <= $2
+		ORDER BY subject ASC, rn ASC`
+)
+
 type teacherBatchStore interface {
 	ReserveMessageBatch(
 		ctx context.Context,
@@ -2197,16 +2217,14 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 		return nil
 	})
 
-	// Recent unmastered/reviewing weak items (degrade to empty on error)
+	// Recent unmastered/reviewing weak items (top-N per subject pushed down to PostgreSQL; degrade to empty on error)
 	wave1.Go(func() error {
 		localWeak := make([]weakMistakeRow, 0)
 		wRows, err := pool.Query(
 			wave1Ctx,
-			`SELECT id, subject, knowledge_point, mastery_status, error_reason
-			 FROM student_mistakes
-			 WHERE student_user_id = $1 AND mastery_status IN ('unmastered', 'reviewing')
-			 ORDER BY updated_at DESC, created_at DESC`,
+			childHubWeakMistakesTopNQuery,
 			studentID,
+			maxWeakItemsPerSubject,
 		)
 		if err == nil {
 			for wRows.Next() {
@@ -2355,7 +2373,6 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 			sb.Unmastered += r.count
 		}
 	}
-	const maxWeakItemsPerSubject = 10
 	for _, r := range weakMistakeRows {
 		sb, ok := subjMap[r.subject]
 		if !ok {
