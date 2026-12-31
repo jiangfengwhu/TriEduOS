@@ -905,7 +905,7 @@ export function TeacherWorkbench({
       ) : null}
 
       <Suspense fallback={<TeacherViewFallback />}>
-        <Reveal key={activeTab} effect="soak" threshold={0.01}>
+        <Reveal key={activeTab} effect="soak" threshold={0.01} immediate>
         {activeTabAccess.level === "restricted" && activeClass ? (
           <SubstituteAccessGuardPanel
             activeClass={activeClass}

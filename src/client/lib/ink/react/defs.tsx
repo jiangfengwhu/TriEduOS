@@ -57,22 +57,24 @@ export const InkTiles = React.memo(function InkTiles({
   const idleReady = useIdleReady(defer, !schedule.ready)
   if (!idleReady) return null
   if (!owner && schedule.managedAllTiles) return null
-  const names = tiles === true ? (Object.keys(PAPER_TILES) as PaperTileName[]) : tiles
+  const names = tiles === true ? ALL_PAPER_TILE_NAMES : tiles
+  if (names.length === 0) return null
+  const key = tiles === true ? "all" : names.join(",")
   return (
-    <>
-      {names.map((name) => (
-        <style key={name} href={`ll-tex-${name}`} precedence="low">
-          {tileCss(name)}
-        </style>
-      ))}
-    </>
+    <style href={tiles === true ? "ll-tex-all" : `ll-tex-${names.join("-")}`} precedence="low">
+      {mergedTileCss(key, names)}
+    </style>
   )
 })
 
-const tileCssCache = new Map<PaperTileName, string>()
-function tileCss(name: PaperTileName): string {
-  let s = tileCssCache.get(name)
-  if (s === undefined) tileCssCache.set(name, (s = textureCssVars([name])))
+const ALL_PAPER_TILE_NAMES = Object.keys(PAPER_TILES) as PaperTileName[]
+const tileCssCache = new Map<string, string>()
+function mergedTileCss(key: string, names: readonly PaperTileName[]): string {
+  let s = tileCssCache.get(key)
+  if (s === undefined) {
+    s = textureCssVars(names)
+    tileCssCache.set(key, s)
+  }
   return s
 }
 

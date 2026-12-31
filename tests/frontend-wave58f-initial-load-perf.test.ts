@@ -214,8 +214,9 @@ describe("Wave 58F: 首屏纹理静态化空闲异步加载与 AppShell / 命令
       expect(appSrc).not.toMatch(/import\s+\{[^}]*\bAppShell\b[^}]*\}\s+from\s+["']@\/features\/shell\/AppShell["']/);
       expect(appSrc).toMatch(/const\s+AppShell\s*=\s*lazy\(/);
       expect(appSrc).toContain("<Suspense fallback={<ShellFallback />}>");
-      expect(appSrc).toContain("deferTextures");
-      expect(appSrc).toContain("suspendTextures={booting}");
+      // 纹理与 SVG 蒙版在初始化阶段静态提前注入，不再在 booting 结束后延迟批量插入引发样式重算尖峰
+      expect(appSrc).not.toContain("deferTextures");
+      expect(appSrc).not.toContain("suspendTextures={booting}");
     });
 
     it("AppShell 初始未打开命令面板时不加载 ShellCommandPalette / command.tsx，同时保留 ⌘K 快捷键监听", () => {

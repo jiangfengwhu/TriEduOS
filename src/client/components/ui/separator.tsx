@@ -12,17 +12,19 @@ type Orientation = "horizontal" | "vertical"
 function Rule({
   variant,
   orientation,
+  disableInk = false,
   seed,
   className,
   children,
   ref,
   ...props
-}: React.ComponentProps<"div"> & { variant: SeparatorVariant; orientation: Orientation; seed?: string | number }) {
-  const { hostRef, hostProps, node } = useInk({ recipe: separatorRecipe, params: { variant, orientation }, kind: "rule", seed, still: true })
+}: React.ComponentProps<"div"> & { variant: SeparatorVariant; orientation: Orientation; disableInk?: boolean; seed?: string | number }) {
+  const { hostRef, hostProps, node } = useInk({ recipe: separatorRecipe, params: { variant, orientation }, kind: "rule", seed, still: true, enabled: !disableInk })
+  const mergedRef = useMergedRef<HTMLDivElement>(hostRef, ref)
   return (
     <div
-      ref={useMergedRef<HTMLDivElement>(hostRef, ref)}
-      {...hostProps}
+      ref={disableInk ? ref : mergedRef}
+      {...(disableInk ? { "data-ink-disabled": "true" } : hostProps)}
       data-variant={variant}
       className={cn(
         "relative isolate shrink-0 bg-pencil-mark/60 outline-hidden data-ink-ready:bg-transparent data-[orientation=horizontal]:h-px data-[orientation=horizontal]:w-full data-[orientation=horizontal]:overflow-x-clip data-[orientation=vertical]:h-full data-[orientation=vertical]:w-px data-[orientation=vertical]:overflow-y-clip",
@@ -30,7 +32,7 @@ function Rule({
       )}
       {...props}
     >
-      {node}
+      {disableInk ? null : node}
       {children}
     </div>
   )
@@ -41,17 +43,19 @@ function Separator({
   orientation = "horizontal",
   decorative = true,
   variant = "pencil",
+  disableInk = false,
   seed,
   children,
   ...props
 }: Omit<React.ComponentProps<typeof SeparatorPrimitive.Root>, "asChild"> & {
   variant?: SeparatorVariant
+  disableInk?: boolean
   seed?: string | number
 }) {
   if (children === undefined || children === null || children === false) {
     return (
       <SeparatorPrimitive.Root data-slot="separator" asChild decorative={decorative} orientation={orientation} {...props}>
-        <Rule variant={variant} orientation={orientation} seed={seed} className={className} />
+        <Rule variant={variant} orientation={orientation} disableInk={disableInk} seed={seed} className={className} />
       </SeparatorPrimitive.Root>
     )
   }
@@ -65,11 +69,11 @@ function Separator({
       className={cn("flex shrink-0 items-center gap-3 data-[orientation=horizontal]:w-full data-[orientation=vertical]:h-full data-[orientation=vertical]:flex-col", className)}
       {...props}
     >
-      <Rule variant={variant} orientation={orientation} seed={seed === undefined ? undefined : `${seed}:a`} data-orientation={orientation} data-slot="separator-line" className={vertical ? "data-[orientation=vertical]:h-auto flex-1" : "data-[orientation=horizontal]:w-auto flex-1"} />
+      <Rule variant={variant} orientation={orientation} disableInk={disableInk} seed={seed === undefined ? undefined : `${seed}:a`} data-orientation={orientation} data-slot="separator-line" className={vertical ? "data-[orientation=vertical]:h-auto flex-1" : "data-[orientation=horizontal]:w-auto flex-1"} />
       <span data-slot="separator-label" className="shrink-0 font-hand text-sm leading-none font-bold text-muted-foreground select-none">
         {children}
       </span>
-      <Rule variant={variant} orientation={orientation} seed={seed === undefined ? undefined : `${seed}:b`} data-orientation={orientation} data-slot="separator-line" className={vertical ? "data-[orientation=vertical]:h-auto flex-1" : "data-[orientation=horizontal]:w-auto flex-1"} />
+      <Rule variant={variant} orientation={orientation} disableInk={disableInk} seed={seed === undefined ? undefined : `${seed}:b`} data-orientation={orientation} data-slot="separator-line" className={vertical ? "data-[orientation=vertical]:h-auto flex-1" : "data-[orientation=horizontal]:w-auto flex-1"} />
     </SeparatorPrimitive.Root>
   )
 }

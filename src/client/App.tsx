@@ -1547,8 +1547,6 @@ function AppContent() {
     <InkProvider
       defs
       textures
-      deferTextures
-      suspendTextures={booting}
       density={density === "default" ? "comfortable" : density}
     >
       <SandboxProvider isSandbox={isSandbox} onUpgradeToAuth={handleUpgradeToAuth}>
@@ -1622,7 +1620,7 @@ function AppContent() {
               onSelectSearchResult={handleSelectSearchResult}
             >
               <Suspense fallback={<WorkbenchFallback />}>
-                <Reveal key={`${user.id}-${role}`} effect="soak" threshold={0.01}>
+                <Reveal key={`${user.id}-${role}`} effect="soak" threshold={0.01} immediate>
                 {role === "student" ? (
                   <ErrorBoundary
                     scope="student-workbench"
@@ -1772,7 +1770,7 @@ export function App() {
       <I18nProvider>
         <ErrorBoundary scope="app-root" variant="page">
           {publicShareToken ? (
-            <InkProvider defs textures deferTextures>
+            <InkProvider defs textures>
               <Suspense fallback={<ShellFallback />}>
                 <PublicSharePage
                   token={publicShareToken}
@@ -1782,7 +1780,7 @@ export function App() {
               <Toaster position="bottom-right" />
             </InkProvider>
           ) : platformOpsRoute ? (
-            <InkProvider defs textures deferTextures>
+            <InkProvider defs textures>
               <Suspense fallback={<ShellFallback />}>
                 <PlatformObservabilityPage onBackToWorkspace={handleLeavePlatformOps} />
               </Suspense>

@@ -257,6 +257,7 @@ function AppShellAssistantTrigger() {
           type="button"
           variant={assistantOpen ? "default" : "outline"}
           size="sm"
+          disableInk
           className="min-h-9 min-w-9 sm:min-h-0 sm:min-w-0"
           data-testid="app-shell-assistant-trigger"
           aria-expanded={assistantOpen}
@@ -573,6 +574,8 @@ function AppShellInner({
   const { isOnline, justReconnected } = useNetworkStatus();
   const { items: offlineQueueItems } = useOfflineQueue();
   const headerRef = useRef<HTMLElement | null>(null);
+  const shellScopeRef = useRef<HTMLDivElement | null>(null);
+  const lastMeasuredHeaderHeightRef = useRef<number>(53);
   const showTopbarStaffControls = shouldShowTopbarStaffControls(role, user.role);
   const canOpenCommandPalette = shouldEnableShellCommandPalette(role, {
     isFocusModeActive,
@@ -658,22 +661,36 @@ function AppShellInner({
     [setAssistantOpen],
   );
 
-  // Sync top utility bar height to CSS variable for desktop GlobalPersonalAssistant sticky offset
+  // Sync top utility bar height to scoped shell CSS variable for desktop GlobalPersonalAssistant sticky offset
   useEffect(() => {
     const headerEl = headerRef.current;
-    if (!headerEl || typeof document === "undefined") return;
+    const scopeEl = shellScopeRef.current;
+    if (!headerEl || !scopeEl) return;
+
+    const applyMeasuredHeight = (rawHeight: number) => {
+      const measured = Math.round(rawHeight);
+      if (measured > 0 && measured !== lastMeasuredHeaderHeightRef.current) {
+        lastMeasuredHeaderHeightRef.current = measured;
+        scopeEl.style.setProperty("--app-shell-header-height", `${measured}px`);
+        scopeEl.style.setProperty("--app-shell-top-offset", `${measured}px`);
+      }
+    };
 
     const updateHeaderHeight = () => {
-      const measured = Math.round(headerEl.getBoundingClientRect().height);
-      if (measured > 0) {
-        document.documentElement.style.setProperty("--app-shell-header-height", `${measured}px`);
-        document.documentElement.style.setProperty("--app-shell-top-offset", `${measured}px`);
-      }
+      applyMeasuredHeight(headerEl.getBoundingClientRect().height);
     };
 
     updateHeaderHeight();
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => updateHeaderHeight());
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      const borderHeight = entry?.borderBoxSize?.[0]?.blockSize;
+      if (typeof borderHeight === "number" && borderHeight > 0) {
+        applyMeasuredHeight(borderHeight);
+      } else {
+        updateHeaderHeight();
+      }
+    });
     observer.observe(headerEl);
     return () => {
       observer.disconnect();
@@ -1108,6 +1125,7 @@ function AppShellInner({
                             type="button"
                             variant="ghost"
                             size="icon-xs"
+                            disableInk
                             className="size-6 rounded p-1 text-ink-muted hover:text-red"
                             aria-label={`移除账号 ${acc.displayName}`}
                             onClick={(e) => {
@@ -1175,6 +1193,7 @@ function AppShellInner({
             seed={`shell-desk-${role}`}
             className="flex min-h-svh w-full flex-col overflow-x-clip"
           >
+            <div ref={shellScopeRef} data-app-shell-scope="" className="flex min-h-svh w-full flex-col">
             {/* Top Utility Bar */}
             <header
               ref={headerRef}
@@ -1187,7 +1206,7 @@ function AppShellInner({
             >
               <div className="flex min-w-0 flex-1 items-center gap-2 sm:flex-initial sm:gap-2.5">
                 <SidebarTrigger aria-label="展开或收起侧边活页目录" className="shrink-0" />
-                <Separator orientation="vertical" className="hidden h-5 sm:block" />
+                <Separator orientation="vertical" disableInk className="hidden h-5 sm:block" />
                 <div className="min-w-0">
                   <h1 className="truncate font-hand text-base font-bold text-ink sm:text-lg">
                     {headerTitle}
@@ -1221,6 +1240,7 @@ function AppShellInner({
                     type="button"
                     variant="outline"
                     size="sm"
+                    disableInk
                     data-testid="app-shell-exit-focus-btn"
                     className="border-green/50 bg-green/10 text-green hover:bg-green/20"
                     onClick={handleExitStudentFocusMode}
@@ -1239,6 +1259,7 @@ function AppShellInner({
                     type="button"
                     variant="outline"
                     size="sm"
+                    disableInk
                     className="min-h-9 min-w-9 sm:min-h-0 sm:min-w-0"
                     data-testid="app-shell-command-trigger"
                     onClick={() => {
@@ -1260,6 +1281,7 @@ function AppShellInner({
                         type="button"
                         variant="outline"
                         size="sm"
+                        disableInk
                         className="relative min-h-9 min-w-9 sm:min-h-0 sm:min-w-0"
                         data-testid="app-shell-notifications-trigger"
                         aria-expanded={notificationsOpen}
@@ -1300,6 +1322,7 @@ function AppShellInner({
                         type="button"
                         variant="outline"
                         size="sm"
+                        disableInk
                         className="min-h-9 min-w-9 sm:min-h-0 sm:min-w-0"
                         data-testid="app-shell-help-trigger"
                         aria-expanded={helpOpen}
@@ -1321,6 +1344,7 @@ function AppShellInner({
                         type="button"
                         variant="ghost"
                         size="sm"
+                        disableInk
                         className="min-h-9 min-w-9 sm:min-h-0 sm:min-w-0"
                         disabled={isRefreshing}
                         onClick={onRefresh}
@@ -1369,6 +1393,7 @@ function AppShellInner({
                             <Button
                               type="button"
                               size="sm"
+                              disableInk
                               variant={role === "teacher" ? "default" : "outline"}
                               onClick={() => onSwitchSandboxRole("teacher")}
                             >
@@ -1378,6 +1403,7 @@ function AppShellInner({
                             <Button
                               type="button"
                               size="sm"
+                              disableInk
                               variant={role === "student" ? "default" : "outline"}
                               onClick={() => onSwitchSandboxRole("student")}
                             >
@@ -1387,6 +1413,7 @@ function AppShellInner({
                             <Button
                               type="button"
                               size="sm"
+                              disableInk
                               variant={role === "parent" ? "default" : "outline"}
                               onClick={() => onSwitchSandboxRole("parent")}
                             >
@@ -1395,7 +1422,7 @@ function AppShellInner({
                             </Button>
                           </>
                         ) : null}
-                        <Button type="button" size="sm" onClick={onUpgradeToAuth}>
+                        <Button type="button" size="sm" disableInk onClick={onUpgradeToAuth}>
                           登录正式账号
                         </Button>
                       </div>
@@ -1463,6 +1490,7 @@ function AppShellInner({
                 </div>
               </nav>
             ) : null}
+            </div>
           </Desk>
         </SidebarInset>
 
