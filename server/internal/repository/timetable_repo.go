@@ -1061,6 +1061,25 @@ func (r *TimetableRepository) ValidateSchoolLessonPlan(ctx context.Context, in L
 	return exists, nil
 }
 
+const listSchoolTeacherSubjectsQuery = `SELECT DISTINCT teacher_id, subject_label FROM (
+			SELECT ts.teacher_user_id AS teacher_id, TRIM(ts.subject) AS subject_label
+			FROM class_timetable_slots ts
+			WHERE ts.school_id = $1 AND TRIM(COALESCE(ts.subject, '')) <> ''
+			UNION
+			SELECT sc.teacher_user_id AS teacher_id,
+			       COALESCE(NULLIF(TRIM(sc.name_zh), ''), TRIM(COALESCE(sc.name_en, ''))) AS subject_label
+			FROM subjects_courses sc
+			WHERE sc.school_id = $1
+			  AND COALESCE(NULLIF(TRIM(sc.name_zh), ''), TRIM(COALESCE(sc.name_en, ''))) <> ''
+			UNION
+			SELECT ct.teacher_user_id AS teacher_id, TRIM(ct.subject_label) AS subject_label
+			FROM class_teachers ct
+			JOIN grades_classes gc ON gc.id = ct.class_id
+			WHERE gc.school_id = $1 AND TRIM(COALESCE(ct.subject_label, '')) <> ''
+		) t
+		WHERE teacher_id IS NOT NULL AND teacher_id <> '' AND subject_label <> ''
+		ORDER BY teacher_id ASC, subject_label ASC`
+
 // ListSchoolTeacherSubjects 汇总全校每位教师执教过的学科标签（来自周课表、课程表与班级协作者标签）。
 func (r *TimetableRepository) ListSchoolTeacherSubjects(ctx context.Context, schoolID string) (map[string][]string, error) {
 	out := make(map[string][]string)
@@ -1070,26 +1089,7 @@ func (r *TimetableRepository) ListSchoolTeacherSubjects(ctx context.Context, sch
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
 	}
-	rows, err := r.pool.Query(
-		ctx,
-		`SELECT DISTINCT teacher_id, subject_label FROM (
-			SELECT ts.teacher_user_id AS teacher_id, TRIM(ts.subject) AS subject_label
-			FROM class_timetable_slots ts
-			WHERE ts.school_id = $1 AND TRIM(COALESCE(ts.subject, '')) <> ''
-			UNION
-			SELECT sc.teacher_user_id AS teacher_id, TRIM(sc.subject) AS subject_label
-			FROM subjects_courses sc
-			WHERE sc.school_id = $1 AND TRIM(COALESCE(sc.subject, '')) <> ''
-			UNION
-			SELECT ct.teacher_user_id AS teacher_id, TRIM(ct.subject_label) AS subject_label
-			FROM class_teachers ct
-			JOIN grades_classes gc ON gc.id = ct.class_id
-			WHERE gc.school_id = $1 AND TRIM(COALESCE(ct.subject_label, '')) <> ''
-		) t
-		WHERE teacher_id IS NOT NULL AND teacher_id <> '' AND subject_label <> ''
-		ORDER BY teacher_id ASC, subject_label ASC`,
-		schoolID,
-	)
+	rows, err := r.pool.Query(ctx, listSchoolTeacherSubjectsQuery, schoolID)
 	if err != nil {
 		return nil, err
 	}

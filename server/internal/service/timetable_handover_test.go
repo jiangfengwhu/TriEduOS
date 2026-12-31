@@ -1,9 +1,13 @@
 package service
 
 import (
+	"context"
+	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
@@ -126,4 +130,122 @@ func TestBuildTimetableOverrideNotificationsWithActors_SubstituteHandoverDeepLin
 	if !strings.Contains(sub.BodyEn, "handover pack") {
 		t.Fatalf("expected handover pack prompt in En body, got %q", sub.BodyEn)
 	}
+}
+
+type stubAvailableTeachersRepo struct {
+	*fakeTimetableOverrideStore
+	daySlots      []repository.TimetableSlot
+	dateOverrides []repository.TimetableDateOverride
+}
+
+func (s *stubAvailableTeachersRepo) ListSchoolDaySlots(_ context.Context, _ string, _ string) ([]repository.TimetableSlot, error) {
+	return s.daySlots, nil
+}
+
+func (s *stubAvailableTeachersRepo) ListSchoolDateOverrides(_ context.Context, _ string, _ string) ([]repository.TimetableDateOverride, error) {
+	return s.dateOverrides, nil
+}
+
+func TestTimetableService_ListAvailableTeachers_WithStubRepo(t *testing.T) {
+	ctx := context.Background()
+	store := &stubAvailableTeachersRepo{
+		fakeTimetableOverrideStore: &fakeTimetableOverrideStore{
+			slots: map[string]*repository.TimetableSlot{
+				"tt_gm_thu_3": {
+					ID:            "tt_gm_thu_3",
+					SchoolID:      "sch_demo",
+					ClassID:       "cls_045b1c8c",
+					TeacherUserID: "t_orig",
+					DayOfWeek:     "Thu",
+					PeriodLabel:   "第3节",
+					StartTime:     "10:25",
+					EndTime:       "11:10",
+					Subject:       "物理",
+					Room:          "Lab-302",
+				},
+			},
+			teachers: []repository.SchoolTeacherOption{
+				{ID: "t_phys_free", DisplayName: "陈物理", Email: "phys@school.local", Role: "teacher"},
+				{ID: "t_math_free", DisplayName: "林数学", Email: "math@school.local", Role: "teacher"},
+				{ID: "t_phys_busy", DisplayName: "周物理忙", Email: "phys2@school.local", Role: "teacher"},
+			},
+			teacherSubjs: map[string][]string{
+				"t_phys_free": {"初二物理"},
+				"t_math_free": {"数学"},
+				"t_phys_busy": {"物理"},
+			},
+		},
+		daySlots: []repository.TimetableSlot{
+			{
+				ID:            "tt_gm_thu_3",
+				SchoolID:      "sch_demo",
+				ClassID:       "cls_045b1c8c",
+				ClassName:     "八年级1班",
+				TeacherUserID: "t_orig",
+				DayOfWeek:     "Thu",
+				StartTime:     "10:25",
+				EndTime:       "11:10",
+				Subject:       "物理",
+				Room:          "Lab-302",
+			},
+			{
+				ID:            "tt_other_thu_3",
+				SchoolID:      "sch_demo",
+				ClassID:       "cls_other",
+				ClassName:     "八年级2班",
+				TeacherUserID: "t_phys_busy",
+				DayOfWeek:     "Thu",
+				StartTime:     "10:25",
+				EndTime:       "11:10",
+				Subject:       "物理",
+				Room:          "Lab-301",
+			},
+		},
+	}
+
+	svc := &TimetableService{overrideRepo: store}
+	teacher := &auth.AuthUser{
+		ID:       "t_orig",
+		Role:     "teacher",
+		SchoolID: "sch_demo",
+	}
+
+	resp, err := svc.ListAvailableTeachers(ctx, teacher, AvailableTeachersQuery{
+		Date:       "2026-12-31",
+		StartTime:  "10:25",
+		EndTime:    "11:10",
+		Subject:    "物理",
+		BaseSlotID: "tt_gm_thu_3",
+		ClassID:    "cls_045b1c8c",
+	})
+	if err != nil {
+		t.Fatalf("ListAvailableTeachers returned unexpected error: %v", err)
+	}
+	if resp.Date != "2026-12-31" || resp.DayOfWeek != "Thu" || resp.Subject != "物理" {
+		t.Fatalf("unexpected response metadata: %+v", resp)
+	}
+	if len(resp.Teachers) != 3 {
+		t.Fatalf("expected 3 teachers, got %d", len(resp.Teachers))
+	}
+	if resp.Teachers[0].ID != "t_phys_free" || resp.Teachers[0].RecommendationGroup != "recommended_same_subject" || !resp.Teachers[0].Available {
+		t.Fatalf("expected t_phys_free first as recommended_same_subject, got %+v", resp.Teachers[0])
+	}
+	if resp.Teachers[1].ID != "t_math_free" || resp.Teachers[1].RecommendationGroup != "available_other" || !resp.Teachers[1].Available {
+		t.Fatalf("expected t_math_free second as available_other, got %+v", resp.Teachers[1])
+	}
+	if resp.Teachers[2].ID != "t_phys_busy" || resp.Teachers[2].RecommendationGroup != "conflicted" || resp.Teachers[2].Available {
+		t.Fatalf("expected t_phys_busy third as conflicted, got %+v", resp.Teachers[2])
+	}
+
+	t.Run("invalid date returns 400 INVALID_DATE", func(t *testing.T) {
+		_, err := svc.ListAvailableTeachers(ctx, teacher, AvailableTeachersQuery{
+			Date:      "not-a-date",
+			StartTime: "10:25",
+			EndTime:   "11:10",
+		})
+		apiErr, ok := err.(*apierror.AppError)
+		if !ok || apiErr.Status != http.StatusBadRequest || apiErr.Code != "INVALID_DATE" {
+			t.Fatalf("expected 400 INVALID_DATE, got %v", err)
+		}
+	})
 }

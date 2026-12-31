@@ -51,7 +51,9 @@ import type {
   SchoolClassSummary,
   SchoolTeacherOption,
   StudentProfile360Response,
+  StudentProfile360ScoreItem,
 } from "@shared/types";
+import { useI18n } from "@/i18n/context";
 import {
   addClassTeacher,
   archiveClass,
@@ -718,6 +720,81 @@ export const RosterStudentRow = memo(function RosterStudentRow({
   );
 });
 
+export interface Profile360ScoreDisplay {
+  scoreText: string;
+  hasScore: boolean;
+  classAvgText: string;
+  hasClassAvg: boolean;
+}
+
+/**
+ * 将后端 360° 学生画像近期成绩项安全格式化为展示文案，
+ * 兼容后端标准字段（studentScore / classAvgPercent / classAvgScore）与历史别名，
+ * 严禁向界面输出 undefined 或 NaN。
+ */
+export function formatProfile360ScoreDisplay(
+  item: StudentProfile360ScoreItem,
+): Profile360ScoreDisplay {
+  const maxScore =
+    typeof item.maxScore === "number" && Number.isFinite(item.maxScore) && item.maxScore > 0
+      ? item.maxScore
+      : 100;
+
+  const rawScore = item.studentScore ?? item.score ?? null;
+  const hasScore = typeof rawScore === "number" && Number.isFinite(rawScore);
+
+  let scoreText: string;
+  if (hasScore) {
+    const formattedScore = Number.isInteger(rawScore)
+      ? String(rawScore)
+      : String(Math.round(rawScore * 10) / 10);
+    scoreText = `${formattedScore}/${maxScore}`;
+  } else if (item.status === "submitted" || item.status === "graded") {
+    scoreText = "待批改";
+  } else {
+    scoreText = "未提交";
+  }
+
+  let rawClassAvgPercent = item.classAvgPercent ?? item.classAveragePercent ?? null;
+  if (
+    (typeof rawClassAvgPercent !== "number" || !Number.isFinite(rawClassAvgPercent)) &&
+    typeof item.classAvgScore === "number" &&
+    Number.isFinite(item.classAvgScore)
+  ) {
+    rawClassAvgPercent = (item.classAvgScore / maxScore) * 100;
+  }
+
+  const classAvgPercent =
+    typeof rawClassAvgPercent === "number" && Number.isFinite(rawClassAvgPercent)
+      ? rawClassAvgPercent
+      : null;
+  const hasClassAvg = classAvgPercent !== null;
+  const classAvgText =
+    classAvgPercent !== null ? `班均 ${Math.round(classAvgPercent)}%` : "班均 —";
+
+  return { scoreText, hasScore, classAvgText, hasClassAvg };
+}
+
+/**
+ * 班级档案卡右上角印章文案：简体中文界面显示「当前选中 / 已归档 / N人」，英文界面保留「SELECTED / ARCHIVED」。
+ */
+export function getClassCardStatusStampText(
+  isArchived: boolean,
+  isSelected: boolean,
+  studentCount: number,
+  locale?: string | null,
+): string {
+  const isZh = !locale || locale.toLowerCase().startsWith("zh");
+  if (isZh) {
+    if (isArchived) return "已归档";
+    if (isSelected) return "当前选中";
+    return `${studentCount}人`;
+  }
+  if (isArchived) return "ARCHIVED";
+  if (isSelected) return "SELECTED";
+  return `${studentCount} students`;
+}
+
 export function TeacherClassesView({
   initialClasses,
   selectedClassId,
@@ -733,6 +810,7 @@ export function TeacherClassesView({
   pendingEntityFocus,
   onClearEntityFocus,
 }: TeacherClassesViewProps) {
+  const { locale } = useI18n();
   const { guardWrite } = useRoleSandboxWriteGuard("教师");
   const [statusFilter, setStatusFilter] = useState<ClassStatusFilter>("active");
   const [classes, setClasses] = useState<ClassLifecycleSummary[]>(
@@ -2103,11 +2181,16 @@ export function TeacherClassesView({
                         </IndexCardTitle>
                       </Button>
                       <Stamp
-                        text={isArchived ? "ARCHIVED" : isSelected ? "SELECTED" : `${cls.studentCount}人`}
+                        text={getClassCardStatusStampText(
+                          isArchived,
+                          isSelected,
+                          cls.studentCount,
+                          locale,
+                        )}
                         shape="rect"
                         ink={isArchived ? "ink" : isSelected ? "ink-you" : "green"}
-                        w={70}
-                        h={24}
+                        w={isSelected ? 78 : 70}
+                        h={26}
                         tilt={-2}
                         className="shrink-0"
                         seed={`cls-card-stamp-${cls.id}`}
@@ -2164,7 +2247,7 @@ export function TeacherClassesView({
 
       {/* 学生名册台账 Paper + Table */}
       {activeClass ? (
-        <Paper stock="ledger" rules="ledger" seed={`roster-${activeClass.id}`} className="p-5">
+        <Paper stock="paper" rules="none" seed={`roster-${activeClass.id}`} className="p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="font-hand text-xl font-bold text-ink">
@@ -3687,24 +3770,29 @@ export function TeacherClassesView({
                         <p className="text-xs text-ink-muted">近期暂无已发布作业成绩记录。</p>
                       ) : (
                         <div className="space-y-2">
-                          {profile360Data.recentScores.slice(0, 6).map((item) => (
-                            <div
-                              key={item.assignmentId}
-                              className="flex items-center justify-between gap-2 border-b border-line-soft pb-1.5 text-xs"
-                            >
-                              <span className="truncate font-medium text-ink">{item.titleZh}</span>
-                              <div className="flex shrink-0 items-center gap-2 tabular-nums">
-                                <span className="font-bold text-ink">
-                                  {item.score !== null ? `${item.score}/${item.maxScore}` : "未评分"}
-                                </span>
-                                {item.classAveragePercent !== null ? (
-                                  <span className="text-ink-muted">
-                                    班均 {Math.round(item.classAveragePercent)}%
+                          {profile360Data.recentScores.slice(0, 6).map((item) => {
+                            const formatted = formatProfile360ScoreDisplay(item);
+                            return (
+                              <div
+                                key={item.assignmentId}
+                                className="flex items-center justify-between gap-2 border-b border-line-soft pb-1.5 text-xs"
+                              >
+                                <span className="truncate font-medium text-ink">{item.titleZh}</span>
+                                <div className="flex shrink-0 items-center gap-2 tabular-nums">
+                                  <span
+                                    className={
+                                      formatted.hasScore
+                                        ? "font-bold text-ink"
+                                        : "font-medium text-ink-muted"
+                                    }
+                                  >
+                                    {formatted.scoreText}
                                   </span>
-                                ) : null}
+                                  <span className="text-ink-muted">{formatted.classAvgText}</span>
+                                </div>
                               </div>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       )}
                     </Paper>

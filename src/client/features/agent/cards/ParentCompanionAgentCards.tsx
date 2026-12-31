@@ -98,7 +98,13 @@ export function StudentProfile360Card(props: AgentCardRendererProps) {
             >
               <span className="text-ink">{strVal(sc, "titleZh", "近期作业")}</span>
               <Badge variant="secondary">
-                {sc.score !== undefined && sc.score !== null ? String(sc.score) : "—"} / {String(sc.maxScore ?? 100)}
+                {(() => {
+                  const rawScore = sc.studentScore ?? sc.score;
+                  return typeof rawScore === "number" && Number.isFinite(rawScore)
+                    ? String(rawScore)
+                    : "—";
+                })()}{" "}
+                / {String(sc.maxScore ?? 100)}
               </Badge>
             </div>
           ))}
