@@ -906,4 +906,66 @@ describe("TeacherGradebookView 性能优化：无墨线轻量按钮、防抖合�
     const disableInkMatches = src.match(/\bdisableInk\b/g) ?? [];
     expect(disableInkMatches.length).toBeGreaterThanOrEqual(3);
   });
+
+  it("单元格与行头去墨水轻量化、剥离 ledger 纸纹重算、接入 useDeferredValue 与重型子视图按需懒加载", () => {
+    const src = readFileSync(
+      resolve(ROOT, "src/client/features/teacher/TeacherGradebookView.tsx"),
+      "utf8",
+    );
+    const chartSrc = readFileSync(
+      resolve(ROOT, "src/client/features/teacher/GradebookDistributionChart.tsx"),
+      "utf8",
+    );
+
+    // 1. 单元格不再使用 Stamp 手绘 SVG，不再静态导入 Stamp
+    expect(src).not.toContain('from "@/components/ui/stamp"');
+    expect(src).not.toContain("<Stamp");
+    expect(src).toContain('data-gradebook-pill="excused"');
+    expect(src).toContain('data-gradebook-pill="draft"');
+
+    // 确认 GradebookCell 内部不再渲染 <Button，改用语义化原生 <button> 且保留核心属性
+    const cellStart = src.indexOf("const GradebookCell = memo(function GradebookCell(");
+    const rowStart = src.indexOf("const GradebookRow = memo(function GradebookRow(");
+    expect(cellStart).toBeGreaterThan(-1);
+    expect(rowStart).toBeGreaterThan(cellStart);
+    const cellBlock = src.slice(cellStart, rowStart);
+    expect(cellBlock).not.toContain("<Button");
+    expect(cellBlock).toContain('data-gradebook-cell-trigger="true"');
+    expect(cellBlock).toContain("gradebook-open-paper-");
+    expect(cellBlock).toContain("gradebook-returned-badge-");
+    expect(cellBlock).toContain("gradebook-late-badge-");
+    expect((cellBlock.match(/\bdisableInk\b/g) ?? []).length).toBeGreaterThanOrEqual(2);
+
+    // 确认 GradebookRow 行头离群 Badge 启用 disableInk
+    const distStart = src.indexOf(
+      "const GradebookDistributionCard = memo(function GradebookDistributionCard(",
+    );
+    expect(distStart).toBeGreaterThan(rowStart);
+    const rowBlock = src.slice(rowStart, distStart);
+    expect(rowBlock).toContain("gradebook-outlier-badge-");
+    expect(rowBlock).toContain("disableInk");
+
+    // 2. 剥离包裹成绩矩阵的 <Paper stock="ledger" rules="ledger">
+    expect(src).not.toContain('rules="ledger"');
+    expect(src).not.toContain('stock="ledger"');
+    expect(src).toContain('data-testid="gradebook-ledger-surface"');
+
+    // 3. 搜索筛选接入 useDeferredValue，visibleStudents 消费延迟查询值
+    expect(src).toContain("useDeferredValue(searchQuery)");
+    expect(src).toContain("searchQuery: deferredSearchQuery");
+
+    // 4. 分布图表与学期报告单抽屉拆分为 lazy() + Suspense，且抽屉仅在打开态条件挂载
+    expect(src).not.toContain('from "@/components/ui/chart"');
+    expect(src).not.toContain('import { TermReportCardDrawer } from "./TermReportCardDrawer"');
+    expect(src).toContain('lazy(() => import("./GradebookDistributionChart"))');
+    expect(src).toContain('import("./TermReportCardDrawer")');
+    expect(src).toContain("<Suspense");
+    expect(src).toContain("activeClass?.id && reportCardDrawerOpen");
+
+    // 确认独立图表子模块正确封装 ChartContainer 与 BarChart
+    expect(chartSrc).toContain('from "@/components/ui/chart"');
+    expect(chartSrc).toContain("<ChartContainer");
+    expect(chartSrc).toContain("<BarChart");
+    expect(chartSrc).toContain("integerAxis");
+  });
 });
