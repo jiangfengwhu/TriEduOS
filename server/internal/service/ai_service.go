@@ -20,6 +20,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/subjecttool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
@@ -2860,7 +2861,8 @@ func (s *AIService) SendTutorMessageStream(ctx context.Context, student *auth.Au
 		guard.Push(delta)
 	})
 	if err != nil {
-		partial := strings.TrimSpace(emittedBuf.String())
+		cleanPartial, _ := subjecttool.ExtractDirectives(emittedBuf.String())
+		partial := strings.TrimSpace(cleanPartial)
 		gwErr := aiBadGatewayError(err, turn.Input.APIKey)
 		if partial != "" && (s.persistTutorMessagesFn != nil || s.aiRepo != nil) {
 			provName := strings.TrimSpace(turn.Input.Provider)
