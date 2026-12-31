@@ -1,4 +1,14 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  memo,
+  Suspense,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   AlertTriangle,
   ArrowDown,
@@ -59,7 +69,6 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { BarChart, ChartContainer, type ChartConfig } from "@/components/ui/chart";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
 import {
@@ -98,7 +107,6 @@ import {
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { toast } from "@/components/ui/sonner";
-import { Stamp } from "@/components/ui/stamp";
 import {
   Table,
   TableBody,
@@ -121,10 +129,14 @@ import {
   useTeacherViewAssistantContext,
   type TeacherViewAssistantContextInput,
 } from "./useTeacherViewAssistantContext";
-import { TermReportCardDrawer } from "./TermReportCardDrawer";
 
 import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
+
+const LazyGradebookDistributionChart = lazy(() => import("./GradebookDistributionChart"));
+const LazyTermReportCardDrawer = lazy(() =>
+  import("./TermReportCardDrawer").then((mod) => ({ default: mod.TermReportCardDrawer })),
+);
 
 export interface TeacherGradebookViewProps {
   classes: SchoolClassSummary[];
@@ -1013,10 +1025,6 @@ export async function executeOptimisticGradebookCellCommit(
   }
 }
 
-const CHART_CONFIG: ChartConfig = {
-  count: { label: "人数", color: "var(--ll-ink-you)" },
-};
-
 interface GradebookCellProps {
   studentId: string;
   studentName: string;
@@ -1140,10 +1148,8 @@ const GradebookCell = memo(function GradebookCell({
         />
       ) : (
         <div className="inline-flex items-center justify-center gap-0.5">
-          <Button
+          <button
             type="button"
-            variant="ghost"
-            disableInk
             data-gradebook-cell-trigger="true"
             aria-busy={isSaving}
             aria-label={`${studentName}，《${assignmentTitleZh}》${
@@ -1188,24 +1194,23 @@ const GradebookCell = memo(function GradebookCell({
                 onStartEdit(cellKey, e.key);
               }
             }}
-            className={`h-auto min-w-12 justify-center gap-1 rounded-sm px-2 py-1 font-sans text-sm font-normal hover:bg-paper-shade ${
+            className={`inline-flex h-auto min-w-12 items-center justify-center gap-1 rounded-sm px-2 py-1 font-sans text-sm font-normal transition-[background-color,transform] hover:bg-paper-shade focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-you focus-visible:ring-offset-1 active:scale-[0.98] motion-reduce:active:scale-100 [[data-motion=reduced]_&]:active:scale-100 ${
               isSaving ? "opacity-80" : ""
             } ${isFocused ? "ring-2 ring-ink-you ring-offset-1" : ""}`}
           >
             {cell?.status === "not_assigned" ? (
               <span className="text-xs text-ink-muted">未布置</span>
             ) : cell?.status === "excused" ? (
-              <Stamp
-                text="EX"
-                shape="rect"
-                ink="ink-you"
-                w={36}
-                h={20}
-                seed={`ex-${studentId}-${assignmentId}`}
-              />
+              <span
+                data-gradebook-pill="excused"
+                className="inline-flex h-5 items-center justify-center rounded-sm border border-ink-you/45 bg-ink-you/10 px-1.5 font-mono text-xs font-bold tracking-wider text-ink-you"
+              >
+                EX
+              </span>
             ) : cell?.status === "returned" ? (
               <Badge
                 variant="destructive"
+                disableInk
                 data-testid={`gradebook-returned-badge-${studentId}-${assignmentId}`}
                 className="px-1.5 py-0 text-xs"
                 title={`已退回待订正${cell.returnedAt ? `（退回时间：${cell.returnedAt.slice(0, 16).replace("T", " ")}）` : ""}${cell.revisionCount ? ` · 已订正 ${cell.revisionCount} 次` : ""}`}
@@ -1216,14 +1221,12 @@ const GradebookCell = memo(function GradebookCell({
               <>
                 <span className="font-mono font-bold tabular-nums text-ink">{cell.score}</span>
                 {cell.isDraftGrade ? (
-                  <Stamp
-                    text="草稿"
-                    shape="rect"
-                    ink="red"
-                    w={38}
-                    h={18}
-                    seed={`dr-${studentId}-${assignmentId}`}
-                  />
+                  <span
+                    data-gradebook-pill="draft"
+                    className="inline-flex h-5 items-center justify-center rounded-sm border border-red/45 bg-red/10 px-1 font-hand text-xs font-bold leading-none text-red"
+                  >
+                    草稿
+                  </span>
                 ) : null}
               </>
             ) : (
@@ -1235,6 +1238,7 @@ const GradebookCell = memo(function GradebookCell({
             (cell.isLate || (cell.latePenaltyApplied ?? 0) > 0) ? (
               <Badge
                 variant="outline"
+                disableInk
                 data-testid={`gradebook-late-badge-${studentId}-${assignmentId}`}
                 className="border-red/40 px-1 py-0 text-xs text-red"
                 title={
@@ -1251,21 +1255,18 @@ const GradebookCell = memo(function GradebookCell({
             {isSaving ? (
               <Loader2 className="size-3 animate-spin text-ink-muted" aria-label="单元格保存中" />
             ) : null}
-          </Button>
+          </button>
           {onOpenGradingCell ? (
-            <Button
+            <button
               type="button"
-              variant="ghost"
-              size="icon-sm"
-              disableInk
               title="查看并红笔批改该生答卷"
               aria-label={`查看 ${studentName} 的《${assignmentTitleZh}》批改卷面`}
               data-testid={`gradebook-open-paper-${studentId}-${assignmentId}`}
               onClick={() => onOpenGradingCell(assignmentId, studentId, activeClassId)}
-              className="size-7 rounded-sm p-1 text-ink-muted hover:bg-paper-shade hover:text-red"
+              className="inline-flex size-7 items-center justify-center rounded-sm p-1 text-ink-muted transition-[color,background-color,transform] hover:bg-paper-shade hover:text-red focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-you focus-visible:ring-offset-1 active:scale-[0.98] motion-reduce:active:scale-100 [[data-motion=reduced]_&]:active:scale-100"
             >
               <FilePenLine className="size-3.5" />
-            </Button>
+            </button>
           ) : null}
         </div>
       )}
@@ -1343,6 +1344,7 @@ const GradebookRow = memo(function GradebookRow({
           {student.isOutlier ? (
             <Badge
               variant="destructive"
+              disableInk
               data-testid={`gradebook-outlier-badge-${student.studentId}`}
               className="gap-0.5 px-1.5 py-0 text-xs tabular-nums"
               title={
@@ -1433,17 +1435,18 @@ const GradebookDistributionCard = memo(function GradebookDistributionCard({
         </div>
       </IndexCardHeader>
       <IndexCardContent>
-        <ChartContainer config={CHART_CONFIG} className="h-56 w-full">
-          <BarChart
-            data={distributionData}
-            xKey="band"
-            series={["count"]}
-            integerAxis
-            showValues
-            showGrid
-            label="班级成绩分数段分布"
-          />
-        </ChartContainer>
+        <Suspense
+          fallback={
+            <div
+              className="flex h-56 w-full items-center justify-center rounded-sm border border-dashed border-line-soft bg-paper-soft/40 text-xs text-ink-muted"
+              data-testid="gradebook-distribution-chart-fallback"
+            >
+              正在加载成绩分布图表...
+            </div>
+          }
+        >
+          <LazyGradebookDistributionChart data={distributionData} integerAxis />
+        </Suspense>
       </IndexCardContent>
     </IndexCard>
   );
@@ -1479,6 +1482,8 @@ export function TeacherGradebookView({
 
   // Search, status filter & column sort (view-only, never mutates class stats)
   const [searchQuery, setSearchQuery] = useState("");
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const isSearchPending = searchQuery !== deferredSearchQuery;
   const [statusFilter, setStatusFilter] = useState<GradebookStatusFilter>("all");
   const [sortState, setSortState] = useState<GradebookSortState | null>(null);
 
@@ -1894,12 +1899,12 @@ export function TeacherGradebookView({
   const visibleStudents = useMemo(() => {
     if (!gradebook) return [];
     return filterAndSortGradebookStudents(gradebook.students, gradebook.assignments, {
-      searchQuery,
+      searchQuery: deferredSearchQuery,
       statusFilter,
       sortState,
       useWeightedTotal: isWeightedConfigured,
     });
-  }, [gradebook, isWeightedConfigured, searchQuery, sortState, statusFilter]);
+  }, [deferredSearchQuery, gradebook, isWeightedConfigured, sortState, statusFilter]);
 
   useEffect(() => {
     visibleStudentsRef.current = visibleStudents;
@@ -2034,6 +2039,7 @@ export function TeacherGradebookView({
     return buckets;
   }, [gradebook]);
 
+  const prevSavingByStudentRef = useRef<Map<string, Record<string, boolean>>>(new Map());
   const savingByStudentMap = useMemo(() => {
     const map = new Map<string, Record<string, boolean>>();
     const allKeys = new Set<string>(Object.keys(savingCellKeys));
@@ -2051,6 +2057,18 @@ export function TeacherGradebookView({
         map.set(stuId, { [asgId]: true });
       }
     }
+    const prevMap = prevSavingByStudentRef.current;
+    for (const [stuId, nextRecord] of map.entries()) {
+      const prevRecord = prevMap.get(stuId);
+      if (prevRecord) {
+        const prevKeys = Object.keys(prevRecord);
+        const nextKeys = Object.keys(nextRecord);
+        if (prevKeys.length === nextKeys.length && nextKeys.every((k) => prevRecord[k])) {
+          map.set(stuId, prevRecord);
+        }
+      }
+    }
+    prevSavingByStudentRef.current = map;
     return map;
   }, [savingCellKey, savingCellKeys]);
 
@@ -2219,13 +2237,14 @@ export function TeacherGradebookView({
         setEditSeedValue(null);
       }
 
-      if (!activeClass || !gradebookRef.current) return;
+      const activeClassId = activeClass?.id;
+      if (!activeClassId || !gradebookRef.current) return;
       if (!trimmed) return;
       if (inFlightCellsRef.current.has(currentCellKey)) return;
       if (!guardWrite("修改成绩册单元格")) return;
 
       await executeOptimisticGradebookCellCommit({
-        classId: activeClass.id,
+        classId: activeClassId,
         studentId,
         assignmentId,
         raw,
@@ -2260,7 +2279,7 @@ export function TeacherGradebookView({
         },
       });
     },
-    [activeClass, guardWrite, updateGradebookState],
+    [activeClass?.id, guardWrite, updateGradebookState],
   );
 
   const handleReleaseAllDrafts = async () => {
@@ -2591,7 +2610,10 @@ export function TeacherGradebookView({
       </Collapsible>
 
       {/* 教务账本主纸页 + 粘性首列成绩矩阵 */}
-      <Paper stock="ledger" rules="ledger" seed="gradebook-ledger" className="p-5">
+      <section
+        data-testid="gradebook-ledger-surface"
+        className="rounded-sm border border-line bg-paper p-5 shadow-xs"
+      >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="font-hand text-2xl font-bold text-ink">
@@ -2661,8 +2683,12 @@ export function TeacherGradebookView({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted tabular-nums">
-              <span data-testid="gradebook-filtered-count">
+              <span
+                data-testid="gradebook-filtered-count"
+                data-search-pending={isSearchPending ? "true" : undefined}
+              >
                 当前显示 {visibleStudents.length} / {gradebook.students.length} 名学生
+                {isSearchPending ? "（筛选同步中…）" : ""}
               </span>
               {hasActiveFilterOrSort ? (
                 <Button
@@ -2713,14 +2739,18 @@ export function TeacherGradebookView({
             </EmptyHeader>
           </Empty>
         ) : (
-          <ScrollCueContainer
-            direction="horizontal"
-            controlsPlacement="top"
-            showHorizontalHint
-            hintLabel="左右切换作业列"
-            viewportRef={tableViewportRef}
+          <div
+            data-search-pending={isSearchPending ? "true" : undefined}
+            className={isSearchPending ? "opacity-75 transition-opacity" : "transition-opacity"}
           >
-            <Table data-testid="teacher-gradebook-table">
+            <ScrollCueContainer
+              direction="horizontal"
+              controlsPlacement="top"
+              showHorizontalHint
+              hintLabel="左右切换作业列"
+              viewportRef={tableViewportRef}
+            >
+              <Table data-testid="teacher-gradebook-table" aria-busy={isSearchPending}>
               <TableHeader>
                 <TableRow>
                   <TableHead
@@ -2937,8 +2967,9 @@ export function TeacherGradebookView({
               </TableBody>
             </Table>
           </ScrollCueContainer>
+          </div>
         )}
-      </Paper>
+      </section>
 
       {/* 成绩分布纸墨图表 + 薄弱知识点分析卡 */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -3188,13 +3219,24 @@ export function TeacherGradebookView({
         </DialogContent>
       </Dialog>
 
-      {activeClass?.id ? (
-        <TermReportCardDrawer
-          open={reportCardDrawerOpen}
-          onOpenChange={setReportCardDrawerOpen}
-          classId={activeClass.id}
-          className={gradebook?.className ?? activeClass.className}
-        />
+      {activeClass?.id && reportCardDrawerOpen ? (
+        <Suspense
+          fallback={
+            <div
+              className="rounded-sm border border-line bg-paper p-5 text-xs text-ink-muted"
+              data-testid="term-report-card-drawer-fallback"
+            >
+              正在加载学期报告单模块...
+            </div>
+          }
+        >
+          <LazyTermReportCardDrawer
+            open={reportCardDrawerOpen}
+            onOpenChange={setReportCardDrawerOpen}
+            classId={activeClass.id}
+            className={gradebook?.className ?? activeClass.className}
+          />
+        </Suspense>
       ) : null}
     </div>
   );
