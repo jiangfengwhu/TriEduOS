@@ -142,10 +142,16 @@ describe("教师端评语库 CRUD API 契约与批改浮层回归校验", () => 
   });
 
   it("TeacherAssignmentsView 已移除 local-tpl- 假持久化并接入评语库 CRUD 与状态同步", () => {
-    const src = readFileSync(
-      resolve(process.cwd(), "src/client/features/teacher/TeacherAssignmentsView.tsx"),
-      "utf8",
-    );
+    const src = [
+      readFileSync(
+        resolve(process.cwd(), "src/client/features/teacher/TeacherAssignmentsView.tsx"),
+        "utf8",
+      ),
+      readFileSync(
+        resolve(process.cwd(), "src/client/features/teacher/TeacherRedPenGradingPanel.tsx"),
+        "utf8",
+      ),
+    ].join("\n");
 
     expect(src).not.toContain("local-tpl-");
     expect(src).toContain("createCommentTemplateApi");

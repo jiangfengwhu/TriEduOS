@@ -186,7 +186,7 @@ describe("统一减弱动效滚动工具与微交互/原语规范回归护栏", 
       "src/client/features/teacher/TeacherGradebookView.tsx",
       "src/client/features/ops/AdminObservabilityWorkbench.tsx",
       "src/client/features/shell/AppShell.tsx",
-      "src/client/features/teacher/TeacherAssignmentsView.tsx",
+      "src/client/features/teacher/TeacherAssignmentEditorDrawer.tsx",
     ];
     for (const rel of tactileFiles) {
       const src = readFileSync(resolve(ROOT, rel), "utf8");

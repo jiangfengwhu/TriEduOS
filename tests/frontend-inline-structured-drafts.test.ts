@@ -452,12 +452,18 @@ describe("二期 B：业务表单与卡片的结构化数据原位生成", () =>
       "features/agent/InlineStructuredDraftShell.tsx",
       "features/agent/structuredDraftParsers.ts",
       "features/teacher/TeacherAssignmentsView.tsx",
+      "features/teacher/TeacherRedPenGradingPanel.tsx",
+      "features/teacher/TeacherAssignmentEditorDrawer.tsx",
       "features/student/StudentMistakesView.tsx",
       "features/parent/ParentWeeklyReportView.tsx",
     ];
 
     it("教师作业与批改视图完整接入拆题、量规生成、智能预批与评语润色", () => {
-      const src = readClient("features/teacher/TeacherAssignmentsView.tsx");
+      const src = [
+        readClient("features/teacher/TeacherAssignmentsView.tsx"),
+        readClient("features/teacher/TeacherRedPenGradingPanel.tsx"),
+        readClient("features/teacher/TeacherAssignmentEditorDrawer.tsx"),
+      ].join("\n");
       expect(src).toContain("InlineStructuredDraftShell");
       expect(src).toContain('data-testid="assignment-ai-split-questions-btn"');
       expect(src).toContain('data-testid="assignment-exam-paste-input"');
@@ -537,7 +543,11 @@ describe("二期 B：业务表单与卡片的结构化数据原位生成", () =>
       expect(textbookCardSrc).toContain('scenario: "student_textbook_analysis"');
       expect(textbookCardSrc).not.toContain("streamAIChat");
 
-      const teacherAssignmentsSrc = readClient("features/teacher/TeacherAssignmentsView.tsx");
+      const teacherAssignmentsSrc = [
+        readClient("features/teacher/TeacherAssignmentsView.tsx"),
+        readClient("features/teacher/TeacherRedPenGradingPanel.tsx"),
+        readClient("features/teacher/TeacherAssignmentEditorDrawer.tsx"),
+      ].join("\n");
       expect(teacherAssignmentsSrc).toContain('scenario: "teacher_exam_split"');
       expect(teacherAssignmentsSrc).toContain('scenario: "teacher_rubric_draft"');
       expect(teacherAssignmentsSrc).toContain("InlineTextAssistTrigger");

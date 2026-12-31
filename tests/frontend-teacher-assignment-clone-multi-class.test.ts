@@ -56,7 +56,10 @@ describe("教师端作业跨班克隆复用与新建多班同步发布", () => {
   });
 
   describe("3. TeacherAssignmentsView 跨班克隆与多班发布界面契约", () => {
-    const viewSrc = readFile("src/client/features/teacher/TeacherAssignmentsView.tsx");
+    const viewSrc = [
+      readFile("src/client/features/teacher/TeacherAssignmentsView.tsx"),
+      readFile("src/client/features/teacher/TeacherAssignmentEditorDrawer.tsx"),
+    ].join("\n");
 
     it("导入并接入 cloneAssignment 与 listClassesByStatus，卡片与统一新建抽屉均具备复用入口", () => {
       expect(viewSrc).toContain("cloneAssignment");

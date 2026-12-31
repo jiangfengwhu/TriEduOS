@@ -146,6 +146,9 @@ export interface SaveRubricTemplatePopoverProps {
   onBeforeOpen?: () => boolean;
   onSaved?: (template: RubricTemplateItem) => void;
   align?: "start" | "center" | "end";
+  open?: boolean;
+  defaultOpen?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }
 
 function resolveKnownSubjectCode(raw?: string): string {
@@ -167,8 +170,19 @@ export function SaveRubricTemplatePopover({
   onBeforeOpen,
   onSaved,
   align = "end",
+  open: controlledOpen,
+  defaultOpen = false,
+  onOpenChange: controlledOnOpenChange,
 }: SaveRubricTemplatePopoverProps) {
-  const [open, setOpen] = useState(false);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
+  const isControlled = controlledOpen !== undefined;
+  const open = isControlled ? controlledOpen : uncontrolledOpen;
+  const setOpen = (nextOpen: boolean) => {
+    if (!isControlled) {
+      setUncontrolledOpen(nextOpen);
+    }
+    controlledOnOpenChange?.(nextOpen);
+  };
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [scope, setScope] = useState<RubricTemplateScope>("personal");

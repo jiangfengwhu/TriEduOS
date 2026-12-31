@@ -61,7 +61,12 @@ describe("教师工作台入口去重与高频交互瘦身回归套件", () => {
   });
 
   describe("2. TeacherAssignmentsView 入口收口、统一抽屉与原位退回重做", () => {
-    const src = readTeacherFile("TeacherAssignmentsView.tsx");
+    const src = [
+      readTeacherFile("TeacherAssignmentsView.tsx"),
+      readTeacherFile("TeacherRedPenGradingPanel.tsx"),
+      readTeacherFile("TeacherAssignmentEditorDrawer.tsx"),
+      readTeacherFile("teacherAssignmentHelpers.ts"),
+    ].join("\n");
 
     it("顶部收口为「新建作业」+「更多」菜单，移除顶部平铺四入口与独立克隆弹窗", () => {
       expect(src).toContain('data-testid="open-assignment-create-drawer-btn"');

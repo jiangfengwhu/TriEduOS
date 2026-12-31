@@ -207,10 +207,16 @@ describe("教师端个人与校本评分量规模板库及多档位管理器", (
   });
 
   it("TeacherAssignmentsView 完整接入模板库入口、表单导入/存为模板与作业卡片收藏", () => {
-    const src = readFileSync(
-      resolve(process.cwd(), "src/client/features/teacher/TeacherAssignmentsView.tsx"),
-      "utf8",
-    );
+    const src = [
+      readFileSync(
+        resolve(process.cwd(), "src/client/features/teacher/TeacherAssignmentsView.tsx"),
+        "utf8",
+      ),
+      readFileSync(
+        resolve(process.cwd(), "src/client/features/teacher/TeacherAssignmentEditorDrawer.tsx"),
+        "utf8",
+      ),
+    ].join("\n");
 
     expect(src).toContain("open-rubric-template-manager-btn");
     expect(src).toContain("assignment-rubric-import-btn");
