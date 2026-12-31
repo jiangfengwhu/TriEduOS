@@ -62,7 +62,8 @@ import {
 import { isAbortError } from "@/lib/abort";
 import type { ProcessedPhotoResult } from "@/lib/image-preprocess";
 import { getScrollBehavior } from "@/lib/scroll-behavior";
-import { MistakePhotoCropper } from "./MistakePhotoCropper";
+import { INK_SEED_POOL_SIZE } from "@/lib/ink/react/hooks";
+import { hashSeed } from "@/lib/ink/rng";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -92,8 +93,6 @@ import { RichMarkdownMath } from "@/components/ui/rich-markdown-math";
 import { Progress } from "@/components/ui/progress";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { Seal } from "@/components/ui/seal";
-import { PrintableWorksheetDialog } from "@/features/shared/PrintableWorksheetDialog";
-import { WorksheetBackfillDialog } from "@/features/shared/WorksheetBackfillDialog";
 import {
   filterMistakesForWorksheetPreset,
   mistakeItemToWorksheetSnapshot,
@@ -142,6 +141,91 @@ const StudentKnowledgeGraphView = lazy(() =>
     default: m.StudentKnowledgeGraphView,
   })),
 );
+
+const LazyMistakePhotoCropper = lazy(() =>
+  import("./MistakePhotoCropper").then((m) => ({
+    default: m.MistakePhotoCropper,
+  })),
+);
+
+const LazyPrintableWorksheetDialog = lazy(() =>
+  import("@/features/shared/PrintableWorksheetDialog").then((m) => ({
+    default: m.PrintableWorksheetDialog,
+  })),
+);
+
+const LazyWorksheetBackfillDialog = lazy(() =>
+  import("@/features/shared/WorksheetBackfillDialog").then((m) => ({
+    default: m.WorksheetBackfillDialog,
+  })),
+);
+
+interface QuickPasteStemBarProps {
+  examLocked: boolean;
+  onOpenInlineDraft: (prefillStem?: string, openPhoto?: boolean) => void;
+}
+
+const QuickPasteStemBar = memo(function QuickPasteStemBar({
+  examLocked,
+  onOpenInlineDraft,
+}: QuickPasteStemBarProps) {
+  const [quickPasteText, setQuickPasteText] = useState("");
+
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!quickPasteText.trim()) return;
+        onOpenInlineDraft(quickPasteText);
+        setQuickPasteText("");
+      }}
+      className="flex flex-wrap items-center gap-2 rounded-sm border border-line-soft bg-paper-shade/35 p-2.5"
+    >
+      <Input
+        value={quickPasteText}
+        onChange={(e) => setQuickPasteText(e.target.value)}
+        onPaste={(e) => {
+          const pasted = e.clipboardData?.getData("text")?.trim();
+          if (pasted && pasted.length >= 6) {
+            e.preventDefault();
+            onOpenInlineDraft(pasted);
+            setQuickPasteText("");
+          }
+        }}
+        placeholder="粘贴或输入错题题干，直接在列表顶部生成原位草稿卡..."
+        className="min-w-0 flex-1 text-sm"
+        aria-label="粘贴题干快速建卡"
+        data-testid="quick-paste-stem-input"
+      />
+      <Button
+        type="submit"
+        size="sm"
+        variant="outline"
+        disabled={!quickPasteText.trim()}
+        data-testid="quick-paste-stem-submit"
+      >
+        <Sparkles className="size-3.5" />
+        <span>生成草稿卡</span>
+      </Button>
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        disabled={examLocked}
+        data-testid="quick-photo-mistake-btn"
+        title={
+          examLocked
+            ? "考试锁定期间已暂停拍照识题"
+            : "拍照或上传错题图片并在草稿卡内自动识别"
+        }
+        onClick={() => onOpenInlineDraft(quickPasteText, true)}
+      >
+        <Camera className="size-3.5 text-ink-you" />
+        <span>拍照建卡</span>
+      </Button>
+    </form>
+  );
+});
 
 export interface StudentMistakesViewProps {
   userId?: string | null;
@@ -613,7 +697,11 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
       data-testid={`mistake-catalog-card-${item.id}`}
       style={{ contentVisibility: "auto", containIntrinsicSize: "auto 320px" }}
     >
-      <IndexCard seed={`mistake-card-${item.id}`} hole>
+      <IndexCard
+        seed={`mistake-card-pool-${hashSeed(item.id) % INK_SEED_POOL_SIZE}`}
+        data-mistake-id={item.id}
+        hole
+      >
         <IndexCardHeader className="h-auto min-h-[49px] flex-row items-start justify-between gap-2 pt-2 pb-2.5">
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -681,7 +769,7 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
             w={74}
             h={26}
             tilt={-3}
-            seed={`m-stamp-${item.id}`}
+            seed={`m-stamp-${item.masteryStatus}`}
           />
         </IndexCardHeader>
 
@@ -1724,9 +1812,6 @@ export function StudentMistakesView({
   const [backfillDialogOpen, setBackfillDialogOpen] = useState(false);
   const [activeBackfillBatch, setActiveBackfillBatch] = useState<PrintWorksheetBatchRecord | null>(null);
 
-  // Quick paste stem bar in catalog
-  const [quickPasteText, setQuickPasteText] = useState("");
-
   const [savingDifficultyId, setSavingDifficultyId] = useState<string | null>(null);
   const savingDifficultyIdRef = useRef<string | null>(null);
   savingDifficultyIdRef.current = savingDifficultyId;
@@ -2046,36 +2131,39 @@ export function StudentMistakesView({
     setInlineDraft(null);
   };
 
-  const openInlineDraft = (prefillStem = "", openPhoto = false) => {
-    photoAbortRef.current?.abort();
-    photoAbortRef.current = null;
-    setRecognizingPhoto(false);
-    setPhotoStatusNote(null);
-    setPhotoGuardNotice(null);
-    const trimmed = prefillStem.trim();
-    const inferred = trimmed ? inferMistakeFieldsFromStem(trimmed) : null;
-    const detected =
-      inferred && (inferred.subject || inferred.knowledgePoint)
-        ? [inferred.subject, inferred.knowledgePoint].filter(Boolean).join(" · ")
-        : null;
-    setMode("catalog");
-    setInlineDraft({
-      editingId: null,
-      subject: inferred?.subject || "数学",
-      knowledgePoint: inferred?.knowledgePoint || "",
-      questionText: inferred?.cleanedQuestion || trimmed,
-      studentAnswer: "",
-      correctAnswer: "",
-      errorReason: "",
-      difficulty: "medium",
-      notes: "",
-      autoDetectedHint: detected,
-      showPhotoCropper: openPhoto && !effectiveExamLocked,
-      showAdvancedFields: false,
-      subjectTouched: Boolean(inferred?.subject),
-    });
-    setInlineDraftScrollNonce((n) => n + 1);
-  };
+  const openInlineDraft = useCallback(
+    (prefillStem = "", openPhoto = false) => {
+      photoAbortRef.current?.abort();
+      photoAbortRef.current = null;
+      setRecognizingPhoto(false);
+      setPhotoStatusNote(null);
+      setPhotoGuardNotice(null);
+      const trimmed = prefillStem.trim();
+      const inferred = trimmed ? inferMistakeFieldsFromStem(trimmed) : null;
+      const detected =
+        inferred && (inferred.subject || inferred.knowledgePoint)
+          ? [inferred.subject, inferred.knowledgePoint].filter(Boolean).join(" · ")
+          : null;
+      setMode("catalog");
+      setInlineDraft({
+        editingId: null,
+        subject: inferred?.subject || "数学",
+        knowledgePoint: inferred?.knowledgePoint || "",
+        questionText: inferred?.cleanedQuestion || trimmed,
+        studentAnswer: "",
+        correctAnswer: "",
+        errorReason: "",
+        difficulty: "medium",
+        notes: "",
+        autoDetectedHint: detected,
+        showPhotoCropper: openPhoto && !effectiveExamLocked,
+        showAdvancedFields: false,
+        subjectTouched: Boolean(inferred?.subject),
+      });
+      setInlineDraftScrollNonce((n) => n + 1);
+    },
+    [effectiveExamLocked],
+  );
 
   const handleSaveInlineDraft = async () => {
     if (!inlineDraft || savingInlineDraft) return;
@@ -2591,10 +2679,11 @@ export function StudentMistakesView({
   const remainingMistakesCount = Math.max(0, filteredMistakes.length - visibleMistakes.length);
 
   const studentWorksheetItems = useMemo(() => {
+    if (!worksheetDialogOpen) return [];
     const presetItems = filterMistakesForWorksheetPreset(mistakes, worksheetPreset);
     const source = presetItems.length > 0 ? presetItems : filteredMistakes;
     return source.map(mistakeItemToWorksheetSnapshot);
-  }, [mistakes, worksheetPreset, filteredMistakes]);
+  }, [worksheetDialogOpen, mistakes, worksheetPreset, filteredMistakes]);
 
   const reviewedToday = computeReviewedTodayCount(stats?.reviewedToday, reviewedInSession);
   const reviewTotalTarget = Math.max(1, reviewedToday + dueQueue.length);
@@ -2816,58 +2905,10 @@ export function StudentMistakesView({
 
           {/* =================== 错题活页目录 =================== */}
           <TabsContent value="catalog" className="mt-4 space-y-4">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!quickPasteText.trim()) return;
-                openInlineDraft(quickPasteText);
-                setQuickPasteText("");
-              }}
-              className="flex flex-wrap items-center gap-2 rounded-sm border border-line-soft bg-paper-shade/35 p-2.5"
-            >
-              <Input
-                value={quickPasteText}
-                onChange={(e) => setQuickPasteText(e.target.value)}
-                onPaste={(e) => {
-                  const pasted = e.clipboardData?.getData("text")?.trim();
-                  if (pasted && pasted.length >= 6) {
-                    e.preventDefault();
-                    openInlineDraft(pasted);
-                    setQuickPasteText("");
-                  }
-                }}
-                placeholder="粘贴或输入错题题干，直接在列表顶部生成原位草稿卡..."
-                className="min-w-0 flex-1 text-sm"
-                aria-label="粘贴题干快速建卡"
-                data-testid="quick-paste-stem-input"
-              />
-              <Button
-                type="submit"
-                size="sm"
-                variant="outline"
-                disabled={!quickPasteText.trim()}
-                data-testid="quick-paste-stem-submit"
-              >
-                <Sparkles className="size-3.5" />
-                <span>生成草稿卡</span>
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                disabled={effectiveExamLocked}
-                data-testid="quick-photo-mistake-btn"
-                title={
-                  effectiveExamLocked
-                    ? "考试锁定期间已暂停拍照识题"
-                    : "拍照或上传错题图片并在草稿卡内自动识别"
-                }
-                onClick={() => openInlineDraft(quickPasteText, true)}
-              >
-                <Camera className="size-3.5 text-ink-you" />
-                <span>拍照建卡</span>
-              </Button>
-            </form>
+            <QuickPasteStemBar
+              examLocked={effectiveExamLocked}
+              onOpenInlineDraft={openInlineDraft}
+            />
 
             {/* 原位单轨错题新建 / 编辑草稿卡 */}
             {inlineDraft ? (
@@ -2940,16 +2981,25 @@ export function StudentMistakesView({
 
                   {inlineDraft.showPhotoCropper && !effectiveExamLocked ? (
                     <div className="space-y-2 rounded-sm border border-line-soft bg-paper-shade/35 p-3">
-                      <MistakePhotoCropper
-                        examLocked={effectiveExamLocked}
-                        recognizing={recognizingPhoto}
-                        statusNote={photoStatusNote}
-                        onRecognize={handleRecognizePhoto}
-                        onError={(msg) => {
-                          setPhotoStatusNote(msg);
-                          toast.error(msg);
-                        }}
-                      />
+                      <Suspense
+                        fallback={
+                          <div className="flex items-center gap-2 py-4 text-xs text-ink-muted">
+                            <Loader2 className="size-4 animate-spin text-ink-you" />
+                            <span>正在加载拍照裁剪工具...</span>
+                          </div>
+                        }
+                      >
+                        <LazyMistakePhotoCropper
+                          examLocked={effectiveExamLocked}
+                          recognizing={recognizingPhoto}
+                          statusNote={photoStatusNote}
+                          onRecognize={handleRecognizePhoto}
+                          onError={(msg) => {
+                            setPhotoStatusNote(msg);
+                            toast.error(msg);
+                          }}
+                        />
+                      </Suspense>
                     </div>
                   ) : null}
 
@@ -3713,39 +3763,47 @@ export function StudentMistakesView({
       </AlertDialog>
 
       {/* 学生个人 A4 错题巩固卷打印弹窗 */}
-      <PrintableWorksheetDialog
-        open={worksheetDialogOpen}
-        onOpenChange={setWorksheetDialogOpen}
-        role="student"
-        scopeType="student_mistakes"
-        defaultTitle={
-          worksheetPreset === "due_today"
-            ? "今日到期错题巩固卷"
-            : worksheetPreset === "week_unmastered"
-              ? "本周未掌握错题巩固卷"
-              : "个人错题巩固练习卷"
-        }
-        subtitle="支持按今日到期或本周未掌握快速组卷，附独立参考答案页，纸面重做后可一键回填掌握进度。"
-        studentUserId={studentId ?? undefined}
-        items={studentWorksheetItems}
-        onOpenBackfill={(batch) => {
-          setActiveBackfillBatch(batch);
-          setBackfillDialogOpen(true);
-        }}
-      />
+      {worksheetDialogOpen ? (
+        <Suspense fallback={null}>
+          <LazyPrintableWorksheetDialog
+            open={worksheetDialogOpen}
+            onOpenChange={setWorksheetDialogOpen}
+            role="student"
+            scopeType="student_mistakes"
+            defaultTitle={
+              worksheetPreset === "due_today"
+                ? "今日到期错题巩固卷"
+                : worksheetPreset === "week_unmastered"
+                  ? "本周未掌握错题巩固卷"
+                  : "个人错题巩固练习卷"
+            }
+            subtitle="支持按今日到期或本周未掌握快速组卷，附独立参考答案页，纸面重做后可一键回填掌握进度。"
+            studentUserId={studentId ?? undefined}
+            items={studentWorksheetItems}
+            onOpenBackfill={(batch) => {
+              setActiveBackfillBatch(batch);
+              setBackfillDialogOpen(true);
+            }}
+          />
+        </Suspense>
+      ) : null}
 
       {/* 纸面重做结果回填弹窗 */}
-      <WorksheetBackfillDialog
-        open={backfillDialogOpen}
-        onOpenChange={setBackfillDialogOpen}
-        role="student"
-        studentId={studentId ?? undefined}
-        initialBatch={activeBackfillBatch}
-        onBackfilled={() => {
-          void loadData();
-          onRefreshHub?.();
-        }}
-      />
+      {backfillDialogOpen ? (
+        <Suspense fallback={null}>
+          <LazyWorksheetBackfillDialog
+            open={backfillDialogOpen}
+            onOpenChange={setBackfillDialogOpen}
+            role="student"
+            studentId={studentId ?? undefined}
+            initialBatch={activeBackfillBatch}
+            onBackfilled={() => {
+              void loadData();
+              onRefreshHub?.();
+            }}
+          />
+        </Suspense>
+      ) : null}
     </div>
   );
 }
