@@ -4,12 +4,18 @@ import type {
   CircuitLabToolState,
   CircuitPresetId,
   ElementCategoryKey,
+  ElementPhaseFilter,
   FunctionCurveItem,
+  FunctionGrapherToolState,
   GeometryFunctionBoardState,
   GeometryPresetId,
   GeometryShapeItem,
+  GraphCoordinateMode,
+  GraphCurveColor,
+  GraphCurveItem,
   ParameterSliderItem,
   PeriodicTableToolState,
+  SciCalcHistoryItem,
 } from "./types";
 
 const VALID_ELEMENT_CATEGORIES: ReadonlySet<ElementCategoryKey> = new Set([
@@ -33,12 +39,36 @@ const VALID_CURVE_COLORS: ReadonlySet<FunctionCurveItem["color"]> = new Set([
   "red",
 ]);
 
+const VALID_ELEMENT_PHASES: ReadonlySet<ElementPhaseFilter> = new Set([
+  "all",
+  "solid",
+  "liquid",
+  "gas",
+]);
+
+const VALID_GRAPH_MODES: ReadonlySet<GraphCoordinateMode> = new Set([
+  "cartesian",
+  "polar",
+  "parametric",
+]);
+
+const VALID_GRAPH_COLORS: ReadonlySet<GraphCurveColor> = new Set([
+  "ink-you",
+  "marker",
+  "green",
+  "red",
+  "purple",
+  "teal",
+]);
+
 const VALID_GEOMETRY_PRESETS: ReadonlySet<GeometryPresetId | "custom"> = new Set([
   "quadratic",
   "linear",
   "trigonometric",
   "pythagorean",
   "inscribed-angle",
+  "circumcircle",
+  "incircle",
   "custom",
 ]);
 
@@ -131,11 +161,186 @@ export function deserializePeriodicTableState(raw: unknown): PeriodicTableToolSt
   const searchQuery =
     typeof obj.searchQuery === "string" ? obj.searchQuery.slice(0, 40) : defaults.searchQuery;
 
+  const phaseFilter =
+    typeof obj.phaseFilter === "string" &&
+    VALID_ELEMENT_PHASES.has(obj.phaseFilter as ElementPhaseFilter)
+      ? (obj.phaseFilter as ElementPhaseFilter)
+      : undefined;
+
+  const periodFilter =
+    typeof obj.periodFilter === "number" &&
+    Number.isInteger(obj.periodFilter) &&
+    obj.periodFilter >= 1 &&
+    obj.periodFilter <= 7
+      ? obj.periodFilter
+      : obj.periodFilter === null
+        ? null
+        : undefined;
+
+  const groupFilter =
+    typeof obj.groupFilter === "number" &&
+    Number.isInteger(obj.groupFilter) &&
+    obj.groupFilter >= 1 &&
+    obj.groupFilter <= 18
+      ? obj.groupFilter
+      : obj.groupFilter === null
+        ? null
+        : undefined;
+
+  const formulaInput =
+    typeof obj.formulaInput === "string" ? obj.formulaInput.slice(0, 80) : undefined;
+
   return {
     highlightedElements,
     selectedElement,
     categoryFilter,
     searchQuery,
+    ...(phaseFilter !== undefined ? { phaseFilter } : {}),
+    ...(periodFilter !== undefined ? { periodFilter } : {}),
+    ...(groupFilter !== undefined ? { groupFilter } : {}),
+    ...(formulaInput !== undefined ? { formulaInput } : {}),
+  };
+}
+
+/* ==========================================================================
+ * 1.5 函数绘图与科学计算器状态工厂与容错反序列化
+ * ========================================================================== */
+
+export function createDefaultFunctionGrapherState(): FunctionGrapherToolState {
+  return {
+    coordinateMode: "cartesian",
+    viewport: { xMin: -8, xMax: 8, yMin: -5, yMax: 7 },
+    curves: [
+      {
+        id: "curve-1",
+        expression: "a*x^2 + b*x + c",
+        color: "ink-you",
+        visible: true,
+        label: "f(x)",
+        showDerivative: false,
+      },
+      {
+        id: "curve-2",
+        expression: "2*sin(x)",
+        color: "marker",
+        visible: true,
+        label: "g(x)",
+        showDerivative: false,
+      },
+    ],
+    parameters: [
+      { name: "a", value: 0.5, min: -4, max: 4, step: 0.1 },
+      { name: "b", value: -1, min: -6, max: 6, step: 0.2 },
+      { name: "c", value: -1.5, min: -6, max: 6, step: 0.2 },
+    ],
+    showKeyPoints: true,
+    integral: {
+      enabled: false,
+      curveId: "curve-1",
+      x1: -2,
+      x2: 2,
+    },
+    angleMode: "rad",
+    calcHistory: [],
+  };
+}
+
+export function deserializeFunctionGrapherState(raw: unknown): FunctionGrapherToolState {
+  const defaults = createDefaultFunctionGrapherState();
+  const obj = asRecord(raw);
+  if (!obj) return defaults;
+
+  const coordinateMode =
+    typeof obj.coordinateMode === "string" &&
+    VALID_GRAPH_MODES.has(obj.coordinateMode as GraphCoordinateMode)
+      ? (obj.coordinateMode as GraphCoordinateMode)
+      : defaults.coordinateMode;
+
+  const viewport = sanitizeViewport(obj.viewport, defaults.viewport);
+
+  let curves = defaults.curves;
+  if (Array.isArray(obj.curves)) {
+    const parsed: GraphCurveItem[] = [];
+    obj.curves.slice(0, 10).forEach((item, idx) => {
+      const rec = asRecord(item);
+      if (!rec || typeof rec.expression !== "string") return;
+      const expression = rec.expression.trim().slice(0, 140);
+      if (!expression) return;
+      parsed.push({
+        id: typeof rec.id === "string" && rec.id.trim() ? rec.id.trim() : `curve-${idx + 1}`,
+        expression,
+        expressionY:
+          typeof rec.expressionY === "string" ? rec.expressionY.trim().slice(0, 140) : undefined,
+        color:
+          typeof rec.color === "string" && VALID_GRAPH_COLORS.has(rec.color as GraphCurveColor)
+            ? (rec.color as GraphCurveColor)
+            : "ink-you",
+        visible: rec.visible !== false,
+        label: typeof rec.label === "string" ? rec.label.slice(0, 24) : undefined,
+        showDerivative: rec.showDerivative === true,
+        tMin: rec.tMin !== undefined ? clampNumber(rec.tMin, 0, -100, 100) : undefined,
+        tMax: rec.tMax !== undefined ? clampNumber(rec.tMax, 2 * Math.PI, -100, 100) : undefined,
+      });
+    });
+    if (parsed.length > 0) curves = parsed;
+  }
+
+  let parameters = defaults.parameters;
+  if (Array.isArray(obj.parameters)) {
+    const parsedParams: ParameterSliderItem[] = [];
+    obj.parameters.slice(0, 8).forEach((item) => {
+      const rec = asRecord(item);
+      if (!rec || typeof rec.name !== "string") return;
+      const name = rec.name.trim();
+      if (!/^[a-zA-Z]$/.test(name) || name === "x" || name === "t" || name === "e") return;
+      const min = clampNumber(rec.min, -10, -100, 99);
+      const max = clampNumber(rec.max, 10, min + 0.5, 100);
+      const step = clampNumber(rec.step, 0.2, 0.01, Math.max(0.1, (max - min) / 2));
+      const value = clampNumber(rec.value, 1, min, max);
+      parsedParams.push({ name, value, min, max, step });
+    });
+    parameters = parsedParams;
+  }
+
+  const showKeyPoints = typeof obj.showKeyPoints === "boolean" ? obj.showKeyPoints : defaults.showKeyPoints;
+
+  const integralRec = asRecord(obj.integral);
+  const integral = integralRec
+    ? {
+        enabled: integralRec.enabled === true,
+        curveId:
+          typeof integralRec.curveId === "string" && integralRec.curveId.trim()
+            ? integralRec.curveId.trim()
+            : curves[0]?.id ?? "curve-1",
+        x1: clampNumber(integralRec.x1, -2, -200, 200),
+        x2: clampNumber(integralRec.x2, 2, -200, 200),
+      }
+    : defaults.integral;
+
+  const angleMode: "rad" | "deg" = obj.angleMode === "deg" ? "deg" : "rad";
+
+  const calcHistory: SciCalcHistoryItem[] = [];
+  if (Array.isArray(obj.calcHistory)) {
+    obj.calcHistory.slice(0, 20).forEach((item) => {
+      const rec = asRecord(item);
+      if (rec && typeof rec.expression === "string" && typeof rec.result === "string") {
+        calcHistory.push({
+          expression: rec.expression.slice(0, 120),
+          result: rec.result.slice(0, 48),
+        });
+      }
+    });
+  }
+
+  return {
+    coordinateMode,
+    viewport,
+    curves,
+    parameters,
+    showKeyPoints,
+    integral,
+    angleMode,
+    calcHistory,
   };
 }
 
@@ -300,12 +505,15 @@ export function deserializeGeometryBoardState(raw: unknown): GeometryFunctionBoa
     shapes = parsedShapes;
   }
 
+  const dynamicScene = asRecord(obj.dynamicScene) ?? undefined;
+
   return {
     presetId,
     viewport,
     functions,
     parameters,
     shapes,
+    ...(dynamicScene ? { dynamicScene } : {}),
   };
 }
 

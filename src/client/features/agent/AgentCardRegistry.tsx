@@ -1,7 +1,15 @@
-import { lazy, Suspense, type ComponentType } from "react";
+import { lazy, Suspense, useState, type ComponentType } from "react";
 import { Loader2 } from "lucide-react";
 import { Callout } from "@/components/ui/callout";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Paper } from "@/components/ui/paper";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import type { SubjectToolId } from "@/features/subject-tools/types";
 import { asRecord, strVal } from "./agentCardHelpers";
 import {
@@ -159,7 +167,7 @@ export const REGISTERED_UI_COMPONENTS = [
 
 export type RegisteredUIComponentName = (typeof REGISTERED_UI_COMPONENTS)[number];
 
-// 13. subject_tool（历史学科教具 GenUI 卡片只读兼容视图，按需懒加载且不再拉起全局工作台弹窗）
+// 13. subject_tool（学科互动教具 GenUI 卡片：卡片内按需懒加载只读预览，点击「在工作台打开」唤起宽居中交互工作台）
 function SubjectToolGenUICard(props: AgentCardRendererProps) {
   const { card, cardId, title, summary, sources, actions, followUps, invokingActionId, onCardAction, onFollowUp } =
     props;
@@ -175,6 +183,9 @@ function SubjectToolGenUICard(props: AgentCardRendererProps) {
       : payload.initial_state && typeof payload.initial_state === "object" && !Array.isArray(payload.initial_state)
         ? (payload.initial_state as Record<string, unknown>)
         : undefined;
+
+  const [workbenchOpen, setWorkbenchOpen] = useState(false);
+  const [workbenchState, setWorkbenchState] = useState<Record<string, unknown> | undefined>(initialState);
 
   return (
     <Paper
@@ -201,13 +212,64 @@ function SubjectToolGenUICard(props: AgentCardRendererProps) {
             subject={subject}
             mode="readonly"
             initialState={initialState}
+            onOpenInWorkbench={(wb) => {
+              setWorkbenchState(
+                wb.state && typeof wb.state === "object"
+                  ? (wb.state as Record<string, unknown>)
+                  : initialState,
+              );
+              setWorkbenchOpen(true);
+            }}
           />
         </Suspense>
       ) : (
         <div className="rounded-sm border border-dashed border-line-soft bg-paper-shade/40 p-3 text-xs text-ink-muted">
-          学科教具卡片缺少有效的 toolId 参数，无法加载对应只读视图。
+          学科教具卡片缺少有效的 toolId 参数，无法加载对应视图。
         </div>
       )}
+
+      {toolId && workbenchOpen ? (
+        <Dialog open={workbenchOpen} onOpenChange={setWorkbenchOpen}>
+          <DialogContent
+            data-testid={`agent-subject-tool-workbench-${toolId}`}
+            data-layout-mode="workspace"
+            className="flex h-[90vh] max-h-[90vh] w-full max-w-[min(96vw,1320px)] flex-col gap-3 overflow-hidden p-5 sm:max-w-[min(96vw,1320px)]"
+          >
+            <DialogHeader className="shrink-0 space-y-1 pr-8 text-left">
+              <DialogTitle className="font-hand text-xl font-bold text-ink">
+                {resolvedTitle || "学科互动教具工作台"}
+              </DialogTitle>
+              <DialogDescription className="text-xs text-ink-muted">
+                已同步当前教具状态，可在宽幅工作台自由交互推演与度量。
+              </DialogDescription>
+            </DialogHeader>
+            <ScrollCueContainer
+              direction="vertical"
+              showScrollButtons={false}
+              className="min-h-0 flex-1"
+              viewportClassName="h-full pr-1 pb-2"
+            >
+              <Suspense
+                fallback={
+                  <div className="flex min-h-48 items-center justify-center gap-2 text-xs text-ink-muted">
+                    <Loader2 className="size-4 animate-spin text-ink-you motion-reduce:animate-none" />
+                    <span>正在打开宽工作台...</span>
+                  </div>
+                }
+              >
+                <LazySubjectToolHost
+                  toolId={toolId}
+                  title={resolvedTitle}
+                  subject={subject}
+                  mode="interactive"
+                  showHeader={false}
+                  initialState={workbenchState}
+                />
+              </Suspense>
+            </ScrollCueContainer>
+          </DialogContent>
+        </Dialog>
+      ) : null}
 
       {guidingQuestion ? (
         <Callout direction="left" tone="marker" arrow={false} seed={`callout-st-${cardId}`}>

@@ -1,4 +1,10 @@
 import type { ElementCategoryKey } from "../../types";
+import {
+  ELEMENT_PHYSICAL_PROPS,
+  type ElementPhase,
+} from "./elements-properties";
+
+export { PHASE_LABEL_MAP, PHASE_META, type ElementPhase } from "./elements-properties";
 
 export type ChemicalElementCategory = Exclude<ElementCategoryKey, "all">;
 
@@ -8,6 +14,8 @@ export interface ChemicalElementInfo {
   nameZh: string;
   nameEn: string;
   atomicMass: string;
+  /** 数值化相对原子质量（用于摩尔质量计算） */
+  atomicMassValue: number;
   period: number;
   group: number;
   /** 表格渲染行（1-7 主表，9 镧系，10 锕系） */
@@ -16,8 +24,15 @@ export interface ChemicalElementInfo {
   displayCol: number;
   category: ChemicalElementCategory;
   electronShells: string;
+  electronConfig: string;
+  electronegativity: number | null;
+  atomicRadiusPm: number | null;
+  meltingPointC: number | null;
+  boilingPointC: number | null;
+  phase: ElementPhase;
   commonValences: string;
   k12Notes: string;
+  applications: string;
 }
 
 export interface ElementCategoryMeta {
@@ -57,7 +72,7 @@ export const ELEMENT_CATEGORY_META: readonly ElementCategoryMeta[] = [
   },
   {
     key: "post-transition",
-    labelZh: "贫金属",
+    labelZh: "主族金属",
     cellClass: "border-ink-muted/40 bg-paper-shade/85",
     badgeClass: "border-ink-muted/35 bg-paper-shade text-ink",
   },
@@ -254,7 +269,13 @@ function computeGridPosition(
   return { displayRow: period, displayCol: group };
 }
 
-export const PERIODIC_ELEMENTS: readonly ChemicalElementInfo[] = RAW_ELEMENTS.map((tuple) => {
+function parseAtomicMassValue(raw: string): number {
+  const cleaned = raw.replace(/[()[\]]/g, "").trim();
+  const num = Number.parseFloat(cleaned);
+  return Number.isFinite(num) ? num : 0;
+}
+
+export const PERIODIC_ELEMENTS: readonly ChemicalElementInfo[] = RAW_ELEMENTS.map((tuple, idx) => {
   const [
     atomicNumber,
     symbol,
@@ -269,22 +290,43 @@ export const PERIODIC_ELEMENTS: readonly ChemicalElementInfo[] = RAW_ELEMENTS.ma
     k12Notes,
   ] = tuple;
   const { displayRow, displayCol } = computeGridPosition(atomicNumber, period, group);
+  const phys = ELEMENT_PHYSICAL_PROPS[idx] ?? {
+    electronegativity: null,
+    atomicRadiusPm: null,
+    meltingPointC: null,
+    boilingPointC: null,
+    phase: "solid" as ElementPhase,
+    electronConfig: "",
+    applications: "",
+  };
   return {
     atomicNumber,
     symbol,
     nameZh,
     nameEn,
     atomicMass,
+    atomicMassValue: parseAtomicMassValue(atomicMass),
     period,
     group,
     displayRow,
     displayCol,
     category,
     electronShells,
+    electronConfig: phys.electronConfig,
+    electronegativity: phys.electronegativity,
+    atomicRadiusPm: phys.atomicRadiusPm,
+    meltingPointC: phys.meltingPointC,
+    boilingPointC: phys.boilingPointC,
+    phase: phys.phase,
     commonValences,
     k12Notes,
+    applications: phys.applications,
   };
 });
+
+export const ELEMENT_BY_SYMBOL: ReadonlyMap<string, ChemicalElementInfo> = new Map(
+  PERIODIC_ELEMENTS.map((el) => [el.symbol, el]),
+);
 
 export function findElementByToken(token: string | number | null | undefined): ChemicalElementInfo | null {
   if (token === null || token === undefined) return null;

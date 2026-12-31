@@ -1,4 +1,10 @@
 import type { GeometryFunctionBoardState, GeometryPresetId } from "../../types";
+import {
+  createCircumcirclePresetScene,
+  createIncirclePresetScene,
+  createInscribedAnglePresetScene,
+  createPythagoreanPresetScene,
+} from "./geometry-engine";
 
 export interface GeometryPresetSpec {
   id: GeometryPresetId;
@@ -8,6 +14,58 @@ export interface GeometryPresetSpec {
 }
 
 export const GEOMETRY_BOARD_PRESETS: readonly GeometryPresetSpec[] = [
+  {
+    id: "circumcircle",
+    labelZh: "三角形外接圆（外心）",
+    descriptionZh: "拖动顶点 A/B/C，观察三条垂直平分线始终交于外心 O 与外接圆动态联动",
+    buildState: () => ({
+      presetId: "circumcircle",
+      viewport: { xMin: -7, xMax: 7, yMin: -5, yMax: 5.5 },
+      functions: [],
+      parameters: [],
+      shapes: [],
+      dynamicScene: createCircumcirclePresetScene() as unknown as Record<string, unknown>,
+    }),
+  },
+  {
+    id: "incircle",
+    labelZh: "三角形内切圆（内心）",
+    descriptionZh: "拖动顶点 A/B/C，观察三条角平分线交于内心 I 与内切圆半径实时联动",
+    buildState: () => ({
+      presetId: "incircle",
+      viewport: { xMin: -7, xMax: 7, yMin: -5, yMax: 5.5 },
+      functions: [],
+      parameters: [],
+      shapes: [],
+      dynamicScene: createIncirclePresetScene() as unknown as Record<string, unknown>,
+    }),
+  },
+  {
+    id: "inscribed-angle",
+    labelZh: "圆周角探究",
+    descriptionZh: "同弧所对的圆心角与圆周角实时测量（∠AOB = 2∠APB）",
+    buildState: () => ({
+      presetId: "inscribed-angle",
+      viewport: { xMin: -6, xMax: 6, yMin: -5, yMax: 5 },
+      functions: [],
+      parameters: [],
+      shapes: [],
+      dynamicScene: createInscribedAnglePresetScene() as unknown as Record<string, unknown>,
+    }),
+  },
+  {
+    id: "pythagorean",
+    labelZh: "勾股定理",
+    descriptionZh: "经典 3-4-5 直角三角形动态拖拽与三边长度、面积实时度量",
+    buildState: () => ({
+      presetId: "pythagorean",
+      viewport: { xMin: -2, xMax: 8, yMin: -2, yMax: 6 },
+      functions: [],
+      parameters: [],
+      shapes: [],
+      dynamicScene: createPythagoreanPresetScene() as unknown as Record<string, unknown>,
+    }),
+  },
   {
     id: "quadratic",
     labelZh: "二次函数",
@@ -95,54 +153,6 @@ export const GEOMETRY_BOARD_PRESETS: readonly GeometryPresetSpec[] = [
         { name: "c", value: 0, min: -3, max: 3, step: 0.25 },
       ],
       shapes: [],
-    }),
-  },
-  {
-    id: "pythagorean",
-    labelZh: "勾股定理",
-    descriptionZh: "经典 3-4-5 直角三角形与边长实时标注演示",
-    buildState: () => ({
-      presetId: "pythagorean",
-      viewport: { xMin: -2, xMax: 8, yMin: -2, yMax: 6 },
-      functions: [],
-      parameters: [
-        { name: "k", value: 1, min: 0.5, max: 1.5, step: 0.25 },
-      ],
-      shapes: [
-        {
-          id: "tri-pyth",
-          type: "polygon",
-          label: "Rt△ABC",
-          showLengths: true,
-          points: [
-            { x: 0, y: 0, label: "C(0,0)" },
-            { x: 4, y: 0, label: "B(4,0)" },
-            { x: 0, y: 3, label: "A(0,3)" },
-          ],
-        },
-      ],
-    }),
-  },
-  {
-    id: "inscribed-angle",
-    labelZh: "圆周角探究",
-    descriptionZh: "同弧所对的圆心角与圆周角几何构型示例",
-    buildState: () => ({
-      presetId: "inscribed-angle",
-      viewport: { xMin: -6, xMax: 6, yMin: -5, yMax: 5 },
-      functions: [],
-      parameters: [],
-      shapes: [
-        { id: "cir-o", type: "circle", cx: 0, cy: 0, r: 4, label: "⊙O (r=4)" },
-        { id: "pt-o", type: "point", x: 0, y: 0, label: "O" },
-        { id: "pt-a", type: "point", x: -3.2, y: -2.4, label: "A" },
-        { id: "pt-b", type: "point", x: 3.2, y: -2.4, label: "B" },
-        { id: "pt-p", type: "point", x: 0, y: 4, label: "P" },
-        { id: "seg-oa", type: "segment", x1: 0, y1: 0, x2: -3.2, y2: -2.4, showLength: true },
-        { id: "seg-ob", type: "segment", x1: 0, y1: 0, x2: 3.2, y2: -2.4, showLength: true },
-        { id: "seg-pa", type: "segment", x1: 0, y1: 4, x2: -3.2, y2: -2.4, showLength: true },
-        { id: "seg-pb", type: "segment", x1: 0, y1: 4, x2: 3.2, y2: -2.4, showLength: true },
-      ],
     }),
   },
 ];

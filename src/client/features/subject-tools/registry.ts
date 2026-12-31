@@ -1,9 +1,11 @@
-import { Atom, Compass, Zap } from "lucide-react";
+import { Atom, Calculator, Compass, Zap } from "lucide-react";
 import {
   createDefaultCircuitLabState,
+  createDefaultFunctionGrapherState,
   createDefaultGeometryBoardState,
   createDefaultPeriodicTableState,
   deserializeCircuitLabState,
+  deserializeFunctionGrapherState,
   deserializeGeometryBoardState,
   deserializePeriodicTableState,
   serializeToolStateSafe,
@@ -11,6 +13,7 @@ import {
 import type {
   BuiltinSubjectToolId,
   CircuitLabToolState,
+  FunctionGrapherToolState,
   GeometryFunctionBoardState,
   PeriodicTableToolState,
   SubjectTag,
@@ -54,26 +57,40 @@ export function getSubjectTagLabel(tag: SubjectTag): string {
 
 const PERIODIC_TABLE_PLUGIN: SubjectToolPlugin<PeriodicTableToolState> = {
   id: "periodic-table",
-  name: "交互式元素周期表",
-  description: "118 种元素周期表交互视图，支持分类筛选、检索定位、元素高亮与 K12 性质要点查询。",
+  name: "118 元素周期表与摩尔质量计算器",
+  description: "完整 118 号元素周期表，支持分类/状态/周期/族筛选、物性与电子排布可视化及化学式摩尔质量计算。",
   subjects: ["chemistry"],
   roles: ["teacher", "student", "parent"],
   icon: Atom,
-  keywords: ["元素周期表", "化学", "元素", "周期表", "periodic", "chemistry", "ys"],
+  keywords: ["元素周期表", "化学", "元素", "周期表", "摩尔质量", "化学式", "periodic", "ptable", "chemistry", "ys"],
   createDefaultState: createDefaultPeriodicTableState,
   deserializeState: deserializePeriodicTableState,
   serializeState: serializeToolStateSafe,
   lazyLoader: () => import("./plugins/periodic-table/PeriodicTablePlugin"),
 };
 
+const FUNCTION_GRAPHER_PLUGIN: SubjectToolPlugin<FunctionGrapherToolState> = {
+  id: "math-function-grapher",
+  name: "函数绘图与科学计算器",
+  description: "交互式多函数绘图与科学计算器，支持参数滑块动画、零点/极值/交点标定、导数与定积分及极坐标/参数方程。",
+  subjects: ["math"],
+  roles: ["teacher", "student", "parent"],
+  icon: Calculator,
+  keywords: ["函数", "绘图", "科学计算器", "导数", "积分", "极坐标", "参数方程", "数学", "graph", "calculator", "math", "hs"],
+  createDefaultState: createDefaultFunctionGrapherState,
+  deserializeState: deserializeFunctionGrapherState,
+  serializeState: serializeToolStateSafe,
+  lazyLoader: () => import("./plugins/function-grapher/FunctionGrapherPlugin"),
+};
+
 const GEOMETRY_BOARD_PLUGIN: SubjectToolPlugin<GeometryFunctionBoardState> = {
   id: "geometry-function-board",
   name: "几何与函数动态画板",
-  description: "交互式平面直角坐标系，支持多函数曲线绘制、动态参数滑块、几何图元标注与 K12 预设模板。",
+  description: "动态几何尺规作图与度量画板，支持中点/交点/角平分线/中垂线/垂线/平行线、平移旋转对称变换与实时度量。",
   subjects: ["math"],
   roles: ["teacher", "student", "parent"],
   icon: Compass,
-  keywords: ["几何", "函数", "画板", "数学", "坐标系", "二次函数", "geometry", "function", "math", "jh"],
+  keywords: ["几何", "尺规作图", "画板", "数学", "外接圆", "内切圆", "圆周角", "勾股定理", "geometry", "math", "jh"],
   createDefaultState: createDefaultGeometryBoardState,
   deserializeState: deserializeGeometryBoardState,
   serializeState: serializeToolStateSafe,
@@ -82,7 +99,7 @@ const GEOMETRY_BOARD_PLUGIN: SubjectToolPlugin<GeometryFunctionBoardState> = {
 
 const CIRCUIT_LAB_PLUGIN: SubjectToolPlugin<CircuitLabToolState> = {
   id: "circuit-lab",
-  name: "K12 轻量电路实验台",
+  name: "K12 直流电路仿真实验台",
   description: "直流电路交互实验台，支持串并联/欧姆定律/混联预设、开关与阻值调节、电流电压可视化及短路告警。",
   subjects: ["physics"],
   roles: ["teacher", "student", "parent"],
@@ -97,12 +114,14 @@ const CIRCUIT_LAB_PLUGIN: SubjectToolPlugin<CircuitLabToolState> = {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const pluginRegistry = new Map<SubjectToolId, SubjectToolPlugin<any>>([
   [PERIODIC_TABLE_PLUGIN.id, PERIODIC_TABLE_PLUGIN],
+  [FUNCTION_GRAPHER_PLUGIN.id, FUNCTION_GRAPHER_PLUGIN],
   [GEOMETRY_BOARD_PLUGIN.id, GEOMETRY_BOARD_PLUGIN],
   [CIRCUIT_LAB_PLUGIN.id, CIRCUIT_LAB_PLUGIN],
 ]);
 
 export const BUILTIN_SUBJECT_TOOL_IDS: readonly BuiltinSubjectToolId[] = [
   "periodic-table",
+  "math-function-grapher",
   "geometry-function-board",
   "circuit-lab",
 ];
