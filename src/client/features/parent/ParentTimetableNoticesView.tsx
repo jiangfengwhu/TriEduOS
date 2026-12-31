@@ -69,6 +69,7 @@ import { InlineTextAssistTrigger } from "@/features/agent/InlineTextAssistTrigge
 import { downloadIcsFile, generateTimetableIcs } from "@/lib/ics-export";
 import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
+import { useI18n } from "@/i18n/context";
 import { relationshipLabel } from "./shared";
 import {
   useParentViewAssistantContext,
@@ -164,12 +165,12 @@ const WEEKDAYS: Array<{ key: "Mon" | "Tue" | "Wed" | "Thu" | "Fri"; label: strin
 
 const LEAVE_STATUS_META: Record<
   LeaveRequest["status"],
-  { label: string; stamp: string; ink: "green" | "ink-you" | "red" | "ink" }
+  { label: string; stampZh: string; stampEn: string; ink: "green" | "ink-you" | "red" | "ink" }
 > = {
-  pending: { label: "待班主任审批", stamp: "PENDING", ink: "ink-you" },
-  approved: { label: "已批准请假", stamp: "APPROVED", ink: "green" },
-  rejected: { label: "未通过", stamp: "DECLINED", ink: "red" },
-  cancelled: { label: "已撤回", stamp: "CANCELLED", ink: "ink" },
+  pending: { label: "待班主任审批", stampZh: "待审批", stampEn: "PENDING", ink: "ink-you" },
+  approved: { label: "已批准请假", stampZh: "已批准", stampEn: "APPROVED", ink: "green" },
+  rejected: { label: "未通过", stampZh: "未通过", stampEn: "DECLINED", ink: "red" },
+  cancelled: { label: "已撤回", stampZh: "已撤回", stampEn: "CANCELLED", ink: "ink" },
 };
 
 export function ParentTimetableNoticesView({
@@ -188,6 +189,8 @@ export function ParentTimetableNoticesView({
   pendingEntityFocus,
   onClearEntityFocus,
 }: ParentTimetableNoticesViewProps) {
+  const { locale } = useI18n();
+  const isEn = locale === "en";
   const { isSandbox, guardWrite } = useRoleSandboxWriteGuard("家长");
   const scopedHub = useMemo(
     () => scopeParentHubForChild(hub, activeChild.studentId),
@@ -590,7 +593,7 @@ export function ParentTimetableNoticesView({
       data-today-date-key={todayDateKey}
     >
       {/* 顶部纸眉与原位发起请假入口 */}
-      <Paper stock="paper" rules="ruled" seed="parent-timetable-header" className="p-5 sm:p-6">
+      <Paper stock="paper" rules="none" seed="parent-timetable-header" className="p-5 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
             <h2 className="flex items-center gap-2 font-hand text-2xl font-bold text-ink">
@@ -916,7 +919,7 @@ export function ParentTimetableNoticesView({
               </Button>
             ) : null}
             <Stamp
-              text="WEEKLY"
+              text={isEn ? "WEEKLY" : "周课表"}
               shape="rect"
               ink="ink-you"
               w={84}
@@ -1012,21 +1015,36 @@ export function ParentTimetableNoticesView({
                                 {slot.subject}
                               </span>
                               {slot.overrideType ? (
-                                <Stamp
-                                  text={
-                                    slot.overrideType === "cancelled"
-                                      ? "CANCEL"
-                                      : slot.overrideType === "substitute"
-                                        ? "SUB"
-                                        : "SHIFT"
+                                <Badge
+                                  disableInk
+                                  variant="outline"
+                                  size="sm"
+                                  data-testid={`parent-timetable-override-badge-${slot.id}`}
+                                  title={
+                                    slot.overrideReason?.trim()
+                                      ? `${slot.overrideType === "cancelled" ? (isEn ? "Cancelled" : "已停课") : isEn ? "Shifted" : "已调代课"} · ${slot.overrideReason.trim()}`
+                                      : slot.overrideType === "cancelled"
+                                        ? isEn
+                                          ? "Cancelled"
+                                          : "已停课"
+                                        : isEn
+                                          ? "Shifted"
+                                          : "已调代课"
                                   }
-                                  shape="rect"
-                                  ink="red"
-                                  w={54}
-                                  h={22}
-                                  tilt={-3}
-                                  seed={`p-ovr-${slot.id}`}
-                                />
+                                  className={`h-5 w-fit shrink-0 px-1.5 font-sans text-xs font-semibold leading-none ${
+                                    slot.overrideType === "cancelled"
+                                      ? "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-700 dark:bg-rose-950/80 dark:text-rose-200"
+                                      : "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950/80 dark:text-amber-200"
+                                  }`}
+                                >
+                                  {slot.overrideType === "cancelled"
+                                    ? isEn
+                                      ? "Cancelled"
+                                      : "已停课"
+                                    : isEn
+                                      ? "Shifted"
+                                      : "已调代课"}
+                                </Badge>
                               ) : null}
                             </div>
                             <p className="ll-num text-xs tabular-nums text-ink-muted">
@@ -1034,7 +1052,15 @@ export function ParentTimetableNoticesView({
                             </p>
                             <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-ink-soft">
                               <span className="truncate">
-                                {slot.overrideTeacherName || slot.teacherName || "任课老师"}
+                                {(isEn
+                                  ? slot.overrideTeacherNameEn ||
+                                    slot.overrideTeacherName ||
+                                    slot.teacherNameEn ||
+                                    slot.teacherName
+                                  : slot.overrideTeacherName ||
+                                    slot.teacherName ||
+                                    slot.overrideTeacherNameEn ||
+                                    slot.teacherNameEn) || (isEn ? "Teacher" : "任课老师")}
                               </span>
                               <span className="whitespace-nowrap text-ink-muted">
                                 {slot.room || "本班"}
@@ -1117,7 +1143,7 @@ export function ParentTimetableNoticesView({
                       <p className="text-sm text-ink-soft">{req.reason}</p>
                     </div>
                     <Stamp
-                      text={meta.stamp}
+                      text={isEn ? meta.stampEn : meta.stampZh}
                       shape="rect"
                       ink={meta.ink}
                       w={82}

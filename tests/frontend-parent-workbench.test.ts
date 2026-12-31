@@ -667,7 +667,7 @@ describe("Wave 50C：UTC-8 / UTC+0 / UTC+8 跨时区课表调代课匹配与请�
     expect(html).toContain('data-date-key="2026-12-23"');
     expect(html).toContain('data-is-today="true"');
     expect(html).toContain("李代课老师");
-    expect(html).toContain("SUB");
+    expect(html).toContain("已调代课");
   });
 });
 

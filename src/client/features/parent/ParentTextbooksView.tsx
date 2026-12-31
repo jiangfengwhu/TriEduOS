@@ -44,6 +44,7 @@ import { Stamp } from "@/components/ui/stamp";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { WorkbenchSectionSkeleton } from "@/features/shared/workbench-primitives";
 import { InAppDocumentPreviewDialog } from "@/features/shared/InAppDocumentPreviewDialog";
+import { useI18n } from "@/i18n/context";
 import type { PendingEntityFocus } from "@/lib/agent-store";
 
 export interface ParentTextbooksViewProps {
@@ -82,6 +83,8 @@ export function ParentTextbooksView({
   pendingEntityFocus,
   onClearEntityFocus,
 }: ParentTextbooksViewProps) {
+  const { locale } = useI18n();
+  const isEn = locale === "en";
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [dataStudentId, setDataStudentId] = useState("");
@@ -737,7 +740,7 @@ export function ParentTextbooksView({
       {!embedded ? (
         <Paper
           stock="paper"
-          rules="ruled"
+          rules="none"
           seed={`parent-textbooks-header-${activeChild.studentId}`}
           className="p-5 sm:p-6"
         >
@@ -758,7 +761,7 @@ export function ParentTextbooksView({
                 <span>只读伴学参考</span>
               </Badge>
               <Stamp
-                text="READ ONLY"
+                text={isEn ? "READ ONLY" : "只读参考"}
                 shape="rect"
                 ink="green"
                 w={92}
@@ -844,10 +847,11 @@ export function ParentTextbooksView({
                 >
                   <IndexCard
                     seed={`parent-tb-card-${book.id}`}
+                    rules="none"
                     hole
-                    className="flex h-full flex-col justify-between"
+                    className="flex h-full min-h-0 max-w-none flex-col justify-between gap-2 pb-4 leading-normal"
                   >
-                    <IndexCardHeader>
+                    <IndexCardHeader className="h-auto items-start pt-4 pb-1">
                       <IndexCardTitle className="space-y-1.5">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Badge variant="secondary">{book.subjectZh || "学科"}</Badge>
@@ -870,7 +874,7 @@ export function ParentTextbooksView({
                         <p className="line-clamp-2 text-ink-muted">{book.curriculumStandardZh}</p>
                       ) : null}
                     </IndexCardContent>
-                    <IndexCardFooter className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                    <IndexCardFooter className="mt-2 flex flex-wrap items-center justify-between gap-2 pt-2 leading-normal">
                       <Button
                         type="button"
                         size="sm"

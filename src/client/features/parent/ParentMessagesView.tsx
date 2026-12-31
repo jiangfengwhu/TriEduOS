@@ -269,6 +269,7 @@ export function ParentMessagesView({
   onClearEntityFocus,
 }: ParentMessagesViewProps) {
   const { locale } = useI18n();
+  const isEn = locale === "en";
   const { isSandbox, guardWrite } = useRoleSandboxWriteGuard("家长");
   const scopedHub = useMemo(
     () => scopeParentHubForChild(hub, activeChild.studentId),
@@ -579,6 +580,7 @@ export function ParentMessagesView({
       setLoadingMoreMessages(false);
       return;
     }
+    setMessages([]);
     void loadMessages(activeChild.studentId, activeTeacherId);
   }, [activeChild.studentId, activeTeacherId, loadMessages, clearPendingAttachment]);
 
@@ -797,6 +799,10 @@ export function ParentMessagesView({
   }, [activeSection, filteredAnnouncements, highlightedNoticeId]);
 
   const handleSelectTeacher = (teacher: HomeSchoolContactTeacher) => {
+    if (teacher.teacherId !== selectedTeacher?.teacherId) {
+      setMessages([]);
+      setLoadingMessages(true);
+    }
     setSelectedTeacherId(teacher.teacherId);
     setMobileShowDetail(true);
   };
@@ -1012,7 +1018,7 @@ export function ParentMessagesView({
 
   return (
     <div className="flex flex-col gap-5" data-parent-view="messages">
-      <Paper stock="paper" rules="ruled" seed="parent-messages-header" className="p-5">
+      <Paper stock="paper" rules="none" seed="parent-messages-header" className="p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-1">
             <h2 className="flex items-center gap-2 font-hand text-2xl font-bold text-ink">
@@ -1024,7 +1030,7 @@ export function ParentMessagesView({
             </p>
           </div>
           <Stamp
-            text="LETTERBOX"
+            text={isEn ? "LETTERBOX" : "家校信箱"}
             shape="rect"
             ink="green"
             w={94}
@@ -1180,10 +1186,10 @@ export function ParentMessagesView({
             </div>
           </Paper>
 
-          {/* 右栏：纸质信笺对话 */}
+          {/* 右栏：素纸信笺对话 */}
           <Paper
             stock="paper"
-            rules="ruled"
+            rules="none"
             seed={`parent-letter-thread-${selectedTeacher?.teacherId ?? "none"}`}
             className={`flex flex-col gap-4 p-4 sm:p-5 lg:col-span-8 ${
               mobileShowDetail ? "flex" : "hidden lg:flex"
@@ -1232,6 +1238,7 @@ export function ParentMessagesView({
                 </div>
 
                 <MessageTimelineBubbleList
+                  key={`${activeChild.studentId}:${selectedTeacher.teacherId}`}
                   threadKey={`${activeChild.studentId}:${selectedTeacher.teacherId}`}
                   messages={messages}
                   isMine={(msg) => msg.senderId === currentUserId}

@@ -156,6 +156,7 @@ export function ParentOverviewView({
   onClearNotificationFocus,
 }: ParentOverviewViewProps) {
   const { locale } = useI18n();
+  const isEn = locale === "en";
   const { setViewContext, openWithPrompt } = useGlobalAssistantActions();
   const { guardWrite } = useRoleSandboxWriteGuard("家长");
   const [sendingId, setSendingId] = useState<string | null>(null);
@@ -590,8 +591,8 @@ export function ParentOverviewView({
         </Alert>
       ) : null}
 
-      {/* 顶部横线活页欢迎纸眉 */}
-      <Paper stock="paper" rules="ruled" seed={`parent-hero-${activeChild.studentId}`} className="p-5 sm:p-6">
+      {/* 顶部素纸欢迎纸眉 */}
+      <Paper stock="paper" rules="none" seed={`parent-hero-${activeChild.studentId}`} className="p-5 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1.5">
             <p className="text-sm text-ink-muted">
@@ -657,7 +658,7 @@ export function ParentOverviewView({
       {todaySummary ? (
         <Paper
           stock="paper"
-          rules="ruled"
+          rules="none"
           seed={`parent-today-companion-${activeChild.studentId}`}
           data-testid="parent-today-companion-section"
           className="space-y-5 p-5 sm:p-6"
@@ -704,8 +705,9 @@ export function ParentOverviewView({
             <div className="space-y-4 @[760px]:col-span-5">
               <IndexCard
                 seed={`parent-today-schedule-${activeChild.studentId}`}
+                rules="none"
                 hole
-                className="space-y-3"
+                className="min-h-0 max-w-none space-y-3"
                 data-testid="parent-today-schedule-card"
               >
                 <IndexCardHeader>
@@ -1385,7 +1387,7 @@ export function ParentOverviewView({
           </div>
           <Seal
             variant="starburst"
-            text="STAR"
+            text={isEn ? "STAR" : "表扬"}
             tone="marker"
             size={44}
             seed="parent-praise-wall-seal"
@@ -1573,11 +1575,12 @@ export function ParentOverviewView({
       {unreadAnnouncements.length > 0 ? (
         <IndexCard
           seed={`parent-notices-entry-card-${activeChild.studentId}`}
+          rules="none"
           hole
-          className="space-y-3"
+          className="min-h-0 max-w-none space-y-3"
           data-testid="parent-overview-notices-card"
         >
-          <IndexCardHeader>
+          <IndexCardHeader className="h-auto pt-4 pb-1">
             <IndexCardTitle className="flex flex-wrap items-center justify-between gap-2 font-hand text-xl font-bold text-ink">
               <span className="flex items-center gap-2">
                 <Bell className="size-5 text-marker" />
