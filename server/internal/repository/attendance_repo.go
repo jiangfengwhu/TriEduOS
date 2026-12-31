@@ -460,6 +460,77 @@ func (r *AttendanceRepository) FindClassLeaveRequest(ctx context.Context, classI
 	return lr, nil
 }
 
+type leaveAttendanceSyncRows struct {
+	ids          []string
+	recordDates  []string
+	slotIDs      []string
+	periodLabels []string
+}
+
+// buildLeaveAttendanceSyncRows expands syncDates and slotsByDate into parallel slices
+// for UNNEST batch queries, falling back to an empty timetable_slot_id when a date has
+// no matching slots and deduplicating by (record_date, timetable_slot_id) keeping the
+// last entry to match BulkUpsertAttendance conflict-dedup semantics.
+func buildLeaveAttendanceSyncRows(syncDates []string, slotsByDate map[string][]LeaveSyncSlot) leaveAttendanceSyncRows {
+	if len(syncDates) == 0 {
+		return leaveAttendanceSyncRows{}
+	}
+
+	type dedupeKey struct {
+		recordDate string
+		slotID     string
+	}
+	type syncRow struct {
+		recordDate  string
+		slotID      string
+		periodLabel string
+	}
+
+	estimated := len(syncDates)
+	for _, dateStr := range syncDates {
+		if n := len(slotsByDate[dateStr]); n > 1 {
+			estimated += n - 1
+		}
+	}
+
+	deduped := make([]syncRow, 0, estimated)
+	idxByKey := make(map[dedupeKey]int, estimated)
+	for _, dateStr := range syncDates {
+		targets := slotsByDate[dateStr]
+		if len(targets) == 0 {
+			targets = []LeaveSyncSlot{{TimetableSlotID: "", PeriodLabel: ""}}
+		}
+		for _, target := range targets {
+			k := dedupeKey{recordDate: dateStr, slotID: target.TimetableSlotID}
+			row := syncRow{
+				recordDate:  dateStr,
+				slotID:      target.TimetableSlotID,
+				periodLabel: target.PeriodLabel,
+			}
+			if idx, exists := idxByKey[k]; exists {
+				deduped[idx] = row
+			} else {
+				idxByKey[k] = len(deduped)
+				deduped = append(deduped, row)
+			}
+		}
+	}
+
+	out := leaveAttendanceSyncRows{
+		ids:          make([]string, len(deduped)),
+		recordDates:  make([]string, len(deduped)),
+		slotIDs:      make([]string, len(deduped)),
+		periodLabels: make([]string, len(deduped)),
+	}
+	for i, row := range deduped {
+		out.ids[i] = auth.NewID("att", 10)
+		out.recordDates[i] = row.recordDate
+		out.slotIDs[i] = row.slotID
+		out.periodLabels[i] = row.periodLabel
+	}
+	return out
+}
+
 func (r *AttendanceRepository) ReviewLeaveRequestTx(
 	ctx context.Context,
 	existing *LeaveRequest,
@@ -470,6 +541,9 @@ func (r *AttendanceRepository) ReviewLeaveRequestTx(
 	now time.Time,
 ) (syncedDays int, overwrittenPresentDays int, err error) {
 	err = WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		syncedDays = 0
+		overwrittenPresentDays = 0
+
 		if _, err := tx.Exec(
 			ctx,
 			`UPDATE leave_requests
@@ -488,50 +562,41 @@ func (r *AttendanceRepository) ReviewLeaveRequestTx(
 				noteEn = "Auto-synced from approved sick leave"
 			}
 
-			for _, dateStr := range syncDates {
-				targets := slotsByDate[dateStr]
-				if len(targets) == 0 {
-					targets = []LeaveSyncSlot{{TimetableSlotID: "", PeriodLabel: ""}}
-				}
-
-				dateOverwritten := false
-				for _, target := range targets {
-					var prevStatus string
-					scanErr := tx.QueryRow(
-						ctx,
-						`SELECT status FROM attendance_records
-						 WHERE class_id = $1 AND student_user_id = $2 AND record_date = $3 AND timetable_slot_id = $4
-						 LIMIT 1`,
-						existing.ClassID, existing.StudentID, dateStr, target.TimetableSlotID,
-					).Scan(&prevStatus)
-					if scanErr == nil && prevStatus == "present" {
-						dateOverwritten = true
-					} else if scanErr != nil && !errors.Is(scanErr, pgx.ErrNoRows) {
-						return scanErr
-					}
-
-					if _, err := tx.Exec(
-						ctx,
-						`INSERT INTO attendance_records (id, class_id, student_user_id, recorded_by, record_date, timetable_slot_id, period_label, status, note_zh, note_en)
-						 VALUES ($1, $2, $3, $4, $5, $6, $7, 'excused', $8, $9)
-						 ON CONFLICT (class_id, student_user_id, record_date, timetable_slot_id) DO UPDATE SET
-						   recorded_by = EXCLUDED.recorded_by,
-						   period_label = CASE WHEN EXCLUDED.period_label <> '' THEN EXCLUDED.period_label ELSE attendance_records.period_label END,
-						   status = 'excused',
-						   note_zh = EXCLUDED.note_zh,
-						   note_en = EXCLUDED.note_en`,
-						auth.NewID("att", 10), existing.ClassID, existing.StudentID, reviewer.ID, dateStr,
-						target.TimetableSlotID, target.PeriodLabel, noteZh, noteEn,
-					); err != nil {
-						return err
-					}
-				}
-
-				if dateOverwritten {
-					overwrittenPresentDays++
-				}
-				syncedDays++
+			rows := buildLeaveAttendanceSyncRows(syncDates, slotsByDate)
+			if err := tx.QueryRow(
+				ctx,
+				`SELECT COUNT(DISTINCT ar.record_date)
+				 FROM attendance_records ar
+				 JOIN UNNEST($3::text[], $4::text[]) AS t(record_date, timetable_slot_id)
+				   ON ar.record_date = t.record_date
+				  AND ar.timetable_slot_id = t.timetable_slot_id
+				 WHERE ar.class_id = $1
+				   AND ar.student_user_id = $2
+				   AND ar.status = 'present'`,
+				existing.ClassID, existing.StudentID, rows.recordDates, rows.slotIDs,
+			).Scan(&overwrittenPresentDays); err != nil {
+				return err
 			}
+
+			if _, err := tx.Exec(
+				ctx,
+				`INSERT INTO attendance_records (id, class_id, student_user_id, recorded_by, record_date, timetable_slot_id, period_label, status, note_zh, note_en)
+				 SELECT id, $1, $2, $3, record_date, timetable_slot_id, period_label, 'excused', $4, $5
+				 FROM UNNEST($6::text[], $7::text[], $8::text[], $9::text[])
+				   AS t(id, record_date, timetable_slot_id, period_label)
+				 ON CONFLICT (class_id, student_user_id, record_date, timetable_slot_id) DO UPDATE SET
+				   recorded_by = EXCLUDED.recorded_by,
+				   period_label = CASE WHEN EXCLUDED.period_label <> '' THEN EXCLUDED.period_label ELSE attendance_records.period_label END,
+				   status = 'excused',
+				   note_zh = EXCLUDED.note_zh,
+				   note_en = EXCLUDED.note_en`,
+				existing.ClassID, existing.StudentID, reviewer.ID, noteZh, noteEn,
+				rows.ids, rows.recordDates, rows.slotIDs, rows.periodLabels,
+			); err != nil {
+				return err
+			}
+
+			syncedDays = len(syncDates)
 		}
 
 		decisionZh := "已驳回"
