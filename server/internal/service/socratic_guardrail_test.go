@@ -668,3 +668,228 @@ func TestStudentStreamGuard_UnclosedTodoCodeFenceOverflowTriggersRewrite(t *test
 		t.Fatalf("streamed output and final reply diverged:\nstream: %q\nfinal:  %q", emitted.String(), finalReply)
 	}
 }
+
+func TestStudentStreamGuard_SuppressesSplitSubjectToolTagInNonFullBufferMode(t *testing.T) {
+	t.Run("split_1_to_3_byte_chunks_suppresses_tool_tag_and_keeps_math_lt", func(t *testing.T) {
+		var emitted strings.Builder
+		guard := NewStudentStreamGuard(SocraticGuardOptions{
+			Role:          "student",
+			Locale:        "zh-CN",
+			ScaffoldStage: "plan",
+			Subject:       "数学",
+			UserID:        "stu_tool_split",
+		}, nil, func(delta string) {
+			emitted.WriteString(delta)
+		})
+
+		full := `当 x < y 时，我们先观察图像变化！<subject_tool>{"tool_id":"function-plotter","initial_state":{"functions":[{"expression":"y=x^2-4x+3"}]}}</subject_tool>请拖动参数滑块并说出你的发现？`
+		// 按 1-3 字节交替切分推送，覆盖跨 chunk 拆分标签与 UTF-8 边界。
+		stepPattern := []int{1, 2, 3, 1, 3, 2}
+		for i, p := 0, 0; i < len(full); p++ {
+			step := stepPattern[p%len(stepPattern)]
+			end := min(i+step, len(full))
+			guard.Push(full[i:end])
+			i = end
+		}
+		finalReply := guard.Finalize(full)
+
+		if guard.Triggered() {
+			t.Fatalf("expected safe reply with subject_tool tag not to trigger Socratic rewrite")
+		}
+		got := emitted.String()
+		if strings.Contains(got, "<subject_tool") || strings.Contains(got, "function-plotter") || strings.Contains(got, "y=x^2-4x+3") {
+			t.Fatalf("raw subject_tool JSON leaked to SSE stream: %q", got)
+		}
+		if !strings.Contains(got, "当 x < y 时，我们先观察图像变化！") || !strings.Contains(got, "请拖动参数滑块并说出你的发现？") {
+			t.Fatalf("surrounding natural language or math less-than was corrupted: %q", got)
+		}
+		if got != finalReply {
+			t.Fatalf("streamed output and final reply diverged:\nstream: %q\nfinal:  %q", got, finalReply)
+		}
+	})
+
+	t.Run("unclosed_trailing_tag_prefix_discarded_and_inline_backtick_preserved", func(t *testing.T) {
+		var emitted strings.Builder
+		guard := NewStudentStreamGuard(SocraticGuardOptions{
+			Role:   "student",
+			Locale: "zh-CN",
+		}, nil, func(delta string) {
+			emitted.WriteString(delta)
+		})
+		guard.Push("先检查变量 `x`")
+		guard.Push("<subject_t")
+		finalReply := guard.Finalize("先检查变量 `x`")
+		if strings.Contains(finalReply, "<subject_") {
+			t.Fatalf("unclosed trailing tag prefix should be discarded on Finalize, got: %q", finalReply)
+		}
+		if finalReply != "先检查变量 `x`" || emitted.String() != finalReply {
+			t.Fatalf("expected clean inline backtick text, got emitted=%q final=%q", emitted.String(), finalReply)
+		}
+	})
+
+	t.Run("teacher_role_not_intercepted", func(t *testing.T) {
+		var emitted strings.Builder
+		guard := NewStudentStreamGuard(SocraticGuardOptions{
+			Role:   "teacher",
+			Locale: "zh-CN",
+		}, nil, func(delta string) {
+			emitted.WriteString(delta)
+		})
+		raw := `教案预览：<subject_tool>{"tool_id":"geometry-function-board"}</subject_tool>完成。`
+		guard.Push(raw)
+		finalReply := guard.Finalize(raw)
+		if finalReply != raw || emitted.String() != raw {
+			t.Fatalf("teacher stream should not be intercepted, got emitted=%q final=%q", emitted.String(), finalReply)
+		}
+	})
+}
+
+func TestStudentStreamGuard_SuppressesSubjectToolCodeFence(t *testing.T) {
+	t.Run("split_subject_tool_code_fence_suppressed", func(t *testing.T) {
+		var emitted strings.Builder
+		guard := NewStudentStreamGuard(SocraticGuardOptions{
+			Role:          "student",
+			Locale:        "zh-CN",
+			ScaffoldStage: "plan",
+			Subject:       "物理",
+			UserID:        "stu_fence_tool",
+		}, nil, func(delta string) {
+			emitted.WriteString(delta)
+		})
+
+		chunks := []string{
+			"我们先打开电路实验台观察电流变化。",
+			"`",
+			"``sub",
+			"ject_tool\n",
+			`{"tool_id":"circuit-lab","initial_state":{"preset":"series"}}`,
+			"\n``",
+			"`",
+			"你能说说串联电路中各处电流有什么特点吗？",
+		}
+		for _, ch := range chunks {
+			guard.Push(ch)
+		}
+		finalReply := guard.Finalize(strings.Join(chunks, ""))
+
+		if guard.Triggered() {
+			t.Fatalf("expected subject_tool code fence not to trigger code-solution rewrite")
+		}
+		got := emitted.String()
+		if strings.Contains(got, "subject_tool") || strings.Contains(got, "circuit-lab") || strings.Contains(got, "```") {
+			t.Fatalf("subject_tool code fence leaked to stream: %q", got)
+		}
+		want := "我们先打开电路实验台观察电流变化。你能说说串联电路中各处电流有什么特点吗？"
+		if got != want || finalReply != want {
+			t.Fatalf("unexpected stream/final text:\ngot:   %q\nfinal: %q\nwant:  %q", got, finalReply, want)
+		}
+	})
+
+	t.Run("oversized_unclosed_subject_tool_block_truncated_safely", func(t *testing.T) {
+		var emitted strings.Builder
+		guard := NewStudentStreamGuard(SocraticGuardOptions{
+			Role:          "student",
+			Locale:        "zh-CN",
+			ScaffoldStage: "plan",
+			Subject:       "数学",
+			UserID:        "stu_tool_overflow",
+		}, nil, func(delta string) {
+			emitted.WriteString(delta)
+		})
+
+		guard.Push("先一起分析题意。")
+		guard.Push("<subject_tool>")
+		for range 30 {
+			guard.Push(strings.Repeat("a", 100))
+		}
+		finalReply := guard.Finalize("先一起分析题意。")
+
+		if guard.subjectToolBuf.Len() > len(subjectToolCloseTag) {
+			t.Fatalf("expected oversized subject_tool buffer to be truncated, got len=%d", guard.subjectToolBuf.Len())
+		}
+		if strings.Contains(emitted.String(), "aaaa") || strings.Contains(emitted.String(), "<subject_tool") {
+			t.Fatalf("oversized unclosed subject_tool leaked to stream: %q", emitted.String())
+		}
+		if emitted.String() != "先一起分析题意。" || finalReply != "先一起分析题意。" {
+			t.Fatalf("unexpected output after oversized subject_tool truncation: emitted=%q final=%q", emitted.String(), finalReply)
+		}
+	})
+}
+
+func TestStudentStreamGuard_HoldsLongLatexPast220RunesUntilClosed(t *testing.T) {
+	var emitted strings.Builder
+	guard := NewStudentStreamGuard(SocraticGuardOptions{
+		Role:          "student",
+		Locale:        "zh-CN",
+		ScaffoldStage: "derive",
+		Subject:       "数学",
+		UserID:        "stu_long_latex",
+	}, nil, func(delta string) {
+		emitted.WriteString(delta)
+	})
+
+	// 构造超过 220 字符（约 260 字符）的未闭合 $$... 推导
+	longBody := "$$" + strings.Repeat("x + 1 = ", 32) // 2 + 256 = 258 runes
+	guard.Push(longBody[:130])
+	guard.Push(longBody[130:])
+	if emitted.Len() != 0 {
+		t.Fatalf("unclosed LaTeX past 220 runes must NOT flush before closing delimiter, got: %q", emitted.String())
+	}
+
+	// 闭合时包含 \boxed{42}，立即触发防泄题改写
+	guard.Push(`\boxed{42}$$`)
+	finalReply := guard.Finalize(longBody + `\boxed{42}$$`)
+
+	if !guard.Triggered() {
+		t.Fatalf("expected StudentStreamGuard to trigger on closed long LaTeX boxed leak")
+	}
+	if strings.Contains(emitted.String(), `\boxed`) || strings.Contains(emitted.String(), "42") || strings.Contains(emitted.String(), "x + 1") {
+		t.Fatalf("long LaTeX leak was emitted to stream: %q", emitted.String())
+	}
+	if emitted.String() != finalReply || finalReply != guard.SafeFinish() {
+		t.Fatalf("streamed output and final reply diverged:\nstream: %q\nfinal:  %q", emitted.String(), finalReply)
+	}
+}
+
+func TestStudentStreamGuard_RewritesOverflowUnclosedLatex(t *testing.T) {
+	var emitted strings.Builder
+	var events []GuardrailEventRecord
+	guard := NewStudentStreamGuard(SocraticGuardOptions{
+		Role:          "student",
+		Locale:        "zh-CN",
+		ScaffoldStage: "derive",
+		Subject:       "数学",
+		UserID:        "stu_latex_overflow",
+		OnGuardrailEvent: func(_ context.Context, ev GuardrailEventRecord) {
+			events = append(events, ev)
+		},
+	}, nil, func(delta string) {
+		emitted.WriteString(delta)
+	})
+
+	guard.Push("$$")
+	for range 13 {
+		guard.Push(strings.Repeat("a + b + c ", 5)) // 50 runes per push -> 650 runes total
+	}
+	finalReply := guard.Finalize("$$" + strings.Repeat("a + b + c ", 65))
+
+	if !guard.Triggered() {
+		t.Fatalf("expected unclosed LaTeX exceeding 600 runes to trigger rewrite")
+	}
+	if strings.Contains(emitted.String(), "a + b + c") || strings.Contains(emitted.String(), "$$") {
+		t.Fatalf("overflowed unclosed LaTeX leaked raw content to stream: %q", emitted.String())
+	}
+	if emitted.String() != finalReply || finalReply != guard.SafeFinish() {
+		t.Fatalf("streamed output and final reply diverged:\nstream: %q\nfinal:  %q", emitted.String(), finalReply)
+	}
+	foundRule := false
+	for _, ev := range events {
+		if ev.RuleHit == "unclosed_latex_buffer_overflow" {
+			foundRule = true
+			break
+		}
+	}
+	if !foundRule {
+		t.Fatalf("expected guardrail event with RuleHit=unclosed_latex_buffer_overflow, got %+v", events)
+	}
+}

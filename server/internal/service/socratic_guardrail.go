@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"strings"
 
@@ -678,14 +679,19 @@ func buildHeuristicRewrite(stage, subject, locale string) string {
 // PII restoration, minor content safety checks, and Socratic anti-answer-leakage
 // detection before emitting safe deltas to the caller.
 type StudentStreamGuard struct {
-	opts       SocraticGuardOptions
-	restorer   *PIIStreamRestorer
-	onDelta    func(string)
-	pending    strings.Builder
-	emitted    strings.Builder
-	accumRaw   strings.Builder
-	triggered  bool
-	safeFinish string
+	opts                  SocraticGuardOptions
+	restorer              *PIIStreamRestorer
+	onDelta               func(string)
+	pending               strings.Builder
+	emitted               strings.Builder
+	accumRaw              strings.Builder
+	triggered             bool
+	safeFinish            string
+	inSubjectToolBlock    bool
+	subjectToolFenceMode  bool
+	subjectToolOverflowed bool
+	subjectToolBuf        strings.Builder
+	toolPrefixHold        string
 }
 
 const (
@@ -694,6 +700,12 @@ const (
 	// 围栏代码块最大安全缓冲窗口：超过 600 字符或 15 行仍未闭合时直接判定为代码题解并触发启发式改写。
 	studentStreamCodeFenceMaxRunes = 600
 	studentStreamCodeFenceMaxLines = 15
+	// 未闭合 LaTeX 公式或结论前缀最大安全缓冲窗口：超过 600 字符时熔断改写，防止绕过检测或无限缓冲。
+	studentStreamLatexMaxRunes       = 600
+	studentStreamSubjectToolMaxRunes = 2400
+	subjectToolOpenTag               = "<subject_tool>"
+	subjectToolCloseTag              = "</subject_tool>"
+	subjectToolFenceOpenPrefix       = "```subject_tool"
 )
 
 // Triggered reports whether the stream guard intercepted a safety or answer-leakage violation.
@@ -742,6 +754,122 @@ func (g *StudentStreamGuard) fullBufferMode() bool {
 	return false
 }
 
+func (g *StudentStreamGuard) isStudentRole() bool {
+	return g != nil && (g.opts.Role == "" || g.opts.Role == "student")
+}
+
+func (g *StudentStreamGuard) visibleText() string {
+	if g.emitted.Len() == 0 {
+		return g.pending.String()
+	}
+	if g.pending.Len() == 0 {
+		return g.emitted.String()
+	}
+	return g.emitted.String() + g.pending.String()
+}
+
+// trailingTagPrefixLen 返回 s 尾部与 target 前缀匹配的最长字节数，防止跨 chunk 切分漏检。
+func trailingTagPrefixLen(s, target string) int {
+	maxCheck := min(len(s), len(target)-1)
+	for n := maxCheck; n > 0; n-- {
+		if strings.HasSuffix(s, target[:n]) {
+			return n
+		}
+	}
+	return 0
+}
+
+// extractStreamableText 在学生流式输出阶段拦截 <subject_tool>...</subject_tool> 标签
+// 与 ```subject_tool...``` 代码围栏（含跨 chunk 拆分前缀），仅返回可安全刷入 SSE 的自然语言文本。
+func (g *StudentStreamGuard) extractStreamableText(chunk string) string {
+	if !g.isStudentRole() || chunk == "" {
+		return chunk
+	}
+	var out strings.Builder
+	data := g.toolPrefixHold + chunk
+	g.toolPrefixHold = ""
+
+	for len(data) > 0 {
+		if g.inSubjectToolBlock {
+			closeTag := subjectToolCloseTag
+			if g.subjectToolFenceMode {
+				closeTag = "```"
+			}
+			prevLen := g.subjectToolBuf.Len()
+			g.subjectToolBuf.WriteString(data)
+			bufStr := g.subjectToolBuf.String()
+			searchStart := max(0, prevLen-len(closeTag)+1)
+			if rel := strings.Index(bufStr[searchStart:], closeTag); rel >= 0 {
+				closeEnd := searchStart + rel + len(closeTag)
+				rem := bufStr[closeEnd:]
+				g.inSubjectToolBlock = false
+				g.subjectToolFenceMode = false
+				g.subjectToolOverflowed = false
+				g.subjectToolBuf.Reset()
+				data = rem
+				continue
+			}
+			if g.subjectToolOverflowed || len([]rune(bufStr)) > studentStreamSubjectToolMaxRunes {
+				if !g.subjectToolOverflowed {
+					logCtx := g.opts.Ctx
+					if logCtx == nil {
+						logCtx = context.Background()
+					}
+					slog.WarnContext(logCtx, "student stream subject_tool block exceeded max runes without closing tag; truncating buffer",
+						"max_runes", studentStreamSubjectToolMaxRunes,
+						"fence_mode", g.subjectToolFenceMode,
+						"session_id", g.opts.SessionID,
+						"user_id", g.opts.UserID,
+					)
+					g.subjectToolOverflowed = true
+				}
+				keep := min(len(bufStr), len(closeTag)-1)
+				tail := bufStr[len(bufStr)-keep:]
+				g.subjectToolBuf.Reset()
+				g.subjectToolBuf.WriteString(tail)
+			}
+			break
+		}
+
+		tagIdx := strings.Index(data, subjectToolOpenTag)
+		fenceIdx := strings.Index(data, subjectToolFenceOpenPrefix)
+		if tagIdx >= 0 && (fenceIdx == -1 || tagIdx < fenceIdx) {
+			out.WriteString(data[:tagIdx])
+			g.inSubjectToolBlock = true
+			g.subjectToolFenceMode = false
+			g.subjectToolOverflowed = false
+			g.subjectToolBuf.Reset()
+			data = data[tagIdx+len(subjectToolOpenTag):]
+			continue
+		}
+		if fenceIdx >= 0 {
+			out.WriteString(data[:fenceIdx])
+			g.inSubjectToolBlock = true
+			g.subjectToolFenceMode = true
+			g.subjectToolOverflowed = false
+			g.subjectToolBuf.Reset()
+			data = data[fenceIdx+len(subjectToolFenceOpenPrefix):]
+			continue
+		}
+
+		holdTag := trailingTagPrefixLen(data, subjectToolOpenTag)
+		holdFence := trailingTagPrefixLen(data, subjectToolFenceOpenPrefix)
+		// 若当前已处于普通代码围栏内部，末尾的 1-3 个反引号属于闭合围栏而非 ```subject_tool 开头，直接放行。
+		if holdFence > 0 && holdFence <= 3 && hasUnclosedCodeFence(g.visibleText()+out.String()+data[:len(data)-holdFence]) {
+			holdFence = 0
+		}
+		holdLen := max(holdTag, holdFence)
+		if holdLen > 0 {
+			out.WriteString(data[:len(data)-holdLen])
+			g.toolPrefixHold = data[len(data)-holdLen:]
+		} else {
+			out.WriteString(data)
+		}
+		break
+	}
+	return out.String()
+}
+
 // Push accepts an upstream LLM delta chunk.
 func (g *StudentStreamGuard) Push(delta string) {
 	if g == nil || g.triggered || delta == "" {
@@ -751,23 +879,28 @@ func (g *StudentStreamGuard) Push(delta string) {
 	if restored == "" {
 		return
 	}
-	g.pending.WriteString(restored)
 	g.accumRaw.WriteString(restored)
 
 	// For student structured-draft JSON streams, defer field-level validation to Finalize
 	// so partial JSON chunks are never corrupted by plain-text Socratic rewrites.
-	if strings.TrimSpace(g.opts.StructuredDraftScenario) != "" && (g.opts.Role == "" || g.opts.Role == "student") {
+	if strings.TrimSpace(g.opts.StructuredDraftScenario) != "" && g.isStudentRole() {
+		g.pending.WriteString(restored)
 		return
 	}
 
-	if g.checkViolation(g.accumRaw.String()) {
+	if streamable := g.extractStreamableText(restored); streamable != "" {
+		g.pending.WriteString(streamable)
+	}
+
+	visible := g.visibleText()
+	if g.checkViolation(g.accumRaw.String(), visible) {
 		return
 	}
 
 	cur := g.pending.String()
 	// 未闭合代码块超过安全缓冲上限时，直接拦截并改写，防止长代码题解绕过或引发内存膨胀。
-	if (g.opts.Role == "" || g.opts.Role == "student") &&
-		(exceedsUnclosedCodeFenceLimit(cur) || exceedsUnclosedCodeFenceLimit(g.accumRaw.String())) {
+	if g.isStudentRole() &&
+		(exceedsUnclosedCodeFenceLimit(cur) || exceedsUnclosedCodeFenceLimit(visible)) {
 		EmitGuardrailEvent(g.opts.Ctx, g.opts.OnGuardrailEvent, GuardrailEventRecord{
 			SchoolID:      g.opts.SchoolID,
 			StudentUserID: g.opts.UserID,
@@ -775,6 +908,26 @@ func (g *StudentStreamGuard) Push(delta string) {
 			Role:          "student",
 			Category:      SafetyCategoryAnswerLeak,
 			RuleHit:       "unclosed_code_fence_overflow",
+			Action:        "rewrite_socratic_reply",
+		})
+		g.triggered = true
+		g.pending.Reset()
+		g.safeFinish = buildHeuristicRewrite(g.opts.ScaffoldStage, g.opts.Subject, g.opts.Locale)
+		return
+	}
+
+	// 未闭合 LaTeX 公式或结论前缀超过安全缓冲上限时，禁止裸刷原始缓冲区，直接二次校验并触发苏格拉底改写。
+	if g.isStudentRole() && exceedsUnclosedLatexLimit(cur) {
+		if g.checkViolation(g.accumRaw.String(), visible) {
+			return
+		}
+		EmitGuardrailEvent(g.opts.Ctx, g.opts.OnGuardrailEvent, GuardrailEventRecord{
+			SchoolID:      g.opts.SchoolID,
+			StudentUserID: g.opts.UserID,
+			SessionID:     g.opts.SessionID,
+			Role:          "student",
+			Category:      SafetyCategoryAnswerLeak,
+			RuleHit:       "unclosed_latex_buffer_overflow",
 			Action:        "rewrite_socratic_reply",
 		})
 		g.triggered = true
@@ -800,13 +953,17 @@ func (g *StudentStreamGuard) FlushBoundary() {
 		return
 	}
 	if tail := g.restorer.Flush(); tail != "" {
-		g.pending.WriteString(tail)
 		g.accumRaw.WriteString(tail)
+		if strings.TrimSpace(g.opts.StructuredDraftScenario) != "" && g.isStudentRole() {
+			g.pending.WriteString(tail)
+		} else if streamable := g.extractStreamableText(tail); streamable != "" {
+			g.pending.WriteString(streamable)
+		}
 	}
 	if g.pending.Len() == 0 {
 		return
 	}
-	if g.checkViolation(g.accumRaw.String()) {
+	if g.checkViolation(g.accumRaw.String(), g.visibleText()) {
 		return
 	}
 	if g.fullBufferMode() {
@@ -823,19 +980,32 @@ func (g *StudentStreamGuard) Finalize(fullUpstreamReply string) string {
 	}
 	if !g.triggered {
 		if tail := g.restorer.Flush(); tail != "" {
-			g.pending.WriteString(tail)
 			g.accumRaw.WriteString(tail)
-		}
-		candidate := g.accumRaw.String()
-		if candidate == "" && fullUpstreamReply != "" {
-			if g.restorer != nil && g.restorer.sanitizer != nil {
-				candidate = g.restorer.sanitizer.Restore(fullUpstreamReply)
-			} else {
-				candidate = fullUpstreamReply
+			if strings.TrimSpace(g.opts.StructuredDraftScenario) != "" && g.isStudentRole() {
+				g.pending.WriteString(tail)
+			} else if streamable := g.extractStreamableText(tail); streamable != "" {
+				g.pending.WriteString(streamable)
 			}
-			g.pending.WriteString(candidate)
 		}
-		if !g.checkViolation(candidate) {
+		g.finalizeSubjectToolState()
+
+		rawCandidate := g.accumRaw.String()
+		visibleCandidate := g.visibleText()
+		if rawCandidate == "" && fullUpstreamReply != "" {
+			if g.restorer != nil && g.restorer.sanitizer != nil {
+				rawCandidate = g.restorer.sanitizer.Restore(fullUpstreamReply)
+			} else {
+				rawCandidate = fullUpstreamReply
+			}
+			if strings.TrimSpace(g.opts.StructuredDraftScenario) != "" && g.isStudentRole() {
+				g.pending.WriteString(rawCandidate)
+			} else if streamable := g.extractStreamableText(rawCandidate); streamable != "" {
+				g.pending.WriteString(streamable)
+			}
+			g.finalizeSubjectToolState()
+			visibleCandidate = g.visibleText()
+		}
+		if !g.checkViolation(rawCandidate, visibleCandidate) {
 			g.flushPendingSafe()
 		}
 	}
@@ -854,8 +1024,25 @@ func (g *StudentStreamGuard) Finalize(fullUpstreamReply string) string {
 	return g.emitted.String()
 }
 
-func (g *StudentStreamGuard) checkViolation(fullText string) bool {
-	safety := EvaluateMinorSafetyOutput(fullText, g.opts.Role, g.opts.Locale)
+func (g *StudentStreamGuard) finalizeSubjectToolState() {
+	if g.toolPrefixHold != "" {
+		// 仅保留良性的尾部反引号（如行内代码 `x` 或闭合普通代码围栏 ```），
+		// 丢弃未闭合的 <subject_tool> 或 ```subject_tool 前缀残片。
+		if !strings.HasPrefix(g.toolPrefixHold, "<") && len(g.toolPrefixHold) <= 3 {
+			g.pending.WriteString(g.toolPrefixHold)
+		}
+		g.toolPrefixHold = ""
+	}
+	if g.inSubjectToolBlock {
+		g.inSubjectToolBlock = false
+		g.subjectToolFenceMode = false
+		g.subjectToolOverflowed = false
+		g.subjectToolBuf.Reset()
+	}
+}
+
+func (g *StudentStreamGuard) checkViolation(rawText, visibleText string) bool {
+	safety := EvaluateMinorSafetyOutput(rawText, g.opts.Role, g.opts.Locale)
 	if safety.Blocked {
 		EmitGuardrailEvent(g.opts.Ctx, g.opts.OnGuardrailEvent, GuardrailEventRecord{
 			SchoolID:      g.opts.SchoolID,
@@ -872,12 +1059,12 @@ func (g *StudentStreamGuard) checkViolation(fullText string) bool {
 		return true
 	}
 
-	if g.opts.Role == "" || g.opts.Role == "student" {
+	if g.isStudentRole() {
 		var soc SocraticGuardResult
 		if strings.TrimSpace(g.opts.StructuredDraftScenario) != "" {
-			soc = GuardStructuredStudentJSONOutput(fullText, g.opts)
+			soc = GuardStructuredStudentJSONOutput(visibleText, g.opts)
 		} else {
-			soc = GuardSocraticOutput(fullText, g.opts)
+			soc = GuardSocraticOutput(visibleText, g.opts)
 		}
 		if soc.Leaked {
 			g.triggered = true
@@ -912,12 +1099,12 @@ func shouldFlushStudentBuffer(buf string) bool {
 	if hasUnclosedCodeFence(buf) {
 		return false
 	}
+	if hasUnclosedLatexOrConclusionPrefix(buf) {
+		return false
+	}
 	runeLen := len([]rune(buf))
 	if runeLen >= studentStreamHardMaxWindowRunes {
 		return true
-	}
-	if hasUnclosedLatexOrConclusionPrefix(buf) {
-		return false
 	}
 	if runeLen >= studentStreamMaxWindowRunes {
 		return true
@@ -1041,6 +1228,17 @@ func exceedsUnclosedCodeFenceLimit(text string) bool {
 	}
 	tail := text[idx+3:]
 	return len([]rune(tail)) >= studentStreamCodeFenceMaxRunes || strings.Count(tail, "\n") >= studentStreamCodeFenceMaxLines
+}
+
+// exceedsUnclosedLatexLimit 判断未闭合 LaTeX 公式或结论前缀缓冲是否超过最大安全缓冲窗口（600 字符）。
+func exceedsUnclosedLatexLimit(text string) bool {
+	if hasUnclosedCodeFence(text) {
+		return false
+	}
+	if !hasUnclosedLatexOrConclusionPrefix(text) {
+		return false
+	}
+	return len([]rune(text)) >= studentStreamLatexMaxRunes
 }
 
 func hasUnclosedLatexOrConclusionPrefix(buf string) bool {

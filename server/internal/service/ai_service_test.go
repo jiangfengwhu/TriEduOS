@@ -693,3 +693,162 @@ func TestGenerateParentWeeklyReport_DefaultWeekRangeRespectsParentTimezone(t *te
 		}
 	})
 }
+
+func TestSendTutorMessageStream_SuppressesSubjectToolStreamAndReturnsGuardedCards(t *testing.T) {
+	t.Run("streams_clean_text_and_returns_sanitized_subject_tool_card", func(t *testing.T) {
+		sseChunks := []string{
+			"我们先在坐标系中观察二次函数顶点变化。",
+			"<subject_",
+			`tool>{"tool_id":"geometry-function-board","title":"二次函数探究","caption":"最终答案是顶点(2,-1)","guiding_question":"观察开口方向与对称轴变化？","initial_state":{"functions":[{"expression":"y=x^2-4x+3","label":"示例曲线"}]}}</sub`,
+			"ject_tool>",
+			"试着拖动参数滑块，说说你的发现？",
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher, _ := w.(http.Flusher)
+			for _, ch := range sseChunks {
+				payload, _ := json.Marshal(map[string]any{
+					"choices": []map[string]any{
+						{"delta": map[string]any{"content": ch}},
+					},
+				})
+				_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
+				flusher.Flush()
+			}
+			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+			flusher.Flush()
+		}))
+		defer srv.Close()
+
+		reg := ai.NewRegistry(config.AIConfig{
+			DefaultProvider: "openai",
+			OpenAIAPIKey:    "sk-test",
+			OpenAIBaseURL:   srv.URL,
+			OpenAIModel:     "gpt-4o-mini",
+		}, srv.Client())
+
+		var persistedAssistant string
+		svc := NewAIService(reg, nil, nil, nil, nil)
+		svc.persistTutorMessagesFn = func(_ context.Context, _, sessionID, userContent, assistantContent string, _ int, _, _ string) (repository.TutorSessionItem, repository.TutorMessageItem, repository.TutorMessageItem, error) {
+			persistedAssistant = assistantContent
+			return repository.TutorSessionItem{ID: sessionID},
+				repository.TutorMessageItem{Role: "user", Content: userContent},
+				repository.TutorMessageItem{ID: "msg-1", Role: "assistant", Content: assistantContent},
+				nil
+		}
+
+		student := &auth.AuthUser{ID: "stu-tool-1", Role: "student", SchoolID: "school-1"}
+		turn := &PreparedTutorTurn{
+			SessionID:     "sess-tool-1",
+			Content:       "二次函数顶点怎么变化？",
+			HintLevel:     1,
+			HintsUsed:     1,
+			ScaffoldStage: "plan",
+			Locale:        "zh-CN",
+			Input: ai.SocraticTutorInput{
+				RequestProviderConfig: ai.RequestProviderConfig{Provider: "openai", Locale: "zh-CN"},
+				Subject:               "数学",
+				StudentMessage:        "二次函数顶点怎么变化？",
+				HintLevel:             1,
+				MaxHintLevel:          4,
+				ScaffoldStage:         "plan",
+			},
+		}
+
+		var received strings.Builder
+		resp, err := svc.SendTutorMessageStream(context.Background(), student, turn, func(delta string) {
+			received.WriteString(delta)
+		})
+		if err != nil {
+			t.Fatalf("SendTutorMessageStream failed: %v", err)
+		}
+
+		streamText := received.String()
+		if strings.Contains(streamText, "<subject_tool") || strings.Contains(streamText, "geometry-function-board") || strings.Contains(streamText, "最终答案") {
+			t.Fatalf("raw subject_tool payload leaked into SSE stream: %q", streamText)
+		}
+		wantText := "我们先在坐标系中观察二次函数顶点变化。试着拖动参数滑块，说说你的发现？"
+		if streamText != wantText || persistedAssistant != wantText || resp.AssistantMessage.Content != wantText {
+			t.Fatalf("stream/persisted/response text mismatch:\nstream:    %q\npersisted: %q\nresponse:  %q", streamText, persistedAssistant, resp.AssistantMessage.Content)
+		}
+		if len(resp.AssistantMessage.ResultCards) != 1 {
+			t.Fatalf("expected 1 sanitized subject_tool ResultCard, got %d", len(resp.AssistantMessage.ResultCards))
+		}
+		card := resp.AssistantMessage.ResultCards[0]
+		if card["cardType"] != "subject_tool" {
+			t.Fatalf("expected cardType=subject_tool, got %v", card["cardType"])
+		}
+		uiPayload, ok := card["uiPayload"].(map[string]any)
+		if !ok {
+			t.Fatalf("expected uiPayload map in ResultCard, got %T", card["uiPayload"])
+		}
+		if caption, _ := uiPayload["caption"].(string); strings.Contains(caption, "最终答案") {
+			t.Fatalf("expected GuardSubjectToolPayloadForStudent to sanitize leaking caption, got %q", caption)
+		}
+	})
+
+	t.Run("interrupted_stream_mid_subject_tool_persists_clean_partial", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher, _ := w.(http.Flusher)
+			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"我们先画出图像观察趋势。<subject_tool>{\\\"tool_id\\\":\\\"geometry-function-board\\\"\"}}]}\n\n")
+			flusher.Flush()
+			_, _ = fmt.Fprint(w, "event: error\ndata: {\"error\":{\"message\":\"upstream disconnect\"}}\n\n")
+			flusher.Flush()
+		}))
+		defer srv.Close()
+
+		reg := ai.NewRegistry(config.AIConfig{
+			DefaultProvider: "openai",
+			OpenAIAPIKey:    "sk-test",
+			OpenAIBaseURL:   srv.URL,
+			OpenAIModel:     "gpt-4o-mini",
+		}, srv.Client())
+
+		var persistedAssistant string
+		svc := NewAIService(reg, nil, nil, nil, nil)
+		svc.persistTutorMessagesFn = func(_ context.Context, _, sessionID, userContent, assistantContent string, _ int, _, _ string) (repository.TutorSessionItem, repository.TutorMessageItem, repository.TutorMessageItem, error) {
+			persistedAssistant = assistantContent
+			return repository.TutorSessionItem{ID: sessionID},
+				repository.TutorMessageItem{Role: "user", Content: userContent},
+				repository.TutorMessageItem{Role: "assistant", Content: assistantContent},
+				nil
+		}
+
+		student := &auth.AuthUser{ID: "stu-tool-2", Role: "student", SchoolID: "school-1"}
+		turn := &PreparedTutorTurn{
+			SessionID:     "sess-tool-2",
+			Content:       "怎么看函数图像？",
+			HintLevel:     1,
+			HintsUsed:     1,
+			ScaffoldStage: "plan",
+			Locale:        "zh-CN",
+			Input: ai.SocraticTutorInput{
+				RequestProviderConfig: ai.RequestProviderConfig{Provider: "openai", Locale: "zh-CN"},
+				Subject:               "数学",
+				StudentMessage:        "怎么看函数图像？",
+				HintLevel:             1,
+				MaxHintLevel:          4,
+				ScaffoldStage:         "plan",
+			},
+		}
+
+		var received strings.Builder
+		_, err := svc.SendTutorMessageStream(context.Background(), student, turn, func(delta string) {
+			received.WriteString(delta)
+		})
+		if err == nil {
+			t.Fatalf("expected interruption error")
+		}
+		interrupted, ok := errors.AsType[*TutorStreamInterruptedError](err)
+		if !ok || !interrupted.PartialSaved {
+			t.Fatalf("expected *TutorStreamInterruptedError with PartialSaved=true, got %v", err)
+		}
+		if strings.Contains(received.String(), "<subject_tool") || strings.Contains(persistedAssistant, "<subject_tool") {
+			t.Fatalf("raw subject_tool leaked on interrupted stream: stream=%q persisted=%q", received.String(), persistedAssistant)
+		}
+		if persistedAssistant != "我们先画出图像观察趋势。" {
+			t.Fatalf("unexpected persisted partial: %q", persistedAssistant)
+		}
+	})
+}
