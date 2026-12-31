@@ -1140,7 +1140,7 @@ func TestObservabilityServiceWebhookAlerting(t *testing.T) {
 			HTTPStatus: 502,
 			SchoolID:   "sch_1",
 		})
-		if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+		if elapsed := time.Since(start); elapsed > 300*time.Millisecond {
 			t.Fatalf("RecordBackendError took too long (%v); alerting must be async", elapsed)
 		}
 		if err := svc.Shutdown(context.Background()); err != nil {

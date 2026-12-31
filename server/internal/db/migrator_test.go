@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1021,5 +1022,114 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 	// Verify CheckHealth works against the live PostgreSQL 16 pool.
 	if err := CheckHealth(ctx, pool); err != nil {
 		t.Fatalf("CheckHealth failed: %v", err)
+	}
+}
+
+func TestWithSearchPath(t *testing.T) {
+	t.Run("URL DSN preserves existing query params and sets search_path", func(t *testing.T) {
+		got, err := WithSearchPath("postgres://trieduos:pw@127.0.0.1:5432/trieduos_test?sslmode=disable", "pkg_service_1")
+		if err != nil {
+			t.Fatalf("WithSearchPath failed: %v", err)
+		}
+		if !strings.Contains(got, "sslmode=disable") || !strings.Contains(got, "search_path=pkg_service_1") {
+			t.Fatalf("unexpected scoped URL DSN: %q", got)
+		}
+		// Replacing existing search_path must not duplicate the query param.
+		got2, err := WithSearchPath(got, "pkg_service_2")
+		if err != nil {
+			t.Fatalf("WithSearchPath replace failed: %v", err)
+		}
+		if strings.Contains(got2, "pkg_service_1") || !strings.Contains(got2, "search_path=pkg_service_2") {
+			t.Fatalf("expected search_path replacement, got %q", got2)
+		}
+	})
+
+	t.Run("keyword DSN sets or replaces search_path", func(t *testing.T) {
+		got, err := WithSearchPath("host=127.0.0.1 port=5432 dbname=trieduos_test sslmode=disable", "pkg_repo_1")
+		if err != nil {
+			t.Fatalf("WithSearchPath failed: %v", err)
+		}
+		if !strings.Contains(got, "search_path=pkg_repo_1") {
+			t.Fatalf("expected search_path in keyword DSN, got %q", got)
+		}
+		got2, err := WithSearchPath(got, "pkg_repo_2")
+		if err != nil {
+			t.Fatalf("WithSearchPath replace failed: %v", err)
+		}
+		if strings.Contains(got2, "pkg_repo_1") || !strings.Contains(got2, "search_path=pkg_repo_2") {
+			t.Fatalf("expected replaced search_path in keyword DSN, got %q", got2)
+		}
+	})
+}
+
+func TestRunMigrationsFS_ConcurrentSameSchemaSafe(t *testing.T) {
+	testDSN := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if testDSN == "" {
+		t.Skip("TEST_DATABASE_URL is not set; skipping PostgreSQL 16 concurrent migration test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	adminPool, err := OpenPostgres(ctx, PoolConfig{URL: testDSN, MaxConns: 2, MinConns: 1})
+	if err != nil {
+		t.Fatalf("OpenPostgres(admin) failed: %v", err)
+	}
+	defer adminPool.Close()
+
+	schemaName := fmt.Sprintf("test_mig_conc_%d", time.Now().UTC().UnixNano())
+	if _, err := adminPool.Exec(ctx, fmt.Sprintf(`CREATE SCHEMA "%s"`, schemaName)); err != nil {
+		t.Fatalf("create isolated test schema %s: %v", schemaName, err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cleanupCancel()
+		_, _ = adminPool.Exec(cleanupCtx, fmt.Sprintf(`DROP SCHEMA IF EXISTS "%s" CASCADE`, schemaName))
+	})
+
+	const workers = 8
+	pool, err := OpenPostgres(ctx, PoolConfig{
+		URL:        testDSN,
+		MaxConns:   workers,
+		MinConns:   2,
+		SearchPath: schemaName,
+	})
+	if err != nil {
+		t.Fatalf("OpenPostgres(schema=%s) failed: %v", schemaName, err)
+	}
+	defer pool.Close()
+
+	startGate := make(chan struct{})
+	results := make([]*MigrationResult, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-startGate
+			results[idx], errs[idx] = RunMigrationsFS(ctx, pool, embeddedmigrations.FS)
+		}(i)
+	}
+	close(startGate)
+	wg.Wait()
+
+	appliedRunners := 0
+	for i := range workers {
+		if errs[i] != nil {
+			t.Fatalf("worker %d RunMigrationsFS failed concurrently: %v", i, errs[i])
+		}
+		if results[i] == nil || results[i].Total != expectedMigrationCount {
+			t.Fatalf("worker %d unexpected migration result: %+v", i, results[i])
+		}
+		if len(results[i].Applied) == expectedMigrationCount {
+			appliedRunners++
+		} else if len(results[i].Applied) != 0 || len(results[i].Skipped) != expectedMigrationCount {
+			t.Fatalf("worker %d expected either full apply or full skip, got applied=%d skipped=%d",
+				i, len(results[i].Applied), len(results[i].Skipped))
+		}
+	}
+	if appliedRunners != 1 {
+		t.Fatalf("expected exactly 1 worker to apply all migrations under advisory lock, got %d", appliedRunners)
 	}
 }

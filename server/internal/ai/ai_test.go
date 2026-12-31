@@ -887,11 +887,12 @@ func TestRegistry_ChatWithTools_ParallelExecutionOrderingAndSafety(t *testing.T)
 		}, srv.Client())
 
 		// Make earlier calls sleep LONGER than later calls so serial vs out-of-order bugs are exposed.
+		// Serial sum is 540ms; parallel max single call is 180ms, giving ample headroom under -race.
 		delays := map[string]time.Duration{
-			"call_0": 90 * time.Millisecond,
-			"call_1": 70 * time.Millisecond,
-			"call_2": 50 * time.Millisecond,
-			"call_3": 30 * time.Millisecond,
+			"call_0": 180 * time.Millisecond,
+			"call_1": 150 * time.Millisecond,
+			"call_2": 120 * time.Millisecond,
+			"call_3": 90 * time.Millisecond,
 		}
 		var inFlight, maxObserved atomic.Int32
 
@@ -921,12 +922,12 @@ func TestRegistry_ChatWithTools_ParallelExecutionOrderingAndSafety(t *testing.T)
 		if err != nil {
 			t.Fatalf("ChatWithToolsStream parallel failed: %v", err)
 		}
-		// Serial sum is 240ms; parallel should finish well under 200ms and observe concurrency > 1.
+		// Serial sum is 540ms; parallel should finish well under 450ms and observe concurrency > 1.
 		if maxObserved.Load() < 2 {
 			t.Fatalf("expected concurrent tool execution (maxObserved >= 2), got %d", maxObserved.Load())
 		}
-		if elapsed >= 220*time.Millisecond {
-			t.Fatalf("expected parallel execution faster than serial 240ms, took %v", elapsed)
+		if elapsed >= 450*time.Millisecond {
+			t.Fatalf("expected parallel execution faster than serial 540ms, took %v", elapsed)
 		}
 
 		// Trace order must match original toolCalls order

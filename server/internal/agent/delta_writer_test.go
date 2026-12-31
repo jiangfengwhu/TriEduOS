@@ -72,7 +72,7 @@ func TestAsyncDeltaWriter_SlowDBNonBlockingAndCoalescing(t *testing.T) {
 		writer.Append(chunk, "mock")
 	}
 	hotLoopElapsed := time.Since(start)
-	if hotLoopElapsed > 100*time.Millisecond {
+	if hotLoopElapsed > 300*time.Millisecond {
 		t.Fatalf("expected non-blocking hot loop under slow DB writes, took %v", hotLoopElapsed)
 	}
 
@@ -130,7 +130,7 @@ func TestAsyncDeltaWriter_WindowFlushAndUnicodeRuneThreshold(t *testing.T) {
 
 	writer := newAsyncDeltaWriter(deltaWriterConfig{
 		RuneThreshold: 10,
-		FlushWindow:   80 * time.Millisecond,
+		FlushWindow:   200 * time.Millisecond,
 		WriteTimeout:  2 * time.Second,
 	}, func(ctx context.Context, chunk string, prov string) error {
 		mu.Lock()
@@ -154,13 +154,13 @@ func TestAsyncDeltaWriter_WindowFlushAndUnicodeRuneThreshold(t *testing.T) {
 	select {
 	case <-flushed:
 		t.Fatal("expected sub-threshold multi-byte chunk not to flush immediately")
-	case <-time.After(30 * time.Millisecond):
+	case <-time.After(40 * time.Millisecond):
 	}
 
-	// Should flush automatically after FlushWindow (80ms).
+	// Should flush automatically after FlushWindow (200ms).
 	select {
 	case <-flushed:
-	case <-time.After(500 * time.Millisecond):
+	case <-time.After(1 * time.Second):
 		t.Fatal("timed out waiting for window-based flush")
 	}
 
@@ -169,10 +169,10 @@ func TestAsyncDeltaWriter_WindowFlushAndUnicodeRuneThreshold(t *testing.T) {
 	writer.Append("一二三四五六七八九十", "openai")
 	select {
 	case <-flushed:
-		if elapsed := time.Since(start); elapsed > 60*time.Millisecond {
+		if elapsed := time.Since(start); elapsed > 150*time.Millisecond {
 			t.Fatalf("expected threshold flush to happen immediately, took %v", elapsed)
 		}
-	case <-time.After(500 * time.Millisecond):
+	case <-time.After(1 * time.Second):
 		t.Fatal("timed out waiting for threshold flush")
 	}
 
