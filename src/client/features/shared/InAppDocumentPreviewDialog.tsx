@@ -26,6 +26,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { useCloseOnRouteChange } from "@/hooks/use-close-on-route-change";
 import {
   detectDocumentPreviewKind,
   extractFilenameFromUrlOrKey,
@@ -108,6 +109,11 @@ export function InAppDocumentPreviewDialog({
   const [textTruncated, setTextTruncated] = useState(false);
   const [textReloadNonce, setTextReloadNonce] = useState(0);
   const [copiedText, setCopiedText] = useState(false);
+
+  // 路由（pathname / hash）切换时自动关闭站内文档/PDF 预览弹窗，避免遮挡新页面
+  useCloseOnRouteChange(open && Boolean(resolvedUrl), () => {
+    onOpenChange(false);
+  });
 
   // Reset local viewer state whenever url or open changes
   useEffect(() => {

@@ -10,13 +10,19 @@ import {
   RotateCcw,
   RotateCw,
   Search,
+  X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
-import { clampPdfPage, clampPdfZoom } from "./document-preview-utils";
+import {
+  buildPrioritizedPdfSearchOrder,
+  clampPdfPage,
+  clampPdfZoom,
+  formatPdfTotalPagesLabel,
+} from "./document-preview-utils";
 
 interface PdfOutlineNode {
   id: string;
@@ -63,7 +69,7 @@ export default function InAppPdfViewer({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
 
-  const [numPages, setNumPages] = useState(1);
+  const [numPages, setNumPages] = useState<number | null>(null);
   const [currentPage, setCurrentPage] = useState(() => Math.max(1, Math.floor(initialPage || 1)));
   const [pageInput, setPageInput] = useState(() => String(Math.max(1, Math.floor(initialPage || 1))));
   const [zoom, setZoom] = useState(100);
@@ -75,6 +81,8 @@ export default function InAppPdfViewer({
 
   const [searchQuery, setSearchQuery] = useState("");
   const [searching, setSearching] = useState(false);
+  const [searchProgress, setSearchProgress] = useState<{ scanned: number; total: number } | null>(null);
+  const [searchCompleted, setSearchCompleted] = useState(false);
   const [searchMatches, setSearchMatches] = useState<PdfSearchMatch[]>([]);
   const [activeMatchIdx, setActiveMatchIdx] = useState(-1);
 
@@ -82,6 +90,7 @@ export default function InAppPdfViewer({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const renderTaskRef = useRef<PdfRenderTask | null>(null);
   const textCacheRef = useRef<Map<number, string>>(new Map());
+  const searchSessionRef = useRef(0);
   const onPageChangeRef = useRef(onPageChange);
   onPageChangeRef.current = onPageChange;
 
@@ -100,10 +109,15 @@ export default function InAppPdfViewer({
     let cancelled = false;
     let activeTask: ReturnType<typeof import("pdfjs-dist").getDocument> | null = null;
 
+    searchSessionRef.current += 1;
     setLoading(true);
     setErrorMsg(null);
     setDoc(null);
+    setNumPages(null);
     setOutlineItems([]);
+    setSearching(false);
+    setSearchProgress(null);
+    setSearchCompleted(false);
     setSearchMatches([]);
     setActiveMatchIdx(-1);
     textCacheRef.current.clear();
@@ -199,6 +213,7 @@ export default function InAppPdfViewer({
 
     return () => {
       cancelled = true;
+      searchSessionRef.current += 1;
       renderTaskRef.current?.cancel();
       renderTaskRef.current = null;
       if (activeTask) {
@@ -267,6 +282,7 @@ export default function InAppPdfViewer({
 
   const goToPage = useCallback(
     (nextPage: number) => {
+      if (numPages === null) return;
       const clamped = clampPdfPage(nextPage, numPages);
       setCurrentPage(clamped);
       setPageInput(String(clamped));
@@ -298,49 +314,100 @@ export default function InAppPdfViewer({
     }
   };
 
+  const handleCancelSearch = useCallback(() => {
+    searchSessionRef.current += 1;
+    setSearching(false);
+    setSearchProgress(null);
+  }, []);
+
   const handleSearchSubmit = async (e: SyntheticEvent<HTMLFormElement>) => {
     e.preventDefault();
     const query = searchQuery.trim().toLowerCase();
+    // 发起新搜索时立即终止上一次未完成的扫描任务
+    searchSessionRef.current += 1;
+    const sessionId = searchSessionRef.current;
+
     if (!doc || !query) {
+      setSearching(false);
+      setSearchProgress(null);
+      setSearchCompleted(false);
       setSearchMatches([]);
       setActiveMatchIdx(-1);
       return;
     }
 
+    const totalPages = Math.max(1, doc.numPages);
+    const pageOrder = buildPrioritizedPdfSearchOrder(currentPage, totalPages);
     setSearching(true);
+    setSearchCompleted(false);
+    setSearchMatches([]);
+    setActiveMatchIdx(-1);
+    setSearchProgress({ scanned: 0, total: totalPages });
+
+    const matches: PdfSearchMatch[] = [];
+    let selectedPageNumber: number | null = null;
+    const CHUNK_SIZE = 4;
+
+    const scanSinglePage = async (pageNum: number): Promise<PdfSearchMatch | null> => {
+      let text = textCacheRef.current.get(pageNum);
+      if (text === undefined) {
+        const page = await doc.getPage(pageNum);
+        const content = await page.getTextContent();
+        text = content.items
+          .map((item) => ("str" in item && typeof item.str === "string" ? item.str : ""))
+          .join(" ");
+        textCacheRef.current.set(pageNum, text);
+      }
+      const lower = text.toLowerCase();
+      const hitIdx = lower.indexOf(query);
+      if (hitIdx === -1) return null;
+      const start = Math.max(0, hitIdx - 18);
+      const end = Math.min(text.length, hitIdx + query.length + 28);
+      return {
+        pageNumber: pageNum,
+        snippet: text.slice(start, end).trim(),
+      };
+    };
+
     try {
-      const matches: PdfSearchMatch[] = [];
-      const maxSearchPages = Math.min(doc.numPages, 120);
-      for (let p = 1; p <= maxSearchPages; p += 1) {
-        let text = textCacheRef.current.get(p);
-        if (text === undefined) {
-          const page = await doc.getPage(p);
-          const content = await page.getTextContent();
-          text = content.items
-            .map((item) => ("str" in item && typeof item.str === "string" ? item.str : ""))
-            .join(" ");
-          textCacheRef.current.set(p, text);
+      for (let i = 0; i < pageOrder.length; i += 1) {
+        if (searchSessionRef.current !== sessionId) return;
+        const pageNum = pageOrder[i]!;
+        const match = await scanSinglePage(pageNum);
+        if (searchSessionRef.current !== sessionId) return;
+
+        if (match) {
+          matches.push(match);
+          matches.sort((a, b) => a.pageNumber - b.pageNumber);
+          if (selectedPageNumber === null) {
+            selectedPageNumber = match.pageNumber;
+            if (match.pageNumber !== currentPage) {
+              goToPage(match.pageNumber);
+            }
+          }
+          const nextIdx = matches.findIndex((m) => m.pageNumber === selectedPageNumber);
+          setSearchMatches([...matches]);
+          setActiveMatchIdx(nextIdx >= 0 ? nextIdx : 0);
         }
-        const lower = text.toLowerCase();
-        const hitIdx = lower.indexOf(query);
-        if (hitIdx !== -1) {
-          const start = Math.max(0, hitIdx - 18);
-          const end = Math.min(text.length, hitIdx + query.length + 28);
-          matches.push({
-            pageNumber: p,
-            snippet: text.slice(start, end).trim(),
+
+        const scanned = i + 1;
+        // 优先页（第 1 步）或每完成一个分片立即刷新进度并让出主线程，避免界面卡顿
+        if (i === 0 || scanned % CHUNK_SIZE === 0 || scanned === pageOrder.length) {
+          setSearchProgress({ scanned, total: totalPages });
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 0);
           });
         }
       }
-      setSearchMatches(matches);
-      if (matches.length > 0) {
-        setActiveMatchIdx(0);
-        goToPage(matches[0].pageNumber);
-      } else {
-        setActiveMatchIdx(-1);
+
+      if (searchSessionRef.current === sessionId) {
+        setSearchCompleted(true);
       }
     } finally {
-      setSearching(false);
+      if (searchSessionRef.current === sessionId) {
+        setSearching(false);
+        setSearchProgress(null);
+      }
     }
   };
 
@@ -405,7 +472,7 @@ export default function InAppPdfViewer({
               data-testid="in-app-pdf-page-indicator"
               className="text-xs tabular-nums text-ink-muted"
             >
-              / {numPages} 页
+              / {formatPdfTotalPagesLabel(numPages)} 页
             </span>
           </form>
 
@@ -416,7 +483,7 @@ export default function InAppPdfViewer({
             className="size-8"
             aria-label="下一页"
             data-testid="in-app-pdf-next-btn"
-            disabled={loading || currentPage >= numPages}
+            disabled={loading || numPages === null || currentPage >= numPages}
             onClick={() => goToPage(currentPage + 1)}
           >
             <ChevronRight className="size-4" />
@@ -498,7 +565,7 @@ export default function InAppPdfViewer({
                 size="sm"
                 variant="outline"
                 className="h-8 gap-1 px-2 text-xs"
-                disabled={loading || searching || !searchQuery.trim()}
+                disabled={loading || !searchQuery.trim()}
                 data-testid="in-app-pdf-search-btn"
               >
                 {searching ? (
@@ -508,6 +575,24 @@ export default function InAppPdfViewer({
                 )}
                 <span>查找</span>
               </Button>
+              {searching && searchProgress ? (
+                <div className="flex items-center gap-1" data-testid="in-app-pdf-search-progress">
+                  <Badge variant="outline" className="text-xs tabular-nums text-ink-muted">
+                    搜索中 {searchProgress.scanned}/{searchProgress.total}
+                  </Badge>
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    className="size-7"
+                    aria-label="取消搜索"
+                    data-testid="in-app-pdf-search-cancel-btn"
+                    onClick={handleCancelSearch}
+                  >
+                    <X className="size-3.5" />
+                  </Button>
+                </div>
+              ) : null}
               {searchMatches.length > 0 ? (
                 <div className="flex items-center gap-1">
                   <Badge variant="secondary" className="text-xs tabular-nums">
@@ -534,6 +619,10 @@ export default function InAppPdfViewer({
                     <ChevronRight className="size-3.5" />
                   </Button>
                 </div>
+              ) : searchCompleted && !searching && searchQuery.trim() ? (
+                <span className="text-xs text-ink-muted" data-testid="in-app-pdf-search-empty">
+                  未找到匹配
+                </span>
               ) : null}
             </form>
           ) : null}

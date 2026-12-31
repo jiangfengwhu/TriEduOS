@@ -26,6 +26,7 @@ import {
   listClassStudents,
 } from "@/api";
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
+import { useCloseOnRouteChange } from "@/hooks/use-close-on-route-change";
 import {
   getSubjectTagLabel,
   partitionSubjectToolPluginsBySubject,
@@ -76,6 +77,8 @@ export interface TeacherClassroomToolkitProps {
   compact?: boolean;
   initialSubjectToolId?: SubjectToolId | null;
   onConsumeInitialSubjectToolId?: () => void;
+  /** 当由外层 Sheet/工作台统一托管学科教具弹窗时传入，避免双层 Dialog 叠压 */
+  onLaunchSubjectTool?: (toolId: SubjectToolId) => void;
 }
 
 const DEFAULT_DEMO_NAMES = ["林星辰", "周子墨", "陈雨桐", "王浩然", "苏明月", "陆嘉禾"];
@@ -92,6 +95,7 @@ export function TeacherClassroomToolkit({
   compact = false,
   initialSubjectToolId = null,
   onConsumeInitialSubjectToolId,
+  onLaunchSubjectTool,
 }: TeacherClassroomToolkitProps) {
   const { guardWrite } = useRoleSandboxWriteGuard("教师");
   const activeClass = useMemo(
@@ -119,17 +123,32 @@ export function TeacherClassroomToolkit({
   const [remainingSeconds, setRemainingSeconds] = useState(180);
   const [running, setRunning] = useState(false);
 
-  // 原生站内学科互动教具工作台状态
-  const [activeSubjectToolId, setActiveSubjectToolId] = useState<SubjectToolId | null>(
-    initialSubjectToolId ?? null,
+  // 原生站内学科互动教具工作台状态（仅在未由外层 Sheet 托管时内部使用）
+  const [internalSubjectToolId, setInternalSubjectToolId] = useState<SubjectToolId | null>(
+    onLaunchSubjectTool ? null : (initialSubjectToolId ?? null),
   );
   const [otherToolsExpanded, setOtherToolsExpanded] = useState(false);
 
+  const handleOpenSubjectTool = useCallback(
+    (toolId: SubjectToolId) => {
+      if (onLaunchSubjectTool) {
+        onLaunchSubjectTool(toolId);
+      } else {
+        setInternalSubjectToolId(toolId);
+      }
+    },
+    [onLaunchSubjectTool],
+  );
+
   useEffect(() => {
     if (!initialSubjectToolId) return;
-    setActiveSubjectToolId(initialSubjectToolId);
+    handleOpenSubjectTool(initialSubjectToolId);
     onConsumeInitialSubjectToolId?.();
-  }, [initialSubjectToolId, onConsumeInitialSubjectToolId]);
+  }, [initialSubjectToolId, handleOpenSubjectTool, onConsumeInitialSubjectToolId]);
+
+  useCloseOnRouteChange(internalSubjectToolId !== null, () => {
+    setInternalSubjectToolId(null);
+  });
 
   const partitionedSubjectTools = useMemo(
     () => partitionSubjectToolPluginsBySubject(activeClass?.subject, "teacher"),
@@ -142,8 +161,8 @@ export function TeacherClassroomToolkit({
   );
 
   const activeSubjectPlugin = useMemo(
-    () => allTeacherTools.find((p) => p.id === activeSubjectToolId) ?? null,
-    [allTeacherTools, activeSubjectToolId],
+    () => allTeacherTools.find((p) => p.id === internalSubjectToolId) ?? null,
+    [allTeacherTools, internalSubjectToolId],
   );
 
   const renderSubjectToolButton = (plugin: SubjectToolPlugin, pinned: boolean) => {
@@ -153,7 +172,7 @@ export function TeacherClassroomToolkit({
         key={plugin.id}
         type="button"
         data-testid={`toolkit-subject-tool-${plugin.id}`}
-        onClick={() => setActiveSubjectToolId(plugin.id)}
+        onClick={() => handleOpenSubjectTool(plugin.id)}
         className="flex items-start justify-between gap-2.5 rounded-sm border border-line-soft bg-paper/80 p-3 text-left transition-[background-color,border-color,transform] motion-reduce:transition-none hover:border-ink-you hover:bg-paper-shade/60 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ink-you"
       >
         <div className="flex min-w-0 items-start gap-2.5">
@@ -577,71 +596,97 @@ export function TeacherClassroomToolkit({
       </Paper>
 
       {/* 站内原生学科教具宽居中演示工作台 */}
-      <Dialog
-        open={activeSubjectToolId !== null}
-        onOpenChange={(open) => {
-          if (!open) setActiveSubjectToolId(null);
-        }}
-      >
-        <DialogContent
-          data-testid="teacher-subject-tool-workbench-dialog"
-          data-layout-mode="workspace"
-          className="flex h-[92vh] max-h-[92vh] w-full max-w-[min(96vw,1320px)] flex-col gap-3 overflow-hidden p-5 sm:max-w-[min(96vw,1320px)]"
-        >
-          <DialogHeader className="shrink-0 space-y-1 pr-8 text-left">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <DialogTitle className="font-hand text-xl font-bold text-ink">
-                {activeSubjectPlugin?.name ?? "学科互动教具演示工作台"}
-              </DialogTitle>
-              <div className="flex flex-wrap items-center gap-1" role="group" aria-label="切换学科教具">
-                {allTeacherTools.map((plugin) => (
-                  <Button
-                    key={plugin.id}
-                    type="button"
-                    size="sm"
-                    variant={activeSubjectToolId === plugin.id ? "secondary" : "outline"}
-                    data-testid={`workbench-switch-tool-${plugin.id}`}
-                    className="h-7 px-2 text-xs"
-                    onClick={() => setActiveSubjectToolId(plugin.id)}
-                  >
-                    {plugin.name.split("与")[0]}
-                  </Button>
-                ))}
-              </div>
-            </div>
-            <DialogDescription className="text-xs text-ink-muted">
-              {activeSubjectPlugin?.description ?? "站内原生交互式学科教学演示工作台，支持课堂全屏推演与实时度量。"}
-            </DialogDescription>
-          </DialogHeader>
-
-          <ScrollCueContainer
-            direction="vertical"
-            showScrollButtons={false}
-            className="min-h-0 flex-1"
-            viewportClassName="h-full pr-1 pb-2"
-          >
-            {activeSubjectToolId ? (
-              <Suspense
-                fallback={
-                  <div className="flex min-h-64 flex-col items-center justify-center gap-2 rounded-sm border border-dashed border-line-soft bg-paper-shade/40 p-8 text-xs text-ink-muted">
-                    <Loader2 className="size-5 animate-spin text-ink-you motion-reduce:animate-none" />
-                    <span>正在按需加载学科教具工作台...</span>
-                  </div>
-                }
-              >
-                <LazySubjectToolHost
-                  key={activeSubjectToolId}
-                  toolId={activeSubjectToolId}
-                  subject={activeClass?.subject}
-                  mode="interactive"
-                  showHeader={false}
-                />
-              </Suspense>
-            ) : null}
-          </ScrollCueContainer>
-        </DialogContent>
-      </Dialog>
+      {!onLaunchSubjectTool ? (
+        <SubjectToolWorkbenchDialog
+          activeSubjectToolId={internalSubjectToolId}
+          onChangeSubjectToolId={setInternalSubjectToolId}
+          allTeacherTools={allTeacherTools}
+          activeSubjectPlugin={activeSubjectPlugin}
+          subject={activeClass?.subject}
+        />
+      ) : null}
     </div>
+  );
+}
+
+function SubjectToolWorkbenchDialog({
+  activeSubjectToolId,
+  onChangeSubjectToolId,
+  allTeacherTools,
+  activeSubjectPlugin,
+  subject,
+}: {
+  activeSubjectToolId: SubjectToolId | null;
+  onChangeSubjectToolId: (toolId: SubjectToolId | null) => void;
+  allTeacherTools: SubjectToolPlugin[];
+  activeSubjectPlugin: SubjectToolPlugin | null;
+  subject?: string;
+}) {
+  return (
+    <Dialog
+      open={activeSubjectToolId !== null}
+      onOpenChange={(open) => {
+        if (!open) onChangeSubjectToolId(null);
+      }}
+    >
+      <DialogContent
+        data-testid="teacher-subject-tool-workbench-dialog"
+        data-layout-mode="workspace"
+        className="flex h-[92vh] max-h-[92vh] w-full max-w-[min(96vw,1320px)] flex-col gap-3 overflow-hidden p-5 sm:max-w-[min(96vw,1320px)]"
+      >
+        <DialogHeader className="shrink-0 space-y-1 pr-8 text-left">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <DialogTitle className="font-hand text-xl font-bold text-ink">
+              {activeSubjectPlugin?.name ?? "学科互动教具演示工作台"}
+            </DialogTitle>
+            <div className="flex flex-wrap items-center gap-1" role="group" aria-label="切换学科教具">
+              {allTeacherTools.map((plugin) => (
+                <Button
+                  key={plugin.id}
+                  type="button"
+                  size="sm"
+                  variant={activeSubjectToolId === plugin.id ? "secondary" : "outline"}
+                  data-testid={`workbench-switch-tool-${plugin.id}`}
+                  className="h-7 px-2 text-xs"
+                  onClick={() => onChangeSubjectToolId(plugin.id)}
+                >
+                  {plugin.name.split("与")[0]}
+                </Button>
+              ))}
+            </div>
+          </div>
+          <DialogDescription className="text-xs text-ink-muted">
+            {activeSubjectPlugin?.description ?? "站内原生交互式学科教学演示工作台，支持课堂全屏推演与实时度量。"}
+          </DialogDescription>
+        </DialogHeader>
+
+        <ScrollCueContainer
+          direction="vertical"
+          showScrollButtons={false}
+          className="min-h-0 flex-1"
+          viewportClassName="h-full pr-1 pb-2"
+        >
+          {activeSubjectToolId ? (
+            <Suspense
+              fallback={
+                <div className="flex min-h-64 flex-col items-center justify-center gap-2 rounded-sm border border-dashed border-line-soft bg-paper-shade/40 p-8 text-xs text-ink-muted">
+                  <Loader2 className="size-5 animate-spin text-ink-you motion-reduce:animate-none" />
+                  <span>正在按需加载学科教具工作台...</span>
+                </div>
+              }
+            >
+              <LazySubjectToolHost
+                key={activeSubjectToolId}
+                toolId={activeSubjectToolId}
+                subject={subject}
+                mode="interactive"
+                showHeader={false}
+              />
+            </Suspense>
+          ) : null}
+        </ScrollCueContainer>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -653,35 +698,107 @@ export function TeacherClassroomToolkitSheet({
   onSelectClassId,
   initialSubjectToolId = null,
   onConsumeInitialSubjectToolId,
+  activeSubjectToolId: controlledSubjectToolId,
+  onActiveSubjectToolIdChange,
 }: TeacherClassroomToolkitProps & {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  activeSubjectToolId?: SubjectToolId | null;
+  onActiveSubjectToolIdChange?: (toolId: SubjectToolId | null) => void;
 }) {
+  const [uncontrolledSubjectToolId, setUncontrolledSubjectToolId] = useState<SubjectToolId | null>(
+    initialSubjectToolId ?? null,
+  );
+  const isControlledTool = controlledSubjectToolId !== undefined;
+  const activeSubjectToolId = isControlledTool
+    ? controlledSubjectToolId
+    : uncontrolledSubjectToolId;
+
+  const setActiveSubjectToolId = useCallback(
+    (next: SubjectToolId | null) => {
+      if (!isControlledTool) {
+        setUncontrolledSubjectToolId(next);
+      }
+      onActiveSubjectToolIdChange?.(next);
+    },
+    [isControlledTool, onActiveSubjectToolIdChange],
+  );
+
+  // 从课堂工具箱或快捷命令启动具体学科教具时，自动收起工具箱弹窗，避免双层 Dialog 叠压
+  const handleLaunchSubjectTool = useCallback(
+    (toolId: SubjectToolId) => {
+      onOpenChange(false);
+      setActiveSubjectToolId(toolId);
+    },
+    [onOpenChange, setActiveSubjectToolId],
+  );
+
+  useEffect(() => {
+    if (!initialSubjectToolId) return;
+    handleLaunchSubjectTool(initialSubjectToolId);
+    onConsumeInitialSubjectToolId?.();
+  }, [initialSubjectToolId, handleLaunchSubjectTool, onConsumeInitialSubjectToolId]);
+
+  // 路由（pathname / hash）变化时自动关闭课堂工具箱与学科教具弹窗
+  useCloseOnRouteChange(open || activeSubjectToolId !== null, () => {
+    onOpenChange(false);
+    setActiveSubjectToolId(null);
+  });
+
+  const activeClass = useMemo(
+    () => classes.find((c) => c.id === selectedClassId) ?? classes[0] ?? null,
+    [classes, selectedClassId],
+  );
+
+  const partitionedSubjectTools = useMemo(
+    () => partitionSubjectToolPluginsBySubject(activeClass?.subject, "teacher"),
+    [activeClass?.subject],
+  );
+
+  const allTeacherTools = useMemo(
+    () => [...partitionedSubjectTools.matched, ...partitionedSubjectTools.others],
+    [partitionedSubjectTools.matched, partitionedSubjectTools.others],
+  );
+
+  const activeSubjectPlugin = useMemo(
+    () => allTeacherTools.find((p) => p.id === activeSubjectToolId) ?? null,
+    [allTeacherTools, activeSubjectToolId],
+  );
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        data-testid="teacher-classroom-toolkit-dialog"
-        data-layout-mode="workspace"
-        className="flex h-[88vh] max-h-[88vh] w-full max-w-[min(94vw,960px)] flex-col overflow-x-hidden sm:max-w-[min(94vw,960px)]"
-      >
-        <DialogHeader className="min-w-0">
-          <DialogTitle className="font-hand text-xl">课堂工具箱与学科教具</DialogTitle>
-          <DialogDescription>随机翻牌点名、讨论倒计时、即席分组、小红花表扬印章与站内原生学科互动教具。</DialogDescription>
-        </DialogHeader>
-        <ScrollCueContainer
-          direction="vertical"
-          className="mt-3 min-h-0 min-w-0 flex-1"
-          viewportClassName="h-full min-w-0 overflow-x-hidden px-1 pb-2"
+    <>
+      <Dialog open={open && activeSubjectToolId === null} onOpenChange={onOpenChange}>
+        <DialogContent
+          data-testid="teacher-classroom-toolkit-dialog"
+          data-layout-mode="workspace"
+          className="flex h-[88vh] max-h-[88vh] w-full max-w-[min(94vw,960px)] flex-col overflow-x-hidden sm:max-w-[min(94vw,960px)]"
         >
-          <TeacherClassroomToolkit
-            classes={classes}
-            selectedClassId={selectedClassId}
-            onSelectClassId={onSelectClassId}
-            initialSubjectToolId={initialSubjectToolId}
-            onConsumeInitialSubjectToolId={onConsumeInitialSubjectToolId}
-          />
-        </ScrollCueContainer>
-      </DialogContent>
-    </Dialog>
+          <DialogHeader className="min-w-0">
+            <DialogTitle className="font-hand text-xl">课堂工具箱与学科教具</DialogTitle>
+            <DialogDescription>随机翻牌点名、讨论倒计时、即席分组、小红花表扬印章与站内原生学科互动教具。</DialogDescription>
+          </DialogHeader>
+          <ScrollCueContainer
+            direction="vertical"
+            className="mt-3 min-h-0 min-w-0 flex-1"
+            viewportClassName="h-full min-w-0 overflow-x-hidden px-1 pb-2"
+          >
+            <TeacherClassroomToolkit
+              classes={classes}
+              selectedClassId={selectedClassId}
+              onSelectClassId={onSelectClassId}
+              onLaunchSubjectTool={handleLaunchSubjectTool}
+            />
+          </ScrollCueContainer>
+        </DialogContent>
+      </Dialog>
+
+      <SubjectToolWorkbenchDialog
+        activeSubjectToolId={activeSubjectToolId}
+        onChangeSubjectToolId={setActiveSubjectToolId}
+        allTeacherTools={allTeacherTools}
+        activeSubjectPlugin={activeSubjectPlugin}
+        subject={activeClass?.subject}
+      />
+    </>
   );
 }

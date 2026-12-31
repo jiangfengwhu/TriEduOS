@@ -208,6 +208,11 @@ export function PhysicsMechanicsLabPlugin({
       baseY,
       cx,
       cy,
+      tx,
+      ty,
+      nx,
+      ny,
+      thetaRad: theta,
       thetaDeg: state.incline.angleDeg,
       // 矢量终点
       gEnd: { x: cx, y: cy + inclineResult.gravityN * scale },
@@ -437,14 +442,28 @@ export function PhysicsMechanicsLabPlugin({
                   strokeWidth="2"
                 />
 
-                {/* 倾角标注 */}
+                {/* 倾角圆弧与下方清晰标注（避免与斜面斜边重叠） */}
+                <path
+                  d={`M ${inclineGeom.baseRightX - 36} ${inclineGeom.baseY} A 36 36 0 0 1 ${inclineGeom.baseRightX - 36 * Math.cos(inclineGeom.thetaRad)} ${inclineGeom.baseY - 36 * Math.sin(inclineGeom.thetaRad)}`}
+                  fill="none"
+                  stroke="var(--ll-ink-muted, #463f38)"
+                  strokeWidth="1.5"
+                />
                 <text
-                  x={inclineGeom.baseRightX - 58}
-                  y={inclineGeom.baseY - 10}
+                  x={inclineGeom.baseRightX - 36}
+                  y={inclineGeom.baseY + 18}
+                  textAnchor="middle"
                   fontSize="12"
                   fontFamily="var(--font-mono)"
                   fontWeight="700"
                   fill="var(--ll-ink, #1e1b18)"
+                  data-testid="mechanics-incline-angle-label"
+                  style={{
+                    paintOrder: "stroke",
+                    stroke: "var(--ll-paper, #f8f7f4)",
+                    strokeWidth: 3.5,
+                    strokeLinejoin: "round",
+                  }}
                 >
                   θ = {state.incline.angleDeg}°
                 </text>
@@ -461,18 +480,27 @@ export function PhysicsMechanicsLabPlugin({
                     stroke="var(--ll-ink, #1e1b18)"
                     strokeWidth="2.2"
                   />
-                  <text
-                    x="0"
-                    y="4"
-                    textAnchor="middle"
-                    fontSize="11"
-                    fontFamily="var(--font-mono)"
-                    fontWeight="700"
-                    fill="var(--ll-ink, #1e1b18)"
-                  >
-                    {fmt(state.incline.massKg, 1)}kg
-                  </text>
                 </g>
+
+                {/* 滑块质量标注（置于滑块右上方空白处，与中心受力箭头彻底分离） */}
+                <text
+                  x={inclineGeom.cx + inclineGeom.tx * 24 + inclineGeom.nx * 24}
+                  y={inclineGeom.cy + inclineGeom.ty * 24 + inclineGeom.ny * 24}
+                  textAnchor="start"
+                  fontSize="11"
+                  fontFamily="var(--font-mono)"
+                  fontWeight="700"
+                  fill="var(--ll-ink, #1e1b18)"
+                  data-testid="mechanics-incline-mass-label"
+                  style={{
+                    paintOrder: "stroke",
+                    stroke: "var(--ll-paper, #f8f7f4)",
+                    strokeWidth: 4,
+                    strokeLinejoin: "round",
+                  }}
+                >
+                  {fmt(state.incline.massKg, 1)}kg
+                </text>
 
                 {/* 重力分解辅助虚线 */}
                 <line
@@ -504,7 +532,14 @@ export function PhysicsMechanicsLabPlugin({
                   strokeWidth="2.4"
                   markerEnd="url(#arr-red)"
                 />
-                <text x={inclineGeom.gEnd.x + 6} y={inclineGeom.gEnd.y + 4} fontSize="11" fontWeight="700" fill="var(--ll-red, #c94a3c)">
+                <text
+                  x={inclineGeom.gEnd.x + 8}
+                  y={inclineGeom.gEnd.y + 5}
+                  fontSize="11"
+                  fontWeight="700"
+                  fill="var(--ll-red, #c94a3c)"
+                  style={{ paintOrder: "stroke", stroke: "var(--ll-paper, #f8f7f4)", strokeWidth: 3.5, strokeLinejoin: "round" }}
+                >
                   G
                 </text>
 
@@ -518,7 +553,14 @@ export function PhysicsMechanicsLabPlugin({
                   strokeWidth="2.2"
                   markerEnd="url(#arr-blue)"
                 />
-                <text x={inclineGeom.gpEnd.x + 5} y={inclineGeom.gpEnd.y - 4} fontSize="11" fontWeight="700" fill="var(--ll-ink-you, #2b5b84)">
+                <text
+                  x={inclineGeom.gpEnd.x + inclineGeom.tx * 12 + inclineGeom.nx * 8}
+                  y={inclineGeom.gpEnd.y + inclineGeom.ty * 12 + inclineGeom.ny * 8}
+                  fontSize="11"
+                  fontWeight="700"
+                  fill="var(--ll-ink-you, #2b5b84)"
+                  style={{ paintOrder: "stroke", stroke: "var(--ll-paper, #f8f7f4)", strokeWidth: 3.5, strokeLinejoin: "round" }}
+                >
                   G∥
                 </text>
 
@@ -533,7 +575,15 @@ export function PhysicsMechanicsLabPlugin({
                   strokeDasharray="4 2"
                   markerEnd="url(#arr-blue)"
                 />
-                <text x={inclineGeom.gnEnd.x - 18} y={inclineGeom.gnEnd.y + 8} fontSize="10" fontWeight="600" fill="var(--ll-ink-you, #2b5b84)">
+                <text
+                  x={inclineGeom.gnEnd.x - inclineGeom.nx * 10 - inclineGeom.tx * 12}
+                  y={inclineGeom.gnEnd.y - inclineGeom.ny * 10 - inclineGeom.ty * 12}
+                  textAnchor="end"
+                  fontSize="10"
+                  fontWeight="600"
+                  fill="var(--ll-ink-you, #2b5b84)"
+                  style={{ paintOrder: "stroke", stroke: "var(--ll-paper, #f8f7f4)", strokeWidth: 3.5, strokeLinejoin: "round" }}
+                >
                   G⊥
                 </text>
 
@@ -547,7 +597,14 @@ export function PhysicsMechanicsLabPlugin({
                   strokeWidth="2.4"
                   markerEnd="url(#arr-green)"
                 />
-                <text x={inclineGeom.nEnd.x + 6} y={inclineGeom.nEnd.y - 2} fontSize="11" fontWeight="700" fill="var(--ll-green, #2f7d4d)">
+                <text
+                  x={inclineGeom.nEnd.x + inclineGeom.nx * 8 + 6}
+                  y={inclineGeom.nEnd.y + inclineGeom.ny * 8}
+                  fontSize="11"
+                  fontWeight="700"
+                  fill="var(--ll-green, #2f7d4d)"
+                  style={{ paintOrder: "stroke", stroke: "var(--ll-paper, #f8f7f4)", strokeWidth: 3.5, strokeLinejoin: "round" }}
+                >
                   N
                 </text>
 
@@ -563,17 +620,26 @@ export function PhysicsMechanicsLabPlugin({
                       strokeWidth="2.4"
                       markerEnd="url(#arr-marker)"
                     />
-                    <text x={inclineGeom.fEnd.x - 14} y={inclineGeom.fEnd.y - 6} fontSize="11" fontWeight="700" fill="var(--ll-marker, #d96b38)">
+                    <text
+                      x={inclineGeom.fEnd.x - inclineGeom.tx * 12 + inclineGeom.nx * 10}
+                      y={inclineGeom.fEnd.y - inclineGeom.ty * 12 + inclineGeom.ny * 10}
+                      textAnchor="end"
+                      fontSize="11"
+                      fontWeight="700"
+                      fill="var(--ll-marker, #d96b38)"
+                      style={{ paintOrder: "stroke", stroke: "var(--ll-paper, #f8f7f4)", strokeWidth: 3.5, strokeLinejoin: "round" }}
+                    >
                       f
                     </text>
                   </>
                 ) : null}
+                <circle cx={inclineGeom.cx} cy={inclineGeom.cy} r="2.8" fill="var(--ll-ink, #1e1b18)" />
               </svg>
             </div>
 
             {/* 实时受力与运动状态指标 */}
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              <Paper stock="index-card" seed="inc-stat-1" className="p-2.5">
+              <Paper stock="paper" rules="none" seed="inc-stat-1" className="p-2.5">
                 <div className="text-xs text-ink-muted">运动状态</div>
                 <div
                   data-testid="incline-status"
@@ -582,19 +648,19 @@ export function PhysicsMechanicsLabPlugin({
                   {inclineResult.status === "static" ? "静止自锁" : "匀加速下滑"}
                 </div>
               </Paper>
-              <Paper stock="index-card" seed="inc-stat-2" className="p-2.5">
+              <Paper stock="paper" rules="none" seed="inc-stat-2" className="p-2.5">
                 <div className="text-xs text-ink-muted">合力 F合 / 加速度 a</div>
                 <div className="mt-0.5 font-mono text-sm font-bold text-ink tabular-nums">
                   {fmt(inclineResult.netForceN, 1)}N · {fmt(inclineResult.accelerationMs2)}m/s²
                 </div>
               </Paper>
-              <Paper stock="index-card" seed="inc-stat-3" className="p-2.5">
+              <Paper stock="paper" rules="none" seed="inc-stat-3" className="p-2.5">
                 <div className="text-xs text-ink-muted">瞬时速度 v(t)</div>
                 <div className="mt-0.5 font-mono text-sm font-bold text-ink-you tabular-nums">
                   {fmt(inclineResult.velocityMs)} m/s
                 </div>
               </Paper>
-              <Paper stock="index-card" seed="inc-stat-4" className="p-2.5">
+              <Paper stock="paper" rules="none" seed="inc-stat-4" className="p-2.5">
                 <div className="text-xs text-ink-muted">沿斜面位移 s(t)</div>
                 <div className="mt-0.5 font-mono text-sm font-bold text-ink tabular-nums">
                   {fmt(inclineResult.displacementM)} m
@@ -605,7 +671,7 @@ export function PhysicsMechanicsLabPlugin({
 
           {/* 右侧：斜面参数调节面板 */}
           <div className="space-y-3 lg:col-span-5">
-            <Paper stock="index-card" seed="inc-ctrl" className="space-y-3 p-3.5">
+            <Paper stock="paper" rules="none" seed="inc-ctrl" className="space-y-3 p-3.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-ink">斜面力学参数</span>
                 <Badge variant="outline" className="font-mono text-xs">
@@ -800,7 +866,7 @@ export function PhysicsMechanicsLabPlugin({
               </div>
 
               {/* 能量柱状图 */}
-              <Paper stock="index-card" seed="pen-energy" className="flex flex-col justify-between p-3 sm:col-span-4">
+              <Paper stock="paper" rules="none" seed="pen-energy" className="flex flex-col justify-between p-3 sm:col-span-4">
                 <div className="text-xs font-bold text-ink">机械能实时分布 (J)</div>
                 <div className="my-2 flex h-44 items-end justify-around gap-2 border-b border-line-soft pb-1">
                   {[
@@ -833,19 +899,19 @@ export function PhysicsMechanicsLabPlugin({
 
             {/* 周期对比卡片 */}
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-              <Paper stock="index-card" seed="pen-t-rk4" className="p-2.5">
+              <Paper stock="paper" rules="none" seed="pen-t-rk4" className="p-2.5">
                 <div className="text-xs text-ink-muted">RK4 实测周期 T实测</div>
                 <div className="mt-0.5 font-mono text-base font-bold text-ink-you tabular-nums">
                   {fmt(measuredRK4T, 3)} s
                 </div>
               </Paper>
-              <Paper stock="index-card" seed="pen-t-small" className="p-2.5">
+              <Paper stock="paper" rules="none" seed="pen-t-small" className="p-2.5">
                 <div className="text-xs text-ink-muted">小角公式 2π√(L/g)</div>
                 <div className="mt-0.5 font-mono text-base font-bold text-ink tabular-nums">
                   {fmt(smallAngleT, 3)} s
                 </div>
               </Paper>
-              <Paper stock="index-card" seed="pen-t-diff" className="p-2.5">
+              <Paper stock="paper" rules="none" seed="pen-t-diff" className="p-2.5">
                 <div className="text-xs text-ink-muted">大角周期偏差</div>
                 <div className="mt-0.5 font-mono text-base font-bold text-marker tabular-nums">
                   +{fmt(((measuredRK4T - smallAngleT) / smallAngleT) * 100, 2)}%
@@ -856,7 +922,7 @@ export function PhysicsMechanicsLabPlugin({
 
           {/* 右侧：单摆参数调节 */}
           <div className="space-y-3 lg:col-span-5">
-            <Paper stock="index-card" seed="pen-ctrl" className="space-y-3 p-3.5">
+            <Paper stock="paper" rules="none" seed="pen-ctrl" className="space-y-3 p-3.5">
               <div className="text-xs font-bold text-ink">单摆仿真参数（RK4 高精度积分）</div>
 
               <div className="space-y-1">
@@ -1152,19 +1218,19 @@ export function PhysicsMechanicsLabPlugin({
             </div>
 
             <div className="grid grid-cols-3 gap-2">
-              <Paper stock="index-card" seed="proj-t" className="p-2.5">
+              <Paper stock="paper" rules="none" seed="proj-t" className="p-2.5">
                 <div className="text-xs text-ink-muted">飞行总时间 T</div>
                 <div className="mt-0.5 font-mono text-base font-bold text-ink tabular-nums">
                   {fmt(projectileSummary.flightTimeSec)} s
                 </div>
               </Paper>
-              <Paper stock="index-card" seed="proj-h" className="p-2.5">
+              <Paper stock="paper" rules="none" seed="proj-h" className="p-2.5">
                 <div className="text-xs text-ink-muted">最大高度 Hₘₐₓ</div>
                 <div className="mt-0.5 font-mono text-base font-bold text-green tabular-nums">
                   {fmt(projectileSummary.maxHeightM)} m
                 </div>
               </Paper>
-              <Paper stock="index-card" seed="proj-r" className="p-2.5">
+              <Paper stock="paper" rules="none" seed="proj-r" className="p-2.5">
                 <div className="text-xs text-ink-muted">水平射程 R</div>
                 <div className="mt-0.5 font-mono text-base font-bold text-ink-you tabular-nums">
                   {fmt(projectileSummary.horizontalRangeM)} m
@@ -1175,7 +1241,7 @@ export function PhysicsMechanicsLabPlugin({
 
           {/* 右侧：抛体参数调节与多轨迹叠加 */}
           <div className="space-y-3 lg:col-span-5">
-            <Paper stock="index-card" seed="proj-ctrl" className="space-y-3 p-3.5">
+            <Paper stock="paper" rules="none" seed="proj-ctrl" className="space-y-3 p-3.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-ink">抛体运动参数</span>
                 <span className="font-mono text-xs text-ink-muted tabular-nums">

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BookPlus,
   CalendarClock,
@@ -420,18 +420,24 @@ export function TeacherWorkbench({
   const [pendingClassesAction, setPendingClassesAction] = useState<"create-study-group" | null>(null);
   const [pendingStudentSearch, setPendingStudentSearch] = useState<string | null>(null);
   const [toolkitSheetOpen, setToolkitSheetOpen] = useState(false);
-  const [requestedSubjectToolId, setRequestedSubjectToolId] = useState<SubjectToolId | null>(null);
+  const [activeSubjectToolId, setActiveSubjectToolId] = useState<SubjectToolId | null>(null);
   const [recycleBinOpen, setRecycleBinOpen] = useState(false);
   const [recycleBinFilter, setRecycleBinFilter] = useState<RecycleBinFilterType>("all");
 
   const handleOpenSubjectToolFromCommand = useCallback((toolId: SubjectToolId) => {
-    setRequestedSubjectToolId(toolId);
-    setToolkitSheetOpen(true);
+    setToolkitSheetOpen(false);
+    setActiveSubjectToolId(toolId);
   }, []);
 
-  const handleConsumeRequestedSubjectToolId = useCallback(() => {
-    setRequestedSubjectToolId(null);
-  }, []);
+  // 页面路由/工作台标签切换时自动关闭课堂工具箱与学科教具弹窗，避免遮挡新页面
+  const prevActiveTabRef = useRef(activeTab);
+  useEffect(() => {
+    if (prevActiveTabRef.current !== activeTab) {
+      prevActiveTabRef.current = activeTab;
+      setToolkitSheetOpen(false);
+      setActiveSubjectToolId(null);
+    }
+  }, [activeTab]);
 
   const handleOpenRecycleBin = useCallback((defaultFilter: RecycleBinFilterType = "all") => {
     setRecycleBinFilter(defaultFilter);
@@ -793,7 +799,7 @@ export function TeacherWorkbench({
         icon: <Sparkles className="size-4" />,
         shortcut: "课堂",
         onSelect: () => {
-          setRequestedSubjectToolId(null);
+          setActiveSubjectToolId(null);
           setToolkitSheetOpen(true);
         },
       },
@@ -1221,22 +1227,17 @@ export function TeacherWorkbench({
         </Reveal>
       </Suspense>
 
-      {/* 全局快捷课堂工具箱抽屉 */}
-      {toolkitSheetOpen ? (
+      {/* 全局快捷课堂工具箱与学科教具工作台（单层互斥弹窗） */}
+      {toolkitSheetOpen || activeSubjectToolId !== null ? (
         <Suspense fallback={null}>
           <TeacherClassroomToolkitSheet
             open={toolkitSheetOpen}
-            onOpenChange={(nextOpen) => {
-              setToolkitSheetOpen(nextOpen);
-              if (!nextOpen) {
-                setRequestedSubjectToolId(null);
-              }
-            }}
+            onOpenChange={setToolkitSheetOpen}
+            activeSubjectToolId={activeSubjectToolId}
+            onActiveSubjectToolIdChange={setActiveSubjectToolId}
             classes={classes}
             selectedClassId={effectiveClassId}
             onSelectClassId={setSelectedClassId}
-            initialSubjectToolId={requestedSubjectToolId}
-            onConsumeInitialSubjectToolId={handleConsumeRequestedSubjectToolId}
           />
         </Suspense>
       ) : null}

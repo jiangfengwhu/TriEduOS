@@ -571,7 +571,8 @@ export function PeriodicTablePlugin({
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         {/* 选中元素完整物性详情面板 */}
         <Paper
-          stock="index-card"
+          stock="paper"
+          rules="none"
           seed={`pt-detail-${selectedElementObj.symbol}`}
           data-testid="pt-detail-panel"
           className="space-y-3 p-4 xl:col-span-7"

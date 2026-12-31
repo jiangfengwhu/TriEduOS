@@ -904,8 +904,20 @@ export function GeometryFunctionBoardPlugin({
       <div className="space-y-4">
         <div className="overflow-hidden rounded-sm border border-line-soft bg-paper">
           <div className="flex items-center justify-between border-b border-line-soft bg-paper-shade/40 px-3 py-1.5">
-            <span className="font-mono text-xs text-ink-muted tabular-nums">
-              对象数 {scene.objects.length} · 拖动自由点实时联动重算
+            <span
+              data-testid="geo-canvas-status-bar"
+              className="truncate font-mono text-xs text-ink-muted tabular-nums"
+            >
+              {scene.objects.length === 0 && state.functions.length > 0
+                ? (() => {
+                    const presetMeta = GEOMETRY_BOARD_PRESETS.find((p) => p.id === state.presetId);
+                    const exprSummary = state.functions
+                      .filter((fn) => fn.visible)
+                      .map((fn) => `y = ${fn.expression}`)
+                      .join("  |  ");
+                    return `函数预设模式${presetMeta ? `（${presetMeta.labelZh}）` : ""} · ${exprSummary || `${state.functions.length} 条函数曲线`} · 拖动下方参数滑块实时重绘`;
+                  })()
+                : `对象数 ${scene.objects.length} · 拖动自由点实时联动重算`}
             </span>
             <div className="flex items-center gap-1">
               <Button
@@ -1341,7 +1353,8 @@ export function GeometryFunctionBoardPlugin({
 
           {/* 实时度量读数卡 */}
           <Paper
-            stock="index-card"
+            stock="paper"
+            rules="none"
             seed="geo-measurements"
             data-testid="geo-measurements-panel"
             className="space-y-2 p-3"
