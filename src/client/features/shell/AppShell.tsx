@@ -90,6 +90,7 @@ import {
 
 import type { ShellCommandGroup, ShellCommandItem, ShellNavItem } from "./types";
 import type { HelpFeedbackSubView, HelpFeedbackTab } from "./HelpFeedbackDrawer";
+import type { TeacherOnboardingWorkspaceSignals } from "./help-content";
 import { OfflineStatusBar } from "./OfflineStatusBar";
 import type { PreferenceCenterSection } from "./UnifiedPreferencesDrawer";
 import {
@@ -153,6 +154,7 @@ export interface AppShellProps {
     item: GlobalSearchItem,
     options?: { isExamLocked?: boolean },
   ) => void;
+  teacherOnboardingSignals?: TeacherOnboardingWorkspaceSignals | null;
   children: ReactNode;
 }
 
@@ -639,6 +641,7 @@ function AppShellInner({
   onNotificationsMutated,
   onSelectNotification,
   onSelectSearchResult,
+  teacherOnboardingSignals = null,
   children,
 }: AppShellProps) {
   const { theme, setTheme, density, setDensity } = useTheme();
@@ -1731,6 +1734,7 @@ function AppShellInner({
                 onUpgradeToAuth={onUpgradeToAuth}
                 isOnline={isOnline}
                 offlineQueueCount={offlineQueueItems.length}
+                teacherOnboardingSignals={teacherOnboardingSignals}
               />
             </Suspense>
           </ErrorBoundary>

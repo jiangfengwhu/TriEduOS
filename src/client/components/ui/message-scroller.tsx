@@ -4,6 +4,7 @@ import * as React from "react"
 
 import { Button } from "@/components/ui/button"
 import { Icon } from "@/components/ui/icon"
+import { useI18n } from "@/i18n/context"
 import {
   MessageScroller as MessageScrollerPrimitive,
   useMessageScroller,
@@ -11,6 +12,17 @@ import {
   useMessageScrollerVisibility,
 } from "@/lib/message-scroller-primitive"
 import { cn } from "@/lib/utils"
+import type { Locale } from "@shared/types"
+
+export function getMessageScrollerButtonLabel(
+  direction: "start" | "end" = "end",
+  locale: Locale = "zh-CN",
+): string {
+  if (locale === "en") {
+    return direction === "end" ? "Scroll to bottom" : "Scroll to top"
+  }
+  return direction === "end" ? "滚动到底部" : "滚动到顶部"
+}
 
 function MessageScrollerProvider(props: React.ComponentProps<typeof MessageScrollerPrimitive.Provider>) {
   return <MessageScrollerPrimitive.Provider {...props} />
@@ -50,6 +62,9 @@ function MessageScrollerButton({
   size = "icon-sm",
   ...props
 }: React.ComponentProps<typeof MessageScrollerPrimitive.Button> & Pick<React.ComponentProps<typeof Button>, "variant" | "size">) {
+  const { locale } = useI18n()
+  const srLabel = getMessageScrollerButtonLabel(direction, locale)
+
   return (
     <MessageScrollerPrimitive.Button
       data-slot="message-scroller-button"
@@ -67,7 +82,7 @@ function MessageScrollerButton({
       {children ?? (
         <>
           <Icon name="arrow-down" />
-          <span className="sr-only">{direction === "end" ? "Scroll to end" : "Scroll to start"}</span>
+          <span className="sr-only">{srLabel}</span>
         </>
       )}
     </MessageScrollerPrimitive.Button>

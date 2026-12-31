@@ -74,6 +74,8 @@ export interface TeacherClassroomToolkitProps {
   selectedClassId: string;
   onSelectClassId: (classId: string) => void;
   compact?: boolean;
+  initialSubjectToolId?: SubjectToolId | null;
+  onConsumeInitialSubjectToolId?: () => void;
 }
 
 const DEFAULT_DEMO_NAMES = ["林星辰", "周子墨", "陈雨桐", "王浩然", "苏明月", "陆嘉禾"];
@@ -88,6 +90,8 @@ export function TeacherClassroomToolkit({
   classes,
   selectedClassId,
   compact = false,
+  initialSubjectToolId = null,
+  onConsumeInitialSubjectToolId,
 }: TeacherClassroomToolkitProps) {
   const { guardWrite } = useRoleSandboxWriteGuard("教师");
   const activeClass = useMemo(
@@ -116,8 +120,16 @@ export function TeacherClassroomToolkit({
   const [running, setRunning] = useState(false);
 
   // 原生站内学科互动教具工作台状态
-  const [activeSubjectToolId, setActiveSubjectToolId] = useState<SubjectToolId | null>(null);
+  const [activeSubjectToolId, setActiveSubjectToolId] = useState<SubjectToolId | null>(
+    initialSubjectToolId ?? null,
+  );
   const [otherToolsExpanded, setOtherToolsExpanded] = useState(false);
+
+  useEffect(() => {
+    if (!initialSubjectToolId) return;
+    setActiveSubjectToolId(initialSubjectToolId);
+    onConsumeInitialSubjectToolId?.();
+  }, [initialSubjectToolId, onConsumeInitialSubjectToolId]);
 
   const partitionedSubjectTools = useMemo(
     () => partitionSubjectToolPluginsBySubject(activeClass?.subject, "teacher"),
@@ -639,6 +651,8 @@ export function TeacherClassroomToolkitSheet({
   classes,
   selectedClassId,
   onSelectClassId,
+  initialSubjectToolId = null,
+  onConsumeInitialSubjectToolId,
 }: TeacherClassroomToolkitProps & {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -663,6 +677,8 @@ export function TeacherClassroomToolkitSheet({
             classes={classes}
             selectedClassId={selectedClassId}
             onSelectClassId={onSelectClassId}
+            initialSubjectToolId={initialSubjectToolId}
+            onConsumeInitialSubjectToolId={onConsumeInitialSubjectToolId}
           />
         </ScrollCueContainer>
       </DialogContent>

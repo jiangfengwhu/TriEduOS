@@ -5,12 +5,15 @@ import {
   Check,
   Cpu,
   Globe,
+  Loader2,
   Mic,
   Moon,
   Palette,
+  Play,
   ShieldCheck,
   ShoppingBag,
   SlidersHorizontal,
+  Square,
   Sun,
   Trash2,
   Volume2,
@@ -31,14 +34,18 @@ import {
 import type { TinyAsrCacheStatus } from "@/lib/tinyasr/types";
 import {
   PIPER_XIAOYA_APPROX_SIZE_MB,
+  PIPER_XIAOYA_LICENSE_NOTICE_EN,
   PIPER_XIAOYA_LICENSE_NOTICE_ZH,
   clearCachedPiperModel,
   getCachedPiperModelStatus,
   getTtsEnginePreference,
+  isAnyTtsSupported,
   setTtsEnginePreference,
   stopAllTts,
+  ttsService,
   type PiperModelCacheStatus,
   type TtsEnginePreference,
+  type TtsPlaybackSnapshot,
 } from "@/lib/tts";
 import { cn } from "@/lib/utils";
 import { WorkspacePageView } from "./WorkspaceRouteContext";
@@ -212,10 +219,24 @@ export function UnifiedPreferencesDrawer({
   );
   const [piperCacheStatus, setPiperCacheStatus] = useState<PiperModelCacheStatus | null>(null);
   const [clearingPiperCache, setClearingPiperCache] = useState(false);
+  const [ttsPreviewState, setTtsPreviewState] = useState<TtsPlaybackSnapshot>({
+    engine: ttsEngine,
+    status: "idle",
+    progress: null,
+    fallbackReason: null,
+  });
   const navScrollCue = useScrollCue<HTMLElement>("horizontal", { enabled: open });
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      stopAllTts();
+      setTtsPreviewState((prev) =>
+        prev.status === "idle"
+          ? prev
+          : { engine: prev.engine, status: "idle", progress: null, fallbackReason: null },
+      );
+      return;
+    }
     setActiveSection(
       initialSection === "family-ai" && !showFamilyAIPackSection
         ? "appearance"
@@ -230,6 +251,7 @@ export function UnifiedPreferencesDrawer({
     });
     return () => {
       cancelled = true;
+      stopAllTts();
     };
   }, [open, initialSection, sectionRequestId, showFamilyAIPackSection]);
 
@@ -237,7 +259,51 @@ export function UnifiedPreferencesDrawer({
     setTtsEngine(next);
     setTtsEnginePreference(next);
     stopAllTts();
+    setTtsPreviewState({
+      engine: next,
+      status: "idle",
+      progress: null,
+      fallbackReason: null,
+    });
   };
+
+  const handleToggleTtsPreview = () => {
+    if (ttsPreviewState.status === "loading" || ttsPreviewState.status === "speaking") {
+      stopAllTts();
+      setTtsPreviewState({
+        engine: ttsEngine,
+        status: "idle",
+        progress: null,
+        fallbackReason: null,
+      });
+      return;
+    }
+
+    const sampleText =
+      locale === "en"
+        ? "Hello! This is a TriEduOS voice readout preview."
+        : "你好，我是三元智慧校园朗读助手小雅，正在为你试听当前语音引擎效果。";
+
+    ttsService.speak(sampleText, 1, {
+      onStateChange: (snapshot) => {
+        setTtsPreviewState(snapshot);
+      },
+      onEnd: () => {
+        setTtsPreviewState((prev) => ({
+          ...prev,
+          status: "idle",
+          progress: null,
+        }));
+        void getCachedPiperModelStatus().then((status) => {
+          setPiperCacheStatus(status);
+        });
+      },
+    });
+  };
+
+  const ttsSupported = isAnyTtsSupported();
+  const isTtsPreviewBusy =
+    ttsPreviewState.status === "loading" || ttsPreviewState.status === "speaking";
 
   const handleClearPiperCache = async () => {
     setClearingPiperCache(true);
@@ -596,15 +662,92 @@ export function UnifiedPreferencesDrawer({
                   </Paper>
 
                   {/* TTS Voice Engine & Offline Model Cache */}
-                  <Paper stock="slip" seed="prefs-tts-card" className="space-y-3 p-4">
-                    <div>
-                      <p className="flex items-center gap-1.5 text-sm font-bold text-ink">
-                        <Volume2 className="size-4 text-ink-muted" aria-hidden="true" />
-                        <span>朗读语音引擎（TTS）</span>
-                      </p>
-                      <p className="text-xs text-ink-muted">
-                        默认采用浏览器本地 Piper 小雅（xiaoya）中文语音模型，离线可用；下载失败或英文片段将自动回退系统语音
-                      </p>
+                  <Paper
+                    stock="slip"
+                    seed="prefs-tts-card"
+                    data-testid="preferences-tts-card"
+                    className="space-y-3 p-4"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <p className="flex flex-wrap items-center gap-1.5 text-sm font-bold text-ink">
+                          <Volume2 className="size-4 text-ink-muted" aria-hidden="true" />
+                          <span>
+                            {locale === "en"
+                              ? "Voice Readout Engine (Piper TTS)"
+                              : "语音朗读引擎与本地小雅音色（TTS）"}
+                          </span>
+                          <Badge
+                            variant="secondary"
+                            data-testid="preferences-tts-engine-status"
+                            className="text-xs font-normal"
+                          >
+                            {ttsPreviewState.status === "loading"
+                              ? locale === "en"
+                                ? "Loading Piper..."
+                                : "加载小雅音色中..."
+                              : ttsPreviewState.status === "speaking"
+                                ? ttsPreviewState.engine === "piper"
+                                  ? locale === "en"
+                                    ? "Playing · Piper Xiaoya"
+                                    : "试听中 · Piper 小雅"
+                                  : locale === "en"
+                                    ? "Playing · Browser TTS"
+                                    : "试听中 · 浏览器朗读"
+                                : ttsEngine === "piper"
+                                  ? locale === "en"
+                                    ? "Auto: Piper Xiaoya"
+                                    : "当前：自动优先 Piper 小雅"
+                                  : locale === "en"
+                                    ? "Browser Native TTS"
+                                    : "当前：浏览器原生朗读"}
+                          </Badge>
+                        </p>
+                        <p className="text-xs text-ink-muted">
+                          {locale === "en"
+                            ? "Defaults to on-device Piper Xiaoya Chinese voice (offline-ready); automatically falls back to browser speech when needed."
+                            : "默认优先使用浏览器本地 Piper 小雅（xiaoya）中文音色，离线可用；下载受限或英文内容将自动回退浏览器原生朗读。"}
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={isTtsPreviewBusy ? "secondary" : "outline"}
+                        disabled={!ttsSupported}
+                        data-testid="preferences-tts-preview-btn"
+                        aria-label={
+                          isTtsPreviewBusy
+                            ? locale === "en"
+                              ? "Stop voice preview"
+                              : "停止语音试听"
+                            : locale === "en"
+                              ? "Preview voice readout"
+                              : "一键试听当前语音朗读"
+                        }
+                        onClick={handleToggleTtsPreview}
+                        className="h-8 gap-1.5 px-2.5 text-xs"
+                      >
+                        {ttsPreviewState.status === "loading" ? (
+                          <Loader2 className="size-3.5 animate-spin text-ink-you" aria-hidden="true" />
+                        ) : ttsPreviewState.status === "speaking" ? (
+                          <Square className="size-3 text-red" aria-hidden="true" />
+                        ) : (
+                          <Play className="size-3.5 text-ink-you" aria-hidden="true" />
+                        )}
+                        <span>
+                          {ttsPreviewState.status === "loading"
+                            ? locale === "en"
+                              ? "Loading..."
+                              : "准备试听..."
+                            : ttsPreviewState.status === "speaking"
+                              ? locale === "en"
+                                ? "Stop Preview"
+                                : "停止试听"
+                              : locale === "en"
+                                ? "Preview Voice"
+                                : "一键试听"}
+                        </span>
+                      </Button>
                     </div>
                     <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                       <button
@@ -619,9 +762,15 @@ export function UnifiedPreferencesDrawer({
                         }`}
                       >
                         <div>
-                          <div className="text-sm">Piper 本地小雅语音（默认）</div>
+                          <div className="text-sm">
+                            {locale === "en"
+                              ? "Auto (Piper Xiaoya First)"
+                              : "自动优先 Piper 本地小雅音色（默认）"}
+                          </div>
                           <div className="text-xs font-normal text-ink-muted">
-                            首次朗读按需下载约 {PIPER_XIAOYA_APPROX_SIZE_MB} MB 并持久化缓存
+                            {locale === "en"
+                              ? `Downloads ~${PIPER_XIAOYA_APPROX_SIZE_MB} MB once and caches locally`
+                              : `首次朗读按需下载约 ${PIPER_XIAOYA_APPROX_SIZE_MB} MB 并持久化缓存`}
                           </div>
                         </div>
                         {ttsEngine === "piper" ? <Check className="size-4 shrink-0 text-green" /> : null}
@@ -638,9 +787,13 @@ export function UnifiedPreferencesDrawer({
                         }`}
                       >
                         <div>
-                          <div className="text-sm">浏览器系统语音</div>
+                          <div className="text-sm">
+                            {locale === "en" ? "Browser Native Readout" : "浏览器原生朗读"}
+                          </div>
                           <div className="text-xs font-normal text-ink-muted">
-                            直接使用操作系统内置朗读引擎，无需下载本地模型
+                            {locale === "en"
+                              ? "Uses OS built-in speech engine with zero model download"
+                              : "直接使用操作系统内置朗读引擎，无需下载本地模型"}
                           </div>
                         </div>
                         {ttsEngine === "browser" ? (
@@ -651,8 +804,12 @@ export function UnifiedPreferencesDrawer({
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line-soft bg-paper/50 px-3 py-2">
                       <div className="text-xs text-ink-muted" data-testid="preferences-tts-cache-status">
                         {piperCacheStatus?.cached
-                          ? `本地缓存：已缓存小雅语音模型（${(piperCacheStatus.sizeBytes / (1024 * 1024)).toFixed(1)} MB）`
-                          : "本地缓存：尚未下载小雅语音模型（首次点击朗读时自动下载）"}
+                          ? locale === "en"
+                            ? `Local cache: Piper Xiaoya cached (${(piperCacheStatus.sizeBytes / (1024 * 1024)).toFixed(1)} MB)`
+                            : `本地缓存：已缓存小雅语音模型（${(piperCacheStatus.sizeBytes / (1024 * 1024)).toFixed(1)} MB）`
+                          : locale === "en"
+                            ? "Local cache: Not downloaded yet (fetches on first readout)"
+                            : "本地缓存：尚未下载小雅语音模型（首次点击朗读或试听时自动下载）"}
                       </div>
                       <Button
                         type="button"
@@ -664,11 +821,19 @@ export function UnifiedPreferencesDrawer({
                         className="h-7 gap-1 text-xs"
                       >
                         <Trash2 className="size-3.5" aria-hidden="true" />
-                        <span>{clearingPiperCache ? "清理中..." : "清理已缓存语音模型"}</span>
+                        <span>
+                          {clearingPiperCache
+                            ? locale === "en"
+                              ? "Clearing..."
+                              : "清理中..."
+                            : locale === "en"
+                              ? "Clear Cached Voice"
+                              : "清理已缓存语音模型"}
+                        </span>
                       </Button>
                     </div>
                     <p className="text-xs leading-relaxed text-ink-muted">
-                      {PIPER_XIAOYA_LICENSE_NOTICE_ZH}
+                      {locale === "en" ? PIPER_XIAOYA_LICENSE_NOTICE_EN : PIPER_XIAOYA_LICENSE_NOTICE_ZH}
                     </p>
                   </Paper>
                 </div>
