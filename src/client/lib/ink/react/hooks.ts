@@ -85,13 +85,52 @@ export function useMergedRef<T>(...refs: AnyRef<T>[]): React.RefCallback<T> {
   return React.useCallback(mergeRefs(...refs), refs)
 }
 
+export const INK_FLUSH_FRAME_BUDGET_MS = 7
+export const INK_FLUSH_MAX_ITEMS_PER_FRAME = 12
+
 type SizeCallback = (w: number, h: number) => void
+type FlushCandidate = {
+  el: Element
+  cbs: Set<SizeCallback>
+  w: number
+  h: number
+  priority: number
+  order: number
+  source: "read" | "resize"
+}
 
 let sharedObserver: ResizeObserver | null = null
 const watchers = new WeakMap<Element, Set<SizeCallback>>()
 const pendingReads = new Map<Element, Set<SizeCallback>>()
 const pendingResizes = new Map<Element, [number, number]>()
 let flushRafId: number | null = null
+
+function nowMs(): number {
+  if (typeof performance !== "undefined" && typeof performance.now === "function") {
+    return performance.now()
+  }
+  return Date.now()
+}
+
+function readViewportPriority(el: Element): number {
+  if (typeof window === "undefined" || typeof el.getBoundingClientRect !== "function") {
+    return 1
+  }
+  const vh = window.innerHeight || 0
+  const vw = window.innerWidth || 0
+  if (vh <= 0 || vw <= 0) return 1
+  const rect = el.getBoundingClientRect()
+  if (rect.width === 0 && rect.height === 0 && rect.top === 0 && rect.left === 0) {
+    return 1
+  }
+  if (rect.bottom > 0 && rect.top < vh && rect.right > 0 && rect.left < vw) {
+    return 0
+  }
+  if (rect.bottom > -vh && rect.top < vh * 2) {
+    return 1
+  }
+  return 2
+}
 
 function readSize(el: Element): [number, number] {
   const h = el as HTMLElement
@@ -117,40 +156,90 @@ function entrySize(entry: ResizeObserverEntry): [number, number] {
 
 function flushMeasurements(): void {
   flushRafId = null
+  const frameStart = nowMs()
+  const hasRaf = typeof requestAnimationFrame === "function"
 
-  // Phase 1 (READ ONLY): measure all newly mounted elements in one contiguous read pass
-  const readBatch: Array<[Set<SizeCallback>, number, number]> = []
+  // Phase 1 (READ ONLY): 集中读取待测元素尺寸与视口优先级，清理已卸载或零尺寸节点
+  const candidates: FlushCandidate[] = []
+  let order = 0
+
   if (pendingReads.size > 0) {
-    const snapshot = Array.from(pendingReads.entries())
-    pendingReads.clear()
-    for (const [el, cbs] of snapshot) {
-      if (!el.isConnected) continue
+    for (const [el, cbs] of Array.from(pendingReads.entries())) {
+      if (!el.isConnected || cbs.size === 0) {
+        pendingReads.delete(el)
+        continue
+      }
       const [w, h] = readSize(el)
       if (w > 0 && h > 0) {
-        readBatch.push([cbs, w, h])
+        candidates.push({
+          el,
+          cbs,
+          w,
+          h,
+          priority: readViewportPriority(el),
+          order: order++,
+          source: "read",
+        })
+      } else {
+        // 零尺寸（如隐藏容器）移除初始读取队列，后续由 ResizeObserver 在可见时补发
+        pendingReads.delete(el)
       }
     }
   }
 
-  // Snapshot coalesced resize measurements (already read from ResizeObserverEntry)
-  const resizeBatch: Array<[Set<SizeCallback>, number, number]> = []
   if (pendingResizes.size > 0) {
-    const snapshot = Array.from(pendingResizes.entries())
-    pendingResizes.clear()
-    for (const [el, [w, h]] of snapshot) {
+    for (const [el, [w, h]] of Array.from(pendingResizes.entries())) {
       const cbs = watchers.get(el)
-      if (cbs && w > 0 && h > 0) {
-        resizeBatch.push([cbs, w, h])
+      if (!cbs || cbs.size === 0 || !el.isConnected || !(w > 0 && h > 0)) {
+        pendingResizes.delete(el)
+        continue
       }
+      candidates.push({
+        el,
+        cbs,
+        w,
+        h,
+        priority: readViewportPriority(el),
+        order: order++,
+        source: "resize",
+      })
     }
   }
 
-  // Phase 2 (WRITE / STATE): apply all size updates after reads finish
-  for (const [cbs, w, h] of readBatch) {
-    cbs.forEach((cb) => cb(w, h))
+  if (candidates.length > 1) {
+    candidates.sort((a, b) => a.priority - b.priority || a.order - b.order)
   }
-  for (const [cbs, w, h] of resizeBatch) {
-    cbs.forEach((cb) => cb(w, h))
+
+  // Phase 2 (WRITE / STATE): 按视口优先级在单帧时间片与批量上限内分批派发，剩余留待下一 rAF
+  let dispatched = 0
+  for (const item of candidates) {
+    if (
+      hasRaf &&
+      dispatched > 0 &&
+      (dispatched >= INK_FLUSH_MAX_ITEMS_PER_FRAME ||
+        nowMs() - frameStart >= INK_FLUSH_FRAME_BUDGET_MS)
+    ) {
+      break
+    }
+
+    if (item.source === "read") {
+      if (pendingReads.get(item.el) !== item.cbs) continue
+      pendingReads.delete(item.el)
+    } else {
+      if (!pendingResizes.has(item.el)) continue
+      pendingResizes.delete(item.el)
+    }
+
+    if (!item.el.isConnected) continue
+    const snapshotCbs = Array.from(item.cbs)
+    for (const cb of snapshotCbs) {
+      cb(item.w, item.h)
+    }
+    dispatched += 1
+  }
+
+  if (hasRaf && (pendingReads.size > 0 || pendingResizes.size > 0)) {
+    scheduleFlush()
   }
 }
 
