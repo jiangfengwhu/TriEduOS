@@ -1,12 +1,10 @@
 "use client"
 
 import * as React from "react"
-import { createPortal } from "react-dom"
 import { Command as CommandPrimitive, useCommandState } from "cmdk"
 
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Icon } from "@/components/ui/icon"
-import { Kbd } from "@/components/ui/kbd"
 import { Paper, type PaperProps } from "@/components/ui/paper"
 import { Separator } from "@/components/ui/separator"
 import { Spinner } from "@/components/ui/spinner"
@@ -117,19 +115,52 @@ function ResultsAnnouncer({ label }: { label: (count: number) => string }) {
 }
 
 function useFreshActiveDescendant(input: React.RefObject<HTMLInputElement | null>) {
-  const search = useCommandState((s) => s.search) as string
   const value = useCommandState((s) => s.value) as string
   const count = useCommandState((s) => s.filtered.count) as number
   const recorded = useCommandState((s) => s.selectedItemId) as string | undefined
-  React.useLayoutEffect(() => {
+  const listRef = React.useRef<HTMLElement | null>(null)
+
+  React.useEffect(() => {
     const el = input.current
     if (!el) return
-    const list = el.ownerDocument.getElementById(el.getAttribute("aria-controls") ?? "")
-    const row = list?.querySelector<HTMLElement>('[cmdk-item][aria-selected="true"]')
-    if (row?.id) {
-      if (el.getAttribute("aria-activedescendant") !== row.id) el.setAttribute("aria-activedescendant", row.id)
-    } else el.removeAttribute("aria-activedescendant")
-  }, [input, search, value, count, recorded])
+
+    if (count === 0) {
+      if (el.hasAttribute("aria-activedescendant")) {
+        el.removeAttribute("aria-activedescendant")
+      }
+      return
+    }
+
+    if (recorded) {
+      const recordedEl = el.ownerDocument.getElementById(recorded)
+      if (recordedEl?.getAttribute("aria-selected") === "true") {
+        if (el.getAttribute("aria-activedescendant") !== recorded) {
+          el.setAttribute("aria-activedescendant", recorded)
+        }
+        return
+      }
+    }
+
+    const rafId = window.requestAnimationFrame(() => {
+      const currentInput = input.current
+      if (!currentInput) return
+      const controlsId = currentInput.getAttribute("aria-controls")
+      if (!controlsId) return
+      if (!listRef.current || !listRef.current.isConnected || listRef.current.id !== controlsId) {
+        listRef.current = currentInput.ownerDocument.getElementById(controlsId)
+      }
+      const row = listRef.current?.querySelector<HTMLElement>('[cmdk-item][aria-selected="true"]')
+      if (row?.id) {
+        if (currentInput.getAttribute("aria-activedescendant") !== row.id) {
+          currentInput.setAttribute("aria-activedescendant", row.id)
+        }
+      } else if (currentInput.hasAttribute("aria-activedescendant")) {
+        currentInput.removeAttribute("aria-activedescendant")
+      }
+    })
+
+    return () => window.cancelAnimationFrame(rafId)
+  }, [input, value, count, recorded])
 }
 
 function ActiveDescendant({ input }: { input: React.RefObject<HTMLInputElement | null> }) {
@@ -175,64 +206,29 @@ function CommandInput({
   )
 }
 
-const StatusSlotContext = React.createContext<HTMLElement | null>(null)
-
-function CommandList({ className, onScroll, ref, ...props }: React.ComponentProps<typeof CommandPrimitive.List>) {
-  const [slot, setSlot] = React.useState<HTMLElement | null>(null)
-  const listRef = React.useRef<HTMLDivElement | null>(null)
-  const [hasMoreBelow, setHasMoreBelow] = React.useState(false)
-
-  const updateScrollCue = React.useCallback(() => {
-    const el = listRef.current
-    if (!el) return
-    setHasMoreBelow(el.scrollHeight - el.scrollTop - el.clientHeight > 4)
-  }, [])
-
-  React.useEffect(() => {
-    const el = listRef.current
-    if (!el) return
-    updateScrollCue()
-    if (typeof ResizeObserver === "undefined") return
-    const ro = new ResizeObserver(updateScrollCue)
-    ro.observe(el)
-    if (el.firstElementChild) ro.observe(el.firstElementChild)
-    return () => ro.disconnect()
-  }, [updateScrollCue])
-
+function CommandList({ className, ref, ...props }: React.ComponentProps<typeof CommandPrimitive.List>) {
   return (
-    <StatusSlotContext value={slot}>
-      <div className="relative">
-        <CommandPrimitive.List
-          data-slot="command-list"
-          ref={useMergedRef<HTMLDivElement>(listRef, ref)}
-          onScroll={(e) => {
-            updateScrollCue()
-            onScroll?.(e)
-          }}
-          className={cn(
-            "max-h-[min(60dvh,420px)] scroll-py-1 overflow-x-hidden overflow-y-auto overscroll-contain p-1 pb-2 [scrollbar-width:none]",
-            className
-          )}
-          {...props}
-        />
-        <div
-          aria-hidden="true"
-          data-slot="command-list-fade"
-          data-visible={hasMoreBelow ? "true" : "false"}
-          className={cn(
-            "ll-command-scroll-fade pointer-events-none absolute inset-x-0 bottom-0 h-8 transition-opacity duration-150",
-            hasMoreBelow ? "opacity-100" : "opacity-0"
-          )}
-        />
-      </div>
-      <div data-slot="command-status" ref={setSlot} />
-    </StatusSlotContext>
+    <div className="relative">
+      <CommandPrimitive.List
+        data-slot="command-list"
+        ref={ref}
+        className={cn(
+          "max-h-[min(60dvh,420px)] scroll-py-1 overflow-x-hidden overflow-y-auto overscroll-contain p-1 pb-5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+          className
+        )}
+        {...props}
+      />
+      <div
+        aria-hidden="true"
+        data-slot="command-list-fade"
+        className="ll-command-scroll-fade pointer-events-none absolute inset-x-0 bottom-0 h-5"
+      />
+    </div>
   )
 }
 
 function CommandEmpty({ className, children, mascot = true, ...props }: React.ComponentProps<typeof CommandPrimitive.Empty> & { mascot?: boolean }) {
-  const slot = React.useContext(StatusSlotContext)
-  const node = (
+  return (
     <CommandPrimitive.Empty data-slot="command-empty" className={cn("grid justify-items-center gap-1 px-4 py-5 text-center font-script text-xl leading-tight text-ink-muted", className)} {...props}>
       {mascot ? (
         <React.Suspense fallback={<div className="size-16" aria-hidden="true" />}>
@@ -242,18 +238,15 @@ function CommandEmpty({ className, children, mascot = true, ...props }: React.Co
       <span>{children}</span>
     </CommandPrimitive.Empty>
   )
-  return slot ? createPortal(node, slot) : node
 }
 
 function CommandLoading({ className, children, ...props }: React.ComponentProps<typeof CommandPrimitive.Loading>) {
-  const slot = React.useContext(StatusSlotContext)
-  const node = (
+  return (
     <CommandPrimitive.Loading data-slot="command-loading" className={cn("flex items-center justify-center gap-2 px-4 py-4 font-hand text-sm text-ink-muted", className)} {...props}>
       <Spinner variant="loops" size={14} />
       <span>{children}</span>
     </CommandPrimitive.Loading>
   )
-  return slot ? createPortal(node, slot) : node
 }
 
 function CommandGroup({ className, ...props }: React.ComponentProps<typeof CommandPrimitive.Group>) {
@@ -272,7 +265,12 @@ function CommandGroup({ className, ...props }: React.ComponentProps<typeof Comma
 function CommandSeparator({ className, ...props }: React.ComponentProps<typeof CommandPrimitive.Separator>) {
   return (
     <CommandPrimitive.Separator asChild {...props}>
-      <Separator role="none" data-slot="command-separator" className={cn("pointer-events-none -mx-1 my-1 w-auto", className)} />
+      <Separator
+        role="none"
+        disableInk
+        data-slot="command-separator"
+        className={cn("pointer-events-none -mx-1 my-1 w-auto", className)}
+      />
     </CommandPrimitive.Separator>
   )
 }
@@ -296,7 +294,17 @@ function CommandItem({ className, ...props }: React.ComponentProps<typeof Comman
 function CommandShortcut({ className, children, ...props }: React.ComponentProps<"span">) {
   return (
     <span data-slot="command-shortcut" className={cn("ms-auto inline-flex items-center gap-1 text-xs text-muted-foreground", className)} {...props}>
-      {typeof children === "string" ? <Kbd>{children}</Kbd> : children}
+      {typeof children === "string" ? (
+        <kbd
+          data-slot="kbd"
+          data-ink-disabled="true"
+          className="inline-flex h-5 w-fit min-w-5 items-center justify-center rounded border border-pencil-mark/50 bg-paper-shade/80 px-1.5 font-hand text-xs leading-none font-normal whitespace-nowrap text-muted-foreground shadow-[0_1px_0_var(--ll-pencil-mark)] select-none"
+        >
+          {children}
+        </kbd>
+      ) : (
+        children
+      )}
     </span>
   )
 }

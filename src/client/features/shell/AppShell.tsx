@@ -435,6 +435,114 @@ function AppShellCommandPaletteSlot({
   );
 }
 
+function CommandPaletteController({
+  canOpenCommandPalette,
+  isFocusModeActive,
+  openTriggerRef,
+  userId,
+  role,
+  userRole,
+  navItems,
+  activeTab,
+  onSelectTab,
+  commandGroups,
+  onSelectSearchResult,
+  theme,
+  onSetTheme,
+  density,
+  onSetDensity,
+  onOpenAISettings,
+  onOpenPreferences,
+  onOpenHelpFeedback,
+}: {
+  canOpenCommandPalette: boolean;
+  isFocusModeActive: boolean;
+  openTriggerRef: { current: (() => void) | null };
+  userId: string;
+  role: WorkspaceRole;
+  userRole: AuthUser["role"];
+  navItems: ShellNavItem[];
+  activeTab: string;
+  onSelectTab: (tabId: string) => void;
+  commandGroups?: ShellCommandGroup[];
+  onSelectSearchResult?: (
+    item: GlobalSearchItem,
+    options?: { isExamLocked?: boolean },
+  ) => void;
+  theme: "light" | "dark";
+  onSetTheme: (next: "light" | "dark") => void;
+  density: VisualDensity;
+  onSetDensity: (next: VisualDensity) => void;
+  onOpenAISettings: () => void;
+  onOpenPreferences: (section?: PreferenceCenterSection) => void;
+  onOpenHelpFeedback: (tab?: HelpFeedbackTab) => void;
+}) {
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [commandHasOpened, setCommandHasOpened] = useState(false);
+
+  useEffect(() => {
+    openTriggerRef.current = () => {
+      if (!canOpenCommandPalette) return;
+      setCommandHasOpened(true);
+      setCommandOpen(true);
+    };
+    return () => {
+      openTriggerRef.current = null;
+    };
+  }, [canOpenCommandPalette, openTriggerRef]);
+
+  // Global ⌘K / Ctrl+K shortcut isolated from AppShellInner to prevent shell-wide re-renders
+  useEffect(() => {
+    function handleKeyDown(e: KeyboardEvent) {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      if (isFocusModeActive) return;
+      const key = e.key.toLowerCase();
+      if (key === "k") {
+        if (!canOpenCommandPalette) return;
+        e.preventDefault();
+        setCommandHasOpened(true);
+        setCommandOpen((open) => !open);
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [canOpenCommandPalette, isFocusModeActive]);
+
+  // 学生进入专注降噪模式或限时测验锁定时，立即关闭已打开的命令面板
+  useEffect(() => {
+    if (!canOpenCommandPalette && commandOpen) {
+      setCommandOpen(false);
+    }
+  }, [canOpenCommandPalette, commandOpen]);
+
+  return (
+    <>
+      {/* ⌘K Command Palette (lazy-loaded on first open) */}
+      {commandHasOpened || commandOpen ? (
+        <AppShellCommandPaletteSlot
+          open={commandOpen && canOpenCommandPalette}
+          onOpenChange={setCommandOpen}
+          userId={userId}
+          role={role}
+          userRole={userRole}
+          navItems={navItems}
+          activeTab={activeTab}
+          onSelectTab={onSelectTab}
+          commandGroups={commandGroups}
+          onSelectSearchResult={onSelectSearchResult}
+          theme={theme}
+          onSetTheme={onSetTheme}
+          density={density}
+          onSetDensity={onSetDensity}
+          onOpenAISettings={onOpenAISettings}
+          onOpenPreferences={onOpenPreferences}
+          onOpenHelpFeedback={onOpenHelpFeedback}
+        />
+      ) : null}
+    </>
+  );
+}
+
 function AppShellAutomationHubSlot({
   open,
   role,
@@ -555,8 +663,7 @@ function AppShellInner({
   );
   const sidebarOpenBeforeFocusRef = useRef<boolean | null>(null);
   const isFocusModeActive = role === "student" && studentFocusMode;
-  const [commandOpen, setCommandOpen] = useState(false);
-  const [commandHasOpened, setCommandHasOpened] = useState(false);
+  const openCommandPaletteRef = useRef<(() => void) | null>(null);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [notificationsHasOpened, setNotificationsHasOpened] = useState(false);
   const [preferencesOpen, setPreferencesOpen] = useState(false);
@@ -697,36 +804,46 @@ function AppShellInner({
     };
   }, []);
 
-  // Global ⌘K / Ctrl+K, ⌘J / Ctrl+J & ⌘/ / Ctrl+/ shortcuts
+  // Global ⌘J / Ctrl+J & ⌘/ / Ctrl+/ shortcuts (⌘K is isolated in CommandPaletteController)
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
       if (!(e.metaKey || e.ctrlKey)) return;
       if (isFocusModeActive) return;
       const key = e.key.toLowerCase();
-      if (key === "k") {
-        if (!canOpenCommandPalette) return;
-        e.preventDefault();
-        setCommandHasOpened(true);
-        setCommandOpen((open) => !open);
-      } else if (key === "j") {
-        e.preventDefault();
-        toggleAssistantOpen();
-      } else if (key === "/" || key === "?") {
+      if (key === "/" || key === "?") {
         if (!showTopbarStaffControls) return;
         e.preventDefault();
         openHelpFeedback("guide");
+      } else if (key === "j") {
+        e.preventDefault();
+        toggleAssistantOpen();
       }
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [canOpenCommandPalette, isFocusModeActive, openHelpFeedback, showTopbarStaffControls, toggleAssistantOpen]);
+  }, [isFocusModeActive, openHelpFeedback, showTopbarStaffControls, toggleAssistantOpen]);
 
-  // 学生进入专注降噪模式或限时测验锁定时，立即关闭已打开的命令面板
-  useEffect(() => {
-    if (!canOpenCommandPalette && commandOpen) {
-      setCommandOpen(false);
-    }
-  }, [canOpenCommandPalette, commandOpen]);
+  const handleOpenCommandPalette = useCallback(() => {
+    openCommandPaletteRef.current?.();
+  }, []);
+
+  const handleOpenAISettingsFromCommand = useCallback(() => {
+    openPreferencesCenter("ai");
+  }, [openPreferencesCenter]);
+
+  const handleOpenPreferencesFromCommand = useCallback(
+    (section?: PreferenceCenterSection) => {
+      openPreferencesCenter(section ?? "appearance");
+    },
+    [openPreferencesCenter],
+  );
+
+  const handleOpenHelpFeedbackFromCommand = useCallback(
+    (tab?: HelpFeedbackTab) => {
+      openHelpFeedback(tab ?? "guide");
+    },
+    [openHelpFeedback],
+  );
 
   const openAutomationHub = useCallback(
     (options?: OpenAIAutomationHubOptions) => {
@@ -1262,10 +1379,7 @@ function AppShellInner({
                     disableInk
                     className="min-h-9 min-w-9 sm:min-h-0 sm:min-w-0"
                     data-testid="app-shell-command-trigger"
-                    onClick={() => {
-                      setCommandHasOpened(true);
-                      setCommandOpen(true);
-                    }}
+                    onClick={handleOpenCommandPalette}
                     aria-label="打开全局搜索与快捷命令面板"
                   >
                     <CommandIcon className="size-3.5" />
@@ -1494,28 +1608,26 @@ function AppShellInner({
           </Desk>
         </SidebarInset>
 
-        {/* ⌘K Command Palette (lazy-loaded on first open) */}
-        {commandHasOpened || commandOpen ? (
-          <AppShellCommandPaletteSlot
-            open={commandOpen && canOpenCommandPalette}
-            onOpenChange={setCommandOpen}
-            userId={user.id}
-            role={role}
-            userRole={user.role}
-            navItems={navItems}
-            activeTab={activeTab}
-            onSelectTab={onSelectTab}
-            commandGroups={commandGroups}
-            onSelectSearchResult={onSelectSearchResult}
-            theme={theme}
-            onSetTheme={setTheme}
-            density={density}
-            onSetDensity={setDensity}
-            onOpenAISettings={() => openPreferencesCenter("ai")}
-            onOpenPreferences={(section) => openPreferencesCenter(section ?? "appearance")}
-            onOpenHelpFeedback={(tab) => openHelpFeedback(tab ?? "guide")}
-          />
-        ) : null}
+        <CommandPaletteController
+          canOpenCommandPalette={canOpenCommandPalette}
+          isFocusModeActive={isFocusModeActive}
+          openTriggerRef={openCommandPaletteRef}
+          userId={user.id}
+          role={role}
+          userRole={user.role}
+          navItems={navItems}
+          activeTab={activeTab}
+          onSelectTab={onSelectTab}
+          commandGroups={commandGroups}
+          onSelectSearchResult={onSelectSearchResult}
+          theme={theme}
+          onSetTheme={setTheme}
+          density={density}
+          onSetDensity={setDensity}
+          onOpenAISettings={handleOpenAISettingsFromCommand}
+          onOpenPreferences={handleOpenPreferencesFromCommand}
+          onOpenHelpFeedback={handleOpenHelpFeedbackFromCommand}
+        />
 
         {/* Unified Notification Inbox Drawer (lazy-loaded on first open) */}
         {notificationsHasOpened || notificationsOpen ? (

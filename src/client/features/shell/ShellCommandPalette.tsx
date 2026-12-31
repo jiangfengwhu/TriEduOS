@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   BellRing,
@@ -56,12 +56,18 @@ import {
 } from "@/components/ui/command";
 import type { ShellCommandGroup, ShellNavItem } from "./types";
 import type { HelpFeedbackTab } from "./HelpFeedbackDrawer";
-import { canRoleConfigurePersonalByok } from "./PersonalAISettingsDialog";
+import { canRoleConfigurePersonalByok } from "./personal-byok-access";
 import type { PreferenceCenterSection } from "./UnifiedPreferencesDrawer";
 
 export const GLOBAL_SEARCH_DEBOUNCE_MS = 250;
 export const MAX_GLOBAL_SEARCH_QUERY_LENGTH = 100;
 export const MAX_EMPTY_STATE_COMMAND_ITEMS = 15;
+export const MAX_SEARCH_RECENT_ITEMS = 4;
+export const MAX_SEARCH_GROUP_ITEMS = 6;
+export const MAX_SEARCH_CUSTOM_TEMPLATES = 5;
+export const MAX_SEARCH_BUILTIN_AI_ITEMS = 4;
+export const MAX_SEARCH_NAV_ITEMS = 6;
+export const MAX_SEARCH_PREFERENCE_ITEMS = 6;
 
 export interface EmptyStateCommandPlanInput {
   recentItems: readonly RecentCommandEntry[];
@@ -158,6 +164,166 @@ export function planEmptyStateCommandSections(
     navItems: cappedNav,
     preferenceCount: prefTake,
     totalCount: maxTotal - remaining,
+  };
+}
+
+export function scoreLocalCommandMatch(haystack: string, normalizedQuery: string): number {
+  if (!normalizedQuery) return 2;
+  const text = haystack.toLowerCase();
+  if (text.includes(normalizedQuery)) return 2;
+  const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
+  if (tokens.length > 1 && tokens.every((token) => text.includes(token))) {
+    return 2;
+  }
+  let qIdx = 0;
+  for (let i = 0; i < text.length && qIdx < normalizedQuery.length; i += 1) {
+    if (text[i] === normalizedQuery[qIdx]) {
+      qIdx += 1;
+    }
+  }
+  return qIdx === normalizedQuery.length ? 1 : 0;
+}
+
+function filterAndCapLocalItems<T>(
+  items: readonly T[],
+  getSearchText: (item: T) => string,
+  normalizedQuery: string,
+  limit: number,
+): T[] {
+  if (limit <= 0 || items.length === 0) return [];
+  const exactMatches: T[] = [];
+  const fuzzyMatches: T[] = [];
+  for (const item of items) {
+    const score = scoreLocalCommandMatch(getSearchText(item), normalizedQuery);
+    if (score === 2) {
+      exactMatches.push(item);
+      if (exactMatches.length >= limit) return exactMatches;
+    } else if (score === 1 && fuzzyMatches.length < limit) {
+      fuzzyMatches.push(item);
+    }
+  }
+  if (exactMatches.length + fuzzyMatches.length <= limit) {
+    return [...exactMatches, ...fuzzyMatches];
+  }
+  return [...exactMatches, ...fuzzyMatches.slice(0, limit - exactMatches.length)];
+}
+
+export interface SearchStateCommandPlanInput<TBuiltIn extends { label: string; description: string }> {
+  query: string;
+  recentItems: readonly RecentCommandEntry[];
+  commandGroups: readonly ShellCommandGroup[];
+  navItems: readonly ShellNavItem[];
+  customTemplates: readonly AIPromptTemplateItem[];
+  builtInAiActions: readonly TBuiltIn[];
+  isExamLocked: boolean;
+  assistantOpen: boolean;
+  limits?: {
+    recent?: number;
+    groupItems?: number;
+    customTemplates?: number;
+    builtInAi?: number;
+    navItems?: number;
+  };
+}
+
+export interface SearchStateCommandPlan<TBuiltIn extends { label: string; description: string }> {
+  recentItems: RecentCommandEntry[];
+  commandGroups: ShellCommandGroup[];
+  showAssistantToggle: boolean;
+  customTemplates: AIPromptTemplateItem[];
+  builtInAiActions: TBuiltIn[];
+  navItems: ShellNavItem[];
+  totalCount: number;
+}
+
+/**
+ * 为非空搜索态按延迟检索词预过滤并对各分组施加合理上限截断，
+ * 避免首字符输入瞬间挂载 35–50+ 完整命令节点造成主线程长任务。
+ */
+export function planSearchStateCommandSections<TBuiltIn extends { label: string; description: string }>(
+  input: SearchStateCommandPlanInput<TBuiltIn>,
+): SearchStateCommandPlan<TBuiltIn> {
+  const normalizedQuery = input.query.trim().toLowerCase();
+  const recentLimit = input.limits?.recent ?? MAX_SEARCH_RECENT_ITEMS;
+  const groupItemLimit = input.limits?.groupItems ?? MAX_SEARCH_GROUP_ITEMS;
+  const customTemplateLimit = input.limits?.customTemplates ?? MAX_SEARCH_CUSTOM_TEMPLATES;
+  const builtInAiLimit = input.limits?.builtInAi ?? MAX_SEARCH_BUILTIN_AI_ITEMS;
+  const navLimit = input.limits?.navItems ?? MAX_SEARCH_NAV_ITEMS;
+
+  const recentItems = filterAndCapLocalItems(
+    input.recentItems,
+    (entry) => [entry.label, entry.description, "最近访问 recent"].filter(Boolean).join(" "),
+    normalizedQuery,
+    recentLimit,
+  );
+
+  const commandGroups: ShellCommandGroup[] = [];
+  for (const group of input.commandGroups) {
+    if (group.items.length === 0) continue;
+    const matched = filterAndCapLocalItems(
+      group.items,
+      (item) => [item.label, item.description, ...(item.keywords ?? [])].filter(Boolean).join(" "),
+      normalizedQuery,
+      groupItemLimit,
+    );
+    if (matched.length > 0) {
+      commandGroups.push({
+        ...group,
+        items: matched,
+      });
+    }
+  }
+
+  const showAssistantToggle =
+    !input.isExamLocked &&
+    scoreLocalCommandMatch(
+      `${input.assistantOpen ? "收起全局个人助手" : "唤起全局个人助手"} 自动感知当前页签与选中对象 AI 助手`,
+      normalizedQuery,
+    ) > 0;
+
+  const customTemplates = input.isExamLocked
+    ? []
+    : filterAndCapLocalItems(
+        input.customTemplates,
+        (tpl) =>
+          `/${tpl.command} ${tpl.title} ${tpl.description ?? ""} ${(tpl.keywords ?? []).join(" ")} ${tpl.content} 自定义模板`,
+        normalizedQuery,
+        customTemplateLimit,
+      );
+
+  const builtInAiActions = input.isExamLocked
+    ? []
+    : filterAndCapLocalItems(
+        input.builtInAiActions,
+        (aiAct) => `${aiAct.label} ${aiAct.description} AI 助手`,
+        normalizedQuery,
+        builtInAiLimit,
+      );
+
+  const navItems = filterAndCapLocalItems(
+    input.navItems,
+    (item) => `${item.label} 活页导航`,
+    normalizedQuery,
+    navLimit,
+  );
+
+  const groupItemTotal = commandGroups.reduce((sum, g) => sum + g.items.length, 0);
+  const totalCount =
+    recentItems.length +
+    groupItemTotal +
+    (showAssistantToggle ? 1 : 0) +
+    customTemplates.length +
+    builtInAiActions.length +
+    navItems.length;
+
+  return {
+    recentItems,
+    commandGroups,
+    showAssistantToggle,
+    customTemplates,
+    builtInAiActions,
+    navItems,
+    totalCount,
   };
 }
 
@@ -384,8 +550,10 @@ export function ShellCommandPalette({
 
   const copy = getCommandPaletteCopy(role);
   const isStaff = role === "teacher" || userRole === "admin";
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const trimmedQuery = searchQuery.trim();
-  const isEmptySearch = trimmedQuery.length === 0;
+  const deferredTrimmedQuery = deferredSearchQuery.trim();
+  const isEmptySearch = deferredTrimmedQuery.length === 0;
   const hasRemoteResults = remoteGroups.length > 0;
   const { customTemplates, builtInAiActions } = useMemo(
     () =>
@@ -481,33 +649,140 @@ export function ShellCommandPalette({
     ],
   );
 
-  const visibleRecentItems = isEmptySearch ? emptyStatePlan.recentItems : recentItems;
+  const searchStatePlan = useMemo(
+    () =>
+      isEmptySearch
+        ? null
+        : planSearchStateCommandSections({
+            query: deferredTrimmedQuery,
+            recentItems,
+            commandGroups: commandGroups ?? [],
+            navItems,
+            customTemplates: isStaff && !isSandbox ? customTemplates : [],
+            builtInAiActions,
+            isExamLocked,
+            assistantOpen,
+          }),
+    [
+      assistantOpen,
+      builtInAiActions,
+      commandGroups,
+      customTemplates,
+      deferredTrimmedQuery,
+      isEmptySearch,
+      isExamLocked,
+      isSandbox,
+      isStaff,
+      navItems,
+      recentItems,
+    ],
+  );
+
+  const visibleRecentItems = isEmptySearch
+    ? emptyStatePlan.recentItems
+    : (searchStatePlan?.recentItems ?? []);
   const visibleCommandGroups = isEmptySearch
     ? emptyStatePlan.commandGroups
-    : (commandGroups ?? []).filter((group) => group.items.length > 0);
+    : (searchStatePlan?.commandGroups ?? []);
   const visibleCustomTemplates = isExamLocked
     ? []
     : isEmptySearch
       ? emptyStatePlan.customTemplates
-      : isStaff && !isSandbox
-        ? customTemplates
-        : [];
+      : (searchStatePlan?.customTemplates ?? []);
   const visibleBuiltInAiActions = isExamLocked
     ? []
     : isEmptySearch
       ? builtInAiActions.slice(0, emptyStatePlan.builtInAiCount)
-      : builtInAiActions;
+      : (searchStatePlan?.builtInAiActions ?? []);
+  const showAssistantToggle = isExamLocked
+    ? false
+    : isEmptySearch
+      ? emptyStatePlan.showAssistantToggle
+      : Boolean(searchStatePlan?.showAssistantToggle);
   const showAssistantSection =
     !isExamLocked &&
-    (isEmptySearch
-      ? emptyStatePlan.showAssistantToggle ||
-        visibleCustomTemplates.length > 0 ||
-        visibleBuiltInAiActions.length > 0
-      : true);
-  const visibleNavItems = isEmptySearch ? emptyStatePlan.navItems : navItems;
+    (showAssistantToggle ||
+      visibleCustomTemplates.length > 0 ||
+      visibleBuiltInAiActions.length > 0);
+  const visibleNavItems = isEmptySearch
+    ? emptyStatePlan.navItems
+    : (searchStatePlan?.navItems ?? []);
+  const visiblePreferenceKeys = useMemo(() => {
+    if (isEmptySearch) return null;
+    const normalized = deferredTrimmedQuery.toLowerCase();
+    const candidates: Array<{ key: string; searchText: string }> = [];
+    if (onOpenPreferences) {
+      candidates.push({
+        key: "pref-center",
+        searchText: "打开偏好设置中心 外观 排版密度 语言 通知 安全 settings preferences",
+      });
+    }
+    candidates.push({
+      key: "pref-theme",
+      searchText: `切换${theme === "dark" ? "日间暖纸" : "夜间暖炭"}模式 主题 theme dark light`,
+    });
+    if (onOpenPreferences) {
+      candidates.push({
+        key: "pref-notifications",
+        searchText: "通知与免打扰设置 提醒 静默时段 notifications quiet hours",
+      });
+      candidates.push({
+        key: "pref-security",
+        searchText: "账号安全与登录设备 修改密码 第三方绑定 设备下线 security password devices",
+      });
+    }
+    for (const opt of densityOptions) {
+      candidates.push({
+        key: `density-${opt.value}`,
+        searchText: `排版密度：${opt.label}（${opt.hint}） ${opt.value} density`,
+      });
+    }
+    candidates.push({
+      key: "locale-zh",
+      searchText: "界面语言：简体中文（默认） zh-CN chinese language",
+    });
+    candidates.push({
+      key: "locale-en",
+      searchText: "界面语言：English（Beta 实验版） en english language",
+    });
+    if (isStaff) {
+      candidates.push({
+        key: "personal-ai-settings",
+        searchText: canConfigurePersonalModelKey
+          ? "个人模型密钥与配额 AI 模型 settings"
+          : "学校 AI 配额与扩容申请 AI 配额 settings",
+      });
+    }
+    const matched = filterAndCapLocalItems(
+      candidates,
+      (item) => item.searchText,
+      normalized,
+      MAX_SEARCH_PREFERENCE_ITEMS,
+    );
+    return new Set(matched.map((item) => item.key));
+  }, [
+    canConfigurePersonalModelKey,
+    deferredTrimmedQuery,
+    densityOptions,
+    isEmptySearch,
+    isStaff,
+    onOpenPreferences,
+    theme,
+  ]);
   const visibleCompactPrefs = isEmptySearch
     ? compactPreferenceItems.slice(0, emptyStatePlan.preferenceCount)
-    : compactPreferenceItems;
+    : compactPreferenceItems.filter((item) => visiblePreferenceKeys?.has(item.id));
+  const showPreferenceSection = isEmptySearch
+    ? visibleCompactPrefs.length > 0
+    : (visiblePreferenceKeys?.size ?? 0) > 0;
+  const showHelpFeedbackSection = Boolean(
+    onOpenHelpFeedback &&
+      (isEmptySearch ||
+        scoreLocalCommandMatch(
+          "打开帮助中心与问题反馈 操作指南 FAQ 快捷键 反馈 报错 诊断 新手引导 help guide shortcuts feedback bug report",
+          deferredTrimmedQuery.toLowerCase(),
+        ) > 0),
+  );
 
   const handleSelectRemoteItem = useCallback(
     (item: GlobalSearchItem) => {
@@ -758,7 +1033,7 @@ export function ShellCommandPalette({
         {showAssistantSection ? (
           <>
             <CommandGroup heading="全局个人助手">
-              {(!isEmptySearch || emptyStatePlan.showAssistantToggle) ? (
+              {showAssistantToggle ? (
                 <CommandItem
                   data-testid="command-item-toggle-global-assistant"
                   onSelect={() => {
@@ -861,10 +1136,13 @@ export function ShellCommandPalette({
           </>
         ) : null}
 
-        {/* 纸面与排版偏好：空态折叠密度与语言平铺项，保留通知免打扰与账号安全回调；输入检索词时展示完整项 */}
-        {visibleCompactPrefs.length > 0 || !isEmptySearch ? (
+        {/* 纸面与排版偏好：空态折叠密度与语言平铺项，保留通知免打扰与账号安全回调；输入检索词时按上限截断展示匹配项 */}
+        {showPreferenceSection ? (
           <CommandGroup heading="偏好与安全">
-            {onOpenPreferences && (!isEmptySearch || emptyStatePlan.preferenceCount >= 1) ? (
+            {onOpenPreferences &&
+            (isEmptySearch
+              ? emptyStatePlan.preferenceCount >= 1
+              : visiblePreferenceKeys?.has("pref-center")) ? (
               <CommandItem
                 data-testid="command-palette-open-preferences"
                 value="打开偏好设置中心 外观 排版密度 语言 通知 安全 settings preferences"
@@ -877,8 +1155,9 @@ export function ShellCommandPalette({
                 <span>打开偏好设置中心（外观、密度与语言）</span>
               </CommandItem>
             ) : null}
-            {!isEmptySearch ||
-            emptyStatePlan.preferenceCount >= (onOpenPreferences ? 2 : 1) ? (
+            {(isEmptySearch
+              ? emptyStatePlan.preferenceCount >= (onOpenPreferences ? 2 : 1)
+              : visiblePreferenceKeys?.has("pref-theme")) ? (
               <CommandItem
                 value={`切换${theme === "dark" ? "日间暖纸" : "夜间暖炭"}模式 主题 theme dark light`}
                 onSelect={() => {
@@ -890,7 +1169,10 @@ export function ShellCommandPalette({
                 <span>切换为{theme === "dark" ? "日间暖纸" : "夜间暖炭"}模式</span>
               </CommandItem>
             ) : null}
-            {onOpenPreferences && (!isEmptySearch || emptyStatePlan.preferenceCount >= 3) ? (
+            {onOpenPreferences &&
+            (isEmptySearch
+              ? emptyStatePlan.preferenceCount >= 3
+              : visiblePreferenceKeys?.has("pref-notifications")) ? (
               <CommandItem
                 data-testid="command-palette-notification-preferences"
                 value="通知与免打扰设置 提醒 静默时段 notifications quiet hours"
@@ -903,7 +1185,10 @@ export function ShellCommandPalette({
                 <span>通知与免打扰设置</span>
               </CommandItem>
             ) : null}
-            {onOpenPreferences && (!isEmptySearch || emptyStatePlan.preferenceCount >= 4) ? (
+            {onOpenPreferences &&
+            (isEmptySearch
+              ? emptyStatePlan.preferenceCount >= 4
+              : visiblePreferenceKeys?.has("pref-security")) ? (
               <CommandItem
                 data-testid="command-palette-account-security"
                 value="账号安全与登录设备 修改密码 第三方绑定 设备下线 security password devices"
@@ -919,44 +1204,50 @@ export function ShellCommandPalette({
 
             {!isEmptySearch ? (
               <>
-                {densityOptions.map((opt) => (
+                {densityOptions
+                  .filter((opt) => visiblePreferenceKeys?.has(`density-${opt.value}`))
+                  .map((opt) => (
+                    <CommandItem
+                      key={opt.value}
+                      onSelect={() => {
+                        onSetDensity(opt.value);
+                        onOpenChange(false);
+                      }}
+                    >
+                      <SlidersHorizontal className="size-4" />
+                      <span>
+                        排版密度：{opt.label}（{opt.hint}）
+                      </span>
+                      {density === opt.value ? <CommandShortcut>当前</CommandShortcut> : null}
+                    </CommandItem>
+                  ))}
+                {visiblePreferenceKeys?.has("locale-zh") ? (
                   <CommandItem
-                    key={opt.value}
+                    data-testid="command-palette-locale-zh"
                     onSelect={() => {
-                      onSetDensity(opt.value);
+                      setLocale("zh-CN");
                       onOpenChange(false);
                     }}
                   >
-                    <SlidersHorizontal className="size-4" />
-                    <span>
-                      排版密度：{opt.label}（{opt.hint}）
-                    </span>
-                    {density === opt.value ? <CommandShortcut>当前</CommandShortcut> : null}
+                    <Globe className="size-4" />
+                    <span>界面语言：简体中文（默认）</span>
+                    {locale === "zh-CN" ? <CommandShortcut>当前</CommandShortcut> : null}
                   </CommandItem>
-                ))}
-                <CommandItem
-                  data-testid="command-palette-locale-zh"
-                  onSelect={() => {
-                    setLocale("zh-CN");
-                    onOpenChange(false);
-                  }}
-                >
-                  <Globe className="size-4" />
-                  <span>界面语言：简体中文（默认）</span>
-                  {locale === "zh-CN" ? <CommandShortcut>当前</CommandShortcut> : null}
-                </CommandItem>
-                <CommandItem
-                  data-testid="command-palette-locale-en"
-                  onSelect={() => {
-                    setLocale("en");
-                    onOpenChange(false);
-                  }}
-                >
-                  <Globe className="size-4" />
-                  <span>界面语言：English（Beta 实验版）</span>
-                  {locale === "en" ? <CommandShortcut>当前</CommandShortcut> : null}
-                </CommandItem>
-                {isStaff ? (
+                ) : null}
+                {visiblePreferenceKeys?.has("locale-en") ? (
+                  <CommandItem
+                    data-testid="command-palette-locale-en"
+                    onSelect={() => {
+                      setLocale("en");
+                      onOpenChange(false);
+                    }}
+                  >
+                    <Globe className="size-4" />
+                    <span>界面语言：English（Beta 实验版）</span>
+                    {locale === "en" ? <CommandShortcut>当前</CommandShortcut> : null}
+                  </CommandItem>
+                ) : null}
+                {isStaff && visiblePreferenceKeys?.has("personal-ai-settings") ? (
                   <CommandItem
                     data-testid="command-palette-personal-ai-settings"
                     onSelect={() => {
@@ -978,7 +1269,7 @@ export function ShellCommandPalette({
         ) : null}
 
         {/* 帮助中心与问题反馈 */}
-        {onOpenHelpFeedback ? (
+        {showHelpFeedbackSection && onOpenHelpFeedback ? (
           <>
             <CommandSeparator />
             <CommandGroup heading="帮助与反馈">
