@@ -8,56 +8,88 @@ import type {
   TinyAsrWorkerOutMessage,
 } from "./types";
 
-interface TinyAsrWasmExports {
+export interface TinyAsrWasmExports {
   memory: WebAssembly.Memory;
   tinyasr_alloc: (size: number) => number;
   tinyasr_dealloc: (ptr: number, size: number) => void;
-  tinyasr_clock?: () => number;
+  tinyasr_clock: () => number;
   tinyasr_load: (
     modelPtr: number,
     modelLen: number,
     vadPtr: number,
     vadLen: number,
+    errPtr: number,
+    errCap: number,
   ) => number;
-  tinyasr_session_new: (engineHandle?: number) => number;
+  tinyasr_session_new: (
+    modelHandle: number,
+    langPtr: number,
+    clock: number,
+    beam: number,
+    flags: number,
+    errPtr: number,
+    errCap: number,
+  ) => number;
   tinyasr_session_push: (
     sessionPtr: number,
     pcmPtr: number,
     pcmLen: number,
-    outPtr?: number,
-    outCap?: number,
   ) => number;
-  tinyasr_session_finish: (
-    sessionPtr: number,
-    outPtr?: number,
-    outCap?: number,
-  ) => number;
+  tinyasr_session_finish: (sessionPtr: number) => number;
   tinyasr_session_free: (sessionPtr: number) => void;
 }
 
-const OUTPUT_BUFFER_CAPACITY = 64 * 1024;
+export interface TinyAsrWord {
+  text: string;
+  join?: boolean;
+}
+
+export type TinyAsrEvent =
+  | { type: "commit"; words?: TinyAsrWord[] }
+  | { type: "replace"; words?: TinyAsrWord[] }
+  | { type: "partial"; open?: TinyAsrWord[]; tail?: TinyAsrWord[] };
+
+const LOAD_ERR_BUF_SIZE = 256;
+const SESSION_ERR_BUF_SIZE = 512;
+const DEFAULT_BEAM_WIDTH = 1;
 const textDecoder = new TextDecoder("utf-8");
+const textEncoder = new TextEncoder();
 
-let wasmExports: TinyAsrWasmExports | null = null;
-let loadedModelKey: TinyAsrLanguageModelKey | null = null;
-let engineHandle = 0;
-let activeSessionPtr = 0;
-let outputScratchPtr = 0;
-let lastPartialText = "";
-
-function postMessageOut(message: TinyAsrWorkerOutMessage): void {
-  self.postMessage(message);
+export function readCString(memory: WebAssembly.Memory, ptr: number): string {
+  if (!ptr) return "";
+  const bytes = new Uint8Array(memory.buffer);
+  const start = ptr >>> 0;
+  if (start >= bytes.length) return "";
+  let end = start;
+  while (end < bytes.length && bytes[end] !== 0) {
+    end += 1;
+  }
+  return textDecoder.decode(bytes.subarray(start, end));
 }
 
-function postProgress(progress: TinyAsrLoadProgress): void {
-  postMessageOut({ type: "progress", progress });
+export function joinTinyAsrWords(words: readonly TinyAsrWord[]): string {
+  let out = "";
+  for (let i = 0; i < words.length; i += 1) {
+    const w = words[i];
+    if (!w || typeof w.text !== "string") continue;
+    if (w.text === "\n" || w.text === "\n\n") {
+      out += w.text;
+    } else {
+      out += i > 0 && !w.join ? ` ${w.text}` : w.text;
+    }
+  }
+  return out.trim();
 }
 
-function postError(code: TinyAsrErrorCode, message: string, requestId?: number): void {
-  postMessageOut({ type: "error", requestId, code, message });
+export function resolveTinyAsrSessionLang(modelKey: TinyAsrLanguageModelKey): "zh-Hans" | "en" {
+  return modelKey === "en" ? "en" : "zh-Hans";
 }
 
-async function decompressGzip(compressed: ArrayBuffer): Promise<Uint8Array> {
+export async function decompressGzip(compressed: ArrayBuffer): Promise<Uint8Array> {
+  const raw = new Uint8Array(compressed);
+  if (raw.byteLength < 2 || raw[0] !== 0x1f || raw[1] !== 0x8b) {
+    return raw;
+  }
   if (typeof DecompressionStream !== "undefined") {
     const stream = new Blob([compressed])
       .stream()
@@ -66,7 +98,7 @@ async function decompressGzip(compressed: ArrayBuffer): Promise<Uint8Array> {
     return new Uint8Array(decompressedBuffer);
   }
   const fflate = await import("fflate");
-  return fflate.gunzipSync(new Uint8Array(compressed));
+  return fflate.gunzipSync(raw);
 }
 
 async function fetchWithProgress(
@@ -123,370 +155,432 @@ async function fetchWithProgress(
   return buffer;
 }
 
-function readUtf8FromWasm(exports: TinyAsrWasmExports, ptr: number, len: number): string {
-  if (ptr <= 0 || len <= 0) return "";
-  const bytes = new Uint8Array(exports.memory.buffer, ptr, len);
-  const nullIndex = bytes.indexOf(0);
-  const slice = nullIndex >= 0 ? bytes.subarray(0, nullIndex) : bytes;
-  return textDecoder.decode(slice).trim();
-}
+export function createTinyAsrWorkerRuntime(
+  postMessageOut: (message: TinyAsrWorkerOutMessage) => void,
+) {
+  let wasmExports: TinyAsrWasmExports | null = null;
+  let loadedModelKey: TinyAsrLanguageModelKey | null = null;
+  let modelHandle = 0;
+  let activeSessionPtr = 0;
+  let committedWords: TinyAsrWord[] = [];
+  let openWords: TinyAsrWord[] = [];
+  let tailWords: TinyAsrWord[] = [];
+  let lastPartialText = "";
 
-function ensureOutputScratch(exports: TinyAsrWasmExports): number {
-  if (outputScratchPtr > 0) return outputScratchPtr;
-  outputScratchPtr = exports.tinyasr_alloc(OUTPUT_BUFFER_CAPACITY);
-  return outputScratchPtr;
-}
+  function postProgress(progress: TinyAsrLoadProgress): void {
+    postMessageOut({ type: "progress", progress });
+  }
 
-function releaseActiveSession(): void {
-  if (wasmExports && activeSessionPtr > 0) {
+  function postError(code: TinyAsrErrorCode, message: string, requestId?: number): void {
+    postMessageOut({ type: "error", requestId, code, message });
+  }
+
+  function resetTranscriptState(): void {
+    committedWords = [];
+    openWords = [];
+    tailWords = [];
+    lastPartialText = "";
+  }
+
+  function releaseActiveSession(): void {
+    if (wasmExports && activeSessionPtr !== 0) {
+      try {
+        wasmExports.tinyasr_session_free(activeSessionPtr);
+      } catch {
+        // 忽略重复释放
+      }
+    }
+    activeSessionPtr = 0;
+    resetTranscriptState();
+  }
+
+  function applyEventsFromJsonPtr(exports: TinyAsrWasmExports, jsonPtr: number): void {
+    if (!jsonPtr) return;
+    const rawJson = readCString(exports.memory, jsonPtr).trim();
+    if (!rawJson) return;
+
+    let parsed: unknown;
     try {
-      wasmExports.tinyasr_session_free(activeSessionPtr);
+      parsed = JSON.parse(rawJson);
     } catch {
-      // 忽略重复释放
+      return;
+    }
+
+    const events: TinyAsrEvent[] = Array.isArray(parsed)
+      ? (parsed as TinyAsrEvent[])
+      : parsed && typeof parsed === "object"
+        ? [parsed as TinyAsrEvent]
+        : [];
+
+    for (const ev of events) {
+      if (!ev || typeof ev !== "object") continue;
+      if (ev.type === "commit") {
+        if (Array.isArray(ev.words)) {
+          committedWords.push(...ev.words);
+        }
+        openWords = [];
+        tailWords = [];
+      } else if (ev.type === "replace") {
+        committedWords = Array.isArray(ev.words) ? [...ev.words] : [];
+        openWords = [];
+        tailWords = [];
+      } else if (ev.type === "partial") {
+        openWords = Array.isArray(ev.open) ? [...ev.open] : [];
+        tailWords = Array.isArray(ev.tail) ? [...ev.tail] : [];
+      }
     }
   }
-  activeSessionPtr = 0;
-  lastPartialText = "";
-}
 
-async function handleInit(payload: TinyAsrWorkerInitPayload): Promise<void> {
-  if (wasmExports && loadedModelKey === payload.modelKey && engineHandle >= 0) {
-    postProgress({
-      stage: "ready",
-      loadedBytes: 1,
-      totalBytes: 1,
-      percent: 100,
-      fromCache: true,
-    });
-    postMessageOut({
-      type: "ready",
-      requestId: payload.requestId,
-      modelKey: payload.modelKey,
-      wasmFile: payload.wasmCacheKey,
-    });
-    return;
+  function currentCombinedText(): string {
+    return joinTinyAsrWords([...committedWords, ...openWords, ...tailWords]);
   }
 
-  const totalExpected =
-    payload.expectedWasmBytes + payload.expectedVadBytes + payload.expectedModelBytes;
-  let wasmLoaded = 0;
-  let vadLoaded = 0;
-  let modelLoaded = 0;
+  async function handleInit(payload: TinyAsrWorkerInitPayload): Promise<void> {
+    if (wasmExports && loadedModelKey === payload.modelKey && modelHandle !== 0) {
+      postProgress({
+        stage: "ready",
+        loadedBytes: 1,
+        totalBytes: 1,
+        percent: 100,
+        fromCache: true,
+      });
+      postMessageOut({
+        type: "ready",
+        requestId: payload.requestId,
+        modelKey: payload.modelKey,
+        wasmFile: payload.wasmCacheKey,
+      });
+      return;
+    }
 
-  const reportAggregate = (
-    stage: TinyAsrLoadProgress["stage"],
-    file: string,
-    fromCache: boolean,
-  ) => {
-    const loadedBytes = wasmLoaded + vadLoaded + modelLoaded;
-    const totalBytes = Math.max(totalExpected, loadedBytes, 1);
-    const percent = Math.min(96, Math.round((loadedBytes / totalBytes) * 90));
-    postProgress({
-      stage,
-      file,
-      loadedBytes,
-      totalBytes,
-      percent,
-      fromCache,
-    });
-  };
+    const totalExpected =
+      payload.expectedWasmBytes + payload.expectedVadBytes + payload.expectedModelBytes;
+    let wasmLoaded = 0;
+    let vadLoaded = 0;
+    let modelLoaded = 0;
 
-  postProgress({
-    stage: "checking_cache",
-    loadedBytes: 0,
-    totalBytes: totalExpected,
-    percent: 2,
-  });
-
-  let wasmBytes: ArrayBuffer;
-  let vadCompressed: ArrayBuffer;
-  let modelCompressed: ArrayBuffer;
-
-  try {
-    wasmBytes = await fetchWithProgress(
-      payload.wasmUrl,
-      payload.wasmCacheKey,
-      "tinyasr.wasm",
-      payload.expectedWasmBytes,
-      (loaded, _total, fromCache) => {
-        wasmLoaded = loaded;
-        reportAggregate("downloading", "tinyasr.wasm", fromCache);
-      },
-    );
-
-    vadCompressed = await fetchWithProgress(
-      payload.vadUrl,
-      payload.vadCacheKey,
-      "silero_vad.onnx.gz",
-      payload.expectedVadBytes,
-      (loaded, _total, fromCache) => {
-        vadLoaded = loaded;
-        reportAggregate("downloading", "silero_vad.onnx.gz", fromCache);
-      },
-    );
-
-    modelCompressed = await fetchWithProgress(
-      payload.modelUrl,
-      payload.modelCacheKey,
-      `${payload.modelKey}.tzf.gz`,
-      payload.expectedModelBytes,
-      (loaded, _total, fromCache) => {
-        modelLoaded = loaded;
-        reportAggregate("downloading", `${payload.modelKey}.tzf.gz`, fromCache);
-      },
-    );
-  } catch (err) {
-    postError(
-      "model-download-failed",
-      err instanceof Error ? err.message : "Failed to download TinyASR model assets",
-      payload.requestId,
-    );
-    return;
-  }
-
-  postProgress({
-    stage: "decompressing",
-    file: `${payload.modelKey}.tzf.gz`,
-    loadedBytes: totalExpected,
-    totalBytes: totalExpected,
-    percent: 93,
-  });
-
-  let vadRaw: Uint8Array;
-  let modelRaw: Uint8Array;
-  try {
-    [vadRaw, modelRaw] = await Promise.all([
-      decompressGzip(vadCompressed),
-      decompressGzip(modelCompressed),
-    ]);
-  } catch (err) {
-    postError(
-      "worker-init-failed",
-      err instanceof Error ? err.message : "Failed to decompress TinyASR model",
-      payload.requestId,
-    );
-    return;
-  }
-
-  postProgress({
-    stage: "initializing",
-    file: "tinyasr.wasm",
-    loadedBytes: totalExpected,
-    totalBytes: totalExpected,
-    percent: 97,
-  });
-
-  try {
-    const imports: WebAssembly.Imports = {
-      env: {
-        tinyasr_clock: () => Math.floor(performance.now()),
-        abort: () => {
-          throw new Error("TinyASR WASM aborted");
-        },
-      },
-      wasi_snapshot_preview1: {
-        fd_write: () => 0,
-        fd_close: () => 0,
-        fd_seek: () => 0,
-        proc_exit: () => {},
-        clock_time_get: () => 0,
-        random_get: (ptr: number, len: number) => {
-          if (wasmExports?.memory) {
-            const view = new Uint8Array(wasmExports.memory.buffer, ptr, len);
-            crypto.getRandomValues(view);
-          }
-          return 0;
-        },
-      },
+    const reportAggregate = (
+      stage: TinyAsrLoadProgress["stage"],
+      file: string,
+      fromCache: boolean,
+    ) => {
+      const loadedBytes = wasmLoaded + vadLoaded + modelLoaded;
+      const totalBytes = Math.max(totalExpected, loadedBytes, 1);
+      const percent = Math.min(96, Math.round((loadedBytes / totalBytes) * 90));
+      postProgress({
+        stage,
+        file,
+        loadedBytes,
+        totalBytes,
+        percent,
+        fromCache,
+      });
     };
 
-    const instantiated = await WebAssembly.instantiate(wasmBytes, imports);
-    const exports = instantiated.instance.exports as unknown as TinyAsrWasmExports;
+    postProgress({
+      stage: "checking_cache",
+      loadedBytes: 0,
+      totalBytes: totalExpected,
+      percent: 2,
+    });
 
-    if (
-      typeof exports.tinyasr_alloc !== "function" ||
-      typeof exports.tinyasr_dealloc !== "function" ||
-      typeof exports.tinyasr_load !== "function" ||
-      typeof exports.tinyasr_session_new !== "function" ||
-      typeof exports.tinyasr_session_push !== "function" ||
-      typeof exports.tinyasr_session_finish !== "function" ||
-      typeof exports.tinyasr_session_free !== "function"
-    ) {
-      throw new Error("TinyASR WASM binary is missing required exported functions");
-    }
+    let wasmBytes: ArrayBuffer;
+    let vadCompressed: ArrayBuffer;
+    let modelCompressed: ArrayBuffer;
 
-    releaseActiveSession();
-    if (wasmExports && outputScratchPtr > 0) {
-      try {
-        wasmExports.tinyasr_dealloc(outputScratchPtr, OUTPUT_BUFFER_CAPACITY);
-      } catch {
-        // 忽略旧实例释放
-      }
-      outputScratchPtr = 0;
-    }
-
-    const modelPtr = exports.tinyasr_alloc(modelRaw.byteLength);
-    new Uint8Array(exports.memory.buffer, modelPtr, modelRaw.byteLength).set(modelRaw);
-
-    const vadPtr = exports.tinyasr_alloc(vadRaw.byteLength);
-    new Uint8Array(exports.memory.buffer, vadPtr, vadRaw.byteLength).set(vadRaw);
-
-    let loadResult = 0;
     try {
-      loadResult = exports.tinyasr_load(modelPtr, modelRaw.byteLength, vadPtr, vadRaw.byteLength);
-    } finally {
-      exports.tinyasr_dealloc(modelPtr, modelRaw.byteLength);
-      exports.tinyasr_dealloc(vadPtr, vadRaw.byteLength);
-    }
+      wasmBytes = await fetchWithProgress(
+        payload.wasmUrl,
+        payload.wasmCacheKey,
+        "tinyasr.wasm",
+        payload.expectedWasmBytes,
+        (loaded, _total, fromCache) => {
+          wasmLoaded = loaded;
+          reportAggregate("downloading", "tinyasr.wasm", fromCache);
+        },
+      );
 
-    if (loadResult < 0) {
-      throw new Error(`tinyasr_load returned error code ${loadResult}`);
-    }
+      vadCompressed = await fetchWithProgress(
+        payload.vadUrl,
+        payload.vadCacheKey,
+        "silero_vad.onnx.gz",
+        payload.expectedVadBytes,
+        (loaded, _total, fromCache) => {
+          vadLoaded = loaded;
+          reportAggregate("downloading", "silero_vad.onnx.gz", fromCache);
+        },
+      );
 
-    wasmExports = exports;
-    engineHandle = loadResult;
-    loadedModelKey = payload.modelKey;
-    ensureOutputScratch(exports);
+      modelCompressed = await fetchWithProgress(
+        payload.modelUrl,
+        payload.modelCacheKey,
+        `${payload.modelKey}.tzf.gz`,
+        payload.expectedModelBytes,
+        (loaded, _total, fromCache) => {
+          modelLoaded = loaded;
+          reportAggregate("downloading", `${payload.modelKey}.tzf.gz`, fromCache);
+        },
+      );
+    } catch (err) {
+      postError(
+        "model-download-failed",
+        err instanceof Error ? err.message : "Failed to download TinyASR model assets",
+        payload.requestId,
+      );
+      return;
+    }
 
     postProgress({
-      stage: "ready",
+      stage: "decompressing",
+      file: `${payload.modelKey}.tzf.gz`,
       loadedBytes: totalExpected,
       totalBytes: totalExpected,
-      percent: 100,
+      percent: 93,
     });
-    postMessageOut({
-      type: "ready",
-      requestId: payload.requestId,
-      modelKey: payload.modelKey,
-      wasmFile: payload.wasmCacheKey,
-    });
-  } catch (err) {
-    postError(
-      "worker-init-failed",
-      err instanceof Error ? err.message : "Failed to initialize TinyASR WASM",
-      payload.requestId,
-    );
-  }
-}
 
-function handleStart(requestId: number): void {
-  if (!wasmExports) {
-    postError("worker-init-failed", "TinyASR WASM is not initialized", requestId);
-    return;
-  }
-  try {
-    releaseActiveSession();
-    const sessionPtr = wasmExports.tinyasr_session_new(engineHandle);
-    if (sessionPtr < 0) {
-      throw new Error(`tinyasr_session_new failed with code ${sessionPtr}`);
+    let vadRaw: Uint8Array;
+    let modelRaw: Uint8Array;
+    try {
+      [vadRaw, modelRaw] = await Promise.all([
+        decompressGzip(vadCompressed),
+        decompressGzip(modelCompressed),
+      ]);
+    } catch (err) {
+      postError(
+        "worker-init-failed",
+        err instanceof Error ? err.message : "Failed to decompress TinyASR model",
+        payload.requestId,
+      );
+      return;
     }
-    activeSessionPtr = sessionPtr;
-    lastPartialText = "";
-    postMessageOut({ type: "started", requestId });
-  } catch (err) {
-    postError(
-      "recognition-failed",
-      err instanceof Error ? err.message : "Failed to start TinyASR session",
-      requestId,
-    );
+
+    postProgress({
+      stage: "initializing",
+      file: "tinyasr.wasm",
+      loadedBytes: totalExpected,
+      totalBytes: totalExpected,
+      percent: 97,
+    });
+
+    try {
+      const imports: WebAssembly.Imports = {
+        env: {
+          now: () => performance.now() / 1000,
+        },
+      };
+
+      const instantiated = await WebAssembly.instantiate(wasmBytes, imports);
+      const exports = instantiated.instance.exports as unknown as TinyAsrWasmExports;
+
+      if (
+        !exports.memory ||
+        typeof exports.tinyasr_alloc !== "function" ||
+        typeof exports.tinyasr_dealloc !== "function" ||
+        typeof exports.tinyasr_clock !== "function" ||
+        typeof exports.tinyasr_load !== "function" ||
+        typeof exports.tinyasr_session_new !== "function" ||
+        typeof exports.tinyasr_session_push !== "function" ||
+        typeof exports.tinyasr_session_finish !== "function" ||
+        typeof exports.tinyasr_session_free !== "function"
+      ) {
+        throw new Error("TinyASR WASM binary is missing required exported functions");
+      }
+
+      releaseActiveSession();
+
+      const modelPtr = exports.tinyasr_alloc(modelRaw.byteLength);
+      new Uint8Array(exports.memory.buffer, modelPtr >>> 0, modelRaw.byteLength).set(modelRaw);
+
+      const vadPtr = exports.tinyasr_alloc(vadRaw.byteLength);
+      new Uint8Array(exports.memory.buffer, vadPtr >>> 0, vadRaw.byteLength).set(vadRaw);
+
+      const errPtr = exports.tinyasr_alloc(LOAD_ERR_BUF_SIZE);
+      new Uint8Array(exports.memory.buffer)[errPtr >>> 0] = 0;
+
+      let loadedHandle = 0;
+      let loadErr = "";
+      try {
+        loadedHandle = exports.tinyasr_load(
+          modelPtr,
+          modelRaw.byteLength,
+          vadPtr,
+          vadRaw.byteLength,
+          errPtr,
+          LOAD_ERR_BUF_SIZE,
+        );
+        if (loadedHandle === 0) {
+          loadErr = readCString(exports.memory, errPtr).trim();
+        }
+      } finally {
+        exports.tinyasr_dealloc(modelPtr, modelRaw.byteLength);
+        exports.tinyasr_dealloc(vadPtr, vadRaw.byteLength);
+        exports.tinyasr_dealloc(errPtr, LOAD_ERR_BUF_SIZE);
+      }
+
+      if (loadedHandle === 0) {
+        throw new Error(loadErr || "tinyasr_load failed (returned 0)");
+      }
+
+      wasmExports = exports;
+      modelHandle = loadedHandle;
+      loadedModelKey = payload.modelKey;
+
+      postProgress({
+        stage: "ready",
+        loadedBytes: totalExpected,
+        totalBytes: totalExpected,
+        percent: 100,
+      });
+      postMessageOut({
+        type: "ready",
+        requestId: payload.requestId,
+        modelKey: payload.modelKey,
+        wasmFile: payload.wasmCacheKey,
+      });
+    } catch (err) {
+      postError(
+        "worker-init-failed",
+        err instanceof Error ? err.message : "Failed to initialize TinyASR WASM",
+        payload.requestId,
+      );
+    }
   }
-}
 
-function handlePush(pcm: Float32Array): void {
-  if (!wasmExports || activeSessionPtr <= 0 || pcm.length === 0) return;
+  function handleStart(requestId: number): void {
+    if (!wasmExports || modelHandle === 0) {
+      postError("worker-init-failed", "TinyASR WASM is not initialized", requestId);
+      return;
+    }
+    try {
+      releaseActiveSession();
 
-  const byteLen = pcm.byteLength;
-  const pcmPtr = wasmExports.tinyasr_alloc(byteLen);
-  try {
-    new Float32Array(wasmExports.memory.buffer, pcmPtr, pcm.length).set(pcm);
-    const outPtr = ensureOutputScratch(wasmExports);
-    const written = wasmExports.tinyasr_session_push(
-      activeSessionPtr,
-      pcmPtr,
-      pcm.length,
-      outPtr,
-      OUTPUT_BUFFER_CAPACITY,
-    );
-    if (written > 0) {
-      const text = readUtf8FromWasm(wasmExports, outPtr, Math.min(written, OUTPUT_BUFFER_CAPACITY));
+      const lang = resolveTinyAsrSessionLang(loadedModelKey ?? "zh");
+      const langBytes = textEncoder.encode(`${lang}\0`);
+      const langPtr = wasmExports.tinyasr_alloc(langBytes.byteLength);
+      new Uint8Array(wasmExports.memory.buffer, langPtr >>> 0, langBytes.byteLength).set(langBytes);
+
+      const errPtr = wasmExports.tinyasr_alloc(SESSION_ERR_BUF_SIZE);
+      new Uint8Array(wasmExports.memory.buffer)[errPtr >>> 0] = 0;
+
+      let sessionPtr = 0;
+      let sessionErr = "";
+      try {
+        sessionPtr = wasmExports.tinyasr_session_new(
+          modelHandle,
+          langPtr,
+          wasmExports.tinyasr_clock(),
+          DEFAULT_BEAM_WIDTH,
+          0,
+          errPtr,
+          SESSION_ERR_BUF_SIZE,
+        );
+        if (sessionPtr === 0) {
+          sessionErr = readCString(wasmExports.memory, errPtr).trim();
+        }
+      } finally {
+        wasmExports.tinyasr_dealloc(langPtr, langBytes.byteLength);
+        wasmExports.tinyasr_dealloc(errPtr, SESSION_ERR_BUF_SIZE);
+      }
+
+      if (sessionPtr === 0) {
+        throw new Error(sessionErr || "tinyasr_session_new failed (returned 0)");
+      }
+
+      activeSessionPtr = sessionPtr;
+      resetTranscriptState();
+      postMessageOut({ type: "started", requestId });
+    } catch (err) {
+      postError(
+        "recognition-failed",
+        err instanceof Error ? err.message : "Failed to start TinyASR session",
+        requestId,
+      );
+    }
+  }
+
+  function handlePush(pcm: Float32Array): void {
+    if (!wasmExports || activeSessionPtr === 0 || pcm.length === 0) return;
+
+    const byteLen = pcm.byteLength;
+    const pcmPtr = wasmExports.tinyasr_alloc(byteLen);
+    try {
+      new Float32Array(wasmExports.memory.buffer, pcmPtr >>> 0, pcm.length).set(pcm);
+      const jsonPtr = wasmExports.tinyasr_session_push(activeSessionPtr, pcmPtr, pcm.length);
+      applyEventsFromJsonPtr(wasmExports, jsonPtr);
+      const text = currentCombinedText();
       if (text && text !== lastPartialText) {
         lastPartialText = text;
         postMessageOut({ type: "partial", text });
       }
+    } catch (err) {
+      postError(
+        "recognition-failed",
+        err instanceof Error ? err.message : "TinyASR push failed",
+      );
+    } finally {
+      wasmExports.tinyasr_dealloc(pcmPtr, byteLen);
     }
-  } catch (err) {
-    postError(
-      "recognition-failed",
-      err instanceof Error ? err.message : "TinyASR push failed",
-    );
-  } finally {
-    wasmExports.tinyasr_dealloc(pcmPtr, byteLen);
   }
-}
 
-function handleFinish(requestId: number): void {
-  if (!wasmExports || activeSessionPtr <= 0) {
-    postMessageOut({ type: "finished", requestId, text: "" });
-    return;
-  }
-  try {
-    const outPtr = ensureOutputScratch(wasmExports);
-    const written = wasmExports.tinyasr_session_finish(
-      activeSessionPtr,
-      outPtr,
-      OUTPUT_BUFFER_CAPACITY,
-    );
-    const text =
-      written > 0
-        ? readUtf8FromWasm(wasmExports, outPtr, Math.min(written, OUTPUT_BUFFER_CAPACITY))
-        : lastPartialText;
-    releaseActiveSession();
-    if (text) {
-      postMessageOut({ type: "final", text });
+  function handleFinish(requestId: number): void {
+    if (!wasmExports || activeSessionPtr === 0) {
+      postMessageOut({ type: "finished", requestId, text: "" });
+      return;
     }
-    postMessageOut({ type: "finished", requestId, text });
-  } catch (err) {
-    releaseActiveSession();
-    postError(
-      "recognition-failed",
-      err instanceof Error ? err.message : "TinyASR finish failed",
-      requestId,
-    );
-  }
-}
-
-self.onmessage = (event: MessageEvent<TinyAsrWorkerInMessage>) => {
-  const msg = event.data;
-  if (!msg || typeof msg !== "object") return;
-  switch (msg.type) {
-    case "init":
-      void handleInit(msg);
-      break;
-    case "start":
-      handleStart(msg.requestId);
-      break;
-    case "push":
-      handlePush(msg.pcm);
-      break;
-    case "finish":
-      handleFinish(msg.requestId);
-      break;
-    case "cancel":
+    try {
+      const jsonPtr = wasmExports.tinyasr_session_finish(activeSessionPtr);
+      applyEventsFromJsonPtr(wasmExports, jsonPtr);
+      const text = currentCombinedText() || lastPartialText;
       releaseActiveSession();
-      break;
-    case "dispose":
-      releaseActiveSession();
-      if (wasmExports && outputScratchPtr > 0) {
-        try {
-          wasmExports.tinyasr_dealloc(outputScratchPtr, OUTPUT_BUFFER_CAPACITY);
-        } catch {
-          // 忽略
-        }
-        outputScratchPtr = 0;
+      if (text) {
+        postMessageOut({ type: "final", text });
       }
-      wasmExports = null;
-      loadedModelKey = null;
-      engineHandle = 0;
-      break;
+      postMessageOut({ type: "finished", requestId, text });
+    } catch (err) {
+      releaseActiveSession();
+      postError(
+        "recognition-failed",
+        err instanceof Error ? err.message : "TinyASR finish failed",
+        requestId,
+      );
+    }
   }
-};
+
+  async function handleMessage(msg: TinyAsrWorkerInMessage): Promise<void> {
+    if (!msg || typeof msg !== "object") return;
+    switch (msg.type) {
+      case "init":
+        await handleInit(msg);
+        break;
+      case "start":
+        handleStart(msg.requestId);
+        break;
+      case "push":
+        handlePush(msg.pcm);
+        break;
+      case "finish":
+        handleFinish(msg.requestId);
+        break;
+      case "cancel":
+        releaseActiveSession();
+        break;
+      case "dispose":
+        releaseActiveSession();
+        wasmExports = null;
+        loadedModelKey = null;
+        modelHandle = 0;
+        break;
+    }
+  }
+
+  return { handleMessage };
+}
+
+if (typeof self !== "undefined" && typeof self.postMessage === "function") {
+  const runtime = createTinyAsrWorkerRuntime((message) => {
+    self.postMessage(message);
+  });
+  self.onmessage = (event: MessageEvent<TinyAsrWorkerInMessage>) => {
+    void runtime.handleMessage(event.data);
+  };
+}

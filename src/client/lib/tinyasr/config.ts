@@ -6,7 +6,10 @@ import type {
 } from "./types";
 
 export const DEFAULT_TINYASR_MODEL_BASE_URL =
-  "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main";
+  "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models";
+
+export const DEFAULT_TINYASR_WASM_BASE_URL =
+  "https://dkaraush.github.io/tinyasr/web";
 
 export const TINYASR_CACHE_VERSION = "v1";
 
@@ -112,7 +115,7 @@ export function resolveTinyAsrRuntimeConfig(
     overrides?.wasmBaseUrl?.trim() ||
     win?.__TRIEDUOS_TINYASR_WASM_BASE_URL__?.trim() ||
     env?.VITE_TINYASR_WASM_BASE_URL?.trim() ||
-    modelBaseRaw;
+    DEFAULT_TINYASR_WASM_BASE_URL;
 
   return {
     modelBaseUrl: trimTrailingSlash(modelBaseRaw),

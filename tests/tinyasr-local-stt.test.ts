@@ -1,3 +1,4 @@
+import { gzipSync } from "node:zlib";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createElement } from "react";
@@ -12,10 +13,18 @@ import {
 import {
   buildTinyAsrAssetUrls,
   DEFAULT_TINYASR_MODEL_BASE_URL,
+  DEFAULT_TINYASR_WASM_BASE_URL,
   detectTinyAsrWasmCapabilities,
   resolveTinyAsrModelKey,
   resolveTinyAsrRuntimeConfig,
 } from "../src/client/lib/tinyasr/config";
+import {
+  createTinyAsrWorkerRuntime,
+  decompressGzip,
+  joinTinyAsrWords,
+  readCString,
+  type TinyAsrWasmExports,
+} from "../src/client/lib/tinyasr/tinyasr.worker";
 import {
   clearTinyAsrCache,
   detectTinyAsrCacheBackend,
@@ -179,15 +188,31 @@ describe("TinyASR 浏览器端本地语音转文字（STT）服务层与 UI 接�
 
       const cfg = resolveTinyAsrRuntimeConfig();
       expect(cfg.modelBaseUrl).toBe(DEFAULT_TINYASR_MODEL_BASE_URL);
+      expect(cfg.modelBaseUrl).toBe(
+        "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models",
+      );
+      expect(cfg.wasmBaseUrl).toBe(DEFAULT_TINYASR_WASM_BASE_URL);
+      expect(cfg.wasmBaseUrl).toBe("https://dkaraush.github.io/tinyasr/web");
+
+      const defaultZhAssets = buildTinyAsrAssetUrls("zh-CN", cfg);
+      expect(defaultZhAssets.modelUrl).toBe(
+        "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/zh.tzf.gz",
+      );
+      expect(defaultZhAssets.vadUrl).toBe(
+        "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/silero_vad.onnx.gz",
+      );
+      expect(defaultZhAssets.wasmUrl).toMatch(
+        /^https:\/\/dkaraush\.github\.io\/tinyasr\/web\/tinyasr(-relaxed)?\.wasm$/,
+      );
 
       const zhAssets = buildTinyAsrAssetUrls("zh-CN", {
         modelBaseUrl: "https://cdn.example.com/tinyasr/",
         wasmBaseUrl: "https://wasm.example.com/tinyasr/",
         cacheVersion: "v1",
       });
-      expect(zhAssets.modelUrl).toBe("https://cdn.example.com/tinyasr//zh.tzf.gz".replace("//zh", "/zh"));
-      expect(zhAssets.vadUrl).toContain("silero_vad.onnx.gz");
-      expect(zhAssets.wasmUrl).toMatch(/tinyasr(-relaxed)?\.wasm$/);
+      expect(zhAssets.modelUrl).toBe("https://cdn.example.com/tinyasr/zh.tzf.gz");
+      expect(zhAssets.vadUrl).toBe("https://cdn.example.com/tinyasr/silero_vad.onnx.gz");
+      expect(zhAssets.wasmUrl).toMatch(/^https:\/\/wasm\.example\.com\/tinyasr\/tinyasr(-relaxed)?\.wasm$/);
 
       const enAssets = buildTinyAsrAssetUrls("en", {
         modelBaseUrl: "https://cdn.example.com/tinyasr",
@@ -392,6 +417,295 @@ describe("TinyASR 浏览器端本地语音转文字（STT）服务层与 UI 接�
         recoverableWithBrowserFallback: true,
       });
     });
+
+    it("真实 Worker 运行时严格对齐 dkaraush/tinyasr WASM C-API（imports、6参load、7参session_new、JSON事件与gzip魔数校验）", async () => {
+      // 1. gzip 魔数校验：真实 gzip 正常解压；非 gzip 原始字节直接透传
+      const plainBytes = new TextEncoder().encode("already-decompressed-model-bytes");
+      const plainOut = await decompressGzip(
+        plainBytes.buffer.slice(plainBytes.byteOffset, plainBytes.byteOffset + plainBytes.byteLength),
+      );
+      expect(new TextDecoder().decode(plainOut)).toBe("already-decompressed-model-bytes");
+
+      const gzBytes = gzipSync(Buffer.from("compressed-tzf-payload", "utf8"));
+      const gzOut = await decompressGzip(
+        gzBytes.buffer.slice(gzBytes.byteOffset, gzBytes.byteOffset + gzBytes.byteLength),
+      );
+      expect(new TextDecoder().decode(gzOut)).toBe("compressed-tzf-payload");
+
+      // 2. 拼词规则校验（join / 空格 / 换行）
+      expect(
+        joinTinyAsrWords([
+          { text: "Hello" },
+          { text: "world" },
+          { text: "!", join: true },
+          { text: "\n" },
+          { text: "二次函数", join: true },
+          { text: "顶点", join: true },
+        ]),
+      ).toBe("Hello world!\n二次函数顶点");
+
+      // 3. 完整模拟 dkaraush/tinyasr WASM 线性内存与真实 C-API 导出表
+      const memory = new WebAssembly.Memory({ initial: 2 });
+      let bumpOffset = 1024;
+      const alloc = (size: number): number => {
+        const ptr = bumpOffset;
+        bumpOffset += Math.max(8, Math.ceil(size / 8) * 8);
+        return ptr;
+      };
+      const writeCString = (text: string): number => {
+        const encoded = new TextEncoder().encode(`${text}\0`);
+        const ptr = alloc(encoded.byteLength);
+        new Uint8Array(memory.buffer, ptr, encoded.byteLength).set(encoded);
+        return ptr;
+      };
+
+      const freedPtrs: Array<[number, number]> = [];
+      const seenSessionLangs: string[] = [];
+      let pushCount = 0;
+
+      const mockExports: TinyAsrWasmExports = {
+        memory,
+        tinyasr_alloc: vi.fn((size: number) => alloc(size)),
+        tinyasr_dealloc: vi.fn((ptr: number, size: number) => {
+          freedPtrs.push([ptr, size]);
+        }),
+        tinyasr_clock: vi.fn(() => 123.45),
+        tinyasr_load: vi.fn(
+          (
+            modelPtr: number,
+            modelLen: number,
+            vadPtr: number,
+            vadLen: number,
+            errPtr: number,
+            errCap: number,
+          ) => {
+            expect(modelPtr).toBeGreaterThan(0);
+            expect(modelLen).toBeGreaterThan(0);
+            expect(vadPtr).toBeGreaterThan(0);
+            expect(vadLen).toBeGreaterThan(0);
+            expect(errPtr).toBeGreaterThan(0);
+            expect(errCap).toBe(256);
+            return 42; // non-zero model handle
+          },
+        ),
+        tinyasr_session_new: vi.fn(
+          (
+            modelHandle: number,
+            langPtr: number,
+            clock: number,
+            beam: number,
+            flags: number,
+            errPtr: number,
+            errCap: number,
+          ) => {
+            expect(modelHandle).toBe(42);
+            expect(clock).toBe(123.45);
+            expect(beam).toBe(1);
+            expect(flags).toBe(0);
+            expect(errPtr).toBeGreaterThan(0);
+            expect(errCap).toBe(512);
+            seenSessionLangs.push(readCString(memory, langPtr));
+            return 99; // non-zero session pointer
+          },
+        ),
+        tinyasr_session_push: vi.fn((sessionPtr: number, pcmPtr: number, pcmLen: number) => {
+          expect(sessionPtr).toBe(99);
+          expect(pcmPtr).toBeGreaterThan(0);
+          expect(pcmLen).toBe(1600);
+          pushCount += 1;
+          if (pushCount === 1) {
+            return writeCString(
+              JSON.stringify([
+                { type: "commit", words: [{ text: "二次函数" }] },
+                {
+                  type: "partial",
+                  open: [{ text: "顶点", join: true }],
+                  tail: [{ text: "坐标", join: true }],
+                },
+              ]),
+            );
+          }
+          return writeCString(
+            JSON.stringify([
+              {
+                type: "replace",
+                words: [
+                  { text: "二次函数" },
+                  { text: "顶点坐标", join: true },
+                ],
+              },
+              {
+                type: "partial",
+                open: [{ text: "怎么", join: true }],
+                tail: [{ text: "求", join: true }],
+              },
+            ]),
+          );
+        }),
+        tinyasr_session_finish: vi.fn((sessionPtr: number) => {
+          expect(sessionPtr).toBe(99);
+          return writeCString(
+            JSON.stringify([
+              {
+                type: "commit",
+                words: [
+                  { text: "怎么求", join: true },
+                  { text: "？", join: true },
+                ],
+              },
+            ]),
+          );
+        }),
+        tinyasr_session_free: vi.fn(),
+      };
+
+      let capturedImports: WebAssembly.Imports | undefined;
+      vi.spyOn(WebAssembly, "instantiate").mockImplementation((async (
+        _bytes: BufferSource,
+        imports?: WebAssembly.Imports,
+      ) => {
+        capturedImports = imports;
+        return {
+          module: {} as WebAssembly.Module,
+          instance: { exports: mockExports as unknown as WebAssembly.Exports } as WebAssembly.Instance,
+        };
+      }) as unknown as typeof WebAssembly.instantiate);
+
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.endsWith(".wasm")) {
+          return new Response(new Uint8Array([0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0]));
+        }
+        if (url.endsWith(".gz")) {
+          return new Response(gzipSync(Buffer.from(`payload:${url}`, "utf8")));
+        }
+        return new Response("not found", { status: 404 });
+      });
+
+      const outMessages: TinyAsrWorkerOutMessage[] = [];
+      const runtime = createTinyAsrWorkerRuntime((msg) => outMessages.push(msg));
+
+      // 中文模式（zh -> "zh-Hans"）
+      const zhAssets = buildTinyAsrAssetUrls("zh-CN");
+      await runtime.handleMessage({
+        type: "init",
+        requestId: 1,
+        locale: "zh-CN",
+        modelKey: zhAssets.modelKey,
+        modelUrl: zhAssets.modelUrl,
+        vadUrl: zhAssets.vadUrl,
+        wasmUrl: zhAssets.wasmUrl,
+        modelCacheKey: zhAssets.modelCacheKey,
+        vadCacheKey: zhAssets.vadCacheKey,
+        wasmCacheKey: zhAssets.wasmCacheKey,
+        expectedModelBytes: zhAssets.expectedModelBytes,
+        expectedVadBytes: zhAssets.expectedVadBytes,
+        expectedWasmBytes: zhAssets.expectedWasmBytes,
+      });
+
+      expect(Object.keys(capturedImports ?? {})).toEqual(["env"]);
+      expect(Object.keys((capturedImports?.env ?? {}) as Record<string, unknown>)).toEqual(["now"]);
+      const nowFn = (capturedImports?.env as { now: () => number }).now;
+      expect(typeof nowFn()).toBe("number");
+      expect(outMessages.some((m) => m.type === "ready" && m.requestId === 1)).toBe(true);
+      expect(freedPtrs.length).toBeGreaterThanOrEqual(3);
+
+      await runtime.handleMessage({ type: "start", requestId: 2 });
+      expect(seenSessionLangs).toEqual(["zh-Hans"]);
+      expect(outMessages.some((m) => m.type === "started" && m.requestId === 2)).toBe(true);
+
+      await runtime.handleMessage({ type: "push", pcm: new Float32Array(1600) });
+      await runtime.handleMessage({ type: "push", pcm: new Float32Array(1600) });
+      await runtime.handleMessage({ type: "finish", requestId: 3 });
+
+      const partials = outMessages
+        .filter((m): m is Extract<TinyAsrWorkerOutMessage, { type: "partial" }> => m.type === "partial")
+        .map((m) => m.text);
+      expect(partials).toEqual(["二次函数顶点坐标", "二次函数顶点坐标怎么求"]);
+
+      const finalMsg = outMessages.find(
+        (m): m is Extract<TinyAsrWorkerOutMessage, { type: "final" }> => m.type === "final",
+      );
+      expect(finalMsg?.text).toBe("二次函数顶点坐标怎么求？");
+      expect(mockExports.tinyasr_session_free).toHaveBeenCalledWith(99);
+
+      // 英文模式（en -> "en"）
+      const enAssets = buildTinyAsrAssetUrls("en");
+      await runtime.handleMessage({
+        type: "init",
+        requestId: 4,
+        locale: "en",
+        modelKey: enAssets.modelKey,
+        modelUrl: enAssets.modelUrl,
+        vadUrl: enAssets.vadUrl,
+        wasmUrl: enAssets.wasmUrl,
+        modelCacheKey: enAssets.modelCacheKey,
+        vadCacheKey: enAssets.vadCacheKey,
+        wasmCacheKey: enAssets.wasmCacheKey,
+        expectedModelBytes: enAssets.expectedModelBytes,
+        expectedVadBytes: enAssets.expectedVadBytes,
+        expectedWasmBytes: enAssets.expectedWasmBytes,
+      });
+      await runtime.handleMessage({ type: "start", requestId: 5 });
+      expect(seenSessionLangs).toEqual(["zh-Hans", "en"]);
+    });
+
+    it("tinyasr_load 返回 0 时从 errPtr 读取 C 字符串错误并上报 worker-init-failed", async () => {
+      const memory = new WebAssembly.Memory({ initial: 1 });
+      let bumpOffset = 512;
+      const mockExports: TinyAsrWasmExports = {
+        memory,
+        tinyasr_alloc: (size: number) => {
+          const ptr = bumpOffset;
+          bumpOffset += Math.max(8, Math.ceil(size / 8) * 8);
+          return ptr;
+        },
+        tinyasr_dealloc: vi.fn(),
+        tinyasr_clock: () => 0,
+        tinyasr_load: (_mPtr, _mLen, _vPtr, _vLen, errPtr) => {
+          const msg = new TextEncoder().encode("invalid tzf header\0");
+          new Uint8Array(memory.buffer, errPtr, msg.byteLength).set(msg);
+          return 0;
+        },
+        tinyasr_session_new: () => 0,
+        tinyasr_session_push: () => 0,
+        tinyasr_session_finish: () => 0,
+        tinyasr_session_free: () => {},
+      };
+
+      vi.spyOn(WebAssembly, "instantiate").mockImplementation((async () => ({
+        module: {} as WebAssembly.Module,
+        instance: { exports: mockExports as unknown as WebAssembly.Exports } as WebAssembly.Instance,
+      })) as unknown as typeof WebAssembly.instantiate);
+
+      vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(new Uint8Array([1, 2, 3, 4])));
+
+      const outMessages: TinyAsrWorkerOutMessage[] = [];
+      const runtime = createTinyAsrWorkerRuntime((msg) => outMessages.push(msg));
+      const assets = buildTinyAsrAssetUrls("zh-CN");
+      await runtime.handleMessage({
+        type: "init",
+        requestId: 10,
+        locale: "zh-CN",
+        modelKey: assets.modelKey,
+        modelUrl: assets.modelUrl,
+        vadUrl: assets.vadUrl,
+        wasmUrl: assets.wasmUrl,
+        modelCacheKey: assets.modelCacheKey,
+        vadCacheKey: assets.vadCacheKey,
+        wasmCacheKey: assets.wasmCacheKey,
+        expectedModelBytes: assets.expectedModelBytes,
+        expectedVadBytes: assets.expectedVadBytes,
+        expectedWasmBytes: assets.expectedWasmBytes,
+      });
+
+      expect(outMessages).toContainEqual({
+        type: "error",
+        requestId: 10,
+        code: "worker-init-failed",
+        message: "invalid tzf header",
+      });
+    });
   });
 
   describe("5. VoiceDictationStatusBar 与三端语音入口 UI 渲染校验", () => {
@@ -507,6 +821,11 @@ describe("TinyASR 浏览器端本地语音转文字（STT）服务层与 UI 接�
       expect(goHeaders).toContain("'wasm-unsafe-eval'");
       expect(goHeaders).toContain("worker-src 'self' blob:");
       expect(goHeaders).toContain("https://huggingface.co");
+      expect(goHeaders).toContain("https://*.huggingface.co");
+      expect(goHeaders).toContain("https://*.hf.co");
+      expect(goHeaders).toContain("https://hf-mirror.com");
+      expect(goHeaders).toContain("https://*.hf-mirror.com");
+      expect(goHeaders).toContain("https://dkaraush.github.io");
 
       const okRes = securityHeadersScript.validateUniqueSecurityHeaders([
         "X-Frame-Options",

@@ -143,9 +143,6 @@ export default defineConfig({
     },
     dedupe: ["katex"],
   },
-  worker: {
-    format: "es",
-  },
   build: {
     outDir: "dist/client",
     emptyOutDir: true,
