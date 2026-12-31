@@ -13,6 +13,7 @@ import {
   BookmarkPlus,
   ChevronDown,
   Copy,
+  Eye,
   FileUp,
   FolderOpen,
   Plus,
@@ -39,6 +40,7 @@ import type {
   TextbookSummary,
 } from "@shared/types";
 import {
+  buildStorageDownloadUrl,
   cloneAssignment,
   createClassAssignment,
   fetchTextbookDetail,
@@ -100,6 +102,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { toast } from "@/components/ui/sonner";
+import { InAppDocumentPreviewDialog } from "@/features/shared/InAppDocumentPreviewDialog";
 import { Textarea } from "@/components/ui/textarea";
 import {
   extractSubjectToolBlocks,
@@ -199,6 +202,7 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
   const [lateDeductPercent, setLateDeductPercent] = useState(0);
   const [timeLimitGraceSeconds, setTimeLimitGraceSeconds] = useState(0);
   const [attachmentKey, setAttachmentKey] = useState("");
+  const [attachmentPreviewOpen, setAttachmentPreviewOpen] = useState(false);
   const [draftBaseline, setDraftBaseline] = useState<TeacherAssignmentDraftData>(() =>
     createEmptyAssignmentDraftBaseline(buildDefaultAssignmentDueAt()),
   );
@@ -2236,15 +2240,28 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                         <span className="truncate text-ink">
                           已关联附件：{attachmentKey.split("/").pop() || attachmentKey}
                         </span>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          className="h-6 px-2 text-xs text-red"
-                          onClick={() => setAttachmentKey("")}
-                        >
-                          移除附件
-                        </Button>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-6 gap-1 px-2 text-xs"
+                            data-testid="assignment-existing-attachment-preview-btn"
+                            onClick={() => setAttachmentPreviewOpen(true)}
+                          >
+                            <Eye className="size-3" />
+                            <span>站内预览</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-6 px-2 text-xs text-red"
+                            onClick={() => setAttachmentKey("")}
+                          >
+                            移除附件
+                          </Button>
+                        </div>
                       </div>
                     ) : null}
                   </CollapsibleContent>
@@ -2739,6 +2756,16 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <InAppDocumentPreviewDialog
+        open={attachmentPreviewOpen && Boolean(attachmentKey)}
+        onOpenChange={setAttachmentPreviewOpen}
+        url={attachmentKey ? buildStorageDownloadUrl(attachmentKey, "inline") : null}
+        downloadUrl={attachmentKey ? buildStorageDownloadUrl(attachmentKey, "attachment") : null}
+        title={attachmentKey ? attachmentKey.split("/").pop() || "作业附件" : "作业附件"}
+        filename={attachmentKey ? attachmentKey.split("/").pop() || undefined : undefined}
+        testId="teacher-assignment-attachment-preview-dialog"
+      />
     </>
   );
 });

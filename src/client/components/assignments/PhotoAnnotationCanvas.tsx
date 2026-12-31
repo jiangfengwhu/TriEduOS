@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -14,13 +16,13 @@ import {
   Circle,
   Download,
   Eraser,
-  ExternalLink,
   FileText,
   ImageOff,
   Loader2,
   Maximize2,
   PenTool,
   Redo2,
+  RotateCcw,
   RotateCw,
   Save,
   Square,
@@ -46,6 +48,8 @@ import { Paper } from "@/components/ui/paper";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { toast } from "@/components/ui/sonner";
 import { buildStorageDownloadUrl, uploadStorageFile } from "@/lib/api";
+
+const LazyInAppPdfViewer = lazy(() => import("@/features/shared/InAppPdfViewer"));
 
 export type PhotoAnnotationTool =
   | "pen"
@@ -911,6 +915,10 @@ export function PhotoAnnotationCanvas({
     showSavedComposite && annotatedAttachmentKey
       ? buildStorageDownloadUrl(annotatedAttachmentKey, "inline")
       : buildStorageDownloadUrl(currentKey, "inline");
+  const activeDownloadUrl =
+    showSavedComposite && annotatedAttachmentKey
+      ? buildStorageDownloadUrl(annotatedAttachmentKey, "attachment")
+      : buildStorageDownloadUrl(currentKey, "attachment");
 
   const renderCanvasStage = (inFullscreen: boolean) => (
     <div
@@ -919,30 +927,50 @@ export function PhotoAnnotationCanvas({
       }`}
     >
       {isPdf ? (
-        <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
-          <FileText className="size-10 text-ink-soft" />
-          <p className="text-sm font-medium text-ink">第 {safePageIndex + 1} 页为 PDF 文档</p>
-          <Button type="button" size="sm" variant="outline" asChild>
-            <a
-              href={buildStorageDownloadUrl(currentKey, "inline")}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              <ExternalLink className="size-4" />
-              <span>在新标签页打开 PDF 原件</span>
-            </a>
-          </Button>
+        <div className="w-full" data-testid="photo-annotation-inline-pdf">
+          <Suspense
+            fallback={
+              <div className="flex flex-col items-center justify-center gap-2 py-12 text-xs text-ink-muted">
+                <Loader2 className="size-5 animate-spin text-ink-you motion-reduce:animate-none" />
+                <span>正在站内加载第 {safePageIndex + 1} 页 PDF 答卷...</span>
+              </div>
+            }
+          >
+            <LazyInAppPdfViewer
+              url={buildStorageDownloadUrl(currentKey, "inline")}
+              downloadUrl={buildStorageDownloadUrl(currentKey, "attachment")}
+              filename={`submission-page-${safePageIndex + 1}.pdf`}
+              compact={!inFullscreen}
+            />
+          </Suspense>
         </div>
       ) : failedKeys[activeImageUrl] ? (
         <div className="flex flex-col items-center justify-center gap-2 py-10 text-xs text-ink-muted">
           <ImageOff className="size-8" />
-          <span>答卷图片加载失败，可尝试新标签页打开</span>
-          <Button type="button" size="sm" variant="outline" asChild>
-            <a href={activeImageUrl} target="_blank" rel="noopener noreferrer">
-              <ExternalLink className="size-3.5" />
-              <span>新标签页打开</span>
-            </a>
-          </Button>
+          <span>答卷图片加载失败，可站内重试或下载原件核对</span>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                setFailedKeys((prev) => {
+                  const next = { ...prev };
+                  delete next[activeImageUrl];
+                  return next;
+                })
+              }
+            >
+              <RotateCcw className="size-3.5" />
+              <span>重试加载</span>
+            </Button>
+            <Button type="button" size="sm" variant="outline" asChild>
+              <a href={activeDownloadUrl} download>
+                <Download className="size-3.5" />
+                <span>下载原文件</span>
+              </a>
+            </Button>
+          </div>
         </div>
       ) : (
         <div
@@ -1118,15 +1146,14 @@ export function PhotoAnnotationCanvas({
             variant="outline"
             className="h-7 px-2 text-xs"
             onClick={() => setFullscreenOpen(true)}
-            disabled={isPdf}
-            title="全屏批注"
+            title={isPdf ? "全屏站内阅读 PDF" : "全屏批注"}
             data-testid="photo-annotation-fullscreen-btn"
           >
             <Maximize2 className="size-3.5" />
           </Button>
           <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" asChild>
-            <a href={activeImageUrl} target="_blank" rel="noopener noreferrer" title="新标签页查看原图">
-              <ExternalLink className="size-3.5" />
+            <a href={activeDownloadUrl} download title="下载原文件">
+              <Download className="size-3.5" />
             </a>
           </Button>
         </div>
