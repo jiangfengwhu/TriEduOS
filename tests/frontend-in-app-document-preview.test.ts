@@ -274,10 +274,6 @@ describe("统一站内 PDF 阅读与文档/附件预览工作台", () => {
         reason: string;
       }
     > = {
-      "features/teacher/TeacherClassroomToolkit.tsx": {
-        targetBlank: 1,
-        reason: "并行 PR 负责改造的学科工具外链边界（GeoGebra/Desmos/PhET/Ptable），本任务勿修改",
-      },
       "features/teacher/SchoolPlanAndQuotaPanel.tsx": {
         windowOpen: 3,
         reason: "第三方托管支付收银台（PCI-DSS 强制禁止 iframe 内嵌，且当前页需保留 3s 轮询 Webhook 回调）",
