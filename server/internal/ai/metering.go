@@ -23,15 +23,17 @@ var ErrBYOKRequired = errors.New("AI_DAILY_QUOTA_EXCEEDED: caller apiKey is requ
 // CallMeta carries business-level observability metadata through context.Context
 // so ai.Registry can emit uniform metering events across all AI and Agent entry points.
 type CallMeta struct {
-	SchoolID   string
-	UserID     string
-	Role       string
-	Endpoint   string
-	AgentRunID string
-	SessionID  string
-	Title      string
-	Locale     string
-	IsDemo     bool
+	SchoolID                string
+	UserID                  string
+	Role                    string
+	Endpoint                string
+	AgentRunID              string
+	SessionID               string
+	Title                   string
+	Locale                  string
+	IsDemo                  bool
+	FamilyPackBilled        bool
+	FamilyPackReservationID string
 }
 
 type callMetaContextKey struct{}
@@ -109,6 +111,12 @@ func WithCallMeta(ctx context.Context, meta CallMeta) context.Context {
 	if meta.IsDemo {
 		merged.IsDemo = true
 	}
+	if meta.FamilyPackBilled {
+		merged.FamilyPackBilled = true
+	}
+	if v := strings.TrimSpace(meta.FamilyPackReservationID); v != "" {
+		merged.FamilyPackReservationID = v
+	}
 	return context.WithValue(ctx, callMetaContextKey{}, merged)
 }
 
@@ -161,8 +169,10 @@ type UsageEvent struct {
 	Model             string
 	Locale            string
 	Title             string
-	KeySource         string // "platform" | "byok" | "mock"
-	AgentRunID        string
+	KeySource               string // "platform" | "byok" | "mock"
+	AgentRunID              string
+	FamilyPackBilled        bool
+	FamilyPackReservationID string
 	PromptTokens        int
 	CompletionTokens    int
 	TotalTokens         int

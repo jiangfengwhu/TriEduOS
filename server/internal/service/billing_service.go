@@ -1814,6 +1814,41 @@ func (s *BillingService) GetUserActiveFamilyPackSummary(ctx context.Context, sch
 	return s.store.GetUserActiveFamilyPackSummary(ctx, schoolID, userID, role, now)
 }
 
+func (s *BillingService) ReserveFamilyAIPackTokens(
+	ctx context.Context,
+	schoolID, userID, role, requestID string,
+	estimatedTokens int64,
+	ttl time.Duration,
+	now time.Time,
+) (string, bool, error) {
+	if s == nil || s.store == nil {
+		return "", false, nil
+	}
+	return s.store.ReserveFamilyAIPackTokens(ctx, repository.ReserveFamilyAIPackInput{
+		SchoolID:        schoolID,
+		UserID:          userID,
+		UserRole:        role,
+		RequestID:       requestID,
+		EstimatedTokens: estimatedTokens,
+		TTL:             ttl,
+		Now:             now,
+	})
+}
+
+func (s *BillingService) ReleaseFamilyAIPackReservation(ctx context.Context, reservationID string) error {
+	if s == nil || s.store == nil {
+		return nil
+	}
+	return s.store.ReleaseFamilyAIPackReservation(ctx, reservationID)
+}
+
+func (s *BillingService) DeductFamilyAIPackTokens(ctx context.Context, in repository.DeductFamilyAIPackInput) (int64, error) {
+	if s == nil || s.store == nil {
+		return 0, nil
+	}
+	return s.store.DeductFamilyAIPackTokens(ctx, in)
+}
+
 // NotifyParentForFamilyPack 供学生角色在额度耗尽时合规通知绑定家长，严禁拉起学生支付。
 func (s *BillingService) NotifyParentForFamilyPack(
 	ctx context.Context,

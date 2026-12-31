@@ -369,6 +369,12 @@ func (r *Registry) emitUsage(ctx context.Context, ev UsageEvent, extraSecrets ..
 	if ev.Locale == "" {
 		ev.Locale = meta.Locale
 	}
+	if !ev.FamilyPackBilled && meta.FamilyPackBilled {
+		ev.FamilyPackBilled = true
+	}
+	if ev.FamilyPackReservationID == "" {
+		ev.FamilyPackReservationID = meta.FamilyPackReservationID
+	}
 	if ev.ErrorMessage != "" {
 		ev.ErrorMessage = r.sanitizeErrorText(ev.ErrorMessage, extraSecrets...)
 	}
@@ -496,8 +502,10 @@ func (r *Registry) buildChatUsageEvent(
 		Model:               model,
 		Locale:              locale,
 		Title:               meta.Title,
-		KeySource:           ResolveKeySource(provider, effectiveReqKey),
-		AgentRunID:          meta.AgentRunID,
+		KeySource:               ResolveKeySource(provider, effectiveReqKey),
+		AgentRunID:              meta.AgentRunID,
+		FamilyPackBilled:        meta.FamilyPackBilled,
+		FamilyPackReservationID: meta.FamilyPackReservationID,
 		PromptTokens:        resp.Usage.PromptTokens,
 		CompletionTokens:    resp.Usage.CompletionTokens,
 		TotalTokens:         resp.Usage.TotalTokens,

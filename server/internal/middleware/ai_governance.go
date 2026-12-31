@@ -21,6 +21,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
@@ -104,6 +105,8 @@ type AIGovernanceConfig struct {
 	FailOpenToLocal           *bool           // 前台请求在共享存储故障时是否降级到本地兜底（默认 true）；后台任务恒定 fail-closed
 	SchoolBYOKChecker         func(ctx context.Context, schoolID string) (bool, error)
 	FamilyBonusChecker        func(ctx context.Context, schoolID, userID, role string, now time.Time) (int64, error)
+	FamilyPackReserver        func(ctx context.Context, schoolID, userID, role, requestID string, estimatedTokens int64, ttl time.Duration, now time.Time) (reservationID string, allowed bool, err error)
+	FamilyPackReleaser        func(ctx context.Context, reservationID string) error
 	ExamLockChecker           func(ctx context.Context, user *auth.AuthUser) error
 	DefaultUserRPM            int
 	DefaultSchoolRPM          int
@@ -137,6 +140,8 @@ type AIGovernor struct {
 	failOpenToLocal         bool
 	schoolBYOKChecker       func(ctx context.Context, schoolID string) (bool, error)
 	familyBonusChecker      func(ctx context.Context, schoolID, userID, role string, now time.Time) (int64, error)
+	familyPackReserver      func(ctx context.Context, schoolID, userID, role, requestID string, estimatedTokens int64, ttl time.Duration, now time.Time) (string, bool, error)
+	familyPackReleaser      func(ctx context.Context, reservationID string) error
 	examLockChecker         func(ctx context.Context, user *auth.AuthUser) error
 	defaultUserRPM          int
 	defaultSchoolRPM        int
@@ -264,6 +269,8 @@ func NewAIGovernor(cfg AIGovernanceConfig) *AIGovernor {
 		failOpenToLocal:         failOpen,
 		schoolBYOKChecker:       byokChecker,
 		familyBonusChecker:      cfg.FamilyBonusChecker,
+		familyPackReserver:      cfg.FamilyPackReserver,
+		familyPackReleaser:      cfg.FamilyPackReleaser,
 		examLockChecker:         cfg.ExamLockChecker,
 		defaultUserRPM:          cfg.DefaultUserRPM,
 		defaultSchoolRPM:        cfg.DefaultSchoolRPM,
@@ -1109,6 +1116,21 @@ func (g *AIGovernor) middleware(endpoint string, asyncHandoff bool) gin.HandlerF
 			reqCtx = c.Request.Context()
 		}
 
+		var familyPackReservationID string
+		var familyPackHandedOff bool
+		defer func() {
+			if familyPackReservationID == "" || g.familyPackReleaser == nil {
+				return
+			}
+			if r := recover(); r != nil {
+				_ = g.familyPackReleaser(context.Background(), familyPackReservationID)
+				panic(r)
+			}
+			if !familyPackHandedOff || c.IsAborted() || c.Writer.Status() >= http.StatusBadRequest {
+				_ = g.familyPackReleaser(context.Background(), familyPackReservationID)
+			}
+		}()
+
 		// 0. Unified student active timed-quiz AI lock check (student role only).
 		if g.examLockChecker != nil && hasUser && user != nil && strings.EqualFold(role, "student") {
 			if err := g.examLockChecker(reqCtx, user); err != nil {
@@ -1201,13 +1223,45 @@ func (g *AIGovernor) middleware(endpoint string, asyncHandoff bool) gin.HandlerF
 						}
 						if usedTokens+reservedTokens >= policy.DailyTokenLimit {
 							hasFamilyBonus := false
-							if g.familyBonusChecker != nil && (role == "parent" || role == "student") && userID != "" {
-								if bonus, bErr := g.familyBonusChecker(reqCtx, schoolID, userID, role, now); bErr == nil && bonus > 0 {
-									hasFamilyBonus = true
+							if (role == "parent" || role == "student") && userID != "" {
+								if g.familyPackReserver != nil {
+									reqID := strings.TrimSpace(observability.RequestIDFromContext(reqCtx))
+									if reqID == "" {
+										reqID = "fpreq_" + ai.RandomHex(6)
+									}
+									resID, allowed, rErr := g.familyPackReserver(reqCtx, schoolID, userID, role, reqID, g.bgEstimatedTokensPerRun, g.reservationTTL, now)
+									if rErr != nil {
+										slog.WarnContext(reqCtx, "ai_family_pack_reserve_failed",
+											slog.String("school_id", schoolID),
+											slog.String("user_id", userID),
+											slog.String("role", role),
+											slog.String("error", rErr.Error()),
+										)
+									} else if allowed {
+										hasFamilyBonus = true
+										familyPackReservationID = strings.TrimSpace(resID)
+										if c.Request != nil {
+											c.Request = c.Request.WithContext(ai.WithCallMeta(c.Request.Context(), ai.CallMeta{
+												FamilyPackBilled:        true,
+												FamilyPackReservationID: familyPackReservationID,
+											}))
+											reqCtx = c.Request.Context()
+										}
+									}
+								} else if g.familyBonusChecker != nil {
+									if bonus, bErr := g.familyBonusChecker(reqCtx, schoolID, userID, role, now); bErr == nil && bonus > 0 {
+										hasFamilyBonus = true
+										if c.Request != nil {
+											c.Request = c.Request.WithContext(ai.WithCallMeta(c.Request.Context(), ai.CallMeta{
+												FamilyPackBilled: true,
+											}))
+											reqCtx = c.Request.Context()
+										}
+									}
 								}
 							}
 							if hasFamilyBonus {
-								// 家庭 AI 加量包余额充足，放行本次请求
+								// 家庭 AI 加量包余额充足且已完成预占/标记，放行本次请求
 							} else if allowRequestBYOK && requestHasBYOKKey(c) {
 								if c.Request != nil {
 									c.Request = c.Request.WithContext(ai.WithRequireBYOK(c.Request.Context()))
@@ -1304,6 +1358,10 @@ func (g *AIGovernor) middleware(endpoint string, asyncHandoff bool) gin.HandlerF
 			}()
 		} else {
 			defer release()
+		}
+
+		if familyPackReservationID != "" {
+			familyPackHandedOff = true
 		}
 
 		c.Next()

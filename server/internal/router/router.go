@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -321,6 +322,10 @@ func New(deps Dependencies) *gin.Engine {
 			deps.OnGovernanceStoreReady(pgGovStore)
 		}
 	}
+	var familyPackReserver func(ctx context.Context, schoolID, userID, role, requestID string, estimatedTokens int64, ttl time.Duration, now time.Time) (string, bool, error)
+	if !strings.EqualFold(strings.TrimSpace(os.Getenv("AI_FAMILY_PACK_RESERVATION_ENABLED")), "false") {
+		familyPackReserver = billingSvc.ReserveFamilyAIPackTokens
+	}
 	aiGovernor := middleware.NewAIGovernor(middleware.AIGovernanceConfig{
 		QuotaProvider: aiMeteringStore,
 		Store:         govStore,
@@ -335,6 +340,8 @@ func New(deps Dependencies) *gin.Engine {
 			rem, _, err := billingSvc.GetUserActiveFamilyPackSummary(ctx, schoolID, userID, role, now)
 			return rem, err
 		},
+		FamilyPackReserver: familyPackReserver,
+		FamilyPackReleaser: billingSvc.ReleaseFamilyAIPackReservation,
 		ExamLockChecker: func(ctx context.Context, user *auth.AuthUser) error {
 			return service.CheckStudentActiveTimedQuizLock(ctx, deps.DB, user)
 		},
@@ -351,6 +358,20 @@ func New(deps Dependencies) *gin.Engine {
 		aiGovernor.InvalidateDailyPlatformTokens,
 	)
 	aiMeteringSvc.SetTPMUsageCallback(aiGovernor.RecordTPMUsage)
+	aiMeteringSvc.SetFamilyPackDeductCallback(func(ctx context.Context, ev ai.UsageEvent, requestID string) error {
+		_, err := billingSvc.DeductFamilyAIPackTokens(ctx, repository.DeductFamilyAIPackInput{
+			SchoolID:      ev.SchoolID,
+			UserID:        ev.UserID,
+			UserRole:      ev.Role,
+			RequestID:     requestID,
+			Endpoint:      ev.Endpoint,
+			Tokens:        int64(ev.TotalTokens),
+			ReservationID: ev.FamilyPackReservationID,
+			Now:           ev.CreatedAt,
+		})
+		return err
+	})
+	aiMeteringSvc.SetFamilyPackReleaseCallback(billingSvc.ReleaseFamilyAIPackReservation)
 	billingSvc.SetQuotaChangedCallback(aiGovernor.InvalidateQuotaPolicy)
 
 	mailer := deps.Mailer
