@@ -52,7 +52,9 @@ func assertBaselineSecurityHeaders(t *testing.T, w *httptest.ResponseRecorder, r
 	}
 	for _, directive := range []string{
 		"default-src 'self'",
-		"script-src 'self'",
+		"script-src 'self' 'wasm-unsafe-eval'",
+		"worker-src 'self' blob:",
+		"https://huggingface.co",
 		"object-src 'none'",
 		"base-uri 'self'",
 		"frame-ancestors 'self'",
@@ -78,8 +80,8 @@ func assertBaselineSecurityHeaders(t *testing.T, w *httptest.ResponseRecorder, r
 	if got := w.Header().Get("Referrer-Policy"); got != "strict-origin-when-cross-origin" {
 		t.Fatalf("%s: expected Referrer-Policy=strict-origin-when-cross-origin, got %q", route, got)
 	}
-	if got := w.Header().Get("Permissions-Policy"); got == "" || !strings.Contains(got, "camera=()") {
-		t.Fatalf("%s: expected Permissions-Policy restricting sensitive APIs, got %q", route, got)
+	if got := w.Header().Get("Permissions-Policy"); got == "" || !strings.Contains(got, "camera=()") || !strings.Contains(got, "microphone=(self)") {
+		t.Fatalf("%s: expected Permissions-Policy restricting camera=() and allowing microphone=(self), got %q", route, got)
 	}
 }
 

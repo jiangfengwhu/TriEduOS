@@ -18,6 +18,13 @@ TriEduOS adheres strictly to permissive open-source licenses (MIT / Apache-2.0 /
 | `matter-js` | `^0.20.0` | MIT | Browser (lazy-loaded) | Interactive 2D rigid-body physics experiments (` ```matter `) |
 | `@cortex-js/compute-engine` | `^0.173.0` | MIT | Browser ONLY (lazy-loaded, lightweight `core` + `latex-syntax`, excluding `integration-rules.js`) | Client-side symbolic equivalence grading (`isEqual` & `isSame`) |
 
+## On-Device Browser Speech-to-Text (Local TinyASR)
+
+| Package / Model | Source | Selected License | Runtime Location | Purpose |
+| :--- | :--- | :--- | :--- | :--- |
+| `dkaraush/tinyasr` | `https://github.com/dkaraush/tinyasr` | Apache-2.0 | Browser Web Worker (lazy-loaded WASM: `tinyasr-relaxed.wasm` / `tinyasr.wasm`) | Pure Rust WebAssembly on-device streaming speech recognition engine (SIMD128 / Relaxed SIMD, no WebGPU or ONNX Runtime dependency) |
+| `TelegramMessenger/TinyASR` | `https://huggingface.co/TelegramMessenger/TinyASR` | Apache-2.0 | Browser persistent cache (lazy-loaded on demand: `zh.tzf.gz`, `en-ru-uk.tzf.gz`, `silero_vad.onnx.gz`) | Pretrained Chinese / English ASR weights and Silero VAD model for local offline voice dictation |
+
 ## Explicit License Election: JSXGraph (`MIT`)
 
 `jsxgraph` is dual-licensed under `LGPL-3.0-or-later OR MIT` (see `node_modules/jsxgraph/LICENSE.MIT`).

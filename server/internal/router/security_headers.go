@@ -9,13 +9,13 @@ import (
 const (
 	// DefaultContentSecurityPolicy enforces strict same-origin script execution (no 'unsafe-inline')
 	// while remaining compatible with KaTeX, JSXGraph, Mafs, Matter.js, ECharts, PDF.js blob: previews,
-	// MathLive self-hosted fonts, Google Fonts, and data: SVG icons/images.
+	// MathLive self-hosted fonts, Google Fonts, data: SVG icons/images, and TinyASR WASM + HuggingFace models.
 	DefaultContentSecurityPolicy = "default-src 'self'; " +
-		"script-src 'self'; " +
+		"script-src 'self' 'wasm-unsafe-eval'; " +
 		"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
 		"img-src 'self' data: blob:; " +
 		"font-src 'self' data: https://fonts.gstatic.com; " +
-		"connect-src 'self' blob: data:; " +
+		"connect-src 'self' blob: data: https://huggingface.co https://*.hf.co https://cdn-lfs.huggingface.co https://cdn-lfs-us-1.huggingface.co https://cdn-lfs-eu-1.huggingface.co; " +
 		"worker-src 'self' blob:; " +
 		"child-src 'self' blob:; " +
 		"frame-src 'self' blob:; " +
@@ -24,7 +24,7 @@ const (
 		"form-action 'self'; " +
 		"frame-ancestors 'self'"
 
-	DefaultPermissionsPolicy = "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+	DefaultPermissionsPolicy = "camera=(), microphone=(self), geolocation=(), payment=(), usb=()"
 	DefaultHSTSValue         = "max-age=31536000; includeSubDomains"
 )
 

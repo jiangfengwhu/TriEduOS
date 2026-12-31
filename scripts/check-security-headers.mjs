@@ -75,6 +75,18 @@ export function validateUniqueSecurityHeaders(
     }
   }
 
+  const permCount = counts.get("permissions-policy") || 0;
+  const permValues = values.get("permissions-policy") || [];
+  if (permCount > 1) {
+    errors.push(
+      `检测到重复安全响应头：permissions-policy（期望最多出现 1 次，实际 ${permCount} 次，值=${JSON.stringify(permValues)}）`,
+    );
+  } else if (permCount === 1 && /\bmicrophone=\(\s*\)/.test(permValues[0])) {
+    errors.push(
+      `Permissions-Policy 禁止了麦克风访问（microphone=()），请更新为 microphone=(self) 以支持本地语音输入`,
+    );
+  }
+
   return {
     ok: errors.length === 0,
     details,

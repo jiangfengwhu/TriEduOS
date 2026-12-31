@@ -3,21 +3,31 @@ import {
   BellRing,
   Bot,
   Check,
+  Cpu,
   Globe,
+  Mic,
   Moon,
   Palette,
   ShieldCheck,
   ShoppingBag,
   SlidersHorizontal,
   Sun,
+  Trash2,
 } from "lucide-react";
 import type { AuthUser, WorkspaceRole } from "@shared/types";
 import { useI18n, useTheme, type VisualDensity } from "@/core";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useScrollCue } from "@/components/ui/scroll-cue-container";
 import { Separator } from "@/components/ui/separator";
+import {
+  readSttEnginePreference,
+  writeSttEnginePreference,
+  type SttEnginePreference,
+} from "@/lib/stt-preference";
+import type { TinyAsrCacheStatus } from "@/lib/tinyasr/types";
 import { cn } from "@/lib/utils";
 import { WorkspacePageView } from "./WorkspaceRouteContext";
 import { FamilyAIPackPanel } from "@/features/agent/FamilyAIPackDialog";
@@ -49,6 +59,36 @@ const DENSITY_OPTIONS: Array<{ value: VisualDensity; label: string; hint: string
   { value: "calm", label: "舒朗", hint: "留白更多、笔触克制" },
   { value: "default", label: "标准", hint: "标准活页纸墨节奏" },
   { value: "compact", label: "紧凑", hint: "一屏容纳更多教务信息" },
+];
+
+const STT_ENGINE_OPTIONS: Array<{
+  value: SttEnginePreference;
+  label: string;
+  labelEn: string;
+  hint: string;
+  hintEn: string;
+}> = [
+  {
+    value: "auto",
+    label: "自动（优先本地 TinyASR）",
+    labelEn: "Auto (Local TinyASR first)",
+    hint: "离线 WASM 识别，受限时自动降级浏览器原生语音",
+    hintEn: "On-device WASM first, auto-fallback to Browser Voice",
+  },
+  {
+    value: "tinyasr",
+    label: "本地 TinyASR（离线 WASM）",
+    labelEn: "Local TinyASR (Offline WASM)",
+    hint: "音频不出设备，首次自动缓存模型权重",
+    hintEn: "Audio stays on device; caches model locally on first use",
+  },
+  {
+    value: "browser",
+    label: "浏览器原生语音识别",
+    labelEn: "Browser SpeechRecognition",
+    hint: "零模型下载，依赖浏览器内置语音服务",
+    hintEn: "Zero model download via browser speech service",
+  },
 ];
 
 export const PREFERENCE_SECTIONS: ReadonlyArray<{
@@ -111,6 +151,9 @@ export function UnifiedPreferencesDrawer({
 }: UnifiedPreferencesDrawerProps) {
   const { theme, setTheme, density, setDensity } = useTheme();
   const { locale, setLocale } = useI18n();
+  const [sttEngine, setSttEngine] = useState<SttEnginePreference>(() => readSttEnginePreference());
+  const [sttCacheStatus, setSttCacheStatus] = useState<TinyAsrCacheStatus | null>(null);
+  const [clearingSttCache, setClearingSttCache] = useState(false);
   const showFamilyAIPackSection = canUseParentFamilyPack && role === "parent";
   const isStudentOrParent = user.role === "student" || user.role === "parent";
   const canUseByok = canRoleConfigurePersonalByok(user.role);
@@ -374,6 +417,137 @@ export function UnifiedPreferencesDrawer({
                         {locale === "en" ? <Check className="size-4 text-green" /> : null}
                       </button>
                     </div>
+                  </Paper>
+
+                  {/* Local STT Engine & Model Cache */}
+                  <Paper
+                    stock="slip"
+                    seed="prefs-stt-card"
+                    data-testid="preferences-stt-card"
+                    className="space-y-3 p-4"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <p className="flex items-center gap-1.5 text-sm font-bold text-ink">
+                          <Mic className="size-4 text-ink-muted" aria-hidden="true" />
+                          <span>
+                            {locale === "en"
+                              ? "Voice Dictation Engine (TinyASR)"
+                              : "语音转文字引擎与本地缓存"}
+                          </span>
+                        </p>
+                        <p className="text-xs text-ink-muted">
+                          {locale === "en"
+                            ? "Choose between on-device TinyASR WebAssembly and browser native SpeechRecognition."
+                            : "优先使用浏览器端本地 TinyASR（WASM 离线转写），并支持随时切换浏览器原生语音识别。"}
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        data-testid="preferences-stt-refresh-cache-btn"
+                        className="h-8 gap-1 px-2.5 text-xs"
+                        onClick={() => {
+                          void import("@/lib/tinyasr/cache")
+                            .then((m) => m.getTinyAsrCacheStatus())
+                            .then((status) => setSttCacheStatus(status))
+                            .catch(() => {});
+                        }}
+                      >
+                        <Cpu className="size-3.5 text-ink-you" aria-hidden="true" />
+                        <span>{locale === "en" ? "Check Cache" : "查看模型缓存"}</span>
+                      </Button>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                      {STT_ENGINE_OPTIONS.map((opt) => {
+                        const selected = sttEngine === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            data-testid={`preferences-stt-engine-${opt.value}`}
+                            aria-pressed={selected}
+                            onClick={() => {
+                              setSttEngine(opt.value);
+                              writeSttEnginePreference(opt.value);
+                            }}
+                            className={`flex flex-col justify-between gap-1.5 rounded-md border p-3 text-left transition-[background-color,border-color,color,transform] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1 ${
+                              selected
+                                ? "border-ink-you bg-paper text-ink"
+                                : "border-line-soft bg-paper/60 text-ink-muted hover:text-ink"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold text-ink">
+                                {locale === "en" ? opt.labelEn : opt.label}
+                              </span>
+                              {selected ? <Check className="size-4 shrink-0 text-green" /> : null}
+                            </div>
+                            <span className="text-xs text-ink-muted">
+                              {locale === "en" ? opt.hintEn : opt.hint}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {sttCacheStatus ? (
+                      <div
+                        data-testid="preferences-stt-cache-status"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line-soft bg-paper/70 px-3 py-2 text-xs text-ink-muted"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span>
+                            {locale === "en" ? "Storage:" : "缓存方式："}
+                            <strong className="text-ink">{sttCacheStatus.backend}</strong>
+                          </span>
+                          <span>·</span>
+                          <span className="tabular-nums">
+                            {sttCacheStatus.entries.length > 0
+                              ? locale === "en"
+                                ? `${sttCacheStatus.entries.length} files (${(sttCacheStatus.totalBytes / (1024 * 1024)).toFixed(1)} MB)`
+                                : `已缓存 ${sttCacheStatus.entries.length} 个文件（${(sttCacheStatus.totalBytes / (1024 * 1024)).toFixed(1)} MB）`
+                              : locale === "en"
+                                ? "No local voice models cached yet"
+                                : "暂未缓存本地语音模型（首次点击语音输入时按需下载）"}
+                          </span>
+                        </div>
+                        {sttCacheStatus.entries.length > 0 ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            disabled={clearingSttCache}
+                            data-testid="preferences-stt-clear-cache-btn"
+                            className="h-7 gap-1 px-2 text-xs text-red hover:text-red"
+                            onClick={() => {
+                              setClearingSttCache(true);
+                              void import("@/lib/tinyasr/cache")
+                                .then(async (m) => {
+                                  await m.clearTinyAsrCache();
+                                  const next = await m.getTinyAsrCacheStatus();
+                                  setSttCacheStatus(next);
+                                })
+                                .catch(() => {})
+                                .finally(() => setClearingSttCache(false));
+                            }}
+                          >
+                            <Trash2 className="size-3.5" aria-hidden="true" />
+                            <span>
+                              {clearingSttCache
+                                ? locale === "en"
+                                  ? "Clearing..."
+                                  : "清除中..."
+                                : locale === "en"
+                                  ? "Clear Cache"
+                                  : "清除缓存"}
+                            </span>
+                          </Button>
+                        ) : null}
+                      </div>
+                    ) : null}
                   </Paper>
                 </div>
               ) : null}
