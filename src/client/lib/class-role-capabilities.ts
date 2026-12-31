@@ -165,6 +165,9 @@ export function getTeacherTabAccessForClassRole(
 const SUBSTITUTE_BLOCKED_COMMANDS = new Set<string>([
   "action-upload-textbook",
   "action-create-assignment",
+  "action-create-announcement",
+  "action-send-parent-message",
+  "action-create-lesson-plan",
   "action-timetable-slot",
   "action-pending-leaves",
   "action-create-study-group",

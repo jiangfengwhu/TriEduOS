@@ -79,6 +79,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import {
   GlobalAssistantProvider,
   useGlobalAssistantActions,
+  useGlobalAssistantExamLocked,
   useGlobalAssistantState,
   useGlobalAssistantWorkspaceExpanded,
 } from "@/features/agent/GlobalAssistantContext";
@@ -148,7 +149,10 @@ export interface AppShellProps {
   onUnreadNotificationsChange?: (nextCount: number) => void;
   onNotificationsMutated?: () => void;
   onSelectNotification?: (item: NotificationItem) => void;
-  onSelectSearchResult?: (item: GlobalSearchItem) => void;
+  onSelectSearchResult?: (
+    item: GlobalSearchItem,
+    options?: { isExamLocked?: boolean },
+  ) => void;
   children: ReactNode;
 }
 
@@ -175,6 +179,22 @@ export function shouldShowTopbarStaffControls(
   userRole?: AuthUser["role"] | string | null,
 ): boolean {
   return role === "teacher" || userRole === "admin";
+}
+
+export function shouldEnableShellCommandPalette(
+  role: WorkspaceRole,
+  options?: {
+    isFocusModeActive?: boolean;
+    isExamLocked?: boolean;
+  },
+): boolean {
+  if (role !== "teacher" && role !== "parent" && role !== "student") {
+    return false;
+  }
+  if (options?.isFocusModeActive || options?.isExamLocked) {
+    return false;
+  }
+  return true;
 }
 
 export function isShellNavItemActive(item: ShellNavItem, activeTab: string): boolean {
@@ -354,7 +374,10 @@ function AppShellCommandPaletteSlot({
   activeTab: string;
   onSelectTab: (tabId: string) => void;
   commandGroups?: ShellCommandGroup[];
-  onSelectSearchResult?: (item: GlobalSearchItem) => void;
+  onSelectSearchResult?: (
+    item: GlobalSearchItem,
+    options?: { isExamLocked?: boolean },
+  ) => void;
   theme: "light" | "dark";
   onSetTheme: (next: "light" | "dark") => void;
   density: VisualDensity;
@@ -365,6 +388,13 @@ function AppShellCommandPaletteSlot({
 }) {
   const { open: assistantOpen, context: assistantContext } = useGlobalAssistantState();
   const { toggleOpen: toggleAssistantOpen, openWithPrompt } = useGlobalAssistantActions();
+  const isExamLocked = Boolean(assistantContext.isExamLocked);
+  const handleSelectSearchResultWithLock = useCallback(
+    (item: GlobalSearchItem) => {
+      onSelectSearchResult?.(item, { isExamLocked });
+    },
+    [isExamLocked, onSelectSearchResult],
+  );
 
   return (
     <ErrorBoundary
@@ -385,9 +415,9 @@ function AppShellCommandPaletteSlot({
           activeTab={activeTab}
           onSelectTab={onSelectTab}
           commandGroups={commandGroups}
-          onSelectSearchResult={onSelectSearchResult}
+          onSelectSearchResult={onSelectSearchResult ? handleSelectSearchResultWithLock : undefined}
           assistantOpen={assistantOpen}
-          isExamLocked={Boolean(assistantContext.isExamLocked)}
+          isExamLocked={isExamLocked}
           onToggleAssistant={toggleAssistantOpen}
           onOpenAssistantWithPrompt={openWithPrompt}
           theme={theme}
@@ -510,6 +540,7 @@ function AppShellInner({
   const { setOpen: setAssistantOpen, toggleOpen: toggleAssistantOpen } =
     useGlobalAssistantActions();
   const isAssistantWorkspaceExpanded = useGlobalAssistantWorkspaceExpanded();
+  const isExamLocked = useGlobalAssistantExamLocked();
   const [automationHubOpen, setAutomationHubOpen] = useState(false);
   const [automationHubHasOpened, setAutomationHubHasOpened] = useState(false);
   const [automationHubSection, setAutomationHubSection] =
@@ -543,6 +574,10 @@ function AppShellInner({
   const { items: offlineQueueItems } = useOfflineQueue();
   const headerRef = useRef<HTMLElement | null>(null);
   const showTopbarStaffControls = shouldShowTopbarStaffControls(role, user.role);
+  const canOpenCommandPalette = shouldEnableShellCommandPalette(role, {
+    isFocusModeActive,
+    isExamLocked,
+  });
   const canUseParentFamilyPack = role === "parent" && user.role !== "student";
 
   const openHelpFeedback = useCallback(
@@ -652,7 +687,7 @@ function AppShellInner({
       if (isFocusModeActive) return;
       const key = e.key.toLowerCase();
       if (key === "k") {
-        if (!showTopbarStaffControls) return;
+        if (!canOpenCommandPalette) return;
         e.preventDefault();
         setCommandHasOpened(true);
         setCommandOpen((open) => !open);
@@ -667,7 +702,14 @@ function AppShellInner({
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isFocusModeActive, openHelpFeedback, showTopbarStaffControls, toggleAssistantOpen]);
+  }, [canOpenCommandPalette, isFocusModeActive, openHelpFeedback, showTopbarStaffControls, toggleAssistantOpen]);
+
+  // 学生进入专注降噪模式或限时测验锁定时，立即关闭已打开的命令面板
+  useEffect(() => {
+    if (!canOpenCommandPalette && commandOpen) {
+      setCommandOpen(false);
+    }
+  }, [canOpenCommandPalette, commandOpen]);
 
   const openAutomationHub = useCallback(
     (options?: OpenAIAutomationHubOptions) => {
@@ -1191,8 +1233,8 @@ function AppShellInner({
                 {/* ⌘J Global Personal Assistant Trigger (Hidden in Student Focus Mode) */}
                 {!isFocusModeActive ? <AppShellAssistantTrigger /> : null}
 
-                {/* ⌘K Global Search & Command Trigger (Teacher / Admin Only) */}
-                {showTopbarStaffControls && !isFocusModeActive ? (
+                {/* ⌘K Global Search & Command Trigger (All Roles; Hidden in Focus Mode / Exam Lock) */}
+                {canOpenCommandPalette ? (
                   <Button
                     type="button"
                     variant="outline"
@@ -1427,7 +1469,7 @@ function AppShellInner({
         {/* ⌘K Command Palette (lazy-loaded on first open) */}
         {commandHasOpened || commandOpen ? (
           <AppShellCommandPaletteSlot
-            open={commandOpen}
+            open={commandOpen && canOpenCommandPalette}
             onOpenChange={setCommandOpen}
             userId={user.id}
             role={role}

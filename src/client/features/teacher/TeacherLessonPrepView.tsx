@@ -159,6 +159,8 @@ export interface TeacherLessonPrepViewProps {
   onOpenRecycleBin?: (defaultEntityType?: RecycleBinFilterType) => void;
   initialLibraryTab?: "plans" | "textbook" | null;
   onClearInitialLibraryTab?: () => void;
+  initialAction?: "open-textbooks" | "create-lesson-plan" | null;
+  onClearInitialAction?: () => void;
   pendingAgentPrefill?: PendingAgentPrefill | null;
   onClearPendingPrefill?: (nonce?: number) => void;
   pendingEntityFocus?: PendingEntityFocus | null;
@@ -266,6 +268,8 @@ export function TeacherLessonPrepView({
   onClearPendingRemediationContext,
   initialLibraryTab,
   onClearInitialLibraryTab,
+  initialAction,
+  onClearInitialAction,
   pendingAgentPrefill,
   onClearPendingPrefill,
   pendingEntityFocus,
@@ -280,6 +284,8 @@ export function TeacherLessonPrepView({
   const [plans, setPlans] = useState<LessonPlanItem[]>([]);
   const [activePlanId, setActivePlanId] = useState<string | null>(null);
   const activePlanIdRef = useRef<string | null>(null);
+  const skipAutoSelectFirstPlanRef = useRef(false);
+  const topicInputRef = useRef<HTMLInputElement | null>(null);
   const loadSeqRef = useRef(0);
   const prevClassIdRef = useRef<string | undefined>(activeClass?.id);
   const [textbooks, setTextbooks] = useState<WorkbenchTextbookItem[]>([]);
@@ -478,7 +484,7 @@ export function TeacherLessonPrepView({
     if (plansRes.status === "fulfilled") {
       const list = plansRes.value.lessonPlans ?? [];
       setPlans(list);
-      if (list.length > 0 && !activePlanIdRef.current) {
+      if (list.length > 0 && !activePlanIdRef.current && !skipAutoSelectFirstPlanRef.current) {
         const first = list[0];
         setActivePlanIdSync(first.id);
         setTopic(first.topic);
@@ -525,6 +531,7 @@ export function TeacherLessonPrepView({
   useEffect(() => {
     if (prevClassIdRef.current !== activeClass?.id) {
       prevClassIdRef.current = activeClass?.id;
+      skipAutoSelectFirstPlanRef.current = false;
       setActivePlanIdSync(null);
       setMistakes(null);
     }
@@ -1202,6 +1209,36 @@ export function TeacherLessonPrepView({
     onClearInitialLibraryTab?.();
   }, [initialLibraryTab, onClearInitialLibraryTab]);
 
+  // 消费来自全局命令面板的一次性初始动作（打开教材管理 / 新建空白教案）
+  useEffect(() => {
+    if (!initialAction) return;
+    if (initialAction === "open-textbooks") {
+      setLibraryTab("textbook");
+      setLibraryOpen(true);
+    } else if (initialAction === "create-lesson-plan") {
+      skipAutoSelectFirstPlanRef.current = true;
+      setWorkspaceView("editor");
+      setLibraryOpen(false);
+      setMetaOpen(true);
+      setActivePlanIdSync(null);
+      setViewingSharedPlan(null);
+      setTopic("");
+      setObjectivesText("");
+      setKeyPointsText("");
+      setVisibility("private");
+      setScheduledDate("");
+      setPacingWeek("");
+      setPacingStatus("planned");
+      hasUserEditedRef.current = true;
+      if (typeof window !== "undefined") {
+        window.requestAnimationFrame(() => {
+          topicInputRef.current?.focus({ preventScroll: true });
+        });
+      }
+    }
+    onClearInitialAction?.();
+  }, [initialAction, onClearInitialAction, setActivePlanIdSync]);
+
   const loadTextbookBindings = useCallback(async (signal?: AbortSignal) => {
     setLoadingBindings(true);
     try {
@@ -1841,6 +1878,7 @@ export function TeacherLessonPrepView({
                 <div className="sm:col-span-6">
                   <Label htmlFor="lp-topic" className="text-xs">课题名称</Label>
                   <Input
+                    ref={topicInputRef}
                     id="lp-topic"
                     value={topic}
                     onChange={(e) => {

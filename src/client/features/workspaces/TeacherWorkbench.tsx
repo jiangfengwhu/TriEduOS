@@ -5,8 +5,11 @@ import {
   CalendarPlus,
   ClipboardCheck,
   Clock,
+  FilePlus2,
   FileSpreadsheet,
   Layers,
+  Megaphone,
+  MessageSquare,
   Plus,
   School,
   Sparkles,
@@ -335,9 +338,12 @@ export function TeacherWorkbench({
   const [pendingTimetableAction, setPendingTimetableAction] = useState<
     "open-slot" | "view-leaves" | "open-attendance" | "open-handover" | null
   >(null);
-  const [pendingLessonPrepAction, setPendingLessonPrepAction] = useState<"open-textbooks" | null>(
-    null,
-  );
+  const [pendingLessonPrepAction, setPendingLessonPrepAction] = useState<
+    "open-textbooks" | "create-lesson-plan" | null
+  >(null);
+  const [pendingMessagesAction, setPendingMessagesAction] = useState<
+    "create-announcement" | "send-parent-message" | null
+  >(null);
   const [pendingGradebookAction, setPendingGradebookAction] = useState<"open-weights" | null>(null);
   const [pendingAssignmentDraft, setPendingAssignmentDraft] =
     useState<LessonPlanToAssignmentDraft | null>(null);
@@ -592,6 +598,42 @@ export function TeacherWorkbench({
         onSelect: () => {
           setPendingAssignmentsAction("create-assignment");
           onSelectTab("assignments");
+        },
+      },
+      {
+        id: "action-create-announcement",
+        label: "发布班级公告",
+        description: "直达家校沟通公告区并打开公告创作表单，支持附带收集表与定时发布",
+        keywords: ["announcement", "notice", "publish", "公告", "发布", "通知", "班级公告"],
+        icon: <Megaphone className="size-4" />,
+        shortcut: "公告",
+        onSelect: () => {
+          setPendingMessagesAction("create-announcement");
+          onSelectTab("messages");
+        },
+      },
+      {
+        id: "action-send-parent-message",
+        label: "发送家长消息",
+        description: "直达家校书信联系人检索区，快速定位家长并发送私信",
+        keywords: ["message", "parent", "dm", "letter", "家长", "私信", "消息", "书信", "联系"],
+        icon: <MessageSquare className="size-4" />,
+        shortcut: "私信",
+        onSelect: () => {
+          setPendingMessagesAction("send-parent-message");
+          onSelectTab("messages");
+        },
+      },
+      {
+        id: "action-create-lesson-plan",
+        label: "新建教案",
+        description: "直达活页备课编辑画布并初始化空白教案，支持 AI 辅助生成",
+        keywords: ["lesson", "plan", "prep", "create", "教案", "备课", "新建教案", "活页教案"],
+        icon: <FilePlus2 className="size-4" />,
+        shortcut: "教案",
+        onSelect: () => {
+          setPendingLessonPrepAction("create-lesson-plan");
+          onSelectTab("lesson-prep");
         },
       },
       {
@@ -906,6 +948,8 @@ export function TeacherWorkbench({
             onOpenRecycleBin={handleOpenRecycleBin}
             initialLibraryTab={pendingLessonPrepAction === "open-textbooks" ? "textbook" : null}
             onClearInitialLibraryTab={() => setPendingLessonPrepAction(null)}
+            initialAction={pendingLessonPrepAction}
+            onClearInitialAction={() => setPendingLessonPrepAction(null)}
             onCreateAssignmentFromPlan={handleDeliverAssignmentDraft}
             pendingRemediationContext={pendingRemediationContext}
             onClearPendingRemediationContext={() => setPendingRemediationContext(null)}
@@ -1023,6 +1067,8 @@ export function TeacherWorkbench({
               setPendingMessageStudentId(null);
               setPendingMessageParentId(null);
             }}
+            initialAction={pendingMessagesAction}
+            onClearInitialAction={() => setPendingMessagesAction(null)}
             pendingAgentPrefill={
               pendingAgentPrefill &&
               (pendingAgentPrefill.formKey === "announcement" ||

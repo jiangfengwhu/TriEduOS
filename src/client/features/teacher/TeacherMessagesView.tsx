@@ -114,6 +114,8 @@ export interface TeacherMessagesViewProps {
   initialStudentId?: string | null;
   initialParentId?: string | null;
   onClearInitialStudentId?: () => void;
+  initialAction?: "create-announcement" | "send-parent-message" | null;
+  onClearInitialAction?: () => void;
   pendingAgentPrefill?: PendingAgentPrefill | null;
   onClearPendingPrefill?: (nonce?: number) => void;
   pendingEntityFocus?: PendingEntityFocus | null;
@@ -130,6 +132,8 @@ export function TeacherMessagesView({
   initialStudentId,
   initialParentId,
   onClearInitialStudentId,
+  initialAction,
+  onClearInitialAction,
   pendingAgentPrefill,
   onClearPendingPrefill,
   pendingEntityFocus,
@@ -146,6 +150,7 @@ export function TeacherMessagesView({
   const [searchContact, setSearchContact] = useState("");
   const [activeContact, setActiveContact] = useState<HomeSchoolContactParent | null>(null);
   const activeContactRef = useRef<HomeSchoolContactParent | null>(null);
+  const contactSearchInputRef = useRef<HTMLInputElement | null>(null);
   const loadSeqRef = useRef(0);
   const threadSeqRef = useRef(0);
   const prevClassIdRef = useRef<string | undefined>(activeClass?.id);
@@ -650,6 +655,30 @@ export function TeacherMessagesView({
     setActiveSubTab("announcements");
   };
 
+  // 消费来自全局命令面板的一次性初始动作（发布班级公告 / 发送家长消息）
+  useEffect(() => {
+    if (!initialAction) return;
+    if (initialAction === "create-announcement") {
+      setEditingAnn(null);
+      setAnnTitle("");
+      setAnnBody("");
+      setAnnAllowComments(true);
+      setComposeMode("announcement");
+      setComposeOpen(true);
+      setActiveSubTab("announcements");
+    } else if (initialAction === "send-parent-message") {
+      setActiveSubTab("letters");
+      setComposeOpen(false);
+      setMobileShowDetail(false);
+      if (typeof window !== "undefined") {
+        window.requestAnimationFrame(() => {
+          contactSearchInputRef.current?.focus({ preventScroll: true });
+        });
+      }
+    }
+    onClearInitialAction?.();
+  }, [initialAction, onClearInitialAction]);
+
   const openEditAnnouncement = (ann: AnnouncementItem) => {
     setEditingAnn(ann);
     setAnnTitle(ann.titleZh);
@@ -863,6 +892,7 @@ export function TeacherMessagesView({
             <div className="relative min-w-[220px] flex-1 max-w-md">
               <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-muted" />
               <Input
+                ref={contactSearchInputRef}
                 value={searchContact}
                 onChange={(e) => setSearchContact(e.target.value)}
                 placeholder="搜索家长或学生姓名..."

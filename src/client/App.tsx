@@ -1427,7 +1427,7 @@ function AppContent() {
   );
 
   const handleSelectSearchResult = useCallback(
-    (item: GlobalSearchItem) => {
+    (item: GlobalSearchItem, options?: { isExamLocked?: boolean }) => {
       const rawTab = (item.targetTab ?? "").trim().toLowerCase();
 
       if (role === "teacher") {
@@ -1465,10 +1465,9 @@ function AppContent() {
 
       if (role === "parent") {
         const inferredRawTab =
-          rawTab ||
-          (item.entityType === "announcement"
-            ? "timetable"
-            : "overview");
+          item.entityType === "announcement" && (!rawTab || rawTab === "timetable")
+            ? "messages"
+            : rawTab || "overview";
         const normalizedTab = normalizeTabForRole("parent", inferredRawTab, {
           userId: user?.id,
           userRole: user?.role,
@@ -1501,6 +1500,10 @@ function AppContent() {
 
       // student
       if (rawTab === "tutor" || rawTab === "ai-tutor") {
+        if (options?.isExamLocked) {
+          toast.info("限时测验进行中，AI 导学已锁定，交卷或倒计时结束后自动恢复。");
+          return;
+        }
         if (!isTabReachableForRole("student", activeTab)) {
           setActiveTab("overview");
         }
