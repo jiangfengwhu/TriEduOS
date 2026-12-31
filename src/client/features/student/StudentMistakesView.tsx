@@ -3726,15 +3726,17 @@ export function StudentMistakesView({
 
           {/* =================== 知识掌握与前置依赖 =================== */}
           <TabsContent value="knowledge" className="mt-4">
-            <Suspense fallback={<WorkbenchSectionSkeleton rows={3} seed="student-skeleton-sheet" />}>
-              <StudentKnowledgeGraphView
-                embedded
-                isExamLocked={effectiveExamLocked}
-                onNavigateMistakes={() => setMode("catalog")}
-                onLaunchTutor={onLaunchTutor}
-                onFocusContextChange={setKnowledgeFocusContext}
-              />
-            </Suspense>
+            {mode === "knowledge" ? (
+              <Suspense fallback={<WorkbenchSectionSkeleton rows={3} seed="student-skeleton-sheet" />}>
+                <StudentKnowledgeGraphView
+                  embedded
+                  isExamLocked={effectiveExamLocked}
+                  onNavigateMistakes={() => setMode("catalog")}
+                  onLaunchTutor={onLaunchTutor}
+                  onFocusContextChange={setKnowledgeFocusContext}
+                />
+              </Suspense>
+            ) : null}
           </TabsContent>
         </Tabs>
       </Paper>
