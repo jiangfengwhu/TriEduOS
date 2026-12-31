@@ -35,6 +35,7 @@ type PaperProps = Omit<React.ComponentProps<"div">, "ref"> & {
   as?: PaperElement
   seed?: string | number
   size?: readonly [number, number]
+  disableInk?: boolean
 }
 
 const RULED = new Set<RuleName>(["ruled", "ruled-hand", "index", "pad", "ledger"])
@@ -78,6 +79,7 @@ function Paper({
   as = "div",
   seed: seedProp,
   size,
+  disableInk = false,
   ...props
 }: PaperProps) {
   const Comp = as as React.ElementType
@@ -85,7 +87,7 @@ function Paper({
   const { hasTextures } = useInkContext()
   const calm = useDensity() === "calm"
   const requested: EdgeSpec = calm ? "cut" : (edge ?? S.edge)
-  const drawn = !isCutEdge(requested) || (curl && !calm)
+  const drawn = !disableInk && (!isCutEdge(requested) || (curl && !calm))
   const shadowKind = shadow === "stock" ? undefined : shadow
   const sheetParams = React.useMemo(() => ({ stock: S.name, edge: requested, chamfer: curl && !calm ? CURL : undefined, shadow: shadowKind }), [S.name, requested, curl, calm, shadowKind])
   const { hostRef, hostProps, node, seed } = useInkFaces({
@@ -100,7 +102,7 @@ function Paper({
   const ready = drawn && node !== null
 
   const ruleName: RuleName = rules ?? S.rules
-  const handRules = ruleName === "ruled-hand" && !calm
+  const handRules = !disableInk && ruleName === "ruled-hand" && !calm
   const hand = useInk({
     recipe: handRulesRecipe,
     params: S.name === "pad" ? HAND_RULE_PAD : HAND_RULE_RULED,
@@ -108,17 +110,20 @@ function Paper({
     seed: `${seed}|rules`,
     enabled: handRules,
   })
-  const layer = React.useMemo(() => rulesLayer(ruleName === "ruled-hand" ? (calm ? "ruled" : "none") : ruleName, { calm }), [ruleName, calm])
+  const layer = React.useMemo(
+    () => (disableInk ? null : rulesLayer(ruleName === "ruled-hand" ? (calm ? "ruled" : "none") : ruleName, { calm })),
+    [disableInk, ruleName, calm]
+  )
   const handOffset = ruleGeometry("ruled", { calm }).offset
-  const deg = tilt === false ? 0 : typeof tilt === "number" ? tilt : tiltFor(seed, S.tilt * (RULED.has(ruleName) ? 0.45 : 1))
+  const deg = disableInk || tilt === false ? 0 : typeof tilt === "number" ? tilt : tiltFor(seed, S.tilt * (RULED.has(ruleName) ? 0.45 : 1))
 
-  const vars: Record<string, string> = ready ? {} : faceLook(S.name, seed).vars
+  const vars: Record<string, string> = disableInk || ready ? {} : faceLook(S.name, seed).vars
   if (deg) vars["--ll-tilt"] = `${deg}deg`
-  if (shadow !== "stock") vars["--ll-sheet-shadow"] = shadow === "none" ? "none" : sheetShadow(shadow)
+  if (!disableInk && shadow !== "stock") vars["--ll-sheet-shadow"] = shadow === "none" ? "none" : sheetShadow(shadow)
 
   const inset = drawn ? Math.ceil(edgeInset(requested)) + 1 : 0
-  const places = tape ? TAPE_PLACES[tape] : []
-  const cssTiles = ready || hasTextures ? null : tilesOf([S.name])
+  const places = !disableInk && tape ? TAPE_PLACES[tape] : []
+  const cssTiles = disableInk || ready || hasTextures ? null : tilesOf([S.name])
 
   return (
     <>
@@ -128,14 +133,19 @@ function Paper({
         data-stock={S.name}
         data-rules={ruleName}
         data-edge={ready ? (curl && isCutEdge(requested) ? "curl" : edgeName(requested)) : "cut"}
-        ref={merged}
+        data-ink-disabled={disableInk ? "true" : undefined}
+        ref={disableInk ? ref : merged}
         {...(ready ? hostProps : {})}
         className={cn(
-          "ll-paper",
-          S.stockClass,
-          S.toothClass,
-          S.shadowClass,
-          "calm:[--ll-sheet-shadow:var(--ll-shadow-hair)]",
+          disableInk
+            ? ["relative rounded-sm border border-line bg-paper shadow-xs", S.stockClass]
+            : [
+                "ll-paper",
+                S.stockClass,
+                S.toothClass,
+                S.shadowClass,
+                "calm:[--ll-sheet-shadow:var(--ll-shadow-hair)]",
+              ],
           className
         )}
         style={{ ...vars, ...style } as React.CSSProperties}
@@ -174,7 +184,7 @@ function Paper({
             className={cn("absolute z-(--ll-z-prop) calm:hidden", p.className)}
           />
         ))}
-        {fastener ? (
+        {!disableInk && fastener ? (
           <Fastener kind={fastener} tone={fastenerTone} seed={`${seed}:fastener`} className={cn("absolute z-(--ll-z-prop) calm:hidden", FASTENER_PLACE[fastener], fastenerClassName)} />
         ) : null}
       </Comp>
