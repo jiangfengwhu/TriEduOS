@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -88,6 +89,9 @@ func RunMigrationsFS(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS) (*Migr
 	if pool == nil {
 		return nil, fmt.Errorf("postgres pool is nil")
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 
 	files, err := ListMigrationFiles(fsys)
 	if err != nil {
@@ -99,6 +103,28 @@ func RunMigrationsFS(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS) (*Migr
 		return nil, fmt.Errorf("acquire postgres connection for migrations: %w", err)
 	}
 	defer conn.Release()
+
+	// Serialize concurrent migration runners targeting the same database+schema (e.g. multi-replica
+	// startup or parallel Go test packages), while allowing distinct isolated schemas to migrate
+	// concurrently without blocking each other.
+	var lockKey int64
+	if err := conn.QueryRow(
+		ctx,
+		`SELECT hashtextextended('trieduos_migrations:' || current_database() || '.' || COALESCE(current_schema(), 'public'), 0)`,
+	).Scan(&lockKey); err != nil {
+		return nil, fmt.Errorf("compute migration advisory lock key: %w", err)
+	}
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, lockKey); err != nil {
+		return nil, fmt.Errorf("acquire migration advisory lock: %w", err)
+	}
+	defer func() {
+		unlockCtx, unlockCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer unlockCancel()
+		if _, unlockErr := conn.Exec(unlockCtx, `SELECT pg_advisory_unlock($1)`, lockKey); unlockErr != nil {
+			// Ensure a connection that failed to unlock is discarded rather than returned to the pool holding the lock.
+			_ = conn.Conn().Close(unlockCtx)
+		}
+	}()
 
 	if _, err := conn.Exec(ctx, createMigrationsTableSQL); err != nil {
 		return nil, fmt.Errorf("create schema_migrations table: %w", err)

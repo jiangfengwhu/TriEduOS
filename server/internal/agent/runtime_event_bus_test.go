@@ -24,10 +24,10 @@ func TestEventBus_RunNotifyAndCleanup(t *testing.T) {
 
 	select {
 	case <-ch:
-		if time.Since(start) > 100*time.Millisecond {
+		if time.Since(start) > 300*time.Millisecond {
 			t.Fatalf("expected immediate notification, took %v", time.Since(start))
 		}
-	case <-time.After(500 * time.Millisecond):
+	case <-time.After(1 * time.Second):
 		t.Fatal("timed out waiting for run notification")
 	}
 

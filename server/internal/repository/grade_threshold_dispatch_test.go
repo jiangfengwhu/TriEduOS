@@ -181,13 +181,16 @@ func TestDispatchNotifications_GradeThresholdAndQuietHours_PG(t *testing.T) {
 
 	// 1) parentAlertID: 开启成绩通知，阈值 80，无免打扰
 	// 2) parentDisabledID: 关闭成绩通知，阈值 80
-	// 3) parentQuietID: 开启成绩通知，阈值 80，全天免打扰（00:00-23:59）
+	// 3) parentQuietID: 开启成绩通知，阈值 80，以当前校历时区时间为中心的前后 2 小时免打扰（避免 23:59 边界抖动）
+	nowCST := time.Now().In(loadSchoolLocation(DefaultSchoolTimezone))
+	activeQuietStart := nowCST.Add(-2 * time.Hour).Format("15:04")
+	activeQuietEnd := nowCST.Add(2 * time.Hour).Format("15:04")
 	if _, err := pool.Exec(ctx,
 		`INSERT INTO notification_preferences (user_id, enable_grade_alerts, grade_threshold, quiet_hours_start, quiet_hours_end)
 		 VALUES ($1, 1, 80, NULL, NULL),
 		        ($2, 0, 80, NULL, NULL),
-		        ($3, 1, 80, '00:00', '23:59')`,
-		parentAlertID, parentDisabledID, parentQuietID,
+		        ($3, 1, 80, $4, $5)`,
+		parentAlertID, parentDisabledID, parentQuietID, activeQuietStart, activeQuietEnd,
 	); err != nil {
 		t.Fatalf("insert notification_preferences: %v", err)
 	}

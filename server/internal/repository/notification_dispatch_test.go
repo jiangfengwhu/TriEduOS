@@ -432,8 +432,9 @@ func TestAutoRemindTx_DispatchNotifications_StrictErrorPropagation(t *testing.T)
 }
 
 func TestAutoRemindTx_DispatchNotifications_GradeThresholdAndQuietHours(t *testing.T) {
-	quietStart := "00:00"
-	quietEnd := "23:59"
+	nowCST := time.Now().In(loadSchoolLocation(DefaultSchoolTimezone))
+	quietStart := nowCST.Add(-2 * time.Hour).Format("15:04")
+	quietEnd := nowCST.Add(2 * time.Hour).Format("15:04")
 	score68 := 68.0
 	score90 := 90.0
 
