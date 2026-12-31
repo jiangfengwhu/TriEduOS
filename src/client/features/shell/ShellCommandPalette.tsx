@@ -175,13 +175,19 @@ export function scoreLocalCommandMatch(haystack: string, normalizedQuery: string
   if (tokens.length > 1 && tokens.every((token) => text.includes(token))) {
     return 2;
   }
-  let qIdx = 0;
-  for (let i = 0; i < text.length && qIdx < normalizedQuery.length; i += 1) {
-    if (text[i] === normalizedQuery[qIdx]) {
-      qIdx += 1;
+  // 仅在单个词元内部做顺序模糊匹配，避免英文关键词（如 "phet"）跨多个无关英文词误命中（如 "help ... shortcuts ... feedback ... report"）
+  const words = text.split(/\s+/).filter(Boolean);
+  for (const word of words) {
+    if (word.length < normalizedQuery.length) continue;
+    let qIdx = 0;
+    for (let i = 0; i < word.length && qIdx < normalizedQuery.length; i += 1) {
+      if (word[i] === normalizedQuery[qIdx]) {
+        qIdx += 1;
+      }
     }
+    if (qIdx === normalizedQuery.length) return 1;
   }
-  return qIdx === normalizedQuery.length ? 1 : 0;
+  return 0;
 }
 
 function filterAndCapLocalItems<T>(

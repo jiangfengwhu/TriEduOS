@@ -52,6 +52,11 @@ import {
 import { shouldRefreshOnAgentActionUpdate } from "@/features/shared/workbench-primitives";
 import { parseHandoverEntityId } from "@/features/teacher/SubstituteHandoverPackSheet";
 import { SubstituteAccessGuardPanel } from "@/features/teacher/SubstituteAccessGuardPanel";
+import {
+  getSubjectTagLabel,
+  listSubjectToolPlugins,
+} from "@/features/subject-tools/registry";
+import type { SubjectToolId } from "@/features/subject-tools/types";
 
 const TeacherAttendanceTimetableView = lazy(() =>
   import("@/features/teacher/TeacherAttendanceTimetableView").then((m) => ({
@@ -294,6 +299,66 @@ function TeacherViewFallback() {
   );
 }
 
+const SUBJECT_TOOL_COMMAND_ALIASES: Record<string, string[]> = {
+  "periodic-table": ["Ptable", "ptable", "元素周期表", "化学元素表", "摩尔质量"],
+  "math-function-grapher": ["Desmos", "desmos", "函数图像", "函数绘图", "科学计算器"],
+  "geometry-function-board": ["GeoGebra", "geogebra", "ggb", "几何画板", "动态几何"],
+  "circuit-lab": ["PhET", "phet", "电路仿真", "交直流电路", "示波器", "物理仿真"],
+  "physics-mechanics-lab": ["PhET", "phet", "力学仿真", "斜面", "单摆", "抛体", "物理仿真"],
+  "physics-optics-lab": ["PhET", "phet", "光学仿真", "透镜成像", "折射", "物理仿真"],
+  "chemistry-solution-lab": ["PhET", "phet", "化学仿真", "酸碱滴定", "溶液浓度"],
+};
+
+/**
+ * 构建教师端全局命令面板（⌘K）的「内置学科工具与仿真实验」快捷命令分组，
+ * 支持按 Ptable / Desmos / GeoGebra / PhET 及中英文学科别名检索并直达站内学科工具。
+ */
+export function buildTeacherSubjectToolCommands(options: {
+  subject?: string | null;
+  onOpenSubjectTool: (toolId: SubjectToolId) => void;
+}): ShellCommandGroup {
+  const plugins = listSubjectToolPlugins({
+    role: "teacher",
+    subject: options.subject,
+  });
+
+  return {
+    id: "teacher-subject-tools",
+    heading: "内置学科工具与仿真实验",
+    items: plugins.map((plugin) => {
+      const Icon = plugin.icon;
+      const primarySubjectLabel = plugin.subjects[0]
+        ? getSubjectTagLabel(plugin.subjects[0])
+        : "学科";
+      const extraAliases = SUBJECT_TOOL_COMMAND_ALIASES[plugin.id] ?? [];
+      const keywords = Array.from(
+        new Set([
+          ...plugin.keywords,
+          ...extraAliases,
+          ...plugin.subjects.map((tag) => getSubjectTagLabel(tag)),
+          "课堂工具箱",
+          "学科工具",
+          "教具",
+          "toolbox",
+          "subject tool",
+        ]),
+      );
+
+      return {
+        id: `action-subject-tool-${plugin.id}`,
+        label: plugin.name,
+        description: plugin.description,
+        keywords,
+        icon: <Icon className="size-4" />,
+        shortcut: primarySubjectLabel,
+        onSelect: () => {
+          options.onOpenSubjectTool(plugin.id);
+        },
+      };
+    }),
+  };
+}
+
 export interface TeacherWorkbenchProps {
   workspace: WorkspaceDashboardResponse | null;
   activeTab: string;
@@ -355,8 +420,18 @@ export function TeacherWorkbench({
   const [pendingClassesAction, setPendingClassesAction] = useState<"create-study-group" | null>(null);
   const [pendingStudentSearch, setPendingStudentSearch] = useState<string | null>(null);
   const [toolkitSheetOpen, setToolkitSheetOpen] = useState(false);
+  const [requestedSubjectToolId, setRequestedSubjectToolId] = useState<SubjectToolId | null>(null);
   const [recycleBinOpen, setRecycleBinOpen] = useState(false);
   const [recycleBinFilter, setRecycleBinFilter] = useState<RecycleBinFilterType>("all");
+
+  const handleOpenSubjectToolFromCommand = useCallback((toolId: SubjectToolId) => {
+    setRequestedSubjectToolId(toolId);
+    setToolkitSheetOpen(true);
+  }, []);
+
+  const handleConsumeRequestedSubjectToolId = useCallback(() => {
+    setRequestedSubjectToolId(null);
+  }, []);
 
   const handleOpenRecycleBin = useCallback((defaultFilter: RecycleBinFilterType = "all") => {
     setRecycleBinFilter(defaultFilter);
@@ -698,11 +773,27 @@ export function TeacherWorkbench({
       {
         id: "action-classroom-toolkit",
         label: "打开课堂工具箱抽屉",
-        description: "随手翻牌抽签、讨论倒计时、即席分组与完整名单表扬印章",
-        keywords: ["toolkit", "picker", "timer", "praise", "课堂工具", "点名", "抽签", "倒计时", "表扬"],
+        description: "随手翻牌抽签、讨论倒计时、即席分组、表扬印章与内置学科教具（Ptable / Desmos / GeoGebra / PhET）",
+        keywords: [
+          "toolkit",
+          "toolbox",
+          "classroom",
+          "picker",
+          "timer",
+          "praise",
+          "课堂工具箱",
+          "课堂工具",
+          "学科工具",
+          "教具",
+          "点名",
+          "抽签",
+          "倒计时",
+          "表扬",
+        ],
         icon: <Sparkles className="size-4" />,
         shortcut: "课堂",
         onSelect: () => {
+          setRequestedSubjectToolId(null);
           setToolkitSheetOpen(true);
         },
       },
@@ -792,15 +883,21 @@ export function TeacherWorkbench({
       }),
     };
 
+    const subjectToolsGroup = buildTeacherSubjectToolCommands({
+      subject: activeClass?.subject,
+      onOpenSubjectTool: handleOpenSubjectToolFromCommand,
+    });
+
     // 全量学生与作业检索统一交由 ShellCommandPalette 的服务端跨实体搜索承担，
     // 避免空态 ⌘K 平铺数十条静态实体列表。
-    return [quickActionGroup, classSwitchGroup].filter((g) => g.items.length > 0);
+    return [quickActionGroup, subjectToolsGroup, classSwitchGroup].filter((g) => g.items.length > 0);
   }, [
     activeClass,
     activeClassRole,
     classes,
     effectiveClassId,
     handleOpenRecycleBin,
+    handleOpenSubjectToolFromCommand,
     handleOpenSubstituteAttendance,
     handleOpenSubstituteHandover,
     isSubstituteClass,
@@ -1129,10 +1226,17 @@ export function TeacherWorkbench({
         <Suspense fallback={null}>
           <TeacherClassroomToolkitSheet
             open={toolkitSheetOpen}
-            onOpenChange={setToolkitSheetOpen}
+            onOpenChange={(nextOpen) => {
+              setToolkitSheetOpen(nextOpen);
+              if (!nextOpen) {
+                setRequestedSubjectToolId(null);
+              }
+            }}
             classes={classes}
             selectedClassId={effectiveClassId}
             onSelectClassId={setSelectedClassId}
+            initialSubjectToolId={requestedSubjectToolId}
+            onConsumeInitialSubjectToolId={handleConsumeRequestedSubjectToolId}
           />
         </Suspense>
       ) : null}

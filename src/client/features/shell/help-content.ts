@@ -391,6 +391,90 @@ function isSubsequenceMatch(needle: string, haystack: string): boolean {
 
 const TEACHER_ONBOARDING_STORAGE_PREFIX = "trieduos:teacher-onboarding-checklist:";
 
+export interface TeacherOnboardingWorkspaceSignals {
+  classCount: number;
+  timetableOrAttendanceCount: number;
+  assignmentCount: number;
+  gradedAssignmentCount: number;
+  announcementOrMessageCount: number;
+}
+
+/**
+ * 从工作台真实数据摘要中提取教师开班初始化进度信号，避免已成熟班级始终展示 0 / 5。
+ */
+export function deriveTeacherOnboardingSignalsFromWorkspace(
+  workspace?: {
+    classes?: ReadonlyArray<unknown> | null;
+    courses?: ReadonlyArray<unknown> | null;
+    attendance?: ReadonlyArray<unknown> | null;
+    assignments?: ReadonlyArray<{
+      releasedGradedCount?: number;
+      draftGradedCount?: number;
+      gradesReleasedAt?: string | null;
+    }> | null;
+    announcements?: ReadonlyArray<unknown> | null;
+    messages?: ReadonlyArray<unknown> | null;
+  } | null,
+): TeacherOnboardingWorkspaceSignals | null {
+  if (!workspace) return null;
+  const classes = workspace.classes ?? [];
+  const courses = workspace.courses ?? [];
+  const attendance = workspace.attendance ?? [];
+  const assignments = workspace.assignments ?? [];
+  const announcements = workspace.announcements ?? [];
+  const messages = workspace.messages ?? [];
+  const gradedAssignmentCount = assignments.filter(
+    (item) =>
+      (item.releasedGradedCount ?? 0) > 0 ||
+      (item.draftGradedCount ?? 0) > 0 ||
+      Boolean(item.gradesReleasedAt),
+  ).length;
+
+  return {
+    classCount: classes.length,
+    timetableOrAttendanceCount: courses.length + attendance.length,
+    assignmentCount: assignments.length,
+    gradedAssignmentCount,
+    announcementOrMessageCount: announcements.length + messages.length,
+  };
+}
+
+/**
+ * 将工作台真实数据信号映射为 5 项开班初始化检查清单的自动完成状态。
+ */
+export function deriveTeacherOnboardingAutoCompletion(
+  signals?: TeacherOnboardingWorkspaceSignals | null,
+): Record<string, boolean> {
+  if (!signals) return {};
+  return {
+    "create-class": signals.classCount > 0,
+    "setup-timetable": signals.timetableOrAttendanceCount > 0,
+    "publish-assignment": signals.assignmentCount > 0,
+    "grade-and-gradebook": signals.gradedAssignmentCount > 0,
+    "homeschool-message": signals.announcementOrMessageCount > 0,
+  };
+}
+
+/**
+ * 合并用户手动勾选/取消记录与工作台自动检测状态：
+ * - 用户显式操作过的条目（存在于 stored 中）以用户手动持久化结果为准；
+ * - 未手动覆盖的条目自动继承真实工作台的完成状态。
+ */
+export function mergeTeacherOnboardingProgress(
+  stored: Record<string, boolean>,
+  autoCompleted: Record<string, boolean>,
+): Record<string, boolean> {
+  const merged: Record<string, boolean> = {};
+  for (const step of TEACHER_ONBOARDING_STEPS) {
+    if (Object.prototype.hasOwnProperty.call(stored, step.id)) {
+      merged[step.id] = Boolean(stored[step.id]);
+    } else {
+      merged[step.id] = Boolean(autoCompleted[step.id]);
+    }
+  }
+  return merged;
+}
+
 export function loadTeacherOnboardingProgress(
   userId: string,
   schoolId: string,

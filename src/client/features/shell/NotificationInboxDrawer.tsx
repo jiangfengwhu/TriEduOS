@@ -86,6 +86,55 @@ export function formatUnreadBadgeCount(count: number): string {
 }
 
 /**
+ * 剥离通知摘要中的原始 Markdown 语法（标题、加粗/斜体、表格分隔符、列表符号、代码块等），
+ * 仅保留整洁自然的纯文本摘要，避免原始符号直接暴露在通知卡片中。
+ */
+export function stripNotificationMarkdown(raw?: string | null): string {
+  if (!raw) return "";
+  const lines = raw.replace(/\r\n?/g, "\n").split("\n");
+  const cleanedLines: string[] = [];
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    // 跳过代码块围栏行（``` 或 ~~~）
+    if (/^(`{3,}|~{3,})/.test(trimmed)) continue;
+    // 跳过 Markdown 表格分隔行（如 |---|---| 或 --- | ---）
+    if (/^\|?[\s:]*-{2,}[\s:]*(\|[\s:]*-{2,}[\s:]*)+\|?$/.test(trimmed)) continue;
+    // 跳过水平分割线
+    if (/^([-*_])\1{2,}$/.test(trimmed)) continue;
+
+    let line = trimmed;
+    // 去除标题符号（# ## ### ...）
+    line = line.replace(/^#{1,6}\s+/, "");
+    // 去除引用前缀（> ）
+    line = line.replace(/^>+\s?/, "");
+    // 去除无序/有序列表前缀与任务列表勾选框
+    line = line.replace(/^[-*+]\s+(?:\[[ xX]\]\s+)?/, "");
+    line = line.replace(/^\d+[.)]\s+/, "");
+    // 图片与链接：保留可读文本
+    line = line.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1");
+    line = line.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+    // 行内代码反引号
+    line = line.replace(/`([^`]*)`/g, "$1");
+    // 加粗、斜体、删除线
+    line = line.replace(/(\*\*|__|~~)(.*?)\1/g, "$2");
+    line = line.replace(/(^|[\s(（])(\*|_)(?=\S)(.+?)(?<=\S)\2(?=[\s)）.,!?;:，。！？；：]|$)/g, "$1$3");
+    // 表格单元格竖线转为自然空格
+    line = line.replace(/\|+/g, " ");
+    // 残留孤立的加粗/反引号标记
+    line = line.replace(/\*\*|__|~~|`/g, "");
+
+    const collapsed = line.replace(/\s+/g, " ").trim();
+    if (collapsed) {
+      cleanedLines.push(collapsed);
+    }
+  }
+
+  return cleanedLines.join(" ").replace(/\s+/g, " ").trim();
+}
+
+/**
  * 将后端通知的 targetView 与三端当前 Looseleaf 工作台实际 Tab 对齐，
  * 确保任意角色点击通知都能落位到有效页签而非空白页。
  */
@@ -245,6 +294,7 @@ export function NotificationInboxDrawer({
   const [markingAll, setMarkingAll] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const drawerContentRef = useRef<HTMLDivElement | null>(null);
 
   const loadNotifications = useCallback(
     async (opts?: { append?: boolean; offset?: number }) => {
@@ -301,6 +351,31 @@ export function NotificationInboxDrawer({
       abortRef.current?.abort();
     };
   }, [open, loadNotifications]);
+
+  // 抽屉打开时将焦点移入内容容器，并兜底支持按 Escape 立即关闭
+  useEffect(() => {
+    if (!open) return;
+    const rafId =
+      typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+        ? window.requestAnimationFrame(() => {
+            drawerContentRef.current?.focus({ preventScroll: true });
+          })
+        : null;
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      event.preventDefault();
+      onOpenChange(false);
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      if (rafId !== null && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(rafId);
+      }
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [open, onOpenChange]);
 
   const handleMarkAllRead = useCallback(async () => {
     if (isSandbox) {
@@ -388,10 +463,16 @@ export function NotificationInboxDrawer({
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
+        ref={drawerContentRef}
+        tabIndex={-1}
         side="right"
         stock="paper"
         seed={`notification-inbox-${role}`}
         data-testid="notification-inbox-drawer"
+        onEscapeKeyDown={(event) => {
+          event.preventDefault();
+          onOpenChange(false);
+        }}
         className="flex w-full max-w-full flex-col gap-0 overflow-x-hidden p-0 sm:max-w-md"
       >
         <SheetHeader className="space-y-2 px-4 pt-5 pb-3 pr-12 sm:px-5 sm:pr-12">
@@ -567,8 +648,10 @@ export function NotificationInboxDrawer({
                   const isUrgent = item.severity === "urgent";
                   const isWarning = item.severity === "warning";
                   const isSilent = Boolean(item.isSilent);
+                  const cleanTitle = stripNotificationMarkdown(item.title) || item.title;
+                  const cleanBody = stripNotificationMarkdown(item.body);
                   const borderClass = isUrgent
-                    ? "border-l-2 border-l-red"
+                    ? "border-l-[3px] border-l-red"
                     : !item.isRead
                       ? accentUnreadBorder
                       : "";
@@ -582,8 +665,10 @@ export function NotificationInboxDrawer({
                       data-severity={item.severity}
                       data-silent={isSilent ? "true" : "false"}
                       onClick={() => void handleClickItem(item)}
-                      className={`group w-full rounded-md border border-line-soft bg-paper p-3.5 text-left transition-[background-color,transform] hover:bg-paper-shade active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink ${borderClass} ${
-                        item.isRead ? "opacity-80" : ""
+                      className={`group w-full rounded-md border p-3.5 text-left transition-[background-color,border-color,transform] hover:bg-paper-shade active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink ${borderClass} ${
+                        item.isRead
+                          ? "border-line-soft bg-paper-shade/55"
+                          : "border-line bg-paper shadow-xs"
                       }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -612,7 +697,7 @@ export function NotificationInboxDrawer({
                             <Badge
                               variant="outline"
                               data-testid={`notification-silent-badge-${item.id}`}
-                              className="gap-1 text-xs text-ink-muted"
+                              className="gap-1 text-xs text-ink-soft"
                             >
                               <Moon className="size-3 shrink-0" aria-hidden="true" />
                               <span>免打扰静默</span>
@@ -628,15 +713,27 @@ export function NotificationInboxDrawer({
                               }`}
                             />
                           ) : null}
-                          <span className="text-xs text-ink-muted">
+                          <span className="text-xs font-medium text-ink-muted">
                             {formatNotificationTime(item.createdAt)}
                           </span>
                         </div>
                       </div>
 
-                      <p className="mt-1.5 text-sm font-bold text-ink">{item.title}</p>
-                      {item.body ? (
-                        <p className="mt-1 line-clamp-2 text-xs text-ink-muted">{item.body}</p>
+                      <p
+                        className={`mt-1.5 text-sm leading-snug ${
+                          item.isRead ? "font-semibold text-ink-soft" : "font-bold text-ink"
+                        }`}
+                      >
+                        {cleanTitle}
+                      </p>
+                      {cleanBody ? (
+                        <p
+                          className={`mt-1 line-clamp-2 text-xs leading-relaxed ${
+                            item.isRead ? "text-ink-muted" : "text-ink-soft"
+                          }`}
+                        >
+                          {cleanBody}
+                        </p>
                       ) : null}
                     </button>
                   );

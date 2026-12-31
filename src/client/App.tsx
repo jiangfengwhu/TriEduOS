@@ -74,6 +74,7 @@ import {
   parseWorkspaceUrl,
 } from "@/lib/url-routing";
 import { WorkspaceRouteProvider } from "@/features/shell/WorkspaceRouteContext";
+import type { TeacherOnboardingWorkspaceSignals } from "@/features/shell/help-content";
 import { extractPublicShareToken } from "@/lib/wechat-share";
 import {
   AGENT_WORKSPACE_ACTION_EVENT,
@@ -1602,6 +1603,26 @@ function AppContent() {
     [activeTab, handleSelectTab, navItems, role, user?.id, user?.role],
   );
 
+  const teacherOnboardingSignals = useMemo<TeacherOnboardingWorkspaceSignals | null>(() => {
+    if (role !== "teacher" || !workspace) return null;
+    const assignments = workspace.assignments ?? [];
+    const gradedAssignmentCount = assignments.filter(
+      (item) =>
+        (item.releasedGradedCount ?? 0) > 0 ||
+        (item.draftGradedCount ?? 0) > 0 ||
+        Boolean(item.gradesReleasedAt),
+    ).length;
+    return {
+      classCount: workspace.classes?.length ?? 0,
+      timetableOrAttendanceCount:
+        (workspace.courses?.length ?? 0) + (workspace.attendance?.length ?? 0),
+      assignmentCount: assignments.length,
+      gradedAssignmentCount,
+      announcementOrMessageCount:
+        (workspace.announcements?.length ?? 0) + (workspace.messages?.length ?? 0),
+    };
+  }, [role, workspace]);
+
   return (
     <InkProvider
       defs
@@ -1677,6 +1698,7 @@ function AppContent() {
               onNotificationsMutated={handleNotificationsMutated}
               onSelectNotification={handleSelectNotification}
               onSelectSearchResult={handleSelectSearchResult}
+              teacherOnboardingSignals={teacherOnboardingSignals}
             >
               <Suspense fallback={<WorkbenchFallback />}>
                 <Reveal key={`${user.id}-${role}`} effect="soak" threshold={0.01} immediate>

@@ -69,11 +69,14 @@ import { WorkspacePageView } from "./WorkspaceRouteContext";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import {
+  deriveTeacherOnboardingAutoCompletion,
   KEYBOARD_SHORTCUTS,
   loadTeacherOnboardingProgress,
+  mergeTeacherOnboardingProgress,
   saveTeacherOnboardingProgress,
   searchHelpArticles,
   TEACHER_ONBOARDING_STEPS,
+  type TeacherOnboardingWorkspaceSignals,
 } from "./help-content";
 
 export type HelpFeedbackTab = "guide" | "shortcuts" | "feedback";
@@ -173,6 +176,7 @@ export interface HelpFeedbackDrawerProps {
   onUpgradeToAuth?: () => void;
   isOnline: boolean;
   offlineQueueCount: number;
+  teacherOnboardingSignals?: TeacherOnboardingWorkspaceSignals | null;
 }
 
 const ROLE_VISUAL_META: Record<
@@ -233,6 +237,7 @@ export function HelpFeedbackDrawer({
   onUpgradeToAuth,
   isOnline,
   offlineQueueCount,
+  teacherOnboardingSignals = null,
 }: HelpFeedbackDrawerProps) {
   const { locale, t } = useI18n();
   const showShortcutsTab = shouldShowHelpShortcutsTab(role, user.role);
@@ -382,9 +387,27 @@ export function HelpFeedbackDrawer({
     [role, activeTab, isOnline, offlineQueueCount, locale],
   );
 
+  const autoCompletedOnboarding = useMemo(
+    () =>
+      role === "teacher"
+        ? deriveTeacherOnboardingAutoCompletion(teacherOnboardingSignals)
+        : {},
+    [role, teacherOnboardingSignals],
+  );
+
+  const effectiveOnboardingProgress = useMemo(
+    () =>
+      role === "teacher"
+        ? mergeTeacherOnboardingProgress(onboardingProgress, autoCompletedOnboarding)
+        : {},
+    [role, onboardingProgress, autoCompletedOnboarding],
+  );
+
   const completedOnboardingCount = useMemo(
-    () => TEACHER_ONBOARDING_STEPS.filter((step) => Boolean(onboardingProgress[step.id])).length,
-    [onboardingProgress],
+    () =>
+      TEACHER_ONBOARDING_STEPS.filter((step) => Boolean(effectiveOnboardingProgress[step.id]))
+        .length,
+    [effectiveOnboardingProgress],
   );
 
   const formatStatusLabel = useCallback(
@@ -721,7 +744,11 @@ export function HelpFeedbackDrawer({
                           <h3 className="font-hand text-base font-bold text-ink">
                             教师开班初始化检查清单
                           </h3>
-                          <Badge variant="outline" className="tabular-nums">
+                          <Badge
+                            variant="outline"
+                            className="tabular-nums"
+                            data-testid="teacher-onboarding-progress-badge"
+                          >
                             {completedOnboardingCount} / {TEACHER_ONBOARDING_STEPS.length}
                           </Badge>
                         </div>
@@ -737,7 +764,10 @@ export function HelpFeedbackDrawer({
                       {showOnboarding ? (
                         <div className="space-y-2.5">
                           {TEACHER_ONBOARDING_STEPS.map((step) => {
-                            const checked = Boolean(onboardingProgress[step.id]);
+                            const checked = Boolean(effectiveOnboardingProgress[step.id]);
+                            const isAutoDetected =
+                              !Object.prototype.hasOwnProperty.call(onboardingProgress, step.id) &&
+                              Boolean(autoCompletedOnboarding[step.id]);
                             return (
                               <div
                                 key={step.id}
@@ -752,13 +782,24 @@ export function HelpFeedbackDrawer({
                                     className="mt-0.5"
                                   />
                                   <div className="min-w-0 flex-1">
-                                    <p
-                                      className={`text-sm font-medium ${
-                                        checked ? "text-ink-muted line-through" : "text-ink"
-                                      }`}
-                                    >
-                                      {step.title}
-                                    </p>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <p
+                                        className={`text-sm font-medium ${
+                                          checked ? "text-ink-muted line-through" : "text-ink"
+                                        }`}
+                                      >
+                                        {step.title}
+                                      </p>
+                                      {isAutoDetected ? (
+                                        <Badge
+                                          variant="secondary"
+                                          className="h-5 px-1.5 text-xs font-normal"
+                                          data-testid={`teacher-onboarding-auto-${step.id}`}
+                                        >
+                                          已自动检测
+                                        </Badge>
+                                      ) : null}
+                                    </div>
                                     <p className="mt-0.5 text-xs leading-relaxed text-ink-muted">
                                       {step.description}
                                     </p>
