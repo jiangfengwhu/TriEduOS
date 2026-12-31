@@ -73,9 +73,9 @@ import {
   KEYBOARD_SHORTCUTS,
   loadTeacherOnboardingProgress,
   mergeTeacherOnboardingProgress,
+  resolveTeacherOnboardingChecklist,
   saveTeacherOnboardingProgress,
   searchHelpArticles,
-  TEACHER_ONBOARDING_STEPS,
   type TeacherOnboardingWorkspaceSignals,
 } from "./help-content";
 
@@ -387,28 +387,18 @@ export function HelpFeedbackDrawer({
     [role, activeTab, isOnline, offlineQueueCount, locale],
   );
 
-  const autoCompletedOnboarding = useMemo(
-    () =>
-      role === "teacher"
-        ? deriveTeacherOnboardingAutoCompletion(teacherOnboardingSignals)
-        : {},
-    [role, teacherOnboardingSignals],
-  );
-
-  const effectiveOnboardingProgress = useMemo(
-    () =>
-      role === "teacher"
-        ? mergeTeacherOnboardingProgress(onboardingProgress, autoCompletedOnboarding)
-        : {},
-    [role, onboardingProgress, autoCompletedOnboarding],
-  );
-
-  const completedOnboardingCount = useMemo(
-    () =>
-      TEACHER_ONBOARDING_STEPS.filter((step) => Boolean(effectiveOnboardingProgress[step.id]))
-        .length,
-    [effectiveOnboardingProgress],
-  );
+  const onboardingChecklist = useMemo(() => {
+    if (role !== "teacher") {
+      return { items: [], completedCount: 0, totalCount: 0 };
+    }
+    const autoCompleted = deriveTeacherOnboardingAutoCompletion(teacherOnboardingSignals);
+    const mergedProgress = mergeTeacherOnboardingProgress(onboardingProgress, autoCompleted);
+    return resolveTeacherOnboardingChecklist(
+      onboardingProgress,
+      teacherOnboardingSignals,
+      mergedProgress,
+    );
+  }, [role, onboardingProgress, teacherOnboardingSignals]);
 
   const formatStatusLabel = useCallback(
     (status: UserFeedbackStatus): string => {
@@ -674,6 +664,7 @@ export function HelpFeedbackDrawer({
       >
         <Paper
           stock="paper"
+          rules="none"
           seed={`help-feedback-drawer-${role}`}
           className="flex min-h-[60vh] flex-1 flex-col overflow-hidden p-0"
         >
@@ -733,7 +724,7 @@ export function HelpFeedbackDrawer({
                   {role === "teacher" && !searchQuery.trim() ? (
                     <Paper
                       stock="ledger"
-                      rules="ruled"
+                      rules="none"
                       seed="teacher-onboarding-checklist-card"
                       data-testid="teacher-onboarding-checklist"
                       className={`space-y-3 border p-4 ${visual.accentBorder}`}
@@ -746,10 +737,11 @@ export function HelpFeedbackDrawer({
                           </h3>
                           <Badge
                             variant="outline"
+                            disableInk
                             className="tabular-nums"
                             data-testid="teacher-onboarding-progress-badge"
                           >
-                            {completedOnboardingCount} / {TEACHER_ONBOARDING_STEPS.length}
+                            {onboardingChecklist.completedCount} / {onboardingChecklist.totalCount}
                           </Badge>
                         </div>
                         <Button
@@ -763,63 +755,64 @@ export function HelpFeedbackDrawer({
                       </div>
                       {showOnboarding ? (
                         <div className="space-y-2.5">
-                          {TEACHER_ONBOARDING_STEPS.map((step) => {
-                            const checked = Boolean(effectiveOnboardingProgress[step.id]);
-                            const isAutoDetected =
-                              !Object.prototype.hasOwnProperty.call(onboardingProgress, step.id) &&
-                              Boolean(autoCompletedOnboarding[step.id]);
-                            return (
-                              <div
-                                key={step.id}
-                                className="flex items-start justify-between gap-3 rounded-md border border-line-soft bg-paper/80 p-2.5"
-                              >
-                                <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5">
-                                  <Checkbox
-                                    checked={checked}
-                                    onCheckedChange={(v) =>
-                                      handleToggleOnboardingStep(step.id, Boolean(v))
-                                    }
-                                    className="mt-0.5"
-                                  />
-                                  <div className="min-w-0 flex-1">
-                                    <div className="flex flex-wrap items-center gap-1.5">
-                                      <p
-                                        className={`text-sm font-medium ${
-                                          checked ? "text-ink-muted line-through" : "text-ink"
-                                        }`}
-                                      >
-                                        {step.title}
-                                      </p>
-                                      {isAutoDetected ? (
-                                        <Badge
-                                          variant="secondary"
-                                          className="h-5 px-1.5 text-xs font-normal"
-                                          data-testid={`teacher-onboarding-auto-${step.id}`}
-                                        >
-                                          已自动检测
-                                        </Badge>
-                                      ) : null}
-                                    </div>
-                                    <p className="mt-0.5 text-xs leading-relaxed text-ink-muted">
-                                      {step.description}
+                          {onboardingChecklist.items.map(({ step, checked, isAutoDetected }) => (
+                            <div
+                              key={step.id}
+                              data-testid={`teacher-onboarding-step-${step.id}`}
+                              data-checked={checked ? "true" : "false"}
+                              className="flex items-start justify-between gap-3 rounded-md border border-line-soft bg-paper/80 p-2.5"
+                            >
+                              <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5">
+                                <Checkbox
+                                  checked={checked}
+                                  disableInk
+                                  seed={`teacher-onboarding-check-${step.id}`}
+                                  data-testid={`teacher-onboarding-checkbox-${step.id}`}
+                                  onCheckedChange={(v) =>
+                                    handleToggleOnboardingStep(step.id, Boolean(v))
+                                  }
+                                  className="mt-0.5"
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <p
+                                      data-testid={`teacher-onboarding-title-${step.id}`}
+                                      className={`text-sm font-medium ${
+                                        checked ? "text-ink-muted line-through" : "text-ink"
+                                      }`}
+                                    >
+                                      {step.title}
                                     </p>
+                                    {isAutoDetected ? (
+                                      <Badge
+                                        variant="secondary"
+                                        disableInk
+                                        className="h-5 px-1.5 text-xs font-normal"
+                                        data-testid={`teacher-onboarding-auto-${step.id}`}
+                                      >
+                                        已自动检测
+                                      </Badge>
+                                    ) : null}
                                   </div>
-                                </label>
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  size="sm"
-                                  className="shrink-0"
-                                  onClick={() => {
-                                    onSelectTab(step.targetTab);
-                                    onOpenChange(false);
-                                  }}
-                                >
-                                  {step.actionLabel}
-                                </Button>
-                              </div>
-                            );
-                          })}
+                                  <p className="mt-0.5 text-xs leading-relaxed text-ink-muted">
+                                    {step.description}
+                                  </p>
+                                </div>
+                              </label>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="shrink-0"
+                                onClick={() => {
+                                  onSelectTab(step.targetTab);
+                                  onOpenChange(false);
+                                }}
+                              >
+                                {step.actionLabel}
+                              </Button>
+                            </div>
+                          ))}
                         </div>
                       ) : null}
                     </Paper>
@@ -850,53 +843,74 @@ export function HelpFeedbackDrawer({
                     </Paper>
                   ) : (
                     <div className="space-y-3" data-testid="help-drawer-article-list">
-                      {searchResults.map(({ article, isPinnedForTab }) => (
-                        <Paper
-                          key={article.id}
-                          stock="paper"
-                          seed={`help-art-${article.id}`}
-                          data-testid={`help-article-${article.id}`}
-                          className="space-y-2.5 border border-line-soft p-4"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {isPinnedForTab ? (
-                                <Badge variant="default" className="text-xs">
-                                  <Sparkles className="mr-1 size-3" aria-hidden="true" />
-                                  当前活页推荐
-                                </Badge>
+                      {searchResults.map(({ article, isPinnedForTab }) => {
+                        const kindLabel =
+                          article.kind === "quickstart"
+                            ? "快速入门"
+                            : article.kind === "faq"
+                              ? "高频 FAQ"
+                              : "";
+                        return (
+                          <Paper
+                            key={article.id}
+                            stock="paper"
+                            rules="none"
+                            seed={`help-art-${article.id}`}
+                            data-testid={`help-article-${article.id}`}
+                            className="space-y-2.5 border border-line-soft p-4"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {isPinnedForTab ? (
+                                  <Badge
+                                    variant="default"
+                                    disableInk
+                                    className="text-xs"
+                                    data-testid={`help-article-pinned-${article.id}`}
+                                  >
+                                    <Sparkles className="mr-1 size-3" aria-hidden="true" />
+                                    当前活页推荐
+                                  </Badge>
+                                ) : null}
+                                {kindLabel ? (
+                                  <Badge
+                                    variant="outline"
+                                    disableInk
+                                    className="text-xs"
+                                    data-testid={`help-article-kind-${article.id}`}
+                                  >
+                                    {kindLabel}
+                                  </Badge>
+                                ) : null}
+                              </div>
+                              {article.targetTab && article.targetTab !== activeTab ? (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => {
+                                    onSelectTab(article.targetTab!);
+                                    onOpenChange(false);
+                                  }}
+                                >
+                                  前往对应活页
+                                </Button>
                               ) : null}
-                              <Badge variant="outline" className="text-xs">
-                                {article.kind === "quickstart" ? "快速入门" : "高频 FAQ"}
-                              </Badge>
                             </div>
-                            {article.targetTab && article.targetTab !== activeTab ? (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => {
-                                  onSelectTab(article.targetTab!);
-                                  onOpenChange(false);
-                                }}
-                              >
-                                前往对应活页
-                              </Button>
-                            ) : null}
-                          </div>
-                          <h4 className="font-hand text-base font-bold text-ink">
-                            {article.title}
-                          </h4>
-                          <p className="text-xs leading-relaxed text-ink-muted">
-                            {article.summary}
-                          </p>
-                          <ol className="list-decimal space-y-1 pl-4 text-xs leading-relaxed text-ink">
-                            {article.steps.map((step, idx) => (
-                              <li key={idx}>{step}</li>
-                            ))}
-                          </ol>
-                        </Paper>
-                      ))}
+                            <h4 className="font-hand text-base font-bold text-ink">
+                              {article.title}
+                            </h4>
+                            <p className="text-xs leading-relaxed text-ink-muted">
+                              {article.summary}
+                            </p>
+                            <ol className="list-decimal space-y-1 pl-4 text-xs leading-relaxed text-ink">
+                              {article.steps.map((step, idx) => (
+                                <li key={idx}>{step}</li>
+                              ))}
+                            </ol>
+                          </Paper>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -1021,6 +1035,7 @@ export function HelpFeedbackDrawer({
                       {receiptCode ? (
                         <Paper
                           stock="ledger"
+                          rules="none"
                           seed="feedback-receipt-card"
                           data-testid="help-feedback-receipt"
                           className="space-y-3 border border-green/40 bg-green/5 p-4"

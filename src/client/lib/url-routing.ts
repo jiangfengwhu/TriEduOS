@@ -1,4 +1,4 @@
-import type { WorkspaceRole } from "../../shared/types";
+import type { UserRole, WorkspaceRole } from "../../shared/types";
 import {
   isTabReachableForRole,
   normalizeTabAliasForRole,
@@ -29,6 +29,10 @@ export interface ParsedWorkspaceUrl {
   entityType?: string;
   /** 可选实体深链 ID */
   entityId?: string;
+  /** 路径第三段实体 ID（如 #/student/assignments/nonexistent-id-999 -> nonexistent-id-999） */
+  pathEntityId?: string;
+  /** Hash 路径中无法识别的角色前缀（如 #/unknown/foo -> unknown） */
+  invalidRoleSegment?: string;
   /** 保留未消费的班级邀请码参数 */
   joinCode?: string;
 }
@@ -125,12 +129,21 @@ function cleanParam(value: string | null): string | undefined {
   return trimmed ? trimmed : undefined;
 }
 
+function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 /**
  * 从浏览器 pathname / search / hash 解析工作台深链状态。
  * 同时兼容：
  * - SPA History API 路径：`/teacher/grading?classId=cls_mid_8a&entityType=assignment&entityId=asg_01`
  * - 查询参数兜底：`/?role=parent&tab=attendance&childId=usr_student_01`
  * - Hash 静态托管路径：`#/student/mistakes?entityId=mst_demo_01`
+ * - 三段实体路径：`#/student/assignments/nonexistent-id-999`
  */
 export function parseWorkspaceUrl(
   pathname: string,
@@ -139,11 +152,12 @@ export function parseWorkspaceUrl(
 ): ParsedWorkspaceUrl {
   let effectivePath = pathname || "/";
   const effectiveSearch = search || "";
+  const isHashRoute = Boolean(hash && hash.startsWith("#/"));
 
   // 兼容 hash 路由（例如无刷新静态托管下的 #/teacher/grading?classId=...）
   // 当 window.location.search（如 ?joinCode=ABC）与 hash 查询串同时存在时，合并两者且 hash 参数优先
   const mergedParams = new URLSearchParams(effectiveSearch);
-  if (hash && hash.startsWith("#/")) {
+  if (isHashRoute) {
     const hashBody = hash.slice(1);
     const qIndex = hashBody.indexOf("?");
     if (qIndex >= 0) {
@@ -166,16 +180,23 @@ export function parseWorkspaceUrl(
 
   let roleHint: WorkspaceRole | undefined;
   let tab: string | undefined;
+  let pathEntityId: string | undefined;
+  let invalidRoleSegment: string | undefined;
 
   if (segments.length >= 1) {
     const firstRole = parseRoleSegment(segments[0]);
     if (firstRole) {
       roleHint = firstRole;
       if (segments.length >= 2) {
-        tab = decodeURIComponent(segments[1]);
+        tab = safeDecodeURIComponent(segments[1]);
       } else {
         tab = "overview";
       }
+      if (segments.length >= 3) {
+        pathEntityId = cleanParam(safeDecodeURIComponent(segments[2]));
+      }
+    } else if (isHashRoute) {
+      invalidRoleSegment = cleanParam(safeDecodeURIComponent(segments[0]));
     }
   }
 
@@ -186,6 +207,12 @@ export function parseWorkspaceUrl(
     tab = cleanParam(params.get("tab"));
   }
 
+  const entityId = cleanParam(params.get("entityId")) ?? pathEntityId;
+  let entityType = cleanParam(params.get("entityType"));
+  if (!entityType && pathEntityId && tab?.trim().toLowerCase() === "assignments") {
+    entityType = "assignment";
+  }
+
   return {
     roleHint,
     tab,
@@ -194,9 +221,108 @@ export function parseWorkspaceUrl(
     parentSubview: cleanParam(params.get("parentSubview")),
     childId: cleanParam(params.get("childId")),
     classId: cleanParam(params.get("classId")),
-    entityType: cleanParam(params.get("entityType")),
-    entityId: cleanParam(params.get("entityId")),
+    entityType,
+    entityId,
+    pathEntityId,
+    invalidRoleSegment,
     joinCode: cleanParam(params.get("joinCode")),
+  };
+}
+
+export interface ResolveCanonicalWorkspaceRouteInput {
+  parsed: ParsedWorkspaceUrl;
+  currentRole: WorkspaceRole;
+  userRole?: UserRole | null;
+  userId?: string | null;
+  currentPathname?: string;
+  currentSearch?: string;
+  currentHash?: string;
+}
+
+export interface ResolvedCanonicalWorkspaceRoute {
+  tab: string;
+  roleMismatch: boolean;
+  hasInvalidRoleSegment: boolean;
+  invalidTab: boolean;
+  canonicalUrl: string;
+  needsNormalize: boolean;
+}
+
+/**
+ * 计算当前角色下合法规范化后的工作台路由，供深链初始化与 hashchange/popstate 统一复用。
+ */
+export function resolveCanonicalWorkspaceRoute(
+  input: ResolveCanonicalWorkspaceRouteInput,
+): ResolvedCanonicalWorkspaceRoute {
+  const {
+    parsed,
+    currentRole,
+    userRole,
+    userId,
+    currentPathname = "/",
+    currentSearch = "",
+    currentHash = "",
+  } = input;
+
+  const currentFull = `${currentPathname || "/"}${currentSearch || ""}${currentHash || ""}`;
+  const roleMismatch = Boolean(parsed.roleHint && parsed.roleHint !== currentRole);
+  const hasInvalidRoleSegment = Boolean(parsed.invalidRoleSegment);
+
+  if (roleMismatch || hasInvalidRoleSegment) {
+    const canonicalUrl = buildWorkspaceHashUrl(
+      { role: currentRole, tab: "overview" },
+      currentPathname,
+      currentSearch,
+    );
+    return {
+      tab: "overview",
+      roleMismatch,
+      hasInvalidRoleSegment,
+      invalidTab: false,
+      canonicalUrl,
+      needsNormalize: currentFull !== canonicalUrl,
+    };
+  }
+
+  const normalizedTab = normalizeTabForRole(currentRole, parsed.tab, {
+    userId: userId ?? undefined,
+    userRole: userRole ?? undefined,
+  });
+  const aliasedTab = normalizeTabAliasForRole(currentRole, parsed.tab);
+  const invalidTab = Boolean(
+    parsed.tab && normalizedTab === "overview" && aliasedTab !== "overview",
+  );
+
+  // 学生端作业实体路径（#/student/assignments/<id>）保留给 StudentAssignmentsView 校验是否存在
+  const isStudentAssignmentEntityRoute =
+    currentRole === "student" &&
+    normalizedTab === "assignments" &&
+    Boolean(parsed.pathEntityId);
+
+  const canonicalUrl = buildWorkspaceHashUrl(
+    { role: currentRole, tab: normalizedTab },
+    currentPathname,
+    currentSearch,
+  );
+
+  const hasExtraInvalidPathSegment = Boolean(
+    parsed.pathEntityId && !isStudentAssignmentEntityRoute,
+  );
+  const hasRawTabMismatch = Boolean(
+    parsed.tab && parsed.tab.trim().toLowerCase() !== normalizedTab.toLowerCase(),
+  );
+  const needsNormalize =
+    !isStudentAssignmentEntityRoute &&
+    (invalidTab || hasExtraInvalidPathSegment || hasRawTabMismatch) &&
+    currentFull !== canonicalUrl;
+
+  return {
+    tab: normalizedTab,
+    roleMismatch: false,
+    hasInvalidRoleSegment: false,
+    invalidTab,
+    canonicalUrl,
+    needsNormalize,
   };
 }
 

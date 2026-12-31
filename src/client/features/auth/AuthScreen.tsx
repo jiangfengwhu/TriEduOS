@@ -565,7 +565,14 @@ export function AuthScreen({
                   <h1 className="font-hand text-2xl font-bold text-ink">欢迎回到书桌</h1>
                   <p className="text-sm text-ink-muted">使用正式账号登录，或创建新的学习档案</p>
                 </div>
-                <Stamp text="WELCOME" shape="round" ink="red" size={56} tilt={6} seed="auth-checkin" />
+                <Stamp
+                  text={locale === "en" ? "WELCOME" : "欢迎"}
+                  shape="round"
+                  ink="red"
+                  size={56}
+                  tilt={6}
+                  seed="auth-checkin"
+                />
               </div>
 
               {initialNotice ? (
@@ -1066,7 +1073,7 @@ export function AuthScreen({
                 binding="spiral"
                 side="start"
                 pages={2}
-                rules="ruled"
+                rules="none"
                 seed="auth-hero-notebook"
                 className="w-full"
               >

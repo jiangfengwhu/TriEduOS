@@ -475,6 +475,47 @@ export function mergeTeacherOnboardingProgress(
   return merged;
 }
 
+export interface ResolvedTeacherOnboardingStepItem {
+  step: TeacherOnboardingStep;
+  checked: boolean;
+  isAutoDetected: boolean;
+}
+
+export interface ResolvedTeacherOnboardingChecklist {
+  items: ResolvedTeacherOnboardingStepItem[];
+  completedCount: number;
+  totalCount: number;
+}
+
+/**
+ * 统一产出教师开班初始化检查清单每一项的勾选态、自动检测标记与顶部计数，
+ * 确保复选框、删除线样式与顶部 X / Y 进度徽章严格共用同一份数据源。
+ */
+export function resolveTeacherOnboardingChecklist(
+  stored: Record<string, boolean>,
+  signals?: TeacherOnboardingWorkspaceSignals | null,
+  preMerged?: Record<string, boolean>,
+): ResolvedTeacherOnboardingChecklist {
+  const autoCompleted = deriveTeacherOnboardingAutoCompletion(signals);
+  const merged = preMerged ?? mergeTeacherOnboardingProgress(stored, autoCompleted);
+  const items: ResolvedTeacherOnboardingStepItem[] = TEACHER_ONBOARDING_STEPS.map((step) => {
+    const hasManualOverride = Object.prototype.hasOwnProperty.call(stored, step.id);
+    const checked = Boolean(merged[step.id]);
+    const isAutoDetected = !hasManualOverride && checked && Boolean(autoCompleted[step.id]);
+    return {
+      step,
+      checked,
+      isAutoDetected,
+    };
+  });
+  const completedCount = items.filter((item) => item.checked).length;
+  return {
+    items,
+    completedCount,
+    totalCount: items.length,
+  };
+}
+
 export function loadTeacherOnboardingProgress(
   userId: string,
   schoolId: string,
