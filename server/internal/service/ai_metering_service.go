@@ -48,6 +48,8 @@ type AIMeteringService struct {
 	onPlatformTokensRecorded func(schoolID, role string, date time.Time, delta int64)
 	onDailyUsageInvalidate   func(schoolID string)
 	onTPMUsageRecorded       func(schoolID, userID string, tokens int64, ts time.Time)
+	onFamilyPackDeduct       func(ctx context.Context, ev ai.UsageEvent, requestID string) error
+	onFamilyPackRelease      func(ctx context.Context, reservationID string) error
 
 	recorderMu    sync.RWMutex
 	errorRecorder observability.ErrorRecorder
@@ -201,6 +203,26 @@ func (s *AIMeteringService) SetTPMUsageCallback(fn func(schoolID, userID string,
 	s.cbMu.Unlock()
 }
 
+// SetFamilyPackDeductCallback 注册家庭 AI 加量包超额放行后的真实 Token 扣减回调。
+func (s *AIMeteringService) SetFamilyPackDeductCallback(fn func(ctx context.Context, ev ai.UsageEvent, requestID string) error) {
+	if s == nil {
+		return
+	}
+	s.cbMu.Lock()
+	s.onFamilyPackDeduct = fn
+	s.cbMu.Unlock()
+}
+
+// SetFamilyPackReleaseCallback 注册非平台通道或 0 Token 场景下的家庭 AI 加量包预占释放回调。
+func (s *AIMeteringService) SetFamilyPackReleaseCallback(fn func(ctx context.Context, reservationID string) error) {
+	if s == nil {
+		return
+	}
+	s.cbMu.Lock()
+	s.onFamilyPackRelease = fn
+	s.cbMu.Unlock()
+}
+
 func (s *AIMeteringService) notifyTPMUsage(ev ai.UsageEvent) {
 	if s == nil || ev.TotalTokens <= 0 || ev.KeySource == ai.KeySourceMock {
 		return
@@ -346,6 +368,51 @@ func (s *AIMeteringService) persistEvent(item queuedUsageEvent) {
 		}
 		if ev.KeySource == ai.KeySourcePlatform && ev.TotalTokens > 0 {
 			s.notifyDailyUsageInvalidate(ev.SchoolID)
+		}
+	}
+
+	if ev.FamilyPackBilled && ev.KeySource == ai.KeySourcePlatform && ev.TotalTokens > 0 {
+		s.cbMu.RLock()
+		deductFn := s.onFamilyPackDeduct
+		s.cbMu.RUnlock()
+		if deductFn != nil {
+			if err := deductFn(ctx, ev, item.requestID); err != nil {
+				slog.WarnContext(ctx, "ai_family_pack_deduct_failed",
+					slog.String("school_id", ev.SchoolID),
+					slog.String("user_id", ev.UserID),
+					slog.String("role", ev.Role),
+					slog.String("endpoint", ev.Endpoint),
+					slog.String("request_id", item.requestID),
+					slog.Int("total_tokens", ev.TotalTokens),
+					slog.String("error", err.Error()),
+				)
+				if s.shouldReportMeteringError("family_pack_deduct_failed") {
+					if rec := s.getErrorRecorder(); rec != nil {
+						rec.RecordBackendError(ctx, observability.ServerErrorRecord{
+							SchoolID:       ev.SchoolID,
+							RequestID:      item.requestID,
+							ErrorType:      "FamilyPackDeductFailed",
+							Message:        observability.RedactString(err.Error(), observability.DefaultMaxMsgBytes),
+							Route:          "background/ai_metering",
+							Role:           "system",
+							ReleaseVersion: observability.CurrentReleaseVersion(),
+							Metadata: map[string]any{
+								"user_id":      ev.UserID,
+								"user_role":    ev.Role,
+								"endpoint":     ev.Endpoint,
+								"total_tokens": ev.TotalTokens,
+							},
+						})
+					}
+				}
+			}
+		}
+	} else if resID := strings.TrimSpace(ev.FamilyPackReservationID); resID != "" {
+		s.cbMu.RLock()
+		releaseFn := s.onFamilyPackRelease
+		s.cbMu.RUnlock()
+		if releaseFn != nil {
+			_ = releaseFn(ctx, resID)
 		}
 	}
 }

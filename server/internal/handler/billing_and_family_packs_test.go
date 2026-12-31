@@ -581,6 +581,64 @@ func (m *memBillingStore) RefundFamilyAIPack(_ context.Context, in repository.Re
 	return nil, apierror.NotFound("ORDER_NOT_FOUND", "家庭加量包不存在")
 }
 
+func (m *memBillingStore) ReserveFamilyAIPackTokens(_ context.Context, in repository.ReserveFamilyAIPackInput) (string, bool, error) {
+	rem, _, err := m.GetUserActiveFamilyPackSummary(context.Background(), in.SchoolID, in.UserID, in.UserRole, in.Now)
+	if err != nil || rem <= 0 {
+		return "", false, err
+	}
+	return "fpres_mem_" + in.RequestID, true, nil
+}
+
+func (m *memBillingStore) ReleaseFamilyAIPackReservation(_ context.Context, _ string) error {
+	return nil
+}
+
+func (m *memBillingStore) DeductFamilyAIPackTokens(_ context.Context, in repository.DeductFamilyAIPackInput) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if in.Tokens <= 0 {
+		return 0, nil
+	}
+	remaining := in.Tokens
+	var deducted int64
+	for i := range m.familyPacks {
+		p := &m.familyPacks[i]
+		if p.SchoolID != in.SchoolID || p.Status != "active" || p.RemainingTokens <= 0 {
+			continue
+		}
+		matched := false
+		if in.UserRole == "parent" && p.ParentUserID == in.UserID {
+			matched = true
+		} else if in.UserRole == "student" {
+			if p.StudentUserID != nil && *p.StudentUserID == in.UserID {
+				matched = true
+			} else if p.StudentUserID == nil {
+				for _, pid := range m.parentLinks[in.UserID] {
+					if pid == p.ParentUserID {
+						matched = true
+						break
+					}
+				}
+			}
+		}
+		if !matched {
+			continue
+		}
+		take := min(remaining, p.RemainingTokens)
+		p.UsedTokens += take
+		p.RemainingTokens = max(p.TotalTokens-p.UsedTokens, 0)
+		if p.UsedTokens >= p.TotalTokens {
+			p.Status = "exhausted"
+		}
+		deducted += take
+		remaining -= take
+		if remaining <= 0 {
+			break
+		}
+	}
+	return deducted, nil
+}
+
 func (m *memBillingStore) ListParentFamilyAIPacks(_ context.Context, schoolID, parentUserID string, _ int) ([]repository.FamilyAIPack, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -493,6 +493,18 @@ func (s *stubBillingStore) RefundFamilyAIPack(_ context.Context, in repository.R
 	return &cp, nil
 }
 
+func (s *stubBillingStore) ReserveFamilyAIPackTokens(_ context.Context, _ repository.ReserveFamilyAIPackInput) (string, bool, error) {
+	return "", false, nil
+}
+
+func (s *stubBillingStore) ReleaseFamilyAIPackReservation(_ context.Context, _ string) error {
+	return nil
+}
+
+func (s *stubBillingStore) DeductFamilyAIPackTokens(_ context.Context, _ repository.DeductFamilyAIPackInput) (int64, error) {
+	return 0, nil
+}
+
 func (s *stubBillingStore) ListParentFamilyAIPacks(_ context.Context, _, _ string, _ int) ([]repository.FamilyAIPack, error) {
 	return nil, nil
 }

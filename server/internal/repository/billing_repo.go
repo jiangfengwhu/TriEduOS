@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -132,6 +133,27 @@ type RefundFamilyAIPackInput struct {
 	RefundReason    string
 	GatewayRefundID string
 	RefundedAt      time.Time
+}
+
+type ReserveFamilyAIPackInput struct {
+	SchoolID        string
+	UserID          string
+	UserRole        string
+	RequestID       string
+	EstimatedTokens int64
+	TTL             time.Duration
+	Now             time.Time
+}
+
+type DeductFamilyAIPackInput struct {
+	SchoolID      string
+	UserID        string
+	UserRole      string
+	RequestID     string
+	Endpoint      string
+	Tokens        int64
+	ReservationID string
+	Now           time.Time
 }
 
 type SchoolInvoiceProfile struct {
@@ -279,6 +301,9 @@ type BillingStore interface {
 	GetFamilyAIPackByNo(ctx context.Context, orderNo string) (*FamilyAIPack, error)
 	ActivateFamilyAIPack(ctx context.Context, in ActivateFamilyAIPackInput) (*FamilyAIPack, error)
 	RefundFamilyAIPack(ctx context.Context, in RefundFamilyAIPackInput) (*FamilyAIPack, error)
+	ReserveFamilyAIPackTokens(ctx context.Context, in ReserveFamilyAIPackInput) (reservationID string, allowed bool, err error)
+	ReleaseFamilyAIPackReservation(ctx context.Context, reservationID string) error
+	DeductFamilyAIPackTokens(ctx context.Context, in DeductFamilyAIPackInput) (int64, error)
 	ListParentFamilyAIPacks(ctx context.Context, schoolID, parentUserID string, limit int) ([]FamilyAIPack, error)
 	GetUserActiveFamilyPackSummary(ctx context.Context, schoolID, userID, role string, now time.Time) (remainingTokens int64, activeCount int, err error)
 	IsParentLinkedToStudentInSchool(ctx context.Context, schoolID, parentUserID, studentUserID string) (bool, error)
@@ -1408,7 +1433,66 @@ func (r *BillingRepository) RefundFamilyAIPack(ctx context.Context, in RefundFam
 	if r == nil || r.pool == nil {
 		return nil, apierror.Internal("数据库未就绪，无法退款家庭 AI 加量包")
 	}
-	p, err := scanFamilyAIPack(r.pool.QueryRow(ctx,
+	sid := strings.TrimSpace(in.SchoolID)
+	parentID := strings.TrimSpace(in.ParentUserID)
+	packID := strings.TrimSpace(in.PackID)
+	now := in.RefundedAt.UTC()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, apierror.Internal("开启家庭 AI 加量包退款事务失败")
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var lockedID, status string
+	var usedTokens int64
+	err = tx.QueryRow(ctx,
+		`SELECT id, status, used_tokens
+		 FROM family_ai_packs
+		 WHERE school_id = $1 AND parent_user_id = $2 AND id = $3
+		 FOR UPDATE`,
+		sid, parentID, packID,
+	).Scan(&lockedID, &status, &usedTokens)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, apierror.Conflict("FAMILY_PACK_REFUND_NOT_ALLOWED", "仅未消耗额度且处于生效中的家庭 AI 加量包支持原路退款")
+	}
+	if err != nil {
+		return nil, apierror.Internal("锁定家庭 AI 加量包失败")
+	}
+	if status != "active" || usedTokens != 0 {
+		return nil, apierror.Conflict("FAMILY_PACK_REFUND_NOT_ALLOWED", "仅未消耗额度且处于生效中的家庭 AI 加量包支持原路退款")
+	}
+
+	var hasActiveReservation bool
+	err = tx.QueryRow(ctx,
+		`SELECT EXISTS (
+			SELECT 1
+			FROM family_ai_pack_reservations res
+			WHERE res.school_id = $1
+			  AND res.expires_at > $3
+			  AND (
+			    res.user_id = $2
+			    OR EXISTS (
+			      SELECT 1
+			      FROM parent_student_links psl
+			      WHERE psl.parent_user_id = $2
+			        AND psl.student_user_id = res.user_id
+			    )
+			  )
+		)`,
+		sid, parentID, now,
+	).Scan(&hasActiveReservation)
+	if err != nil {
+		return nil, apierror.Internal("校验家庭 AI 加量包在途预占失败")
+	}
+	if hasActiveReservation {
+		return nil, apierror.Conflict("FAMILY_PACK_REFUND_NOT_ALLOWED", "当前存在进行中的 AI 对话额度预占，请稍后再申请原路退款")
+	}
+
+	p, err := scanFamilyAIPack(tx.QueryRow(ctx,
 		`UPDATE family_ai_packs
 		 SET status = 'refunded',
 		     refunded_at = $4,
@@ -1417,10 +1501,10 @@ func (r *BillingRepository) RefundFamilyAIPack(ctx context.Context, in RefundFam
 		     updated_at = NOW()
 		 WHERE school_id = $1 AND parent_user_id = $2 AND id = $3 AND status = 'active' AND used_tokens = 0
 		 RETURNING `+familyAIPackSelectColumns,
-		strings.TrimSpace(in.SchoolID),
-		strings.TrimSpace(in.ParentUserID),
-		strings.TrimSpace(in.PackID),
-		in.RefundedAt.UTC(),
+		sid,
+		parentID,
+		packID,
+		now,
 		strings.TrimSpace(in.RefundReason),
 		strings.TrimSpace(in.GatewayRefundID),
 	))
@@ -1430,7 +1514,324 @@ func (r *BillingRepository) RefundFamilyAIPack(ctx context.Context, in RefundFam
 	if err != nil {
 		return nil, apierror.Internal("退款家庭 AI 加量包失败")
 	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, apierror.Internal("提交家庭 AI 加量包退款事务失败")
+	}
 	return p, nil
+}
+
+type lockedFamilyAIPackRow struct {
+	id           string
+	parentUserID string
+	totalTokens  int64
+	usedTokens   int64
+}
+
+func queryLockedActiveFamilyAIPacks(ctx context.Context, tx pgx.Tx, schoolID, userID, role string, now time.Time) ([]lockedFamilyAIPackRow, error) {
+	var rows pgx.Rows
+	var err error
+	switch role {
+	case "parent":
+		rows, err = tx.Query(ctx,
+			`SELECT id, parent_user_id, total_tokens, used_tokens
+			 FROM family_ai_packs
+			 WHERE school_id = $1
+			   AND parent_user_id = $2
+			   AND status = 'active'
+			   AND expires_at > $3
+			   AND total_tokens > used_tokens
+			 ORDER BY expires_at ASC, created_at ASC, id ASC
+			 FOR UPDATE`,
+			schoolID, userID, now.UTC(),
+		)
+	case "student":
+		rows, err = tx.Query(ctx,
+			`SELECT fp.id, fp.parent_user_id, fp.total_tokens, fp.used_tokens
+			 FROM family_ai_packs fp
+			 WHERE fp.school_id = $1
+			   AND fp.status = 'active'
+			   AND fp.expires_at > $3
+			   AND fp.total_tokens > fp.used_tokens
+			   AND (
+			     fp.student_user_id = $2
+			     OR (
+			       fp.student_user_id IS NULL
+			       AND EXISTS (
+			         SELECT 1 FROM parent_student_links psl
+			         WHERE psl.parent_user_id = fp.parent_user_id
+			           AND psl.student_user_id = $2
+			       )
+			     )
+			   )
+			 ORDER BY fp.expires_at ASC, fp.created_at ASC, fp.id ASC
+			 FOR UPDATE`,
+			schoolID, userID, now.UTC(),
+		)
+	default:
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	packs := make([]lockedFamilyAIPackRow, 0)
+	for rows.Next() {
+		var p lockedFamilyAIPackRow
+		if scanErr := rows.Scan(&p.id, &p.parentUserID, &p.totalTokens, &p.usedTokens); scanErr != nil {
+			return nil, scanErr
+		}
+		packs = append(packs, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return packs, nil
+}
+
+// ReserveFamilyAIPackTokens 在单事务内锁定有效家庭加量包，校验净可用余额并写入短 TTL 预占记录。
+func (r *BillingRepository) ReserveFamilyAIPackTokens(ctx context.Context, in ReserveFamilyAIPackInput) (string, bool, error) {
+	if r == nil || r.pool == nil {
+		return "", false, nil
+	}
+	sid := strings.TrimSpace(in.SchoolID)
+	uid := strings.TrimSpace(in.UserID)
+	role := strings.TrimSpace(in.UserRole)
+	if sid == "" || uid == "" || (role != "parent" && role != "student") {
+		return "", false, nil
+	}
+	now := in.Now.UTC()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	ttl := in.TTL
+	if ttl <= 0 {
+		ttl = 3 * time.Minute
+	}
+	reqID := strings.TrimSpace(in.RequestID)
+	if reqID == "" {
+		reqID = "fpreq_" + ai.RandomHex(6)
+	}
+
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return "", false, apierror.Internal("开启家庭 AI 加量包预占事务失败")
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	packs, err := queryLockedActiveFamilyAIPacks(ctx, tx, sid, uid, role, now)
+	if err != nil {
+		return "", false, apierror.Internal("锁定家庭 AI 加量包失败")
+	}
+	var totalRemaining int64
+	parentSet := make(map[string]struct{}, len(packs))
+	parentIDs := make([]string, 0, len(packs))
+	for _, p := range packs {
+		if rem := p.totalTokens - p.usedTokens; rem > 0 {
+			totalRemaining += rem
+		}
+		if p.parentUserID != "" {
+			if _, ok := parentSet[p.parentUserID]; !ok {
+				parentSet[p.parentUserID] = struct{}{}
+				parentIDs = append(parentIDs, p.parentUserID)
+			}
+		}
+	}
+	if totalRemaining <= 0 {
+		return "", false, nil
+	}
+
+	var activeReserved int64
+	err = tx.QueryRow(ctx,
+		`SELECT COALESCE(SUM(res.reserved_tokens), 0)
+		 FROM family_ai_pack_reservations res
+		 WHERE res.school_id = $1
+		   AND res.expires_at > $2
+		   AND (
+		     res.user_id = $3
+		     OR res.user_id = ANY($4::text[])
+		     OR EXISTS (
+		       SELECT 1
+		       FROM parent_student_links psl
+		       WHERE psl.student_user_id = res.user_id
+		         AND psl.parent_user_id = ANY($4::text[])
+		     )
+		   )`,
+		sid, now, uid, parentIDs,
+	).Scan(&activeReserved)
+	if err != nil {
+		return "", false, apierror.Internal("查询家庭 AI 加量包在途预占失败")
+	}
+
+	available := totalRemaining - activeReserved
+	if available <= 0 {
+		return "", false, nil
+	}
+
+	reserveTokens := in.EstimatedTokens
+	if reserveTokens <= 0 {
+		reserveTokens = 1
+	}
+	if reserveTokens > available {
+		reserveTokens = available
+	}
+
+	resID := "fpres_" + ai.RandomHex(8)
+	expiresAt := now.Add(ttl)
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO family_ai_pack_reservations (
+			id, school_id, user_id, user_role, request_id, reserved_tokens, expires_at, created_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())`,
+		resID, sid, uid, role, reqID, reserveTokens, expiresAt,
+	); err != nil {
+		return "", false, apierror.Internal("写入家庭 AI 加量包预占记录失败")
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return "", false, apierror.Internal("提交家庭 AI 加量包预占事务失败")
+	}
+	return resID, true, nil
+}
+
+// ReleaseFamilyAIPackReservation 删除指定在途预占记录。
+func (r *BillingRepository) ReleaseFamilyAIPackReservation(ctx context.Context, reservationID string) error {
+	if r == nil || r.pool == nil {
+		return nil
+	}
+	resID := strings.TrimSpace(reservationID)
+	if resID == "" {
+		return nil
+	}
+	if _, err := r.pool.Exec(ctx, `DELETE FROM family_ai_pack_reservations WHERE id = $1`, resID); err != nil {
+		return apierror.Internal("释放家庭 AI 加量包预占记录失败")
+	}
+	return nil
+}
+
+// DeductFamilyAIPackTokens 在单事务内按最早到期时间（FIFO）幂等扣减家庭 AI 加量包额度，耗尽自动置为 exhausted 并释放预占。
+func (r *BillingRepository) DeductFamilyAIPackTokens(ctx context.Context, in DeductFamilyAIPackInput) (int64, error) {
+	if r == nil || r.pool == nil {
+		return 0, nil
+	}
+	sid := strings.TrimSpace(in.SchoolID)
+	uid := strings.TrimSpace(in.UserID)
+	role := strings.TrimSpace(in.UserRole)
+	resID := strings.TrimSpace(in.ReservationID)
+	if in.Tokens <= 0 {
+		if resID != "" {
+			_ = r.ReleaseFamilyAIPackReservation(ctx, resID)
+		}
+		return 0, nil
+	}
+	if sid == "" || uid == "" || (role != "parent" && role != "student") {
+		if resID != "" {
+			_ = r.ReleaseFamilyAIPackReservation(ctx, resID)
+		}
+		return 0, nil
+	}
+	now := in.Now.UTC()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	reqID := strings.TrimSpace(in.RequestID)
+	if reqID == "" {
+		if resID != "" {
+			reqID = resID
+		} else {
+			reqID = "fpded_" + ai.RandomHex(8)
+		}
+	}
+	endpoint := strings.TrimSpace(in.Endpoint)
+
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return 0, apierror.Internal("开启家庭 AI 加量包扣减事务失败")
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if resID != "" {
+		if _, err := tx.Exec(ctx, `DELETE FROM family_ai_pack_reservations WHERE id = $1`, resID); err != nil {
+			return 0, apierror.Internal("清理家庭 AI 加量包预占记录失败")
+		}
+	}
+
+	packs, err := queryLockedActiveFamilyAIPacks(ctx, tx, sid, uid, role, now)
+	if err != nil {
+		return 0, apierror.Internal("锁定待扣减家庭 AI 加量包失败")
+	}
+
+	var alreadyDeducted int64
+	if err := tx.QueryRow(ctx,
+		`SELECT COALESCE(SUM(deducted_tokens), 0)
+		 FROM family_ai_pack_deductions
+		 WHERE request_id = $1`,
+		reqID,
+	).Scan(&alreadyDeducted); err != nil {
+		return 0, apierror.Internal("校验家庭 AI 加量包扣减幂等流水失败")
+	}
+	if alreadyDeducted > 0 {
+		if err := tx.Commit(ctx); err != nil {
+			return 0, apierror.Internal("提交家庭 AI 加量包幂等事务失败")
+		}
+		return 0, nil
+	}
+
+	remaining := in.Tokens
+	var totalDeducted int64
+	for _, pack := range packs {
+		if remaining <= 0 {
+			break
+		}
+		avail := pack.totalTokens - pack.usedTokens
+		if avail <= 0 {
+			continue
+		}
+		take := min(remaining, avail)
+		deductionID := "fpded_" + ai.RandomHex(8)
+		tag, execErr := tx.Exec(ctx,
+			`INSERT INTO family_ai_pack_deductions (
+				id, pack_id, school_id, user_id, user_role, request_id, endpoint, deducted_tokens, created_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
+			ON CONFLICT (request_id, pack_id) DO NOTHING`,
+			deductionID, pack.id, sid, uid, role, reqID, endpoint, take,
+		)
+		if execErr != nil {
+			return 0, apierror.Internal("写入家庭 AI 加量包扣减流水失败")
+		}
+		if tag.RowsAffected() == 0 {
+			continue
+		}
+		if _, updErr := tx.Exec(ctx,
+			`UPDATE family_ai_packs
+			 SET used_tokens = used_tokens + $2,
+			     status = CASE WHEN used_tokens + $2 >= total_tokens THEN 'exhausted' ELSE status END,
+			     updated_at = NOW()
+			 WHERE id = $1`,
+			pack.id, take,
+		); updErr != nil {
+			return 0, apierror.Internal("更新家庭 AI 加量包已用额度失败")
+		}
+		totalDeducted += take
+		remaining -= take
+	}
+
+	if remaining > 0 {
+		slog.WarnContext(ctx, "family_ai_pack_deduction_tail_shortfall",
+			slog.String("school_id", sid),
+			slog.String("user_id", uid),
+			slog.String("user_role", role),
+			slog.String("request_id", reqID),
+			slog.String("endpoint", endpoint),
+			slog.Int64("requested_tokens", in.Tokens),
+			slog.Int64("deducted_tokens", totalDeducted),
+			slog.Int64("shortfall_tokens", remaining),
+		)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return 0, apierror.Internal("提交家庭 AI 加量包扣减事务失败")
+	}
+	return totalDeducted, nil
 }
 
 func (r *BillingRepository) ListParentFamilyAIPacks(ctx context.Context, schoolID, parentUserID string, limit int) ([]FamilyAIPack, error) {
