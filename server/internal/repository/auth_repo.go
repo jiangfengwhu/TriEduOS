@@ -906,9 +906,9 @@ func (r *AuthRepository) ClaimUnclaimedStudentByEmail(
 		if _, err := tx.Exec(
 			ctx,
 			`UPDATE student_claim_codes
-			 SET status = 'claimed',
+			 SET status = 'used',
+			     used_at = $2,
 			     code_ciphertext = NULL,
-			     claimed_at = $2,
 			     updated_at = $2
 			 WHERE student_user_id = $1 AND status = 'active'`,
 			userID, nowUTC,

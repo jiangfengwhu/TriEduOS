@@ -16,8 +16,8 @@ import (
 func TestPaperScanAndPrintWorksheetE2E(t *testing.T) {
 	env := setupPhase2AEnv(t)
 
-	_, teacherToken, _ := env.registerUser("teacher.scan@trieduos.local", "TeacherPass123!", "陈老师", "teacher")
-	_, outsiderTeacherToken, _ := env.registerUser("teacher.other@trieduos.local", "TeacherPass123!", "王老师", "teacher")
+	teacherID, teacherToken, _ := env.registerUser("teacher.scan@trieduos.local", "TeacherPass123!", "陈老师", "teacher")
+	outsiderTeacherID, outsiderTeacherToken, _ := env.registerUser("teacher.other@trieduos.local", "TeacherPass123!", "王老师", "teacher")
 	stu1ID, student1Token, _ := env.registerUser("stu1.scan@trieduos.local", "StudentPass123!", "林一鸣", "student")
 	stu2ID, student2Token, _ := env.registerUser("stu2.scan@trieduos.local", "StudentPass123!", "周雨晴", "student")
 	_, parent1Token, _ := env.registerUser("par1.scan@trieduos.local", "ParentPass123!", "林建国", "parent")
@@ -89,7 +89,7 @@ func TestPaperScanAndPrintWorksheetE2E(t *testing.T) {
 	// 1. 越权校验：非本班教师发起扫卷归档必须 403
 	outsiderScan := env.doJSON(http.MethodPost, "/api/assignments/"+assignmentID+"/paper-scans", map[string]any{
 		"files": []map[string]any{
-			{"fileKey": "schools/sch_triedu_01/homework/p1.jpg", "filename": "20260901_p1.jpg", "contentType": "image/jpeg"},
+			{"fileKey": "schools/sch_triedu_01/homework/" + outsiderTeacherID + "/p1.jpg", "filename": "20260901_p1.jpg", "contentType": "image/jpeg"},
 		},
 	}, outsiderTeacherToken)
 	if outsiderScan.Code != http.StatusForbidden {
@@ -100,19 +100,19 @@ func TestPaperScanAndPrintWorksheetE2E(t *testing.T) {
 	scanRec := env.doJSON(http.MethodPost, "/api/assignments/"+assignmentID+"/paper-scans", map[string]any{
 		"files": []map[string]any{
 			{
-				"fileKey":     "schools/sch_triedu_01/homework/scan_01.jpg",
+				"fileKey":     "schools/sch_triedu_01/homework/" + teacherID + "/scan_01.jpg",
 				"filename":    "scan_01.jpg",
 				"contentType": "image/jpeg",
 				"ocrTextHint": "学号：20260901 姓名：林一鸣 二次函数周测 第1页",
 			},
 			{
-				"fileKey":     "schools/sch_triedu_01/homework/scan_02.jpg",
+				"fileKey":     "schools/sch_triedu_01/homework/" + teacherID + "/scan_02.jpg",
 				"filename":    "scan_02.jpg",
 				"contentType": "image/jpeg",
 				"ocrTextHint": "背面解答过程（无卷头）",
 			},
 			{
-				"fileKey":     "schools/sch_triedu_01/homework/scan_03.jpg",
+				"fileKey":     "schools/sch_triedu_01/homework/" + teacherID + "/scan_03.jpg",
 				"filename":    "周雨晴_周测.jpg",
 				"contentType": "image/jpeg",
 			},

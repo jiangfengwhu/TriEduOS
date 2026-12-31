@@ -202,11 +202,11 @@ func TestMiddlewaresRequestIDAndPanicRecovery(t *testing.T) {
 
 	// 2. Invalid upstream X-Request-ID is replaced with generated ID
 	reqBad := httptest.NewRequest(http.MethodGet, "/api/ok", nil)
-	reqBad.Header.Set("X-Request-ID", "bad\r\nheader")
+	reqBad.Header.Set("X-Request-ID", "invalid\r\nheader")
 	wBad := httptest.NewRecorder()
 	r.ServeHTTP(wBad, reqBad)
 	genID := wBad.Header().Get("X-Request-ID")
-	if genID == "" || strings.Contains(genID, "bad") {
+	if genID == "" || strings.Contains(genID, "invalid") || strings.Contains(genID, "header") || strings.ContainsAny(genID, "\r\n") {
 		t.Fatalf("expected fresh generated X-Request-ID, got %q", genID)
 	}
 

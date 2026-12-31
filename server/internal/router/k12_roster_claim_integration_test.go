@@ -1,6 +1,7 @@
 package router
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"testing"
@@ -32,6 +33,18 @@ func TestK12Roster_UnclaimedImport_ParentPhoneBinding_AndStudentClaim(t *testing
 	}
 
 	// 3. Batch import 250 email-less students (> 200 legacy cap, <= 1000 new cap)
+	// Ensure the isolated test school has enough seat capacity in school_plans for 250+ students.
+	if _, err := env.pool.Exec(context.Background(), `
+		INSERT INTO school_plans (school_id, plan_code, plan_name, max_seats, status)
+		VALUES ('sch_triedu_01', 'campus_pro', '校园专业版', 1000, 'active')
+		ON CONFLICT (school_id) DO UPDATE
+		SET plan_code = EXCLUDED.plan_code,
+		    plan_name = EXCLUDED.plan_name,
+		    max_seats = EXCLUDED.max_seats,
+		    status = EXCLUDED.status
+	`); err != nil {
+		t.Fatalf("upgrade test school_plans max_seats failed: %v", err)
+	}
 	items := make([]map[string]any, 0, 250)
 	for i := 1; i <= 250; i++ {
 		items = append(items, map[string]any{

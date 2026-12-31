@@ -11,11 +11,15 @@ import (
 	"testing"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
 func TestRouterObservabilityContractSmoke_Postgres(t *testing.T) {
-	env := setupPhase2AEnv(t)
+	env := setupPhase2AEnvWithConfig(t, func(cfg *config.Config) {
+		cfg.ObsSystemAdminEmails = []string{"obs-router-admin@school.edu"}
+		cfg.ObsSystemAdminUserIDs = []string{"usr_obs_r_admin"}
+	})
 	ctx := context.Background()
 
 	authRepo := repository.NewAuthRepository(env.pool)

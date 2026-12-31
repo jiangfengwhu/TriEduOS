@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -38,6 +41,11 @@ type phase2AEnv struct {
 }
 
 func setupPhase2AEnv(t *testing.T) *phase2AEnv {
+	t.Helper()
+	return setupPhase2AEnvWithConfig(t, nil)
+}
+
+func setupPhase2AEnvWithConfig(t *testing.T, mutateCfg func(*config.Config)) *phase2AEnv {
 	t.Helper()
 	testDSN := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
 	if testDSN == "" {
@@ -91,15 +99,20 @@ func setupPhase2AEnv(t *testing.T) *phase2AEnv {
 		resetToken: make(map[string]string),
 	}
 
+	cfg := config.Config{
+		AppEnv:            "test",
+		JWTSecret:         "test-jwt-secret",
+		SessionCookieName: "trieduos_session",
+		EnableDemoLogin:   true,
+		CORSAllowOrigins:  []string{"*"},
+		StaticDir:         t.TempDir(),
+	}
+	if mutateCfg != nil {
+		mutateCfg(&cfg)
+	}
+
 	env.engine = New(Dependencies{
-		Config: config.Config{
-			AppEnv:            "test",
-			JWTSecret:         "test-jwt-secret",
-			SessionCookieName: "trieduos_session",
-			EnableDemoLogin:   true,
-			CORSAllowOrigins:  []string{"*"},
-			StaticDir:         t.TempDir(),
-		},
+		Config:  cfg,
 		DB:      pool,
 		Storage: store,
 		OnAIMeteringReady: func(m *service.AIMeteringService) {
@@ -522,7 +535,7 @@ func TestPhase2A_ClassesAndRosterFlow(t *testing.T) {
 		t.Fatalf("expected rotated invite code to differ from old code")
 	}
 
-	// 5. Batch import emails (student1 already enrolled, student2 added, unknown notFound)
+	// 5. Batch import emails (student1 already enrolled, student2 added, unknown email creates unclaimed placeholder student)
 	batchRec := env.doJSON(http.MethodPost, "/api/classes/"+classID+"/students/import", map[string]any{
 		"emails": []string{"cls_s1@school.edu", "cls_s2@school.edu", "nobody@school.edu"},
 	}, teacherToken)
@@ -530,17 +543,17 @@ func TestPhase2A_ClassesAndRosterFlow(t *testing.T) {
 		t.Fatalf("batch import failed: %d %s", batchRec.Code, batchRec.Body.String())
 	}
 	batchBody := decodeJSONMap(t, batchRec)
-	if len(batchBody["added"].([]any)) != 1 || len(batchBody["alreadyEnrolled"].([]any)) != 1 || len(batchBody["notFound"].([]any)) != 1 {
+	if len(batchBody["added"].([]any)) != 2 || len(batchBody["unclaimedCreated"].([]any)) != 1 || len(batchBody["alreadyEnrolled"].([]any)) != 1 || len(batchBody["notFound"].([]any)) != 0 {
 		t.Fatalf("unexpected batch import summary: %+v", batchBody)
 	}
 
-	// 6. List roster
+	// 6. List roster (student1 + student2 + unclaimed nobody@school.edu)
 	rosterRec := env.doJSON(http.MethodGet, "/api/classes/"+classID+"/students", nil, teacherToken)
 	if rosterRec.Code != http.StatusOK {
 		t.Fatalf("GET students failed: %d %s", rosterRec.Code, rosterRec.Body.String())
 	}
-	if len(decodeJSONMap(t, rosterRec)["students"].([]any)) != 2 {
-		t.Fatalf("expected 2 students in roster")
+	if len(decodeJSONMap(t, rosterRec)["students"].([]any)) != 3 {
+		t.Fatalf("expected 3 students in roster, got %s", rosterRec.Body.String())
 	}
 
 	// 7. Remove student2 and verify audit log persisted in PostgreSQL
@@ -619,18 +632,28 @@ func TestPhase2A_StorageRBACAndUploadDownload(t *testing.T) {
 		t.Fatalf("expected 400 for non-image mistake-photos, got %d: %s", badImgRec.Code, badImgRec.Body.String())
 	}
 
-	// 3. Student 1 uploads mistake photo via multipart/form-data
-	pngBytes := []byte("\x89PNG\r\n\x1a\nfake-png-payload")
+	// 3. Student 1 uploads mistake photo via multipart/form-data (must be a valid PNG for EXIF sanitization)
+	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	img.Set(0, 0, color.RGBA{R: 255, G: 0, B: 0, A: 255})
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatalf("encode test png: %v", err)
+	}
+	pngBytes := pngBuf.Bytes()
 	up1 := env.doMultipartUpload("mistake-photos", "q1.png", "image/png", pngBytes, student1Token)
 	if up1.Code != http.StatusCreated {
 		t.Fatalf("student1 upload mistake-photos failed: %d %s", up1.Code, up1.Body.String())
 	}
 	objKey := decodeJSONMap(t, up1)["object"].(map[string]any)["key"].(string)
 
-	// Student 1 can download inline with disposition=inline; Student 2 gets 403; Teacher gets 200
+	// Student 1 can download inline with disposition=inline; Student 2 gets 403; Teacher gets 403
 	dlSelf := env.doJSON(http.MethodGet, "/api/storage/download?key="+url.QueryEscape(objKey)+"&disposition=inline", nil, student1Token)
-	if dlSelf.Code != http.StatusOK || !bytes.Equal(dlSelf.Body.Bytes(), pngBytes) {
+	if dlSelf.Code != http.StatusOK {
 		t.Fatalf("student1 download failed: status=%d len=%d", dlSelf.Code, dlSelf.Body.Len())
+	}
+	decodedImg, err := png.Decode(bytes.NewReader(dlSelf.Body.Bytes()))
+	if err != nil || decodedImg.Bounds().Dx() != 1 || decodedImg.Bounds().Dy() != 1 {
+		t.Fatalf("student1 downloaded image is not a valid 1x1 PNG: err=%v len=%d", err, dlSelf.Body.Len())
 	}
 	if !strings.Contains(dlSelf.Header().Get("Content-Disposition"), "inline") {
 		t.Fatalf("expected inline Content-Disposition for image with disposition=inline, got %q", dlSelf.Header().Get("Content-Disposition"))
