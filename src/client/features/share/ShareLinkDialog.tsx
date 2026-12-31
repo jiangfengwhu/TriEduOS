@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Check, Copy, ExternalLink, Link2, Lock, Share2, Trash2 } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { Check, Copy, Eye, Link2, Lock, Share2, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -33,6 +33,10 @@ import {
   type ShareLinkItem,
   type ShareResourceType,
 } from "@/lib/wechat-share";
+
+const LazyPublicSharePage = lazy(() =>
+  import("./PublicSharePage").then((m) => ({ default: m.PublicSharePage })),
+);
 
 export interface ShareLinkDialogTarget {
   resourceType: ShareResourceType;
@@ -68,6 +72,7 @@ export function ShareLinkDialog({ open, onOpenChange, target }: ShareLinkDialogP
   const [passcode, setPasscode] = useState("");
   const [lastCreatedPasscode, setLastCreatedPasscode] = useState("");
   const [copiedMode, setCopiedMode] = useState<"wechat" | "url" | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
 
   const loadLinks = useCallback(async () => {
     if (!target) return;
@@ -90,6 +95,7 @@ export function ShareLinkDialog({ open, onOpenChange, target }: ShareLinkDialogP
       setPasscode("");
       setLastCreatedPasscode("");
       setCopiedMode(null);
+      setPreviewOpen(false);
       void loadLinks();
     }
   }, [open, target, loadLinks]);
@@ -268,18 +274,18 @@ export function ShareLinkDialog({ open, onOpenChange, target }: ShareLinkDialogP
                 仅复制链接
               </Button>
             </div>
-            {activeShareUrl ? (
+            {activeShareUrl && activeLink ? (
               <div className="flex items-center justify-between gap-2 rounded border border-hair bg-paper px-3 py-1.5 text-xs text-ink-muted">
                 <span className="truncate font-mono">{activeShareUrl}</span>
-                <a
-                  href={activeLink?.sharePath}
-                  target="_blank"
-                  rel="noreferrer"
+                <button
+                  type="button"
+                  data-testid="share-link-in-app-preview-btn"
+                  onClick={() => setPreviewOpen(true)}
                   className="inline-flex shrink-0 items-center gap-1 text-ink underline-offset-2 hover:underline"
                 >
-                  预览
-                  <ExternalLink className="size-3" />
-                </a>
+                  <Eye className="size-3.5" />
+                  <span>站内预览</span>
+                </button>
               </div>
             ) : null}
           </div>
@@ -380,6 +386,41 @@ export function ShareLinkDialog({ open, onOpenChange, target }: ShareLinkDialogP
           </Button>
         </DialogFooter>
       </DialogContent>
+
+      {previewOpen && activeLink ? (
+        <Dialog open={previewOpen} onOpenChange={setPreviewOpen}>
+          <DialogContent
+            data-testid="share-link-in-app-preview-dialog"
+            data-layout-mode="workspace"
+            className="flex max-h-[90vh] w-[min(96vw,64rem)] max-w-[min(96vw,64rem)] flex-col overflow-hidden p-4 sm:p-5"
+          >
+            <DialogHeader className="shrink-0 pr-8">
+              <DialogTitle className="flex items-center gap-2 text-base">
+                <Eye className="size-4 text-ink-you" />
+                <span>分享卡片站内预览</span>
+              </DialogTitle>
+              <DialogDescription className="truncate font-mono text-xs text-ink-muted">
+                {activeShareUrl}
+              </DialogDescription>
+            </DialogHeader>
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <Suspense
+                fallback={
+                  <div className="py-12 text-center text-xs text-ink-muted">
+                    正在站内加载分享卡片...
+                  </div>
+                }
+              >
+                <LazyPublicSharePage
+                  token={activeLink.token}
+                  embedded
+                  onBackToLogin={() => setPreviewOpen(false)}
+                />
+              </Suspense>
+            </div>
+          </DialogContent>
+        </Dialog>
+      ) : null}
     </Dialog>
   );
 }
