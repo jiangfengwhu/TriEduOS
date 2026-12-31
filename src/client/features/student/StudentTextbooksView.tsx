@@ -1503,23 +1503,11 @@ export function StudentTextbooksView({
                       <div className="space-y-3">
                         {isCurrentPageScanned ? (
                           <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/40 px-3 py-2 text-xs text-ink-soft">
-                            <span>本页标记为扫描页，可按需重新执行单页 OCR 补识提升排版准确度。</span>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              disabled={isOcrRunning}
-                              data-testid="textbook-canvas-ocr-page-btn"
-                              onClick={() => void handleRunPageOcr()}
-                              className="h-7 gap-1 px-2 text-xs"
-                            >
-                              {isOcrRunning ? (
-                                <Loader2 className="size-3.5 animate-spin" />
-                              ) : (
-                                <ScanText className="size-3.5" />
-                              )}
-                              <span>{isOcrRunning ? "识别中..." : "OCR 补识本页"}</span>
-                            </Button>
+                            <span>
+                              {showPageOcrAction
+                                ? "本页标记为扫描页，可点击上方工具栏「OCR 补识本页」重新识别以提升排版准确度。"
+                                : "本页标记为扫描页，已完成基础识别。"}
+                            </span>
                           </div>
                         ) : null}
                         <p className="whitespace-pre-wrap">
@@ -1535,25 +1523,9 @@ export function StudentTextbooksView({
                           >
                             <span>
                               {isCurrentPageScanned
-                                ? "当前页为扫描图像页，尚未提取正文文本，可点击触发单页 OCR 补识。"
-                                : "当前页暂无解析分块文本，可尝试触发单页 OCR 补识本页正文。"}
+                                ? "当前页为扫描图像页，尚未提取正文文本，请点击上方工具栏「OCR 补识本页」触发单页识别。"
+                                : "当前页暂无解析分块文本，请点击上方工具栏「OCR 补识本页」提取本页正文。"}
                             </span>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              disabled={isOcrRunning}
-                              data-testid="textbook-canvas-ocr-page-btn"
-                              onClick={() => void handleRunPageOcr()}
-                              className="h-7 gap-1 px-2.5 text-xs"
-                            >
-                              {isOcrRunning ? (
-                                <Loader2 className="size-3.5 animate-spin" />
-                              ) : (
-                                <ScanText className="size-3.5" />
-                              )}
-                              <span>{isOcrRunning ? "正在 OCR 补识..." : "OCR 补识本页"}</span>
-                            </Button>
                           </div>
                         ) : null}
                         <p>

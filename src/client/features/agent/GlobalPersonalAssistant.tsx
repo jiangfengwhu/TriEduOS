@@ -352,6 +352,15 @@ export const ASSISTANT_ESCAPE_POPUP_SELECTORS = [
   '[data-testid="assistant-slash-popover"]',
 ] as const;
 
+export function hasOpenAssistantNestedPopup(
+  doc: Pick<Document, "querySelectorAll">,
+  asideEl?: Element | null,
+): boolean {
+  return ASSISTANT_ESCAPE_POPUP_SELECTORS.some((selector) =>
+    Array.from(doc.querySelectorAll(selector)).some((el) => el !== asideEl),
+  );
+}
+
 export interface ShouldCloseAssistantOnEscapeParams {
   open: boolean;
   isMobileViewport: boolean;
@@ -3760,9 +3769,7 @@ export function GlobalPersonalAssistant({
       const targetNode = event.target as Node | null;
       const targetInsideAside = Boolean(asideEl && targetNode && asideEl.contains(targetNode));
       const targetIsBody = targetNode === document.body || targetNode === document.documentElement;
-      const hasOpenPopup = ASSISTANT_ESCAPE_POPUP_SELECTORS.some(
-        (selector) => document.querySelector(selector) !== null,
-      );
+      const hasOpenPopup = hasOpenAssistantNestedPopup(document, asideEl);
 
       const legacyKeyCode = Number(
         (event as unknown as { keyCode?: number }).keyCode ?? 0,
@@ -3808,12 +3815,10 @@ export function GlobalPersonalAssistant({
       const handleWorkspaceFocusTrap = (event: KeyboardEvent) => {
         if (event.key !== "Tab" || event.defaultPrevented) return;
         if (previewImage !== null) return;
-        const hasOpenPopup = ASSISTANT_ESCAPE_POPUP_SELECTORS.some(
-          (selector) => document.querySelector(selector) !== null,
-        );
+        const container = desktopAsideRef.current;
+        const hasOpenPopup = hasOpenAssistantNestedPopup(document, container);
         if (hasOpenPopup) return;
 
-        const container = desktopAsideRef.current;
         if (!container) return;
         const focusables = getAssistantFocusableElements(container);
         if (focusables.length === 0) {

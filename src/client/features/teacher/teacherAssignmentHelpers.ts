@@ -39,6 +39,7 @@ export interface TeacherAssignmentDraftData {
 
 export interface GradingDraftSnapshot {
   scoreInput: number;
+  scoreTouched?: boolean;
   feedbackInput: string;
   recordedVoice: RecordedVoicePayload | null;
   clearSavedVoice: boolean;

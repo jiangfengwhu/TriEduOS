@@ -914,10 +914,10 @@ export function ParentReadonlyTextbooksDrawer({
         data-layout-mode="workspace"
         className="flex h-[92vh] max-h-[92vh] w-full max-w-[min(96vw,1280px)] flex-col gap-0 overflow-hidden bg-paper p-0 sm:max-w-[min(96vw,1280px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
       >
-        <DialogHeader className="border-b border-line-soft px-5 py-4 pr-12">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+        <DialogHeader className="border-b border-line-soft px-5 py-4 pe-14 sm:pe-16">
+          <div className="flex flex-wrap items-center gap-2.5">
             <DialogTitle className="flex items-center gap-2 font-hand text-xl text-ink">
-              <BookOpen className="size-5 text-ink-you" />
+              <BookOpen className="size-5 shrink-0 text-ink-you" />
               <span>
                 课本原文只读参考 · {activeChild.displayName}
                 {subjectHint ? `（${subjectHint}）` : ""}
@@ -925,7 +925,7 @@ export function ParentReadonlyTextbooksDrawer({
             </DialogTitle>
             <Badge
               variant="secondary"
-              className="gap-1"
+              className="shrink-0 gap-1"
               data-testid="parent-readonly-textbooks-badge"
             >
               <Lock className="size-3.5" />

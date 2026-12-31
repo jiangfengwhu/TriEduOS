@@ -20,6 +20,8 @@ import {
 } from "@/components/ui/message-scroller";
 import { VoiceAudioBubble } from "@/features/shared/VoiceAudioBubble";
 import { isAudioAttachmentMime } from "@/lib/messaging-utils";
+import { getScrollBehavior } from "@/lib/scroll-behavior";
+import { cn } from "@/lib/utils";
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|svg|heic|avif)$/i;
 
@@ -99,6 +101,7 @@ export interface MessageTimelineBubbleListProps {
   loadingMoreText?: string;
   loadMoreTestId?: string;
   emptyText: string;
+  threadKey?: string | null;
   wrapperClassName?: string;
   scrollerClassName: string;
   contentClassName: string;
@@ -130,6 +133,7 @@ export function MessageTimelineBubbleList({
   loadingMoreText = "正在加载更早消息...",
   loadMoreTestId = "thread-load-more-btn",
   emptyText,
+  threadKey,
   wrapperClassName,
   scrollerClassName,
   contentClassName,
@@ -138,6 +142,10 @@ export function MessageTimelineBubbleList({
   const [previewImage, setPreviewImage] = useState<{ src: string; name: string } | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const lastScrollTopRef = useRef<number>(0);
+  const prevThreadKeyRef = useRef<string | null | undefined>(threadKey);
+  const initialScrolledForThreadRef = useRef<boolean>(false);
+  const prevFirstIdRef = useRef<string | null>(null);
+  const prevLastIdRef = useRef<string | null>(null);
   const pendingPrependScrollRef = useRef<{
     scrollHeight: number;
     scrollTop: number;
@@ -196,12 +204,73 @@ export function MessageTimelineBubbleList({
     }
   }, [messages, loadingMore]);
 
+  useLayoutEffect(() => {
+    if (prevThreadKeyRef.current !== threadKey) {
+      prevThreadKeyRef.current = threadKey;
+      initialScrolledForThreadRef.current = false;
+      prevFirstIdRef.current = null;
+      prevLastIdRef.current = null;
+    }
+
+    if (loading || messages.length === 0) {
+      return;
+    }
+
+    const viewport = viewportRef.current;
+    const firstId = messages[0]?.id ?? null;
+    const lastMsg = messages[messages.length - 1] ?? null;
+    const lastId = lastMsg?.id ?? null;
+
+    const scrollViewportToBottom = (usePreferredBehavior: boolean) => {
+      const el = viewportRef.current;
+      if (!el) return;
+      const targetTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      if (usePreferredBehavior && typeof el.scrollTo === "function") {
+        el.scrollTo({ top: targetTop, behavior: getScrollBehavior(el) });
+      } else {
+        el.scrollTop = targetTop;
+      }
+      lastScrollTopRef.current = targetTop;
+    };
+
+    let rafId: number | null = null;
+
+    if (!initialScrolledForThreadRef.current) {
+      initialScrolledForThreadRef.current = true;
+      if (viewport) {
+        scrollViewportToBottom(false);
+        if (typeof window !== "undefined") {
+          rafId = window.requestAnimationFrame(() => {
+            scrollViewportToBottom(false);
+          });
+        }
+      }
+    } else if (
+      lastId &&
+      lastId !== prevLastIdRef.current &&
+      (prevFirstIdRef.current === null || firstId === prevFirstIdRef.current)
+    ) {
+      if (lastMsg && isMine(lastMsg)) {
+        scrollViewportToBottom(true);
+      }
+    }
+
+    prevFirstIdRef.current = firstId;
+    prevLastIdRef.current = lastId;
+
+    return () => {
+      if (rafId !== null && typeof window !== "undefined") {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+  }, [isMine, loading, messages, threadKey]);
+
   const scroller = (
     <>
-      <MessageScrollerProvider>
+      <MessageScrollerProvider autoScroll scrollEdgeThreshold={64}>
         <MessageScroller className={scrollerClassName}>
           <MessageScrollerViewport ref={viewportRef} onScroll={handleViewportScroll}>
-            <MessageScrollerContent className={contentClassName}>
+            <MessageScrollerContent className={cn(contentClassName, "pb-12")}>
               {loading ? (
                 <p className="py-8 text-center text-sm text-ink-muted">{loadingText}</p>
               ) : messages.length === 0 ? (
@@ -512,7 +581,12 @@ export function MessageTimelineBubbleList({
               )}
             </MessageScrollerContent>
           </MessageScrollerViewport>
-          <MessageScrollerButton />
+          <MessageScrollerButton
+            aria-label="回到底部"
+            title="回到底部"
+            data-testid="message-scroll-to-bottom-btn"
+            className="inset-s-auto end-3 bottom-3 translate-x-0 shadow-md"
+          />
         </MessageScroller>
       </MessageScrollerProvider>
 

@@ -580,7 +580,7 @@ export function TeacherWorkbench({
         id: "action-upload-textbook",
         label: "上传校本 PDF / 管理班级教材",
         description: "直达备课教材管理面板，上传校本 PDF 建书、识别扫描件并绑定班级",
-        keywords: ["textbook", "pdf", "ocr", "校本", "教材", "上传", "绑定", "扫描"],
+        keywords: ["textbook", "ebook", "book", "pdf", "ocr", "校本", "教材", "电子书", "课本", "上传", "绑定", "扫描"],
         icon: <BookPlus className="size-4" />,
         shortcut: "教材",
         onSelect: () => {
@@ -601,6 +601,29 @@ export function TeacherWorkbench({
         },
       },
       {
+        id: "action-open-gradebook",
+        label: "查看成绩册与分数分析",
+        description: "直达教务成绩册，查看班级均分、加权总评与学生单科成绩",
+        keywords: ["grade", "grades", "gradebook", "score", "成绩", "成绩册", "分数", "均分", "排名", "学情"],
+        icon: <FileSpreadsheet className="size-4" />,
+        shortcut: "成绩",
+        onSelect: () => {
+          onSelectTab("gradebook");
+        },
+      },
+      {
+        id: "action-open-attendance",
+        label: "课堂点名与考勤管理",
+        description: "直达课表与考勤台，快速开展今日点名、出勤统计与缺勤记录",
+        keywords: ["attendance", "roll call", "checkin", "leave", "考勤", "点名", "出勤", "缺勤", "请假"],
+        icon: <ClipboardCheck className="size-4" />,
+        shortcut: "考勤",
+        onSelect: () => {
+          setPendingTimetableAction("open-attendance");
+          onSelectTab("timetable");
+        },
+      },
+      {
         id: "action-create-announcement",
         label: "发布班级公告",
         description: "直达家校沟通公告区并打开公告创作表单，支持附带收集表与定时发布",
@@ -614,9 +637,9 @@ export function TeacherWorkbench({
       },
       {
         id: "action-send-parent-message",
-        label: "发送家长消息",
-        description: "直达家校书信联系人检索区，快速定位家长并发送私信",
-        keywords: ["message", "parent", "dm", "letter", "家长", "私信", "消息", "书信", "联系"],
+        label: "发送家长消息 / 家校沟通",
+        description: "直达家校书信联系人检索区，快速定位家长并发送私信或安排家长会",
+        keywords: ["message", "parent", "dm", "letter", "conference", "家长", "私信", "消息", "书信", "联系", "家长会", "家校沟通"],
         icon: <MessageSquare className="size-4" />,
         shortcut: "私信",
         onSelect: () => {
@@ -640,7 +663,7 @@ export function TeacherWorkbench({
         id: "action-timetable-slot",
         label: "新增排课 / 登记调代课",
         description: "直达五日周课表并打开排课与定向调代课面板",
-        keywords: ["timetable", "schedule", "override", "排课", "调代课", "停课"],
+        keywords: ["timetable", "schedule", "override", "课表", "日程", "排课", "调代课", "停课"],
         icon: <CalendarPlus className="size-4" />,
         shortcut: "课表",
         onSelect: () => {
@@ -652,7 +675,7 @@ export function TeacherWorkbench({
         id: "action-pending-leaves",
         label: "查看待审请假",
         description: "直达家长请假审批队列，支持单点生效与批量审批",
-        keywords: ["leave", "approval", "请假", "审批", "待审"],
+        keywords: ["leave", "approval", "attendance", "请假", "审批", "待审", "考勤"],
         icon: <Clock className="size-4" />,
         shortcut: "考勤",
         onSelect: () => {
@@ -662,9 +685,9 @@ export function TeacherWorkbench({
       },
       {
         id: "action-create-study-group",
-        label: "新建分层小组",
-        description: "打开班级花名册分层编组面板，显式勾选小组成员",
-        keywords: ["group", "study group", "分层", "小组", "编组"],
+        label: "查看班级花名册 / 新建分层小组",
+        description: "打开班级花名册与分层编组面板，查找学生档案或显式勾选小组成员",
+        keywords: ["group", "study group", "student", "roster", "分层", "小组", "编组", "花名册", "学生", "档案"],
         icon: <Layers className="size-4" />,
         shortcut: "花名册",
         onSelect: () => {

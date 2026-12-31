@@ -168,6 +168,7 @@ const SUBSTITUTE_BLOCKED_COMMANDS = new Set<string>([
   "action-create-announcement",
   "action-send-parent-message",
   "action-create-lesson-plan",
+  "action-open-gradebook",
   "action-timetable-slot",
   "action-pending-leaves",
   "action-create-study-group",
