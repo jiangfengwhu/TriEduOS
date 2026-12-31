@@ -374,6 +374,7 @@ export function StudentWorkbench({
   const [pendingScheduleSection, setPendingScheduleSection] =
     useState<StudentScheduleSectionFocus | null>(null);
   const [viewExamLocked, setViewExamLocked] = useState(false);
+  const [viewExamBannerVisible, setViewExamBannerVisible] = useState(false);
   const [expiredDeadlineMs, setExpiredDeadlineMs] = useState<number | null>(null);
   const [joinClassOpen, setJoinClassOpen] = useState(false);
   const [focusMode, setFocusMode] = useState<boolean>(() => readStudentFocusMode());
@@ -545,6 +546,8 @@ export function StudentWorkbench({
         : activeTab;
   const activeTabLabel = TAB_LABELS[normalizedTab] ?? "学习书桌";
   const examLocked = hasActiveTimedQuiz || (normalizedTab === "assignments" && viewExamLocked);
+  const showWorkbenchExamBanner =
+    examLocked && !(normalizedTab === "assignments" && viewExamBannerVisible);
 
   // 兼容路由回退：历史状态传入 tutor / ai-tutor 自动落回学习书桌并打开苏格拉底导学工作区
   useEffect(() => {
@@ -872,12 +875,12 @@ export function StudentWorkbench({
         onDeadlineExpired={handleTimedQuizDeadlineExpired}
       />
 
-      {/* 限时测验防作弊锁定横幅（跨所有学生页签保持醒目提示） */}
-      {examLocked ? (
+      {/* 限时测验防作弊锁定横幅（作业答题纸已自带统一横幅时避免重复堆叠，其余页签使用清晰纸面容器） */}
+      {showWorkbenchExamBanner ? (
         <div
           role="alert"
           data-testid="student-exam-lock-banner"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-red/40 bg-red/5 px-4 py-3 text-sm text-ink"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-red/45 bg-paper px-4 py-3 text-sm text-ink shadow-sm"
         >
           <div className="flex min-w-0 flex-1 items-start gap-2.5">
             <Lock className="mt-0.5 size-4 shrink-0 text-red" aria-hidden="true" />
@@ -954,6 +957,7 @@ export function StudentWorkbench({
               onNavigateMistakes={handleNavigateMistakes}
               onLaunchTutor={handleLaunchTutor}
               onExamLockChange={setViewExamLocked}
+              onExamBannerVisibleChange={setViewExamBannerVisible}
             />
           ) : normalizedTab === "mistakes" ? (
             <StudentMistakesView

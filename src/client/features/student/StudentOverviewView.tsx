@@ -46,6 +46,8 @@ import {
 import { Tally } from "@/components/ui/tally";
 import { toast } from "@/components/ui/sonner";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
+import { useI18n } from "@/i18n/context";
+import type { Locale } from "@shared/types";
 import {
   ENCOURAGEMENT_HIGHLIGHT_DURATION_MS,
   evaluateTimetableSchedule,
@@ -71,6 +73,60 @@ export type OverviewPendingAssignment = Pick<AssignmentItem, "id" | "titleZh"> &
   submissionStatus?: StudentAssignmentDetail["submissionStatus"];
   returnReason?: string | null;
 };
+
+export interface OverviewStampLabels {
+  study: string;
+  focus: string;
+  today: string;
+  flowerText: (count: number) => string;
+  overrideCancelled: string;
+  overrideShifted: string;
+}
+
+/** 按当前语言环境返回学习书桌印章与课表调代课徽章文案 */
+export function getOverviewStampLabels(locale: Locale): OverviewStampLabels {
+  if (locale === "en") {
+    return {
+      study: "STUDY",
+      focus: "FOCUS",
+      today: "TODAY",
+      flowerText: (count: number) => `${count}★`,
+      overrideCancelled: "Cancelled",
+      overrideShifted: "Shifted",
+    };
+  }
+  return {
+    study: "自习",
+    focus: "专注",
+    today: "今日",
+    flowerText: (count: number) => `${count}朵`,
+    overrideCancelled: "已停课",
+    overrideShifted: "已调代课",
+  };
+}
+
+export interface OverviewPendingSummary {
+  totalCount: number;
+  regularCount: number;
+  returnedCount: number;
+  returnedNote: string | null;
+}
+
+/** 统一学习书桌「待交活页作业」与「活页作业 → 待完成」计数口径（含打回待订正） */
+export function formatOverviewPendingAssignmentsSummary(
+  regularCount: number,
+  returnedCount: number,
+): OverviewPendingSummary {
+  const safeRegular = Math.max(0, regularCount);
+  const safeReturned = Math.max(0, returnedCount);
+  const totalCount = safeRegular + safeReturned;
+  return {
+    totalCount,
+    regularCount: safeRegular,
+    returnedCount: safeReturned,
+    returnedNote: safeReturned > 0 ? `含 ${safeReturned} 份待订正` : null,
+  };
+}
 
 /** 过滤待处理作业并将教师打回待订正（returned）固定排在普通待交（pending）之前 */
 export function sortPendingAssignments<T extends OverviewPendingAssignment>(
@@ -123,6 +179,8 @@ export function StudentOverviewView({
   onLaunchTutor,
   onRefreshHub,
 }: StudentOverviewViewProps) {
+  const { locale } = useI18n();
+  const stampLabels = useMemo(() => getOverviewStampLabels(locale), [locale]);
   const { guardWrite } = useRoleSandboxWriteGuard("学生");
   const [autoFocusOnNoteOpen, setAutoFocusOnNoteOpen] = useState(true);
   const [showMondayPreview, setShowMondayPreview] = useState(false);
@@ -154,6 +212,14 @@ export function StudentOverviewView({
     [pendingAssignments],
   );
   const topReturnedAssignment = returnedAssignments[0] ?? null;
+  const pendingSummary = useMemo(
+    () =>
+      formatOverviewPendingAssignmentsSummary(
+        regularPendingAssignments.length,
+        returnedAssignments.length,
+      ),
+    [regularPendingAssignments.length, returnedAssignments.length],
+  );
 
   const dueMistakesCount =
     hub?.mistakesSummary?.dueCount ??
@@ -222,10 +288,10 @@ export function StudentOverviewView({
 
   return (
     <div className="flex flex-col gap-6" data-student-view="overview">
-      {/* 1. 顶部横线活页欢迎纸眉 */}
+      {/* 1. 顶部素纸活页欢迎纸眉 */}
       <Paper
         stock="paper"
-        rules="ruled"
+        rules="none"
         fastener="clip"
         fastenerClassName="right-3 sm:right-4"
         seed="student-overview-header"
@@ -282,13 +348,13 @@ export function StudentOverviewView({
           <div className="flex items-center gap-3">
             <Seal
               variant="scallop"
-              text="STUDY"
+              text={stampLabels.study}
               tone="marker"
               size={58}
               seed="student-desk-seal"
             />
             <Stamp
-              text="FOCUS"
+              text={stampLabels.focus}
               shape="round"
               ink="ink-you"
               size={60}
@@ -408,7 +474,7 @@ export function StudentOverviewView({
               <span>{autoFocusOnNoteOpen ? "点开便签自动专注：开" : "点开便签自动专注：关"}</span>
             </Button>
             <Stamp
-              text="TODAY"
+              text={stampLabels.today}
               shape="rect"
               ink="ink"
               w={74}
@@ -468,12 +534,16 @@ export function StudentOverviewView({
             <StickyNoteContent className="space-y-2 text-sm leading-relaxed">
               {regularPendingAssignments.length > 0 ? (
                 <>
-                  <p>
+                  <p data-testid="overview-pending-assignments-summary">
                     当前有{" "}
                     <strong className="ll-num font-hand text-lg tabular-nums text-ink">
-                      {regularPendingAssignments.length}
+                      {pendingSummary.totalCount}
                     </strong>{" "}
-                    份待完成作业，最近一份：
+                    份待完成作业
+                    {pendingSummary.returnedNote ? (
+                      <span className="text-ink-muted">（{pendingSummary.returnedNote}）</span>
+                    ) : null}
+                    ，最近一份：
                   </p>
                   <p className="line-clamp-2 font-bold text-ink">
                     {regularPendingAssignments[0]?.titleZh}
@@ -481,7 +551,11 @@ export function StudentOverviewView({
                 </>
               ) : topReturnedAssignment ? (
                 <p data-testid="overview-regular-pending-cleared" className="text-ink-soft">
-                  普通待交作业已清零，完成上方退回订正即可全部完成
+                  当前共有{" "}
+                  <strong className="ll-num font-hand text-base tabular-nums text-ink">
+                    {pendingSummary.totalCount}
+                  </strong>{" "}
+                  份待订正作业；普通待交作业已清零，完成上方退回订正即可全部完成
                 </p>
               ) : (
                 <p data-testid="overview-pending-assignments-zero">
@@ -572,7 +646,7 @@ export function StudentOverviewView({
         </div>
 
         {weakKnowledgeNodes.length === 0 ? (
-          <Paper stock="index-card" seed="student-weak-empty" className="p-5">
+          <Paper stock="index-card" rules="none" seed="student-weak-empty" className="p-5">
             <Empty>
               <EmptyMedia pose="wave" size={84} seed="student-weak-empty-mascot" />
               <EmptyHeader>
@@ -588,7 +662,7 @@ export function StudentOverviewView({
             {weakKnowledgeNodes.map((node, index) => {
               const percent = Math.round(Math.max(0, Math.min(1, node.pKnow)) * 100);
               return (
-                <IndexCard key={node.nodeId} seed={`weak-node-${node.nodeId}`} hole>
+                <IndexCard key={node.nodeId} rules="none" seed={`weak-node-${node.nodeId}`} hole>
                   <IndexCardHeader className="h-auto min-h-[49px] flex-row items-start justify-between gap-2 pt-2 pb-2.5">
                     <div className="min-w-0 space-y-1">
                       <Badge variant="outline" disableInk>{node.subjectZh}</Badge>
@@ -731,10 +805,16 @@ export function StudentOverviewView({
                           className="flex items-center justify-between gap-2 p-3 opacity-90"
                         >
                           <div className="min-w-0">
-                            <p className="truncate font-hand text-base font-bold text-ink">
+                            <p
+                              className="truncate font-hand text-base font-bold text-ink"
+                              title={`${slot.periodLabel} · ${slot.subject}`}
+                            >
                               {slot.periodLabel} · {slot.subject}
                             </p>
-                            <p className="truncate text-xs text-ink-muted">
+                            <p
+                              className="truncate text-xs text-ink-muted"
+                              title={`周一 ${slot.startTime}-${slot.endTime} · ${slot.room || "本班教室"}`}
+                            >
                               周一 {slot.startTime}-{slot.endTime} · {slot.room || "本班教室"}
                             </p>
                           </div>
@@ -772,24 +852,43 @@ export function StudentOverviewView({
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="truncate font-hand text-base font-bold text-ink">
+                        <div className="min-w-0 flex-1">
+                          <p
+                            className="truncate font-hand text-base font-bold text-ink"
+                            title={`${slot.periodLabel} · ${slot.subject}`}
+                          >
                             {slot.periodLabel} · {slot.subject}
                           </p>
-                          <p className="truncate text-xs text-ink-muted">
+                          <p
+                            className="truncate text-xs text-ink-muted"
+                            title={`${slot.startTime}-${slot.endTime} · ${slot.room || "本班教室"}`}
+                          >
                             {slot.startTime}-{slot.endTime} · {slot.room || "本班教室"}
                           </p>
                         </div>
                         {slot.overrideType ? (
-                          <Stamp
-                            text={slot.overrideType === "cancelled" ? "CANCEL" : "SHIFT"}
-                            shape="rect"
-                            ink="red"
-                            w={56}
-                            h={24}
-                            tilt={-3}
-                            seed={`slot-ovr-${slot.id}`}
-                          />
+                          <Badge
+                            disableInk
+                            variant="outline"
+                            size="sm"
+                            title={
+                              slot.overrideReason?.trim()
+                                ? `${slot.overrideType === "cancelled" ? stampLabels.overrideCancelled : stampLabels.overrideShifted} · ${slot.overrideReason.trim()}`
+                                : slot.overrideType === "cancelled"
+                                  ? stampLabels.overrideCancelled
+                                  : stampLabels.overrideShifted
+                            }
+                            data-testid={`overview-slot-override-badge-${slot.id}`}
+                            className={`h-5 w-fit shrink-0 px-1.5 font-sans text-xs font-semibold leading-none ${
+                              slot.overrideType === "cancelled"
+                                ? "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-700 dark:bg-rose-950/80 dark:text-rose-200"
+                                : "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950/80 dark:text-amber-200"
+                            }`}
+                          >
+                            {slot.overrideType === "cancelled"
+                              ? stampLabels.overrideCancelled
+                              : stampLabels.overrideShifted}
+                          </Badge>
                         ) : isOngoing ? (
                           <Badge
                             variant="secondary"
@@ -911,6 +1010,7 @@ export function StudentOverviewView({
           {/* 课堂鼓励摘要卡 */}
           <Paper
             stock="index-card"
+            rules="none"
             seed="student-overview-encouragements-summary"
             data-testid="overview-encouragements-summary-card"
             className="flex flex-col justify-between gap-3 p-5"
@@ -928,7 +1028,7 @@ export function StudentOverviewView({
               </div>
               <Seal
                 variant="wax"
-                text={`${encouragements?.totalFlowerCount ?? 0} STAR`}
+                text={stampLabels.flowerText(encouragements?.totalFlowerCount ?? 0)}
                 tone="red"
                 size={44}
                 seed="overview-flower-seal"
