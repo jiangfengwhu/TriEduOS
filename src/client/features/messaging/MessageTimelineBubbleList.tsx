@@ -1,15 +1,9 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode, type UIEvent } from "react";
-import { Clock, Download, FileText, History, Languages, Loader2, Send, X } from "lucide-react";
+import { Clock, Download, Eye, FileText, History, Languages, Loader2, Send, X } from "lucide-react";
 import type { HomeSchoolThreadMessage, Locale } from "@shared/types";
 import { buildStorageDownloadUrl } from "@/api";
 import { Bubble, BubbleContent, BubbleGroup } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import {
   MessageScroller,
   MessageScrollerButton,
@@ -18,6 +12,7 @@ import {
   MessageScrollerProvider,
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller";
+import { InAppDocumentPreviewDialog } from "@/features/shared/InAppDocumentPreviewDialog";
 import { VoiceAudioBubble } from "@/features/shared/VoiceAudioBubble";
 import { isAudioAttachmentMime } from "@/lib/messaging-utils";
 
@@ -135,7 +130,14 @@ export function MessageTimelineBubbleList({
   contentClassName,
   bodyClassName = "whitespace-pre-wrap text-sm",
 }: MessageTimelineBubbleListProps) {
-  const [previewImage, setPreviewImage] = useState<{ src: string; name: string } | null>(null);
+  const [previewAttachment, setPreviewAttachment] = useState<{
+    src: string;
+    downloadUrl: string;
+    name: string;
+    mimeType?: string | null;
+    sizeBytes?: number | null;
+    isImage: boolean;
+  } | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const lastScrollTopRef = useRef<number>(0);
   const pendingPrependScrollRef = useRef<{
@@ -330,9 +332,13 @@ export function MessageTimelineBubbleList({
                                     type="button"
                                     data-testid={`message-image-attachment-${msg.id}`}
                                     onClick={() =>
-                                      setPreviewImage({
+                                      setPreviewAttachment({
                                         src: attachmentInlineUrl,
+                                        downloadUrl: attachmentDownloadUrl,
                                         name: msg.attachmentName?.trim() || "图片附件",
+                                        mimeType: msg.attachmentMime,
+                                        sizeBytes: msg.attachmentSize,
+                                        isImage: true,
                                       })
                                     }
                                     className="group block max-w-60 overflow-hidden rounded-sm border border-line-soft bg-paper text-left transition-[opacity,transform] hover:opacity-95 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
@@ -367,16 +373,34 @@ export function MessageTimelineBubbleList({
                                         ) : null}
                                       </div>
                                     </div>
-                                    <a
-                                      href={attachmentDownloadUrl}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      download={msg.attachmentName || undefined}
-                                      className="inline-flex shrink-0 items-center gap-1 rounded-sm border border-line-soft bg-paper px-2 py-1 text-xs font-medium text-ink hover:bg-paper-shade"
-                                    >
-                                      <Download className="size-3" />
-                                      <span>下载</span>
-                                    </a>
+                                    <div className="flex shrink-0 items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        data-testid={`message-file-preview-btn-${msg.id}`}
+                                        onClick={() =>
+                                          setPreviewAttachment({
+                                            src: attachmentInlineUrl,
+                                            downloadUrl: attachmentDownloadUrl,
+                                            name: msg.attachmentName?.trim() || "附件文件",
+                                            mimeType: msg.attachmentMime,
+                                            sizeBytes: msg.attachmentSize,
+                                            isImage: false,
+                                          })
+                                        }
+                                        className="inline-flex shrink-0 items-center gap-1 rounded-sm border border-line-soft bg-paper px-2 py-1 text-xs font-medium text-ink hover:bg-paper-shade"
+                                      >
+                                        <Eye className="size-3" />
+                                        <span>预览</span>
+                                      </button>
+                                      <a
+                                        href={attachmentDownloadUrl}
+                                        download={msg.attachmentName || undefined}
+                                        className="inline-flex shrink-0 items-center gap-1 rounded-sm border border-line-soft bg-paper px-2 py-1 text-xs font-medium text-ink hover:bg-paper-shade"
+                                      >
+                                        <Download className="size-3" />
+                                        <span>下载</span>
+                                      </a>
+                                    </div>
                                   </div>
                                 ) : null}
                                 {msg.body.trim().length > 0 ? (
@@ -516,36 +540,23 @@ export function MessageTimelineBubbleList({
         </MessageScroller>
       </MessageScrollerProvider>
 
-      <Dialog open={Boolean(previewImage)} onOpenChange={(open) => !open && setPreviewImage(null)}>
-        <DialogContent
-          className="max-w-3xl"
-          data-testid="message-image-preview-dialog"
-        >
-          <DialogHeader>
-            <DialogTitle className="truncate font-hand text-base">
-              {previewImage?.name || "图片预览"}
-            </DialogTitle>
-          </DialogHeader>
-          {previewImage ? (
-            <div className="flex flex-col items-center gap-3">
-              <img
-                src={previewImage.src}
-                alt={previewImage.name}
-                className="max-h-[70vh] w-auto rounded-sm border border-line-soft object-contain"
-              />
-              <a
-                href={previewImage.src}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 text-xs text-ink-you underline underline-offset-2"
-              >
-                <Download className="size-3.5" />
-                <span>在新窗口查看原图</span>
-              </a>
-            </div>
-          ) : null}
-        </DialogContent>
-      </Dialog>
+      <InAppDocumentPreviewDialog
+        open={Boolean(previewAttachment)}
+        onOpenChange={(open) => {
+          if (!open) setPreviewAttachment(null);
+        }}
+        url={previewAttachment?.src ?? null}
+        downloadUrl={previewAttachment?.downloadUrl ?? null}
+        title={previewAttachment?.name || "附件预览"}
+        filename={previewAttachment?.name}
+        mimeType={previewAttachment?.mimeType}
+        fileSizeBytes={previewAttachment?.sizeBytes}
+        testId={
+          previewAttachment?.isImage
+            ? "message-image-preview-dialog"
+            : "message-attachment-preview-dialog"
+        }
+      />
     </>
   );
 

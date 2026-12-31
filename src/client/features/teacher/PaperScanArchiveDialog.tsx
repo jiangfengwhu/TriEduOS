@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
-  ExternalLink,
+  Download,
+  Eye,
   FileScan,
   FileText,
   ImageOff,
@@ -28,6 +29,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { WorkspacePageView } from "@/features/shell/WorkspaceRouteContext";
+import { InAppDocumentPreviewDialog } from "@/features/shared/InAppDocumentPreviewDialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   Select,
@@ -190,6 +192,12 @@ export function PaperScanArchiveDialog({
   const [recoveredBatchHint, setRecoveredBatchHint] = useState(false);
   const [failedThumbIds, setFailedThumbIds] = useState<Record<string, boolean>>({});
   const [lightbox, setLightbox] = useState<LightboxState | null>(null);
+  const [pdfPreviewPage, setPdfPreviewPage] = useState<{
+    url: string;
+    downloadUrl: string;
+    title: string;
+    filename: string;
+  } | null>(null);
   const [confirmOverwrite, setConfirmOverwrite] = useState(false);
   const [skipConflictIds, setSkipConflictIds] = useState<string[]>([]);
 
@@ -212,6 +220,7 @@ export function PaperScanArchiveDialog({
     setRecoveredBatchHint(false);
     setFailedThumbIds({});
     setLightbox(null);
+    setPdfPreviewPage(null);
     setConfirmOverwrite(false);
     setSkipConflictIds([]);
   }, [assignmentId]);
@@ -829,21 +838,27 @@ export function PaperScanArchiveDialog({
                       >
                         <div className="flex min-w-0 flex-1 items-center gap-3">
                           {isPdf ? (
-                            <a
-                              href={inlineUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              aria-label={`在新标签页预览第 ${idx + 1} 页 PDF`}
-                              title="在新标签页预览 PDF"
+                            <button
+                              type="button"
+                              aria-label={`站内预览第 ${idx + 1} 页 PDF`}
+                              title="站内预览 PDF"
                               data-testid={`scan-pdf-preview-${page.id}`}
-                              className="group relative flex h-16 w-12 shrink-0 flex-col items-center justify-center gap-0.5 rounded-sm border border-line-soft bg-paper-soft text-ink-soft transition hover:border-ink-you hover:text-ink-you"
+                              onClick={() =>
+                                setPdfPreviewPage({
+                                  url: inlineUrl,
+                                  downloadUrl: buildStorageDownloadUrl(page.fileKey, "attachment"),
+                                  title: `第 ${idx + 1} 页扫描 PDF · ${page.filename || "答卷.pdf"}`,
+                                  filename: page.filename || `scan-page-${idx + 1}.pdf`,
+                                })
+                              }
+                              className="group relative flex h-16 w-12 shrink-0 flex-col items-center justify-center gap-0.5 rounded-sm border border-line-soft bg-paper-soft text-ink-soft transition hover:border-ink-you hover:text-ink-you focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
                             >
                               <FileText className="size-5" />
                               <span className="text-xs font-bold">PDF</span>
                               <span className="absolute right-0.5 bottom-0.5 flex size-4 items-center justify-center rounded-full bg-ink/85 text-paper transition group-hover:bg-ink-you">
-                                <ExternalLink className="size-2.5" />
+                                <Eye className="size-2.5" />
                               </span>
-                            </a>
+                            </button>
                           ) : (
                             <button
                               type="button"
@@ -1063,12 +1078,11 @@ export function PaperScanArchiveDialog({
             {lightbox ? (
               <Button type="button" size="sm" variant="ghost" asChild>
                 <a
-                  href={buildStorageDownloadUrl(lightbox.page.fileKey, "inline")}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                  href={buildStorageDownloadUrl(lightbox.page.fileKey, "attachment")}
+                  download={lightbox.page.filename || `scan-page-${lightbox.pageNumber}.jpg`}
                 >
-                  <ExternalLink className="size-4" />
-                  <span>新标签页查看原图</span>
+                  <Download className="size-4" />
+                  <span>下载原图</span>
                 </a>
               </Button>
             ) : null}
@@ -1089,6 +1103,19 @@ export function PaperScanArchiveDialog({
           </div>
         </DialogContent>
       </Dialog>
+
+      <InAppDocumentPreviewDialog
+        open={Boolean(pdfPreviewPage)}
+        onOpenChange={(isOpen) => {
+          if (!isOpen) setPdfPreviewPage(null);
+        }}
+        url={pdfPreviewPage?.url ?? null}
+        downloadUrl={pdfPreviewPage?.downloadUrl ?? null}
+        title={pdfPreviewPage?.title}
+        filename={pdfPreviewPage?.filename}
+        mimeType="application/pdf"
+        testId="paper-scan-pdf-preview-dialog"
+      />
     </>
   );
 }

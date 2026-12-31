@@ -6,7 +6,7 @@ import {
   CalendarCheck,
   CheckCircle2,
   ClipboardList,
-  Download,
+  Eye,
   FileText,
   Sparkles,
   UserCheck,
@@ -25,6 +25,7 @@ import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { WorkspacePageView } from "@/features/shell/WorkspaceRouteContext";
+import { InAppDocumentPreviewDialog } from "@/features/shared/InAppDocumentPreviewDialog";
 import {
   Select,
   SelectContent,
@@ -234,6 +235,10 @@ export function SubstituteHandoverPackSheet({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pack, setPack] = useState<TimetableHandoverPackResponse | null>(null);
+  const [previewAttachment, setPreviewAttachment] = useState<{
+    key: string;
+    title: string;
+  } | null>(null);
 
   useEffect(() => {
     if (!open || !overrideId) return;
@@ -432,17 +437,17 @@ export function SubstituteHandoverPackSheet({
                               type="button"
                               size="sm"
                               variant="outline"
-                              asChild
+                              data-testid={`handover-attachment-preview-${idx}`}
                               className="h-7 text-xs"
+                              onClick={() =>
+                                setPreviewAttachment({
+                                  key,
+                                  title: `教案附件 ${idx + 1}`,
+                                })
+                              }
                             >
-                              <a
-                                href={buildStorageDownloadUrl(key)}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                              >
-                                <Download className="size-3.5" />
-                                <span>教案附件 {idx + 1}</span>
-                              </a>
+                              <Eye className="size-3.5" />
+                              <span>教案附件 {idx + 1}</span>
                             </Button>
                           ))}
                         </div>
@@ -599,6 +604,20 @@ export function SubstituteHandoverPackSheet({
           )}
         </ScrollCueContainer>
       </Paper>
+
+      <InAppDocumentPreviewDialog
+        open={Boolean(previewAttachment)}
+        onOpenChange={(isOpen) => {
+          if (!isOpen) setPreviewAttachment(null);
+        }}
+        url={previewAttachment ? buildStorageDownloadUrl(previewAttachment.key, "inline") : null}
+        downloadUrl={
+          previewAttachment ? buildStorageDownloadUrl(previewAttachment.key, "attachment") : null
+        }
+        title={previewAttachment?.title}
+        filename={previewAttachment?.key.split("/").pop() || previewAttachment?.title}
+        testId="handover-attachment-preview-dialog"
+      />
     </WorkspacePageView>
   );
 }

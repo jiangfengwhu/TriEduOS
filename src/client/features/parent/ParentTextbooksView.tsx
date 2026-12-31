@@ -5,7 +5,7 @@ import {
   BookOpen,
   ChevronLeft,
   ChevronRight,
-  ExternalLink,
+  FileText,
   ListTree,
   Lock,
   RefreshCw,
@@ -43,6 +43,7 @@ import { Separator } from "@/components/ui/separator";
 import { Stamp } from "@/components/ui/stamp";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { WorkbenchSectionSkeleton } from "@/features/shared/workbench-primitives";
+import { InAppDocumentPreviewDialog } from "@/features/shared/InAppDocumentPreviewDialog";
 import type { PendingEntityFocus } from "@/lib/agent-store";
 
 export interface ParentTextbooksViewProps {
@@ -97,6 +98,12 @@ export function ParentTextbooksView({
   const [pageChunkCache, setPageChunkCache] = useState<PageChunkCache>({});
   const [chunkLoadingPage, setChunkLoadingPage] = useState<number | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
+  const [pdfPreviewTarget, setPdfPreviewTarget] = useState<{
+    url: string;
+    title: string;
+    filename: string;
+    initialPage: number;
+  } | null>(null);
 
   const shelfSeqRef = useRef(0);
   const readerSeqRef = useRef(0);
@@ -550,11 +557,22 @@ export function ParentTextbooksView({
             >
               <ChevronRight className="size-4" />
             </Button>
-            <Button type="button" size="sm" variant="outline" asChild>
-              <a href={pdfHref} target="_blank" rel="noopener noreferrer">
-                <ExternalLink className="size-3.5" />
-                <span>只读 PDF 预览</span>
-              </a>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="parent-textbook-open-pdf-btn"
+              onClick={() =>
+                setPdfPreviewTarget({
+                  url: pdfHref,
+                  title: activeBook.titleZh,
+                  filename: activeBook.pdfFilename || `${activeBook.titleZh}.pdf`,
+                  initialPage: currentPage,
+                })
+              }
+            >
+              <FileText className="size-3.5" />
+              <span>站内阅读 PDF</span>
             </Button>
           </div>
         </Paper>
@@ -690,6 +708,20 @@ export function ParentTextbooksView({
             </div>
           </div>
         )}
+
+        <InAppDocumentPreviewDialog
+          open={Boolean(pdfPreviewTarget)}
+          onOpenChange={(open) => {
+            if (!open) setPdfPreviewTarget(null);
+          }}
+          url={pdfPreviewTarget?.url ?? null}
+          title={pdfPreviewTarget?.title}
+          filename={pdfPreviewTarget?.filename}
+          mimeType="application/pdf"
+          initialPage={pdfPreviewTarget?.initialPage ?? 1}
+          readOnlyBadge="家长只读伴学视图"
+          testId="parent-textbook-pdf-preview-dialog"
+        />
       </div>
     );
   }
@@ -848,15 +880,22 @@ export function ParentTextbooksView({
                         <BookOpen className="size-3.5" />
                         <span>查看章节与要点</span>
                       </Button>
-                      <Button type="button" size="sm" variant="ghost" asChild>
-                        <a
-                          href={`/api/textbooks/${encodeURIComponent(book.id)}/pdf`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        >
-                          <ExternalLink className="size-3.5" />
-                          <span>PDF</span>
-                        </a>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        data-testid={`parent-open-textbook-pdf-${book.id}`}
+                        onClick={() =>
+                          setPdfPreviewTarget({
+                            url: `/api/textbooks/${encodeURIComponent(book.id)}/pdf`,
+                            title: book.titleZh,
+                            filename: book.pdfFilename || `${book.titleZh}.pdf`,
+                            initialPage: 1,
+                          })
+                        }
+                      >
+                        <FileText className="size-3.5" />
+                        <span>站内 PDF</span>
                       </Button>
                     </IndexCardFooter>
                   </IndexCard>
@@ -866,6 +905,20 @@ export function ParentTextbooksView({
           </div>
         </div>
       )}
+
+      <InAppDocumentPreviewDialog
+        open={Boolean(pdfPreviewTarget)}
+        onOpenChange={(open) => {
+          if (!open) setPdfPreviewTarget(null);
+        }}
+        url={pdfPreviewTarget?.url ?? null}
+        title={pdfPreviewTarget?.title}
+        filename={pdfPreviewTarget?.filename}
+        mimeType="application/pdf"
+        initialPage={pdfPreviewTarget?.initialPage ?? 1}
+        readOnlyBadge="家长只读伴学视图"
+        testId="parent-textbook-pdf-preview-dialog"
+      />
     </div>
   );
 }

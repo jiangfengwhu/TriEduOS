@@ -508,8 +508,9 @@ describe("家长端导航重构、移动端底部栏与家校沟通升级", () =
       expect(html).toContain("课堂笔记.png");
       expect(html).toContain('data-testid="message-file-attachment-m_pdf"');
       expect(html).toContain("复诊证明.pdf");
-      expect(html).toContain('target="_blank"');
-      expect(html).toContain('rel="noopener noreferrer"');
+      expect(html).toContain('data-testid="message-file-preview-btn-m_pdf"');
+      expect(html).toContain('download="复诊证明.pdf"');
+      expect(html).not.toContain('target="_blank"');
       expect(html).toContain('data-testid="message-translate-btn-m_img"');
       expect(html).toContain('data-testid="message-translation-box-m_img"');
       expect(html).toContain("今天的阅读表现很棒！");

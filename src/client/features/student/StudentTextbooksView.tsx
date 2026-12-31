@@ -9,6 +9,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Edit3,
+  FileText,
   FileUp,
   Lightbulb,
   ListTree,
@@ -114,6 +115,7 @@ import {
   useRoleSandboxWriteGuard,
   WorkbenchSectionSkeleton,
 } from "@/features/shared/workbench-primitives";
+import { InAppDocumentPreviewDialog } from "@/features/shared/InAppDocumentPreviewDialog";
 import type { TutorLaunchContext } from "./shared";
 import {
   TextbookInlineAnalysisCard,
@@ -373,6 +375,7 @@ export function StudentTextbooksView({
   const [pageInput, setPageInput] = useState("1");
   const [zoom, setZoom] = useState(100);
   const [tocOpen, setTocOpen] = useState(false);
+  const [pdfDialogOpen, setPdfDialogOpen] = useState(false);
   const [notesTab, setNotesTab] = useState<"page" | "all">("page");
   const [noteComposerOpen, setNoteComposerOpen] = useState(false);
   const [editingAnnotation, setEditingAnnotation] = useState<TextbookAnnotationItem | null>(null);
@@ -1357,6 +1360,19 @@ export function StudentTextbooksView({
               <ZoomIn className="size-4" />
             </Button>
 
+            {shouldOpenTextbookPdfReader(activeBook.hasPdf, Boolean(docDetail?.document?.pdfUrl || docDetail?.document?.id)) ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="student-textbook-open-pdf-btn"
+                onClick={() => setPdfDialogOpen(true)}
+              >
+                <FileText className="size-4 text-ink-you" />
+                <span>原版 PDF</span>
+              </Button>
+            ) : null}
+
             {showPageOcrAction ? (
               <Button
                 type="button"
@@ -1964,6 +1980,17 @@ export function StudentTextbooksView({
             </ScrollCueContainer>
           </SheetContent>
         </Sheet>
+
+        <InAppDocumentPreviewDialog
+          open={pdfDialogOpen}
+          onOpenChange={setPdfDialogOpen}
+          url={`/api/textbooks/${encodeURIComponent(activeBook.id)}/pdf`}
+          title={activeBook.titleZh}
+          filename={activeBook.pdfFilename || `${activeBook.titleZh}.pdf`}
+          mimeType="application/pdf"
+          initialPage={currentPage}
+          testId="student-textbook-pdf-preview-dialog"
+        />
       </div>
     );
   }

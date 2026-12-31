@@ -43,6 +43,7 @@ import { toast } from "@/components/ui/sonner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { formatShortMonthDayTime } from "@/lib/datetime";
+import { triggerInAppFileDownload } from "./document-preview-utils";
 
 export interface AnnouncementFormCardProps {
   announcementId: string;
@@ -382,7 +383,10 @@ export function AnnouncementFormSummarySheet({
 
   const handleExportCsv = () => {
     if (!announcementId) return;
-    window.open(buildAnnouncementFormCsvExportUrl(announcementId), "_blank", "noopener,noreferrer");
+    triggerInAppFileDownload(
+      buildAnnouncementFormCsvExportUrl(announcementId),
+      `announcement-${announcementId}-responses.csv`,
+    );
   };
 
   const completionPct =

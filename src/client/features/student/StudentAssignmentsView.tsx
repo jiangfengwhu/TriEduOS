@@ -12,7 +12,6 @@ import {
   Clock,
   Columns2,
   Download,
-  ExternalLink,
   Eye,
   FileText,
   FileUp,
@@ -51,6 +50,7 @@ import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantCon
 import type { PendingEntityFocus } from "@/lib/agent-store";
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import { ReadAloudButton } from "@/features/shared/ReadAloudButton";
+import { InAppDocumentPreviewDialog } from "@/features/shared/InAppDocumentPreviewDialog";
 import { VoiceAudioBubble } from "@/features/shared/VoiceAudioBubble";
 import {
   StudentAnnotatedPhotoComparison,
@@ -94,13 +94,6 @@ import {
 } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import {
   IndexCard,
@@ -2628,37 +2621,17 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
               </>
             ) : null}
 
-            {isImage ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="h-8 gap-1 px-2 text-xs"
-                data-testid={`${options.testIdPrefix}-preview-btn`}
-                onClick={() => setPreviewAttachmentKey(key)}
-              >
-                <Eye className="size-3.5" />
-                <span>预览</span>
-              </Button>
-            ) : (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="h-8 gap-1 px-2 text-xs"
-                asChild
-              >
-                <a
-                  href={inlineUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  data-testid={`${options.testIdPrefix}-open-btn`}
-                >
-                  <ExternalLink className="size-3.5" />
-                  <span>新窗口打开</span>
-                </a>
-              </Button>
-            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-8 gap-1 px-2 text-xs"
+              data-testid={`${options.testIdPrefix}-preview-btn`}
+              onClick={() => setPreviewAttachmentKey(key)}
+            >
+              <Eye className="size-3.5" />
+              <span>{isImage ? "预览" : "站内预览"}</span>
+            </Button>
 
             <Button
               type="button"
@@ -3748,49 +3721,34 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
           ) : null}
         </Paper>
 
-        {/* 手写拍照附件灯箱预览（支持 Escape 关闭，移动端零溢出） */}
-        <Dialog
+        {/* 作业附件站内统一预览工作台（支持 PDF / 图片 / 文本 / 音视频 / 二进制下载） */}
+        <InAppDocumentPreviewDialog
           open={Boolean(previewAttachmentKey)}
           onOpenChange={(open) => {
             if (!open) setPreviewAttachmentKey(null);
           }}
-        >
-          <DialogContent
-            data-testid="student-attachment-lightbox"
-            className="max-h-[90vh] max-w-3xl overflow-y-auto p-5"
-          >
-            <DialogHeader>
-              <DialogTitle className="truncate pr-8 font-hand text-lg font-bold text-ink">
-                {activePreviewAttachmentKey
-                  ? getAttachmentDisplayName(activePreviewAttachmentKey)
-                  : "附件预览"}
-              </DialogTitle>
-              <DialogDescription className="text-xs text-ink-muted">
-                按 Esc 键或点击右上角关闭预览，也可直接下载原图核对细节。
-              </DialogDescription>
-            </DialogHeader>
-            {activePreviewAttachmentKey ? (
-              <div className="flex max-w-full flex-col items-center gap-3">
-                <img
-                  src={safeBuildStorageUrl(activePreviewAttachmentKey, "inline")}
-                  alt={getAttachmentDisplayName(activePreviewAttachmentKey)}
-                  className="max-h-[68vh] max-w-full rounded-sm border border-line-soft object-contain"
-                />
-                <div className="flex flex-wrap items-center justify-end gap-2 self-stretch">
-                  <Button type="button" size="sm" variant="outline" asChild>
-                    <a
-                      href={safeBuildStorageUrl(activePreviewAttachmentKey, "attachment")}
-                      download={getAttachmentDisplayName(activePreviewAttachmentKey)}
-                    >
-                      <Download className="size-3.5" />
-                      <span>下载原文件</span>
-                    </a>
-                  </Button>
-                </div>
-              </div>
-            ) : null}
-          </DialogContent>
-        </Dialog>
+          url={
+            activePreviewAttachmentKey
+              ? safeBuildStorageUrl(activePreviewAttachmentKey, "inline")
+              : null
+          }
+          downloadUrl={
+            activePreviewAttachmentKey
+              ? safeBuildStorageUrl(activePreviewAttachmentKey, "attachment")
+              : null
+          }
+          title={
+            activePreviewAttachmentKey
+              ? getAttachmentDisplayName(activePreviewAttachmentKey)
+              : "附件预览"
+          }
+          filename={
+            activePreviewAttachmentKey
+              ? getAttachmentDisplayName(activePreviewAttachmentKey)
+              : undefined
+          }
+          testId="student-attachment-lightbox"
+        />
 
         {/* 学生端学科互动教具抽屉（仅可编辑且非考试锁态可打开） */}
         {subjectToolsDrawerOpen && canUseSubjectTools ? (

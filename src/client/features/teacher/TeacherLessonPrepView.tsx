@@ -40,6 +40,7 @@ import {
   lessonPlanItemToExportSource,
   type LessonPlanExportSource,
 } from "@/lib/lesson-plan-export";
+import { InAppDocumentPreviewDialog } from "@/features/shared/InAppDocumentPreviewDialog";
 import type {
   AssignmentQuestion,
   ClassMistakesAnalyticsResponse,
@@ -360,6 +361,7 @@ export const LessonReferencePane = memo(function LessonReferencePane({
   chapterChunks,
 }: LessonReferencePaneProps) {
   const visiblePlans = libraryScope === "mine" ? plans : sharedPlans;
+  const [pdfPreviewOpen, setPdfPreviewOpen] = useState(false);
 
   return (
     <>
@@ -904,6 +906,19 @@ export const LessonReferencePane = memo(function LessonReferencePane({
                             ) : null}
                           </div>
                           <div className="flex flex-wrap items-center gap-1.5">
+                            {activeTextbook && hasTextbookPdf(activeTextbook) ? (
+                              <Button
+                                disableInk
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                data-testid="lesson-textbook-open-pdf-btn"
+                                onClick={() => setPdfPreviewOpen(true)}
+                              >
+                                <FileText className="size-3.5" />
+                                <span>原版 PDF</span>
+                              </Button>
+                            ) : null}
                             <Button
                               disableInk
                               type="button"
@@ -995,6 +1010,25 @@ export const LessonReferencePane = memo(function LessonReferencePane({
           </ScrollCueContainer>
         </Paper>
       )}
+
+      <InAppDocumentPreviewDialog
+        open={pdfPreviewOpen && Boolean(activeTextbook && hasTextbookPdf(activeTextbook))}
+        onOpenChange={setPdfPreviewOpen}
+        url={
+          activeTextbook
+            ? activeTextbook.pdfUrl?.trim() ||
+              `/api/textbooks/${encodeURIComponent(activeTextbook.id)}/pdf`
+            : null
+        }
+        title={activeTextbook?.titleZh || "电子教材 PDF"}
+        filename={
+          activeTextbook?.pdfFilename ||
+          (activeTextbook ? `${activeTextbook.titleZh}.pdf` : "textbook.pdf")
+        }
+        mimeType="application/pdf"
+        initialPage={activeChapter?.startPage ?? 1}
+        testId="teacher-lesson-textbook-pdf-preview-dialog"
+      />
     </>
   );
 });
