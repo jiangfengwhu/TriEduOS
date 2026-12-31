@@ -115,6 +115,33 @@ export function clampPdfPage(page: number, totalPages: number): number {
   return Math.min(safeTotal, Math.max(1, Math.floor(page)));
 }
 
+/**
+ * 格式化 PDF 总页数文案：总页数未加载完成时返回 "—"，避免出现 "10 / 1 页" 的逻辑错乱。
+ */
+export function formatPdfTotalPagesLabel(totalPages: number | null | undefined): string {
+  if (typeof totalPages !== "number" || !Number.isFinite(totalPages) || totalPages < 1) {
+    return "—";
+  }
+  return String(Math.floor(totalPages));
+}
+
+/**
+ * 生成当前页优先的 PDF 全文检索页码序列：
+ * 先扫描 currentPage 以便即时反馈当前页命中，再按页码顺序扫描其余全部页面。
+ */
+export function buildPrioritizedPdfSearchOrder(currentPage: number, totalPages: number): number[] {
+  const safeTotal = Math.max(0, Math.floor(totalPages || 0));
+  if (safeTotal === 0) return [];
+  const startPage = clampPdfPage(currentPage, safeTotal);
+  const order: number[] = [startPage];
+  for (let p = 1; p <= safeTotal; p += 1) {
+    if (p !== startPage) {
+      order.push(p);
+    }
+  }
+  return order;
+}
+
 export function clampPdfZoom(zoom: number): number {
   if (!Number.isFinite(zoom)) return 100;
   return Math.min(250, Math.max(50, Math.round(zoom)));

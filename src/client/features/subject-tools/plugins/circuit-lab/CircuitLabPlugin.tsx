@@ -315,13 +315,20 @@ export function CircuitLabPlugin({
                       strokeLinecap="round"
                     />
                     <text
-                      x="0"
-                      y="43"
-                      textAnchor="middle"
+                      x="36"
+                      y="4"
+                      textAnchor="start"
                       fontSize="11"
                       fontFamily="var(--font-mono)"
                       fontWeight="700"
                       fill="var(--ll-ink, #1e1b18)"
+                      data-testid="circuit-ac-source-label"
+                      style={{
+                        paintOrder: "stroke",
+                        stroke: "var(--ll-paper, #f8f7f4)",
+                        strokeWidth: 4,
+                        strokeLinejoin: "round",
+                      }}
                     >
                       {fmt(result.rmsVoltageV, 1)}V / {acFrequencyHz}Hz
                     </text>
@@ -620,7 +627,7 @@ export function CircuitLabPlugin({
           </div>
 
           {/* 实时虚拟双通道示波器 */}
-          <Paper stock="index-card" seed="cir-oscilloscope" className="space-y-2.5 p-3" data-testid="circuit-oscilloscope">
+          <Paper stock="paper" rules="none" seed="cir-oscilloscope" className="space-y-2.5 p-3" data-testid="circuit-oscilloscope">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-xs font-bold text-ink">
                 <Activity className="size-3.5 text-ink-you" />
@@ -752,7 +759,7 @@ export function CircuitLabPlugin({
           </Paper>
 
           {/* 实时功率表与有效值读数面板 */}
-          <Paper stock="index-card" seed="cir-power-meter" className="space-y-2.5 p-3" data-testid="circuit-power-meter">
+          <Paper stock="paper" rules="none" seed="cir-power-meter" className="space-y-2.5 p-3" data-testid="circuit-power-meter">
             <div className="flex items-center justify-between gap-2">
               <span className="flex items-center gap-1.5 text-xs font-bold text-ink">
                 <Gauge className="size-3.5 text-green" />
@@ -805,7 +812,7 @@ export function CircuitLabPlugin({
 
         {/* 右侧：开关与交直流电源/阻值交互调节区 */}
         <div className="space-y-3 lg:col-span-5">
-          <Paper stock="index-card" seed="cir-controls" className="space-y-3 p-3.5">
+          <Paper stock="paper" rules="none" seed="cir-controls" className="space-y-3 p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="flex items-center gap-1.5 text-xs font-bold text-ink">
                 <Power className="size-3.5 text-ink-you" />

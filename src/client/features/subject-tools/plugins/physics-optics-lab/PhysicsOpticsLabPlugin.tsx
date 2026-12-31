@@ -141,13 +141,42 @@ export function PhysicsOpticsLabPlugin({
 
     let refrEndX: number | null = null;
     let refrEndY: number | null = null;
+    let th2: number | null = null;
     if (!snellResult.isTotalInternalReflection && snellResult.refractedAngleDeg !== null) {
-      const th2 = (snellResult.refractedAngleDeg * Math.PI) / 180;
+      th2 = (snellResult.refractedAngleDeg * Math.PI) / 180;
       refrEndX = cx + rayLen * Math.sin(th2);
       refrEndY = cy + rayLen * Math.cos(th2);
     }
 
-    return { cx, cy, incStartX, incStartY, refEndX, refEndY, refrEndX, refrEndY };
+    // 动态计算角度标注坐标：置于对应光线外侧，避免在任意角度下压线或与法线重叠
+    const labelDist = 76;
+    const incLabelX = Math.max(72, cx - labelDist * Math.sin(th1) - 14);
+    const incLabelY = Math.min(cy - 18, cy - labelDist * Math.cos(th1) + 4);
+    const refLabelX = Math.min(468, cx + labelDist * Math.sin(th1) + 14);
+    const refLabelY = Math.min(cy - 18, cy - labelDist * Math.cos(th1) + 4);
+    const refrLabelX =
+      th2 !== null ? Math.min(468, cx + labelDist * Math.sin(th2) + 14) : cx + 18;
+    const refrLabelY =
+      th2 !== null ? Math.max(cy + 22, cy + labelDist * Math.cos(th2) - 2) : cy + 36;
+
+    return {
+      cx,
+      cy,
+      th1,
+      th2,
+      incStartX,
+      incStartY,
+      refEndX,
+      refEndY,
+      refrEndX,
+      refrEndY,
+      incLabelX,
+      incLabelY,
+      refLabelX,
+      refLabelY,
+      refrLabelX,
+      refrLabelY,
+    };
   }, [snellResult]);
 
   const handleResetDefaults = () => {
@@ -427,7 +456,7 @@ export function PhysicsOpticsLabPlugin({
             </div>
 
             {/* 成像性质与公式计算结果 */}
-            <Paper stock="index-card" seed="opt-lens-res" className="space-y-2 p-3">
+            <Paper stock="paper" rules="none" seed="opt-lens-res" className="space-y-2 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5 text-xs font-bold text-ink">
                   <Sparkles className="size-3.5 text-ink-you" />
@@ -465,7 +494,7 @@ export function PhysicsOpticsLabPlugin({
 
           {/* 右侧：透镜类型与参数调节 */}
           <div className="space-y-3 lg:col-span-4">
-            <Paper stock="index-card" seed="opt-lens-ctrl" className="space-y-3 p-3.5">
+            <Paper stock="paper" rules="none" seed="opt-lens-ctrl" className="space-y-3 p-3.5">
               <div className="text-xs font-bold text-ink">透镜类型与光学参数（可拖拽蜡烛）</div>
               <div className="flex gap-2" role="group" aria-label="透镜类型切换">
                 {(
@@ -705,19 +734,84 @@ export function PhysicsOpticsLabPlugin({
                 {/* 入射点 */}
                 <circle cx={snellCoords.cx} cy={snellCoords.cy} r="4.5" fill="var(--ll-ink, #1e1b18)" />
 
-                {/* 角度读数标注 */}
-                <text x={snellCoords.cx - 46} y={snellCoords.cy - 26} fontSize="11" fontFamily="var(--font-mono)" fontWeight="700" fill="var(--ll-red, #c94a3c)">
+                {/* 角度弧线与读数标注（动态偏移到光线外侧并附浅纸色描边，避免压线） */}
+                {snellCoords.th1 > 0.04 ? (
+                  <>
+                    <path
+                      d={`M ${snellCoords.cx} ${snellCoords.cy - 28} A 28 28 0 0 0 ${snellCoords.cx - 28 * Math.sin(snellCoords.th1)} ${snellCoords.cy - 28 * Math.cos(snellCoords.th1)}`}
+                      fill="none"
+                      stroke="var(--ll-red, #c94a3c)"
+                      strokeWidth="1.4"
+                      strokeOpacity="0.8"
+                    />
+                    <path
+                      d={`M ${snellCoords.cx} ${snellCoords.cy - 28} A 28 28 0 0 1 ${snellCoords.cx + 28 * Math.sin(snellCoords.th1)} ${snellCoords.cy - 28 * Math.cos(snellCoords.th1)}`}
+                      fill="none"
+                      stroke="var(--ll-marker, #d96b38)"
+                      strokeWidth="1.4"
+                      strokeOpacity="0.8"
+                    />
+                  </>
+                ) : null}
+                {snellCoords.th2 !== null && snellCoords.th2 > 0.04 ? (
+                  <path
+                    d={`M ${snellCoords.cx} ${snellCoords.cy + 28} A 28 28 0 0 0 ${snellCoords.cx + 28 * Math.sin(snellCoords.th2)} ${snellCoords.cy + 28 * Math.cos(snellCoords.th2)}`}
+                    fill="none"
+                    stroke="var(--ll-ink-you, #2b5b84)"
+                    strokeWidth="1.4"
+                    strokeOpacity="0.8"
+                  />
+                ) : null}
+                <text
+                  x={snellCoords.incLabelX}
+                  y={snellCoords.incLabelY}
+                  textAnchor="end"
+                  fontSize="11"
+                  fontFamily="var(--font-mono)"
+                  fontWeight="700"
+                  fill="var(--ll-red, #c94a3c)"
+                  data-testid="optics-theta1-label"
+                  style={{ paintOrder: "stroke", stroke: "var(--ll-paper, #f8f7f4)", strokeWidth: 3.5, strokeLinejoin: "round" }}
+                >
                   θ₁={fmt(snellResult.incidentAngleDeg, 1)}°
                 </text>
-                <text x={snellCoords.cx + 14} y={snellCoords.cy - 26} fontSize="11" fontFamily="var(--font-mono)" fontWeight="700" fill="var(--ll-marker, #d96b38)">
+                <text
+                  x={snellCoords.refLabelX}
+                  y={snellCoords.refLabelY}
+                  textAnchor="start"
+                  fontSize="11"
+                  fontFamily="var(--font-mono)"
+                  fontWeight="700"
+                  fill="var(--ll-marker, #d96b38)"
+                  data-testid="optics-thetar-label"
+                  style={{ paintOrder: "stroke", stroke: "var(--ll-paper, #f8f7f4)", strokeWidth: 3.5, strokeLinejoin: "round" }}
+                >
                   θᵣ={fmt(snellResult.reflectionAngleDeg, 1)}°
                 </text>
                 {snellResult.refractedAngleDeg !== null ? (
-                  <text x={snellCoords.cx + 14} y={snellCoords.cy + 36} fontSize="11" fontFamily="var(--font-mono)" fontWeight="700" fill="var(--ll-ink-you, #2b5b84)">
+                  <text
+                    x={snellCoords.refrLabelX}
+                    y={snellCoords.refrLabelY}
+                    textAnchor="start"
+                    fontSize="11"
+                    fontFamily="var(--font-mono)"
+                    fontWeight="700"
+                    fill="var(--ll-ink-you, #2b5b84)"
+                    data-testid="optics-theta2-label"
+                    style={{ paintOrder: "stroke", stroke: "var(--ll-paper, #f8f7f4)", strokeWidth: 3.5, strokeLinejoin: "round" }}
+                  >
                     θ₂={fmt(snellResult.refractedAngleDeg, 1)}°
                   </text>
                 ) : (
-                  <text x={snellCoords.cx + 14} y={snellCoords.cy + 36} fontSize="11" fontWeight="700" fill="var(--ll-marker, #d96b38)">
+                  <text
+                    x={snellCoords.cx + 18}
+                    y={snellCoords.cy + 36}
+                    textAnchor="start"
+                    fontSize="11"
+                    fontWeight="700"
+                    fill="var(--ll-marker, #d96b38)"
+                    style={{ paintOrder: "stroke", stroke: "var(--ll-paper, #f8f7f4)", strokeWidth: 3.5, strokeLinejoin: "round" }}
+                  >
                     无折射光（全反射）
                   </text>
                 )}
@@ -725,19 +819,19 @@ export function PhysicsOpticsLabPlugin({
             </div>
 
             <div className="grid grid-cols-3 gap-2">
-              <Paper stock="index-card" seed="snell-r" className="p-2.5">
+              <Paper stock="paper" rules="none" seed="snell-r" className="p-2.5">
                 <div className="text-xs text-ink-muted">反射角 θᵣ</div>
                 <div className="mt-0.5 font-mono text-base font-bold text-marker tabular-nums">
                   {fmt(snellResult.reflectionAngleDeg, 1)}°
                 </div>
               </Paper>
-              <Paper stock="index-card" seed="snell-t2" className="p-2.5">
+              <Paper stock="paper" rules="none" seed="snell-t2" className="p-2.5">
                 <div className="text-xs text-ink-muted">折射角 θ₂</div>
                 <div className="mt-0.5 font-mono text-base font-bold text-ink-you tabular-nums">
                   {snellResult.refractedAngleDeg === null ? "全反射" : `${fmt(snellResult.refractedAngleDeg, 1)}°`}
                 </div>
               </Paper>
-              <Paper stock="index-card" seed="snell-tc" className="p-2.5">
+              <Paper stock="paper" rules="none" seed="snell-tc" className="p-2.5">
                 <div className="text-xs text-ink-muted">全反射临界角 θc</div>
                 <div className="mt-0.5 font-mono text-base font-bold text-ink tabular-nums">
                   {snellResult.criticalAngleDeg === null ? "无（n₁ ≤ n₂）" : `${fmt(snellResult.criticalAngleDeg, 1)}°`}
@@ -748,7 +842,7 @@ export function PhysicsOpticsLabPlugin({
 
           {/* 右侧：入射角与介质折射率调节 */}
           <div className="space-y-3 lg:col-span-5">
-            <Paper stock="index-card" seed="snell-ctrl" className="space-y-3 p-3.5">
+            <Paper stock="paper" rules="none" seed="snell-ctrl" className="space-y-3 p-3.5">
               <div className="text-xs font-bold text-ink">斯涅尔定律参数（n₁ sinθ₁ = n₂ sinθ₂）</div>
 
               <div className="space-y-1">

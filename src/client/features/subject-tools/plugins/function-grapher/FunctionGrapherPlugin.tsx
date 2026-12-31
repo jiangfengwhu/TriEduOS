@@ -24,6 +24,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Paper } from "@/components/ui/paper";
+import { getScrollBehavior } from "@/lib/scroll-behavior";
 import {
   createDefaultFunctionGrapherState,
   deserializeFunctionGrapherState,
@@ -50,7 +51,7 @@ import {
 } from "./math-engine";
 
 const SVG_WIDTH = 680;
-const SVG_HEIGHT = 440;
+const SVG_HEIGHT = 360;
 
 const CURVE_COLOR_VARS: Record<GraphCurveColor, string> = {
   "ink-you": "var(--ll-ink-you, #2b5b84)",
@@ -161,6 +162,7 @@ export function FunctionGrapherPlugin({
     viewport: BoardViewport;
   } | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const sciCalcRef = useRef<HTMLDivElement | null>(null);
   const animDirRef = useRef<number>(1);
 
   const updateState = useCallback(
@@ -786,11 +788,22 @@ export function FunctionGrapherPlugin({
             variant={showSciCalc ? "secondary" : "outline"}
             aria-pressed={showSciCalc}
             data-testid="fg-toggle-scicalc-btn"
-            onClick={() => setShowSciCalc((v) => !v)}
+            onClick={() => {
+              setShowSciCalc((v) => {
+                const next = !v;
+                if (next && typeof requestAnimationFrame === "function") {
+                  requestAnimationFrame(() => {
+                    const el = sciCalcRef.current;
+                    el?.scrollIntoView({ behavior: getScrollBehavior(el), block: "nearest" });
+                  });
+                }
+                return next;
+              });
+            }}
             className="h-7 gap-1 px-2 text-xs"
           >
             <Calculator className="size-3.5" />
-            <span>科学计算器</span>
+            <span>{showSciCalc ? "收起科学计算器" : "展开科学计算器"}</span>
           </Button>
         </div>
       </div>
@@ -1369,11 +1382,13 @@ export function FunctionGrapherPlugin({
 
       {/* 科学计算器面板 */}
       {showSciCalc ? (
+        <div ref={sciCalcRef}>
         <Paper
-          stock="index-card"
+          stock="paper"
+          rules="none"
           seed="fg-scientific-calculator"
           data-testid="fg-scicalc-panel"
-          className="space-y-3 p-4"
+          className="space-y-2.5 p-3.5"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
@@ -1496,6 +1511,7 @@ export function FunctionGrapherPlugin({
             </div>
           </div>
         </Paper>
+        </div>
       ) : null}
     </div>
   );

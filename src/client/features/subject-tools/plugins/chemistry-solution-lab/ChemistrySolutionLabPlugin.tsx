@@ -401,7 +401,7 @@ export function ChemistrySolutionLabPlugin({
 
             {/* 实时 pH 与离子浓度读数 */}
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              <Paper stock="index-card" seed="tit-ph" className="p-2.5">
+              <Paper stock="paper" rules="none" seed="tit-ph" className="p-2.5">
                 <div className="text-xs text-ink-muted">当前 pH 值</div>
                 <div
                   data-testid="chem-titration-ph"
@@ -410,19 +410,19 @@ export function ChemistrySolutionLabPlugin({
                   {fmt(titrationResult.pH)}
                 </div>
               </Paper>
-              <Paper stock="index-card" seed="tit-h" className="p-2.5">
+              <Paper stock="paper" rules="none" seed="tit-h" className="p-2.5">
                 <div className="text-xs text-ink-muted">[H⁺] (mol/L)</div>
                 <div className="mt-0.5 font-mono text-xs font-bold text-ink tabular-nums">
                   {fmtSci(titrationResult.hPlusM)}
                 </div>
               </Paper>
-              <Paper stock="index-card" seed="tit-oh" className="p-2.5">
+              <Paper stock="paper" rules="none" seed="tit-oh" className="p-2.5">
                 <div className="text-xs text-ink-muted">[OH⁻] (mol/L)</div>
                 <div className="mt-0.5 font-mono text-xs font-bold text-ink tabular-nums">
                   {fmtSci(titrationResult.ohMinusM)}
                 </div>
               </Paper>
-              <Paper stock="index-card" seed="tit-acid" className="p-2.5">
+              <Paper stock="paper" rules="none" seed="tit-acid" className="p-2.5">
                 <div className="text-xs text-ink-muted">溶液酸碱性 / 总体积</div>
                 <div className="mt-0.5 text-xs font-bold text-marker tabular-nums">
                   {titrationResult.acidityLabelZh} · {fmt(titrationResult.totalVolMl, 0)} mL
@@ -433,7 +433,7 @@ export function ChemistrySolutionLabPlugin({
 
           {/* 右侧：待测液、滴定剂、指示剂与体积滑块 */}
           <div className="space-y-3 lg:col-span-5">
-            <Paper stock="index-card" seed="tit-ctrl" className="space-y-3 p-3.5">
+            <Paper stock="paper" rules="none" seed="tit-ctrl" className="space-y-3 p-3.5">
               <div className="flex items-center justify-between">
                 <span className="flex items-center gap-1.5 text-xs font-bold text-ink">
                   <FlaskConical className="size-3.5 text-ink-you" />
@@ -710,7 +710,7 @@ export function ChemistrySolutionLabPlugin({
 
             {/* 浓度指标卡片 */}
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              <Paper stock="index-card" seed="sol-c" className="p-2.5">
+              <Paper stock="paper" rules="none" seed="sol-c" className="p-2.5">
                 <div className="text-xs text-ink-muted">物质的量浓度 c</div>
                 <div
                   data-testid="chem-solubility-molarity"
@@ -719,19 +719,19 @@ export function ChemistrySolutionLabPlugin({
                   {fmt(solResult.molarityM)} mol/L
                 </div>
               </Paper>
-              <Paper stock="index-card" seed="sol-w" className="p-2.5">
+              <Paper stock="paper" rules="none" seed="sol-w" className="p-2.5">
                 <div className="text-xs text-ink-muted">溶质质量分数 w</div>
                 <div className="mt-0.5 font-mono text-base font-bold text-ink tabular-nums">
                   {fmt(solResult.massFractionPct, 1)}%
                 </div>
               </Paper>
-              <Paper stock="index-card" seed="sol-dis" className="p-2.5">
+              <Paper stock="paper" rules="none" seed="sol-dis" className="p-2.5">
                 <div className="text-xs text-ink-muted">已溶解质量</div>
                 <div className="mt-0.5 font-mono text-sm font-bold text-green tabular-nums">
                   {fmt(solResult.dissolvedMassG, 1)} g
                 </div>
               </Paper>
-              <Paper stock="index-card" seed="sol-ppt" className="p-2.5">
+              <Paper stock="paper" rules="none" seed="sol-ppt" className="p-2.5">
                 <div className="text-xs text-ink-muted">未溶析出晶体</div>
                 <div className="mt-0.5 font-mono text-sm font-bold text-marker tabular-nums">
                   {fmt(solResult.precipitateMassG, 1)} g
@@ -742,7 +742,7 @@ export function ChemistrySolutionLabPlugin({
 
           {/* 右侧：溶质选择与配比滑块 */}
           <div className="space-y-3 lg:col-span-5">
-            <Paper stock="index-card" seed="sol-ctrl" className="space-y-3 p-3.5">
+            <Paper stock="paper" rules="none" seed="sol-ctrl" className="space-y-3 p-3.5">
               <div className="flex items-center justify-between">
                 <span className="flex items-center gap-1.5 text-xs font-bold text-ink">
                   <Droplets className="size-3.5 text-ink-you" />
