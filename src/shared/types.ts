@@ -4361,11 +4361,17 @@ export interface StudentProfile360ScoreItem {
   titleEn: string;
   assignmentType: AssignmentCategory;
   dueAt: string;
-  score: number | null;
   maxScore: number;
-  scorePercent: number | null;
-  classAveragePercent: number | null;
-  status: SubmissionStatus;
+  status: SubmissionStatus | string;
+  /** 后端 360° 画像接口标准字段 */
+  studentScore?: number | null;
+  studentPercent?: number | null;
+  classAvgScore?: number | null;
+  classAvgPercent?: number | null;
+  /** 兼容历史别名字段 */
+  score?: number | null;
+  scorePercent?: number | null;
+  classAveragePercent?: number | null;
 }
 
 export interface StudentProfile360MistakeItem {

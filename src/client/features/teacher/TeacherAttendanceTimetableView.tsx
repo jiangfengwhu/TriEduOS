@@ -1097,7 +1097,7 @@ function TimetableOverrideDialog({
                   关联教案：
                   {overrideLessonPlanId
                     ? `已手动指定《${lessonPlans.find((lp) => lp.id === overrideLessonPlanId)?.topic ?? "教案"}》`
-                    : "自动匹配本班最新教案（__auto__）"}
+                    : "自动匹配本班最新教案"}
                 </span>
                 <Badge variant="outline" className="text-xs">
                   {overrideLessonPlanId ? "手动指定" : "自动关联"}
@@ -1286,6 +1286,43 @@ const AttendanceStudentCard = memo(function AttendanceStudentCard({
     </Paper>
   );
 });
+
+export interface TimetableOverrideBadgeInfo {
+  label: string;
+  tooltip: string;
+  isCancelled: boolean;
+}
+
+/**
+ * 格式化五日周课表课节卡片上的调代课/停课状态徽章与悬浮详情文案。
+ */
+export function formatTimetableOverrideSummary(
+  ov: Pick<
+    TimetableDateOverride,
+    "overrideDate" | "overrideType" | "subject" | "teacherName" | "room" | "reason"
+  >,
+): TimetableOverrideBadgeInfo {
+  const isCancelled = ov.overrideType === "cancelled";
+  const label = isCancelled ? "已停课" : "已调代课";
+  const parts: string[] = [`${ov.overrideDate} ${label}`];
+  if (ov.subject?.trim()) {
+    parts.push(ov.subject.trim());
+  }
+  if (!isCancelled && ov.teacherName?.trim()) {
+    parts.push(`代课：${ov.teacherName.trim()}`);
+  }
+  if (ov.room?.trim()) {
+    parts.push(`教室 ${ov.room.trim()}`);
+  }
+  if (ov.reason?.trim()) {
+    parts.push(`原因：${ov.reason.trim()}`);
+  }
+  return {
+    label,
+    tooltip: parts.join(" · "),
+    isCancelled,
+  };
+}
 
 export function TeacherAttendanceTimetableView({
   classes,
@@ -2491,6 +2528,7 @@ export function TeacherAttendanceTimetableView({
                       const cellKey = buildTimetableCellKey(d.key, p.label);
                       const slot = slotByCellKey.get(cellKey);
                       const ov = slot ? overrideBySlotId.get(slot.id) : undefined;
+                      const ovSummary = ov ? formatTimetableOverrideSummary(ov) : null;
                       return (
                         <div
                           key={cellKey}
@@ -2501,6 +2539,7 @@ export function TeacherAttendanceTimetableView({
                               type="button"
                               variant="ghost"
                               data-testid={`timetable-slot-${slot.id}`}
+                              title={ovSummary?.tooltip}
                               aria-expanded={
                                 activePopover?.kind === "slot" && activePopover.slot.id === slot.id
                               }
@@ -2544,15 +2583,21 @@ export function TeacherAttendanceTimetableView({
                               <p className="text-xs text-ink-muted">
                                 {slot.room || "本班教室"}
                               </p>
-                              {ov ? (
-                                <Stamp
-                                  text={ov.overrideType === "cancelled" ? "停课" : "调代课"}
-                                  shape="rect"
-                                  ink="red"
-                                  w={52}
-                                  h={18}
-                                  seed={`ov-${ov.id}`}
-                                />
+                              {ovSummary ? (
+                                <Badge
+                                  disableInk
+                                  variant="outline"
+                                  size="sm"
+                                  title={ovSummary.tooltip}
+                                  data-testid={`timetable-slot-override-badge-${slot.id}`}
+                                  className={`h-5 w-fit px-1.5 font-sans text-xs font-semibold leading-none ${
+                                    ovSummary.isCancelled
+                                      ? "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-700 dark:bg-rose-950/80 dark:text-rose-200"
+                                      : "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950/80 dark:text-amber-200"
+                                  }`}
+                                >
+                                  {ovSummary.label}
+                                </Badge>
                               ) : null}
                             </Button>
                           ) : !isSubstituteClass ? (
@@ -2790,7 +2835,7 @@ export function TeacherAttendanceTimetableView({
 
         {/* 家长请假审批队列（单点生效 + 5 秒撤销窗口 + 批量一键审批） */}
         <TabsContent value="leaves" className="mt-4">
-          <Paper stock="paper" rules="ruled" seed="leave-queue-paper" className="p-5">
+          <Paper stock="paper" rules="none" seed="leave-queue-paper" className="p-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h3 className="font-hand text-xl font-bold text-ink">家长请假审批队列</h3>
@@ -2858,6 +2903,7 @@ export function TeacherAttendanceTimetableView({
                     <IndexCard
                       key={req.id}
                       seed={`leave-${req.id}`}
+                      rules="none"
                       hole
                       className={isSelected ? "ring-2 ring-ink-you/60" : ""}
                     >
@@ -2878,26 +2924,24 @@ export function TeacherAttendanceTimetableView({
                               {req.studentName} · 请假条
                             </IndexCardTitle>
                           </div>
-                          <Stamp
-                            text={
+                          <Badge
+                            disableInk
+                            variant="outline"
+                            data-testid={`leave-status-badge-${req.id}`}
+                            className={`h-6 shrink-0 px-2.5 font-sans text-xs font-semibold leading-none ${
                               req.status === "approved"
-                                ? "已批准"
+                                ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/80 dark:text-emerald-200"
                                 : req.status === "rejected"
-                                  ? "已驳回"
-                                  : "待审批"
-                            }
-                            shape="rect"
-                            ink={
-                              req.status === "approved"
-                                ? "green"
-                                : req.status === "rejected"
-                                  ? "red"
-                                  : "ink-you"
-                            }
-                            w={60}
-                            h={22}
-                            seed={`lv-st-${req.id}-${req.status}`}
-                          />
+                                  ? "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-700 dark:bg-rose-950/80 dark:text-rose-200"
+                                  : "border-sky-300 bg-sky-50 text-sky-900 dark:border-sky-700 dark:bg-sky-950/80 dark:text-sky-200"
+                            }`}
+                          >
+                            {req.status === "approved"
+                              ? "已批准"
+                              : req.status === "rejected"
+                                ? "已驳回"
+                                : "待审批"}
+                          </Badge>
                         </div>
                       </IndexCardHeader>
                       <IndexCardContent className="space-y-1 text-xs text-ink-soft">

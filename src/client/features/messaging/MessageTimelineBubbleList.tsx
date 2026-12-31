@@ -274,7 +274,15 @@ export function MessageTimelineBubbleList({
           <MessageScrollerViewport ref={viewportRef} onScroll={handleViewportScroll}>
             <MessageScrollerContent className={cn(contentClassName, "pb-12")}>
               {loading ? (
-                <p className="py-8 text-center text-sm text-ink-muted">{loadingText}</p>
+                <div
+                  role="status"
+                  aria-live="polite"
+                  data-testid="thread-messages-loading"
+                  className="flex items-center justify-center gap-2 py-10 text-sm text-ink-muted"
+                >
+                  <Loader2 className="size-4 animate-spin text-ink-muted" />
+                  <span>{loadingText}</span>
+                </div>
               ) : messages.length === 0 ? (
                 <p className="py-8 text-center text-sm text-ink-muted">{emptyText}</p>
               ) : (

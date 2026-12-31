@@ -383,3 +383,46 @@ func TestTimetableRepository_LessonPlanValidationAndHandoverQueries(t *testing.T
 		}
 	})
 }
+
+func TestTimetableRepository_ListSchoolTeacherSubjects_QueryAndGuards(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("SQL queries subjects_courses.name_zh instead of nonexistent sc.subject", func(t *testing.T) {
+		if strings.Contains(listSchoolTeacherSubjectsQuery, "sc.subject") {
+			t.Fatalf("listSchoolTeacherSubjectsQuery must not reference nonexistent column sc.subject:\n%s", listSchoolTeacherSubjectsQuery)
+		}
+		for _, want := range []string{
+			"FROM subjects_courses sc",
+			"sc.name_zh",
+			"sc.name_en",
+			"FROM class_timetable_slots ts",
+			"FROM class_teachers ct",
+		} {
+			if !strings.Contains(listSchoolTeacherSubjectsQuery, want) {
+				t.Fatalf("expected listSchoolTeacherSubjectsQuery to contain %q, got:\n%s", want, listSchoolTeacherSubjectsQuery)
+			}
+		}
+	})
+
+	t.Run("empty schoolID returns empty map without hitting DB", func(t *testing.T) {
+		repo := NewTimetableRepository(nil)
+		got, err := repo.ListSchoolTeacherSubjects(ctx, "   ")
+		if err != nil {
+			t.Fatalf("expected nil error for empty schoolID, got %v", err)
+		}
+		if got == nil || len(got) != 0 {
+			t.Fatalf("expected non-nil empty map, got %#v", got)
+		}
+	})
+
+	t.Run("nil pool returns DB_UNAVAILABLE for non-empty schoolID", func(t *testing.T) {
+		repo := NewTimetableRepository(nil)
+		_, err := repo.ListSchoolTeacherSubjects(ctx, "sch_demo")
+		if err == nil {
+			t.Fatalf("expected DB_UNAVAILABLE error for nil pool")
+		}
+		if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Code != "DB_UNAVAILABLE" {
+			t.Fatalf("expected DB_UNAVAILABLE, got %T: %v", err, err)
+		}
+	})
+}

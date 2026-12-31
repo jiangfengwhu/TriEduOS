@@ -161,6 +161,8 @@ export function TeacherMessagesView({
     setActiveContact(next);
   }, []);
   const [threadMessages, setThreadMessages] = useState<HomeSchoolThreadMessage[]>([]);
+  const [loadingThread, setLoadingThread] = useState(false);
+  const [loadedThreadKey, setLoadedThreadKey] = useState<string | null>(null);
   const [hasMoreMessages, setHasMoreMessages] = useState(false);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loadingMoreMessages, setLoadingMoreMessages] = useState(false);
@@ -176,6 +178,9 @@ export function TeacherMessagesView({
   const activeThreadKey = activeContact
     ? `${activeContact.studentId}:${activeContact.parentId}`
     : null;
+  const isThreadLoading = Boolean(
+    activeThreadKey && (loadingThread || loadedThreadKey !== activeThreadKey),
+  );
 
   const {
     showVoiceRecorder,
@@ -310,6 +315,8 @@ export function TeacherMessagesView({
       threadSeqRef.current += 1;
       setActiveContactSync(null);
       setThreadMessages([]);
+      setLoadedThreadKey(null);
+      setLoadingThread(false);
       setHasMoreMessages(false);
       setNextCursor(null);
       setLoadingMoreMessages(false);
@@ -324,24 +331,37 @@ export function TeacherMessagesView({
     };
   }, []);
 
-  const loadThread = useCallback(async (contact: HomeSchoolContactParent) => {
-    const seq = ++threadSeqRef.current;
-    setHasMoreMessages(false);
-    setNextCursor(null);
-    setLoadingMoreMessages(false);
-    try {
-      const res = await fetchTeacherThreadMessages(contact.studentId, contact.parentId);
-      if (seq !== threadSeqRef.current) return;
-      setThreadMessages(res.messages ?? []);
-      setHasMoreMessages(Boolean(res.hasMore && res.nextCursor));
-      setNextCursor(res.nextCursor ?? null);
-    } catch {
-      if (seq !== threadSeqRef.current) return;
-      setThreadMessages([]);
+  const loadThread = useCallback(
+    async (contact: HomeSchoolContactParent, options?: { silent?: boolean }) => {
+      const seq = ++threadSeqRef.current;
+      const key = `${contact.studentId}:${contact.parentId}`;
+      if (!options?.silent) {
+        setLoadingThread(true);
+        setThreadMessages([]);
+      }
       setHasMoreMessages(false);
       setNextCursor(null);
-    }
-  }, []);
+      setLoadingMoreMessages(false);
+      try {
+        const res = await fetchTeacherThreadMessages(contact.studentId, contact.parentId);
+        if (seq !== threadSeqRef.current) return;
+        setThreadMessages(res.messages ?? []);
+        setHasMoreMessages(Boolean(res.hasMore && res.nextCursor));
+        setNextCursor(res.nextCursor ?? null);
+      } catch {
+        if (seq !== threadSeqRef.current) return;
+        setThreadMessages([]);
+        setHasMoreMessages(false);
+        setNextCursor(null);
+      } finally {
+        if (seq === threadSeqRef.current) {
+          setLoadedThreadKey(key);
+          setLoadingThread(false);
+        }
+      }
+    },
+    [],
+  );
 
   const handleLoadOlderMessages = useCallback(async () => {
     const contact = activeContactRef.current;
@@ -509,7 +529,7 @@ export function TeacherMessagesView({
   useAgentWorkspaceRefresh(["announcements", "messages", "notifications"], () => {
     void loadData();
     if (activeContactRef.current) {
-      void loadThread(activeContactRef.current);
+      void loadThread(activeContactRef.current, { silent: true });
     }
   });
 
@@ -1046,6 +1066,8 @@ export function TeacherMessagesView({
                       recalledText="（已撤回一条消息）"
                       recallIcon={<Undo2 className="size-3" />}
                       recallButtonClassName="h-auto gap-0.5 px-1 py-0 font-sans text-xs font-normal text-ink-soft hover:bg-transparent hover:text-red dark:text-ink"
+                      loading={isThreadLoading}
+                      loadingText="正在加载家校书信记录..."
                       hasMore={hasMoreMessages}
                       loadingMore={loadingMoreMessages}
                       onLoadMore={handleLoadOlderMessages}
