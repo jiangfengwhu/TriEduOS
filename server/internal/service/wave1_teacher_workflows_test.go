@@ -356,6 +356,66 @@ func TestWave1_AnalyzeAssignmentQuestionsFaultToleranceAndDistractor(t *testing.
 	}
 }
 
+func TestWave1_AnalyzeAssignmentQuestionsBidirectionalOptionTextNormalization(t *testing.T) {
+	questionsJSON := `[
+		{"id":"q1","type":"single_choice","prompt":"抛物线 y=-(x-3)^2+5 的顶点与开口方向为","options":["A. (3, 5)，开口向下","B. (3, 5)，开口向上","C. (-3, 5)，开口向下","D. (-3, 5)，开口向上"],"answerKey":"A","points":10},
+		{"id":"q2","type":"single_choice","prompt":"对称轴为直线 x=3 且开口向下的是","options":["(3, 5)，开口向下","(3, 5)，开口向上","(-3, 5)，开口向下","(-3, 5)，开口向上"],"answerKey":"(3, 5)，开口向下","points":10}
+	]`
+	subs := []SubmissionAnalyticsInput{
+		{
+			StudentName: "学生甲",
+			Status:      "graded",
+			// 学生答案存选项正文，标准答案为字母 A
+			AnswersJSON: `{"q1":"(3, 5)，开口向下","q2":"A"}`,
+		},
+		{
+			StudentName: "学生乙",
+			Status:      "graded",
+			AnswersJSON: `{"q1":"（3, 5），开口向下","q2":"B"}`,
+		},
+		{
+			StudentName: "学生丙",
+			Status:      "graded",
+			AnswersJSON: `{"q1":"(3, 5)，开口向上","q2":"(3, 5)，开口向下"}`,
+		},
+	}
+
+	items := AnalyzeAssignmentQuestions(questionsJSON, subs)
+	byID := make(map[string]QuestionAnalyticsItem, len(items))
+	for _, it := range items {
+		byID[it.QuestionID] = it
+	}
+
+	q1 := byID["q1"]
+	if q1.MostConfusingDistractor == nil || *q1.MostConfusingDistractor != "B" {
+		t.Fatalf("q1 expected MostConfusingDistractor='B', got %v (dist=%+v)", q1.MostConfusingDistractor, q1.OptionDistribution)
+	}
+	for _, opt := range q1.OptionDistribution {
+		if opt.Option == "A" {
+			if !opt.IsCorrect || opt.Count != 2 || opt.IsDistractor {
+				t.Fatalf("q1 option A expected IsCorrect=true Count=2 IsDistractor=false, got %+v", opt)
+			}
+		}
+		if opt.Option == "B" {
+			if opt.IsCorrect || opt.Count != 1 || !opt.IsDistractor {
+				t.Fatalf("q1 option B expected IsCorrect=false Count=1 IsDistractor=true, got %+v", opt)
+			}
+		}
+	}
+
+	q2 := byID["q2"]
+	if q2.MostConfusingDistractor == nil || *q2.MostConfusingDistractor != "B" {
+		t.Fatalf("q2 expected MostConfusingDistractor='B', got %v (dist=%+v)", q2.MostConfusingDistractor, q2.OptionDistribution)
+	}
+	for _, opt := range q2.OptionDistribution {
+		if opt.Option == "A" {
+			if !opt.IsCorrect || opt.Count != 2 || opt.IsDistractor {
+				t.Fatalf("q2 option A expected IsCorrect=true Count=2 IsDistractor=false, got %+v", opt)
+			}
+		}
+	}
+}
+
 func TestWave1_StudentProfile360UnauthorizedRoleRejected(t *testing.T) {
 	svc := NewTeacherWorkflowService(nil, nil, nil, nil)
 	student := &auth.AuthUser{ID: "usr_stu_01", SchoolID: "sch_01", Role: "student"}

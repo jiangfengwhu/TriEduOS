@@ -84,6 +84,7 @@ import {
   buildInitialQuestionScoresMap,
   buildQuestionScoresPayload,
   computeQuestionScoresTotal,
+  hasAnyQuestionScoreEntry,
   type GradingDraftSnapshot,
 } from "./teacherAssignmentHelpers";
 
@@ -893,7 +894,7 @@ interface RedPenQuestionScoresSectionProps {
   questions: AssignmentQuestion[];
   questionScoresMap: Record<string, number>;
   maxScore: number;
-  onQuestionScoreChange: (questionId: string, nextVal: number) => void;
+  onQuestionScoreChange: (questionId: string, nextVal: number | undefined) => void;
   onSyncQuestionScores: () => void;
 }
 
@@ -904,6 +905,9 @@ const RedPenQuestionScoresSection = memo(function RedPenQuestionScoresSection({
   onQuestionScoreChange,
   onSyncQuestionScores,
 }: RedPenQuestionScoresSectionProps) {
+  const hasEntries = hasAnyQuestionScoreEntry(questions, questionScoresMap);
+  const summedScore = computeQuestionScoresTotal(questions, questionScoresMap);
+
   return (
     <div
       className="space-y-2 rounded-sm border border-line-soft bg-paper/70 p-2.5"
@@ -911,24 +915,37 @@ const RedPenQuestionScoresSection = memo(function RedPenQuestionScoresSection({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-bold text-ink">
-          逐题打分（已汇总 {computeQuestionScoresTotal(questions, questionScoresMap)} / {maxScore}{" "}
-          分）
+          {hasEntries ? `逐题打分（已汇总 ${summedScore} / ${maxScore} 分）` : "逐题打分（未录入）"}
         </span>
         <Button
           type="button"
           size="sm"
           variant="ghost"
-          className="h-6 px-2 text-xs text-ink-you"
+          disabled={!hasEntries}
+          title={
+            hasEntries
+              ? "将已录入的逐题分汇总写入红笔总分"
+              : "尚未录入逐题分，录入至少一题后方可汇总，防止误将总分清零"
+          }
+          className="h-6 px-2 text-xs text-ink-you disabled:cursor-not-allowed disabled:opacity-50"
           data-testid="grading-question-scores-sync-btn"
           onClick={onSyncQuestionScores}
         >
           汇总至总分
         </Button>
       </div>
+      {!hasEntries ? (
+        <p className="text-xs text-ink-muted" data-testid="grading-question-scores-empty-hint">
+          尚未录入逐题分；录入任一题分数后即可启用「汇总至总分」，避免误清零已有总分。
+        </p>
+      ) : null}
       <div className="space-y-1.5">
         {questions.map((q, qIdx) => {
           const qMax = Number(q.points) > 0 ? Number(q.points) : 10;
-          const qVal = questionScoresMap[q.id] ?? 0;
+          const hasVal =
+            typeof questionScoresMap[q.id] === "number" &&
+            Number.isFinite(questionScoresMap[q.id]);
+          const qVal = hasVal ? questionScoresMap[q.id] : "";
           return (
             <div key={q.id} className="flex items-center justify-between gap-2 text-xs">
               <span className="min-w-0 flex-1 truncate text-ink-soft" title={q.prompt}>
@@ -942,8 +959,14 @@ const RedPenQuestionScoresSection = memo(function RedPenQuestionScoresSection({
                   step={0.5}
                   data-testid={`grading-q-score-${q.id}`}
                   value={qVal}
+                  placeholder="—"
                   onChange={(e) => {
-                    const nextVal = Math.max(0, Math.min(qMax, Number(e.target.value) || 0));
+                    const raw = e.target.value.trim();
+                    if (raw === "") {
+                      onQuestionScoreChange(q.id, undefined);
+                      return;
+                    }
+                    const nextVal = Math.max(0, Math.min(qMax, Number(raw) || 0));
                     onQuestionScoreChange(q.id, nextVal);
                   }}
                   className="h-7 w-16 text-right font-mono text-xs tabular-nums"
@@ -1427,22 +1450,33 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
   }, []);
 
   const handleQuestionScoreChange = useCallback(
-    (questionId: string, nextVal: number) => {
-      setQuestionScoresTouched(true);
-      const updated = { ...questionScoresMapRef.current, [questionId]: nextVal };
+    (questionId: string, nextVal: number | undefined) => {
+      const updated = { ...questionScoresMapRef.current };
+      if (nextVal === undefined) {
+        delete updated[questionId];
+      } else {
+        updated[questionId] = nextVal;
+      }
       questionScoresMapRef.current = updated;
       setQuestionScoresMap(updated);
-      const summed = Math.min(
-        maxScore,
-        computeQuestionScoresTotal(gradingAssignment.questions, updated),
-      );
-      setScoreInput(summed);
-      setScoreTouched(true);
+      const hasEntries = hasAnyQuestionScoreEntry(gradingAssignment.questions, updated);
+      setQuestionScoresTouched(hasEntries);
+      if (hasEntries) {
+        const summed = Math.min(
+          maxScore,
+          computeQuestionScoresTotal(gradingAssignment.questions, updated),
+        );
+        setScoreInput(summed);
+        setScoreTouched(true);
+      }
     },
     [gradingAssignment.questions, maxScore],
   );
 
   const handleSyncQuestionScores = useCallback(() => {
+    if (!hasAnyQuestionScoreEntry(gradingAssignment.questions, questionScoresMapRef.current)) {
+      return;
+    }
     const total = Math.min(
       maxScore,
       computeQuestionScoresTotal(gradingAssignment.questions, questionScoresMapRef.current),

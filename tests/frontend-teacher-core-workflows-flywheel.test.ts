@@ -245,7 +245,7 @@ describe("教师端核心辅助函数行为回归测试", () => {
 
     const initial = buildInitialQuestionScoresMap(questions, mockSubmission);
     expect(initial.q1).toBe(18);
-    expect(initial.q2).toBe(0);
+    expect(initial.q2).toBeUndefined();
 
     const updated = { ...initial, q2: 26 };
     expect(computeQuestionScoresTotal(questions, updated)).toBe(44);

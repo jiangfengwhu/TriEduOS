@@ -69,6 +69,7 @@ import {
   returnSubmissionForRevision,
 } from "@/api";
 import { useMediaQuery } from "@/hooks/use-media-query";
+import { useI18n } from "@/i18n/context";
 import { isSubstituteClassRole } from "@/lib/class-role-capabilities";
 import { isAbortError, runWithConcurrency } from "@/lib/concurrency";
 import { buildQuestionAnalyticsRemediationContext } from "@/lib/remediation-context";
@@ -150,8 +151,11 @@ import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import type { RecycleBinFilterType } from "./TeacherRecycleBinPanel";
 import {
   buildAssignmentPrefillDraftFromAgent,
+  formatAssignmentProgressBadge,
   formatGradingVersionTriggerLabel,
+  normalizeQuestionOptionAnalytics,
   READONLY_QUESTION_TYPE_LABELS,
+  resolveAssignmentStatusStamp,
   resolvePooledAssignmentCardSeed,
   resolvePooledAssignmentStampSeed,
   resolveSubmissionAttachmentKeysLocal,
@@ -170,11 +174,15 @@ export {
   buildInitialQuestionScoresMap,
   buildQuestionScoresPayload,
   computeQuestionScoresTotal,
+  formatAssignmentProgressBadge,
   formatDateTimeLocalInput,
   formatGradingVersionTriggerLabel,
+  hasAnyQuestionScoreEntry,
   isAssignmentDraftDirty,
+  normalizeQuestionOptionAnalytics,
   normalizeRestoredAssignmentDraft,
   resolveAssignmentPrefillFormValues,
+  resolveAssignmentStatusStamp,
   resolvePooledAssignmentCardSeed,
   resolvePooledAssignmentStampSeed,
   type AssignmentTargetMode,
@@ -502,13 +510,12 @@ export const AssignmentCard = memo(function AssignmentCard({
   onEdit,
   onDelete,
 }: AssignmentCardProps) {
+  const { locale } = useI18n();
   const [rubricPopoverMounted, setRubricPopoverMounted] = useState(false);
   const [rubricPopoverOpen, setRubricPopoverOpen] = useState(false);
 
-  const statusInk =
-    asg.status === "published" ? "green" : asg.status === "closed" ? "ink" : "ink-you";
-  const statusText =
-    asg.status === "published" ? "LIVE" : asg.status === "closed" ? "CLOSED" : "DRAFT";
+  const statusStamp = resolveAssignmentStatusStamp(asg, locale);
+  const progressBadge = formatAssignmentProgressBadge(asg);
 
   const handleTriggerCollectRubric = () => {
     setRubricPopoverMounted(true);
@@ -523,14 +530,15 @@ export const AssignmentCard = memo(function AssignmentCard({
             {asg.titleZh}
           </IndexCardTitle>
           <Stamp
-            text={statusText}
+            text={statusStamp.text}
             shape="rect"
-            ink={statusInk}
-            w={62}
+            ink={statusStamp.ink}
+            w={66}
             h={24}
             tilt={-2}
             className="shrink-0"
-            seed={resolvePooledAssignmentStampSeed(statusText)}
+            data-testid={`assignment-status-stamp-${asg.id}`}
+            seed={resolvePooledAssignmentStampSeed(statusStamp.seedKey)}
           />
         </div>
       </IndexCardHeader>
@@ -545,6 +553,20 @@ export const AssignmentCard = memo(function AssignmentCard({
           <Badge variant="secondary" className="tabular-nums" disableInk>
             满分 {asg.maxScore ?? 100}
           </Badge>
+          {progressBadge ? (
+            <Badge
+              variant="outline"
+              disableInk
+              data-testid={`assignment-progress-badge-${asg.id}`}
+              className={
+                progressBadge.pendingCount > 0
+                  ? "border-red/45 text-red tabular-nums"
+                  : "tabular-nums"
+              }
+            >
+              {progressBadge.text}
+            </Badge>
+          ) : null}
           {asg.isScheduled ? (
             <Badge variant="outline" disableInk>
               定时发布
@@ -1570,9 +1592,10 @@ export function TeacherAssignmentsView({
                     {sub.submissionSource === "paper_scan" ? (
                       <Badge
                         variant="outline"
+                        disableInk
                         className={
                           isSelected
-                            ? "border-paper/50 bg-paper/15 text-xs text-paper"
+                            ? "border-ink/35 bg-paper text-xs font-semibold text-ink"
                             : "text-xs"
                         }
                       >
@@ -1581,10 +1604,12 @@ export function TeacherAssignmentsView({
                     ) : null}
                     {sub.status === "graded" ? (
                       <Badge
-                        variant="secondary"
+                        variant={isSelected ? "outline" : "secondary"}
+                        disableInk
+                        data-testid={`grading-queue-score-badge-${sub.id}`}
                         className={
                           isSelected
-                            ? "border-paper/45 bg-paper/20 tabular-nums text-xs text-paper"
+                            ? "border-ink/35 bg-paper font-semibold tabular-nums text-xs text-ink"
                             : "tabular-nums text-xs"
                         }
                       >
@@ -1593,9 +1618,11 @@ export function TeacherAssignmentsView({
                     ) : (
                       <Badge
                         variant="outline"
+                        disableInk
+                        data-testid={`grading-queue-status-badge-${sub.id}`}
                         className={
                           isSelected
-                            ? "border-paper/55 bg-paper/15 font-semibold text-xs text-paper"
+                            ? "border-ink/35 bg-paper font-semibold text-xs text-ink"
                             : "text-xs"
                         }
                       >
@@ -2173,8 +2200,17 @@ export function TeacherAssignmentsView({
               ) : (
                 <div className="space-y-3">
                   {questionAnalyticsData.questions.map((q) => {
+                    const matchedAsgQuestion = gradingAssignment.questions?.find(
+                      (item) => item.id === q.questionId,
+                    );
+                    const normalizedOptAnalytics = normalizeQuestionOptionAnalytics(
+                      q,
+                      matchedAsgQuestion?.options,
+                    );
+                    const optionDistribution = normalizedOptAnalytics.optionDistribution;
+                    const mostConfusingDistractor = normalizedOptAnalytics.mostConfusingDistractor;
                     const hasDetailBreakdown =
-                      (q.optionDistribution && q.optionDistribution.length > 0) ||
+                      optionDistribution.length > 0 ||
                       (q.subjectiveErrorSummary && q.subjectiveErrorSummary.length > 0);
                     return (
                       <Paper
@@ -2229,43 +2265,56 @@ export function TeacherAssignmentsView({
 
                           {hasDetailBreakdown ? (
                             <div className="min-w-0 space-y-2.5 border-t border-line-soft pt-2.5 lg:col-span-5 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-4">
-                              {q.optionDistribution && q.optionDistribution.length > 0 ? (
-                                <div className="space-y-1.5">
+                              {optionDistribution.length > 0 ? (
+                                <div className="space-y-2">
                                   <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs text-ink-muted">
                                     <span>选项分布</span>
-                                    {q.mostConfusingDistractor ? (
-                                      <Badge variant="destructive" className="text-xs">
-                                        最高干扰项：{q.mostConfusingDistractor}
+                                    {mostConfusingDistractor ? (
+                                      <Badge
+                                        variant="destructive"
+                                        className="max-w-full truncate text-xs"
+                                        title={`最高干扰项：${mostConfusingDistractor}`}
+                                        data-testid={`question-analytics-distractor-${q.questionId}`}
+                                      >
+                                        最高干扰项：{mostConfusingDistractor}
                                       </Badge>
                                     ) : null}
                                   </div>
-                                  <div className="space-y-1">
-                                    {q.optionDistribution.map((opt) => (
-                                      <div
-                                        key={opt.option}
-                                        className="flex items-center gap-2 text-xs tabular-nums"
-                                      >
-                                        <span className="w-10 font-mono font-bold text-ink">
-                                          {opt.option}
-                                          {opt.isCorrect ? " ✓" : ""}
-                                        </span>
-                                        <div className="h-2 flex-1 overflow-hidden rounded-full bg-paper-shade">
-                                          <div
-                                            className={`h-full ${
-                                              opt.isCorrect
-                                                ? "bg-green"
-                                                : opt.isDistractor
-                                                  ? "bg-red"
-                                                  : "bg-ink-you/60"
-                                            }`}
-                                            style={{ width: `${Math.max(2, Math.min(100, opt.percent))}%` }}
-                                          />
+                                  <div className="space-y-2">
+                                    {optionDistribution.map((opt) => {
+                                      const optLabel = `${opt.option}${opt.isCorrect ? " ✓" : ""}`;
+                                      return (
+                                        <div
+                                          key={opt.option}
+                                          className="space-y-1 text-xs tabular-nums"
+                                          data-testid={`question-analytics-option-${q.questionId}-${opt.option}`}
+                                        >
+                                          <div className="flex items-center justify-between gap-2">
+                                            <span
+                                              className="min-w-0 flex-1 truncate font-mono font-bold text-ink"
+                                              title={optLabel}
+                                            >
+                                              {optLabel}
+                                            </span>
+                                            <span className="shrink-0 text-right text-ink-muted">
+                                              {opt.count}人 ({opt.percent.toFixed(0)}%)
+                                            </span>
+                                          </div>
+                                          <div className="h-2 w-full overflow-hidden rounded-full bg-paper-shade">
+                                            <div
+                                              className={`h-full ${
+                                                opt.isCorrect
+                                                  ? "bg-green"
+                                                  : opt.isDistractor
+                                                    ? "bg-red"
+                                                    : "bg-ink-you/60"
+                                              }`}
+                                              style={{ width: `${Math.max(2, Math.min(100, opt.percent))}%` }}
+                                            />
+                                          </div>
                                         </div>
-                                        <span className="w-20 text-right text-ink-muted">
-                                          {opt.count}人 ({opt.percent.toFixed(0)}%)
-                                        </span>
-                                      </div>
-                                    ))}
+                                      );
+                                    })}
                                   </div>
                                 </div>
                               ) : null}
