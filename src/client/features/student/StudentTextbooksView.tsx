@@ -27,6 +27,7 @@ import type {
   AnnotationColor,
   ChapterProgressStatus,
   K12Stage,
+  Locale,
   StudentChapterProgressItem,
   TextbookAnnotationItem,
   TextbookChapterNode,
@@ -35,6 +36,7 @@ import type {
   UserRole,
   WorkbenchTextbookItem,
 } from "@shared/types";
+import { useI18n } from "@/i18n/context";
 import {
   addWorkbenchTextbooks,
   createDocumentAnnotationApi,
@@ -135,6 +137,16 @@ export interface StudentTextbooksViewProps {
   onLaunchTutor?: (ctx?: TutorLaunchContext) => void;
   pendingEntityFocus?: PendingEntityFocus | null;
   onClearEntityFocus?: () => void;
+}
+
+export function getTextbookSemesterStampText(
+  semester?: string | null,
+  locale: Locale = "zh-CN",
+): string {
+  const isEn = locale === "en";
+  if (semester?.includes("上")) return isEn ? "TERM 1" : "上册";
+  if (semester?.includes("下")) return isEn ? "TERM 2" : "下册";
+  return isEn ? "BOOK" : "全一册";
 }
 
 export function resolveStageFromGradeLevel(gradeLevel?: number | null): K12Stage | "all" {
@@ -290,6 +302,7 @@ export function StudentTextbooksView({
   pendingEntityFocus,
   onClearEntityFocus,
 }: StudentTextbooksViewProps) {
+  const { locale } = useI18n();
   const { guardWrite } = useRoleSandboxWriteGuard("学生");
   const [loading, setLoading] = useState(true);
   const [shelfItems, setShelfItems] = useState<WorkbenchTextbookItem[]>([]);
@@ -1286,7 +1299,11 @@ export function StudentTextbooksView({
               <ListTree className="size-4" />
               <span>章节目录</span>
             </Button>
-            <span className="max-w-52 truncate font-hand text-base font-bold text-ink">
+            <span
+              title={activeBook.titleZh}
+              data-testid="textbook-reader-title"
+              className="max-w-52 truncate font-hand text-base font-bold text-ink"
+            >
               {activeBook.titleZh}
             </span>
             {isChapterReadingMode ? (
@@ -1539,9 +1556,24 @@ export function StudentTextbooksView({
                           >
                             <span>
                               {isCurrentPageScanned
-                                ? "当前页为扫描图像页，尚未提取正文文本，请点击上方工具栏「OCR 补识本页」触发单页识别。"
-                                : "当前页暂无解析分块文本，请点击上方工具栏「OCR 补识本页」提取本页正文。"}
+                                ? "当前页为扫描图像页，尚未提取正文文本，可点击右侧按钮触发单页 OCR 补识。"
+                                : "当前页暂无解析分块文本，可点击右侧按钮提取本页正文。"}
                             </span>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={isOcrRunning}
+                              data-testid="textbook-inline-ocr-btn"
+                              onClick={() => void handleRunPageOcr()}
+                            >
+                              {isOcrRunning ? (
+                                <Loader2 className="size-3.5 animate-spin text-marker" />
+                              ) : (
+                                <ScanText className="size-3.5 text-ink-you" />
+                              )}
+                              <span>{isOcrRunning ? "正在 OCR 补识..." : "立即 OCR 补识"}</span>
+                            </Button>
                           </div>
                         ) : null}
                         <p>
@@ -1731,7 +1763,7 @@ export function StudentTextbooksView({
               {notesTab === "page" ? (
                 <>
                   {/* 侧边栏零输入原则：仅保留批注概览与触发按钮，实际编写在 PDF 主画布下方非遮挡区展开 */}
-                  <Paper stock="index-card" seed="pdf-margin-form" className="space-y-3 p-4">
+                  <Paper stock="index-card" rules="none" seed="pdf-margin-form" className="space-y-3 p-4">
                     <div className="flex items-center justify-between gap-2">
                       <h3 className="flex items-center gap-1.5 font-hand text-base font-bold text-ink">
                         <MessageSquarePlus className="size-4 text-marker" />
@@ -1972,7 +2004,7 @@ export function StudentTextbooksView({
     <div className="flex flex-col gap-6" data-student-view="textbooks">
       <Paper
         stock="paper"
-        rules="ruled"
+        rules="none"
         fastener="clip"
         fastenerClassName="right-3 sm:right-4"
         seed="student-bookshelf-header"
@@ -2072,7 +2104,7 @@ export function StudentTextbooksView({
       {loading ? (
         <WorkbenchSectionSkeleton rows={3} seed="student-skeleton-sheet" />
       ) : filteredShelf.length === 0 ? (
-        <Paper stock="index-card" seed="bookshelf-empty" className="p-8">
+        <Paper stock="index-card" rules="none" seed="bookshelf-empty" className="p-8">
           <Empty>
             <EmptyMedia pose="sketch" size={84} seed="bookshelf-empty-mascot" />
             <EmptyHeader>
@@ -2093,7 +2125,7 @@ export function StudentTextbooksView({
               resumeMap[book.id],
             );
             return (
-              <IndexCard key={book.id} seed={`book-card-${book.id}`} hole>
+              <IndexCard key={book.id} seed={`book-card-${book.id}`} rules="none" hole>
                 <IndexCardHeader className="h-auto min-h-[49px] flex-row items-start justify-between gap-2 pt-2 pb-2.5">
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -2101,18 +2133,15 @@ export function StudentTextbooksView({
                       <Badge variant="secondary">{book.gradeLevel} 年级</Badge>
                       {book.isCustom ? <Badge variant="default">校本</Badge> : null}
                     </div>
-                    <IndexCardTitle className="font-hand text-base leading-snug font-bold text-ink">
+                    <IndexCardTitle
+                      title={book.titleZh}
+                      className="line-clamp-2 whitespace-normal font-hand text-base leading-snug font-bold text-ink"
+                    >
                       {book.titleZh}
                     </IndexCardTitle>
                   </div>
                   <Stamp
-                    text={
-                      book.semester?.includes("上")
-                        ? "TERM 1"
-                        : book.semester?.includes("下")
-                          ? "TERM 2"
-                          : "BOOK"
-                    }
+                    text={getTextbookSemesterStampText(book.semester, locale)}
                     shape="rect"
                     ink="ink-you"
                     w={66}
@@ -2290,7 +2319,9 @@ export function StudentTextbooksView({
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
-                          <p className="truncate font-hand text-sm font-bold text-ink">{b.titleZh}</p>
+                          <p title={b.titleZh} className="truncate font-hand text-sm font-bold text-ink">
+                            {b.titleZh}
+                          </p>
                           {b.isCustom ? <Badge variant="secondary">校本</Badge> : null}
                         </div>
                         <p className="text-xs text-ink-muted">
