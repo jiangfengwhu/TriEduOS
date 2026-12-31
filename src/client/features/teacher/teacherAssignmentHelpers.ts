@@ -6,6 +6,8 @@ import type {
   CloneAssignmentRequest,
   GradeReleasePolicy,
   LessonPlanToAssignmentDraft,
+  QuestionAnalyticsItem,
+  QuestionAnalyticsOptionItem,
   QuestionScoreItem,
   SubmissionItem,
 } from "@shared/types";
@@ -84,9 +86,238 @@ export function resolvePooledAssignmentCardSeed(assignmentId: string): string {
   return `asg-card-pool-${bucket}`;
 }
 
+export interface AssignmentStatusStamp {
+  text: string;
+  ink: "green" | "ink" | "ink-you";
+  seedKey: "live" | "closed" | "draft";
+  isOverdue: boolean;
+}
+
+export function resolveAssignmentStatusStamp(
+  assignment: Pick<AssignmentItem, "status" | "dueAt">,
+  locale: string = "zh-CN",
+  now: Date = new Date(),
+): AssignmentStatusStamp {
+  const isZh = locale.toLowerCase().startsWith("zh");
+  if (assignment.status === "draft") {
+    return {
+      text: isZh ? "草稿" : "DRAFT",
+      ink: "ink-you",
+      seedKey: "draft",
+      isOverdue: false,
+    };
+  }
+  const dueMs = assignment.dueAt ? Date.parse(assignment.dueAt) : Number.NaN;
+  const isOverdue = !Number.isNaN(dueMs) && dueMs < now.getTime();
+  if (assignment.status === "closed" || isOverdue) {
+    return {
+      text: isZh ? "已截止" : "CLOSED",
+      ink: "ink",
+      seedKey: "closed",
+      isOverdue: true,
+    };
+  }
+  return {
+    text: isZh ? "进行中" : "LIVE",
+    ink: "green",
+    seedKey: "live",
+    isOverdue: false,
+  };
+}
+
+export interface AssignmentProgressBadge {
+  text: string;
+  submittedCount: number;
+  totalStudents: number | null;
+  gradedCount: number | null;
+  pendingCount: number;
+}
+
+export function formatAssignmentProgressBadge(
+  assignment: Pick<
+    AssignmentItem,
+    "submittedCount" | "totalStudents" | "draftGradedCount" | "releasedGradedCount"
+  >,
+): AssignmentProgressBadge | null {
+  const hasSubmitted = typeof assignment.submittedCount === "number";
+  const hasTotal = typeof assignment.totalStudents === "number" && assignment.totalStudents >= 0;
+  if (!hasSubmitted && !hasTotal) return null;
+
+  const submittedCount = Math.max(0, assignment.submittedCount ?? 0);
+  const totalStudents = hasTotal ? Math.max(0, assignment.totalStudents ?? 0) : null;
+  const hasGradedStats =
+    typeof assignment.draftGradedCount === "number" ||
+    typeof assignment.releasedGradedCount === "number";
+  const gradedCount = hasGradedStats
+    ? Math.max(0, (assignment.draftGradedCount ?? 0) + (assignment.releasedGradedCount ?? 0))
+    : null;
+  const pendingCount = gradedCount !== null ? Math.max(0, submittedCount - gradedCount) : 0;
+
+  const base =
+    totalStudents !== null ? `已交 ${submittedCount}/${totalStudents}` : `已交 ${submittedCount}`;
+  let text = base;
+  if (gradedCount !== null) {
+    if (pendingCount > 0) {
+      text = `${base} · 待批 ${pendingCount}`;
+    } else if (submittedCount > 0) {
+      text = `${base} · 已批完`;
+    }
+  }
+
+  return {
+    text,
+    submittedCount,
+    totalStudents,
+    gradedCount,
+    pendingCount,
+  };
+}
+
 export function resolvePooledAssignmentStampSeed(statusText: string): string {
   const normalized = statusText.trim().toLowerCase() || "draft";
   return `asg-st-${normalized}`;
+}
+
+function normalizeObjectiveTextForMatch(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/（/g, "(")
+    .replace(/）/g, ")")
+    .replace(/，/g, ",")
+    .replace(/。/g, ".")
+    .replace(/：/g, ":")
+    .replace(/；/g, ";")
+    .replace(/\s+/g, "");
+}
+
+function extractOptionLetterLocal(raw: string): string {
+  const trimmed = raw.trim();
+  if (/^[A-Za-z]$/.test(trimmed)) return trimmed.toUpperCase();
+  const m = trimmed.match(/^([A-Za-z])\s*[.、:：)）]\s*/);
+  return m ? m[1].toUpperCase() : "";
+}
+
+function stripOptionPrefixLocal(raw: string): string {
+  return raw.trim().replace(/^[A-Za-z]\s*[.、:：)）]\s*/, "").trim();
+}
+
+export function normalizeQuestionOptionAnalytics(
+  question: Pick<
+    QuestionAnalyticsItem,
+    "answerKey" | "answeredCount" | "optionDistribution" | "mostConfusingDistractor"
+  >,
+  assignmentOptions?: string[],
+): {
+  optionDistribution: QuestionAnalyticsOptionItem[];
+  mostConfusingDistractor: string | null;
+} {
+  const rawDist = question.optionDistribution ?? [];
+  if (rawDist.length === 0) {
+    return { optionDistribution: [], mostConfusingDistractor: null };
+  }
+
+  const options = Array.isArray(assignmentOptions) ? assignmentOptions : [];
+  const textToLetter = new Map<string, string>();
+  const letterToDisplay = new Map<string, string>();
+  options.forEach((opt, idx) => {
+    const letter = extractOptionLetterLocal(opt) || String.fromCharCode(65 + idx);
+    const fullNorm = normalizeObjectiveTextForMatch(opt);
+    const bodyNorm = normalizeObjectiveTextForMatch(stripOptionPrefixLocal(opt));
+    if (fullNorm) textToLetter.set(fullNorm, letter);
+    if (bodyNorm) textToLetter.set(bodyNorm, letter);
+    letterToDisplay.set(letter, letter);
+  });
+
+  const canonicalize = (raw: string): string => {
+    const trimmed = raw.trim();
+    if (!trimmed) return "";
+    const fullNorm = normalizeObjectiveTextForMatch(trimmed);
+    const bodyNorm = normalizeObjectiveTextForMatch(stripOptionPrefixLocal(trimmed));
+    if (fullNorm && textToLetter.has(fullNorm)) return textToLetter.get(fullNorm)!;
+    if (bodyNorm && textToLetter.has(bodyNorm)) return textToLetter.get(bodyNorm)!;
+    const letter = extractOptionLetterLocal(trimmed);
+    if (letter && (letterToDisplay.size === 0 || letterToDisplay.has(letter))) {
+      return letter;
+    }
+    return trimmed;
+  };
+
+  const answerKeyRaw = (question.answerKey ?? "").trim();
+  const canonicalAnswer = answerKeyRaw ? canonicalize(answerKeyRaw) : "";
+  const answerFullNorm = answerKeyRaw ? normalizeObjectiveTextForMatch(answerKeyRaw) : "";
+  const answerBodyNorm = answerKeyRaw
+    ? normalizeObjectiveTextForMatch(stripOptionPrefixLocal(answerKeyRaw))
+    : "";
+
+  const isBucketCorrect = (label: string, flagFromApi: boolean): boolean => {
+    if (flagFromApi) return true;
+    if (!answerKeyRaw) return false;
+    const canonicalLabel = canonicalize(label);
+    if (canonicalAnswer && canonicalLabel.toUpperCase() === canonicalAnswer.toUpperCase()) {
+      return true;
+    }
+    const labelFullNorm = normalizeObjectiveTextForMatch(label);
+    const labelBodyNorm = normalizeObjectiveTextForMatch(stripOptionPrefixLocal(label));
+    if (answerFullNorm && labelFullNorm === answerFullNorm) return true;
+    if (answerBodyNorm && labelBodyNorm && labelBodyNorm === answerBodyNorm) return true;
+    return false;
+  };
+
+  const merged = new Map<
+    string,
+    { option: string; count: number; isCorrect: boolean }
+  >();
+  const order: string[] = [];
+
+  for (const item of rawDist) {
+    const canonical = canonicalize(item.option) || item.option;
+    const isCorr = isBucketCorrect(item.option, Boolean(item.isCorrect)) || isBucketCorrect(canonical, false);
+    const existing = merged.get(canonical);
+    if (existing) {
+      existing.count += item.count;
+      existing.isCorrect = existing.isCorrect || isCorr;
+    } else {
+      merged.set(canonical, {
+        option: canonical,
+        count: item.count,
+        isCorrect: isCorr,
+      });
+      order.push(canonical);
+    }
+  }
+
+  const totalCount = Math.max(
+    question.answeredCount ?? 0,
+    Array.from(merged.values()).reduce((sum, item) => sum + item.count, 0),
+  );
+
+  let maxWrongCount = 0;
+  let mostConfusing: string | null = null;
+  for (const key of order) {
+    const entry = merged.get(key)!;
+    if (!entry.isCorrect && entry.count > maxWrongCount) {
+      maxWrongCount = entry.count;
+      mostConfusing = entry.option;
+    }
+  }
+
+  const optionDistribution: QuestionAnalyticsOptionItem[] = order.map((key) => {
+    const entry = merged.get(key)!;
+    const percent = totalCount > 0 ? Math.round((entry.count / totalCount) * 10000) / 100 : 0;
+    return {
+      option: entry.option,
+      count: entry.count,
+      percent,
+      isCorrect: entry.isCorrect,
+      isDistractor: !entry.isCorrect && mostConfusing !== null && entry.option === mostConfusing,
+    };
+  });
+
+  return {
+    optionDistribution,
+    mostConfusingDistractor: mostConfusing,
+  };
 }
 
 export function resolveSubmissionAttachmentKeysLocal(
@@ -122,13 +353,22 @@ export function buildInitialQuestionScoresMap(
   }
   for (const q of questions) {
     const saved = existing.get(q.id);
-    if (saved && typeof saved.score === "number") {
+    if (saved && typeof saved.score === "number" && Number.isFinite(saved.score)) {
       map[q.id] = saved.score;
-    } else {
-      map[q.id] = 0;
     }
   }
   return map;
+}
+
+export function hasAnyQuestionScoreEntry(
+  questions: AssignmentQuestion[] | undefined,
+  scoresMap: Record<string, number>,
+): boolean {
+  if (!questions || questions.length === 0) return false;
+  return questions.some((q) => {
+    const val = scoresMap[q.id];
+    return typeof val === "number" && Number.isFinite(val);
+  });
 }
 
 export function computeQuestionScoresTotal(

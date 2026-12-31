@@ -8,13 +8,13 @@ import type { Accent } from "@/lib/ink/paper/props"
 import { indexCardRecipe } from "@/lib/ink/recipes/index-card-ink"
 import { cn } from "@/lib/utils"
 
-type IndexCardProps = Omit<PaperProps, "stock" | "rules"> & {
+type IndexCardProps = Omit<PaperProps, "stock"> & {
   hole?: boolean
   flag?: Accent | false
   stack?: 0 | 1 | 2 | 3
 }
 
-function IndexCard({ className, children, ref, hole = false, flag = false, stack = 0, as = "div", seed, tilt, size, style, ...props }: IndexCardProps) {
+function IndexCard({ className, children, ref, hole = false, flag = false, stack = 0, rules = "index", as = "div", seed, tilt, size, style, ...props }: IndexCardProps) {
   const o = usePaperDecor({
     recipe: indexCardRecipe,
     params: { hole, flag: flag || "none", stack },
@@ -31,7 +31,7 @@ function IndexCard({ className, children, ref, hole = false, flag = false, stack
       data-slot="index-card"
       as={as}
       stock="index-card"
-      rules="index"
+      rules={rules}
       size={size}
       {...o.paper}
       {...props}

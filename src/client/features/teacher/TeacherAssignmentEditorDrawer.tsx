@@ -253,6 +253,8 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
 
   // Built-in AI Exam Parse & Structured Split slot state
   const [examFile, setExamFile] = useState<File | null>(null);
+  const [examFileDragOver, setExamFileDragOver] = useState(false);
+  const examFileInputRef = useRef<HTMLInputElement | null>(null);
   const [examPasteText, setExamPasteText] = useState("");
   const [examParsedTitleHint, setExamParsedTitleHint] = useState("");
   const [questionDraftNonce, setQuestionDraftNonce] = useState(0);
@@ -2402,18 +2404,90 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                 </div>
 
                 <div className="space-y-2 rounded-sm border border-line-soft bg-paper/75 p-3">
-                  <Label htmlFor="asg-exam-file" className="text-xs">
+                  <Label htmlFor="asg-exam-file" className="text-xs font-bold text-ink">
                     方式一：上传试卷文件（PDF / Word / 图片）
                   </Label>
-                  <Input
+                  <input
+                    ref={examFileInputRef}
                     id="asg-exam-file"
                     type="file"
                     accept=".pdf,.doc,.docx,.png,.jpg,.jpeg"
+                    className="sr-only"
+                    data-testid="assignment-exam-file-input"
                     onChange={(e) => setExamFile(e.target.files?.[0] ?? null)}
                   />
-                  {examFile ? (
-                    <p className="truncate text-xs text-ink-muted">已选文件：{examFile.name}</p>
-                  ) : null}
+                  <div
+                    role="region"
+                    aria-label="试卷文件上传区"
+                    data-testid="assignment-exam-file-dropzone"
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setExamFileDragOver(true);
+                    }}
+                    onDragLeave={() => setExamFileDragOver(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setExamFileDragOver(false);
+                      const dropped = e.dataTransfer.files?.[0] ?? null;
+                      if (dropped) {
+                        setExamFile(dropped);
+                      }
+                    }}
+                    className={`flex flex-col gap-2 rounded-sm border border-dashed p-3 transition-colors ${
+                      examFileDragOver
+                        ? "border-ink-you bg-paper-shade/60"
+                        : "border-line bg-paper/60 hover:bg-paper-shade/35"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        data-testid="assignment-exam-file-trigger"
+                        onClick={() => examFileInputRef.current?.click()}
+                      >
+                        <FileUp className="size-3.5" />
+                        <span>
+                          {examFile ? "重新选择试卷文件" : "选择试卷文件（PDF / Word / 图片）"}
+                        </span>
+                      </Button>
+                      <span className="text-xs text-ink-muted">
+                        支持点击选择或拖拽上传
+                      </span>
+                    </div>
+                    {examFile ? (
+                      <div
+                        className="flex items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper px-2.5 py-1.5 text-xs"
+                        data-testid="assignment-exam-file-selected"
+                      >
+                        <span className="min-w-0 flex-1 truncate text-ink" title={examFile.name}>
+                          已选文件：{examFile.name}
+                        </span>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          aria-label="清除已选试卷文件"
+                          data-testid="assignment-exam-file-clear"
+                          className="h-6 px-1.5 text-ink-muted hover:text-red"
+                          onClick={() => {
+                            setExamFile(null);
+                            if (examFileInputRef.current) {
+                              examFileInputRef.current.value = "";
+                            }
+                          }}
+                        >
+                          <X className="size-3.5" />
+                          <span>清除</span>
+                        </Button>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-ink-muted">
+                        暂未选择文件，支持 PDF、DOC/DOCX 与 PNG/JPG 试卷图片。
+                      </p>
+                    )}
+                  </div>
                 </div>
 
                 <div className="space-y-2 rounded-sm border border-line-soft bg-paper/75 p-3">

@@ -786,9 +786,9 @@ func AnalyzeAssignmentQuestions(questionsJSON string, submissions []SubmissionAn
 			if ans != "" {
 				answeredCnt++
 				if isObj {
-					key := extractOptionLetter(ans)
+					key := canonicalizeObjectiveOption(ans, q.Options, q.AllowMultiple)
 					if key == "" {
-						key = ans
+						key = strings.TrimSpace(ans)
 					}
 					optCounts[key]++
 				}
@@ -867,6 +867,7 @@ func AnalyzeAssignmentQuestions(questionsJSON string, submissions []SubmissionAn
 				}
 			}
 			slices.Sort(optLabels)
+			canonicalAnswerKey := canonicalizeObjectiveOption(q.AnswerKey, q.Options, q.AllowMultiple)
 			maxWrongCnt := 0
 			mostWrongOpt := ""
 			for _, label := range optLabels {
@@ -875,7 +876,7 @@ func AnalyzeAssignmentQuestions(questionsJSON string, submissions []SubmissionAn
 				if answeredCnt > 0 {
 					pct = round2((float64(cnt) / float64(answeredCnt)) * 100.0)
 				}
-				isCorr := strings.TrimSpace(q.AnswerKey) != "" && GradeObjectiveAssignmentQuestion(label, q)
+				isCorr := isObjectiveOptionLabelCorrect(label, q, canonicalAnswerKey)
 				if !isCorr && cnt > maxWrongCnt {
 					maxWrongCnt = cnt
 					mostWrongOpt = label
@@ -891,7 +892,7 @@ func AnalyzeAssignmentQuestions(questionsJSON string, submissions []SubmissionAn
 				v := mostWrongOpt
 				mostConfusing = &v
 				for i := range optDist {
-					if optDist[i].Option == mostWrongOpt {
+					if !optDist[i].IsCorrect && optDist[i].Option == mostWrongOpt {
 						optDist[i].IsDistractor = true
 					}
 				}
@@ -946,6 +947,66 @@ func AnalyzeAssignmentQuestions(questionsJSON string, submissions []SubmissionAn
 	})
 
 	return items
+}
+
+// canonicalizeObjectiveOption maps an objective answer or answerKey (whether option letter like "A"
+// or full/body option text like "(3, 5)，开口向下") onto its canonical option letter when matching q.Options.
+func canonicalizeObjectiveOption(raw string, options []string, allowMultiple bool) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if allowMultiple {
+		return trimmed
+	}
+
+	rawFullNorm := normalizeAnswerForCheck(trimmed)
+	rawBodyNorm := normalizeAnswerForCheck(stripOptionPrefix(trimmed))
+	knownLetters := make(map[string]struct{}, len(options))
+
+	for i, opt := range options {
+		letter := extractOptionLetter(opt)
+		if letter == "" {
+			letter = string(rune('A' + i))
+		}
+		knownLetters[letter] = struct{}{}
+		optFullNorm := normalizeAnswerForCheck(opt)
+		optBodyNorm := normalizeAnswerForCheck(stripOptionPrefix(opt))
+		if (rawFullNorm != "" && rawFullNorm == optFullNorm) ||
+			(rawBodyNorm != "" && optBodyNorm != "" && rawBodyNorm == optBodyNorm) {
+			return letter
+		}
+	}
+
+	if letter := extractOptionLetter(trimmed); letter != "" {
+		if len(knownLetters) == 0 {
+			return letter
+		}
+		if _, ok := knownLetters[letter]; ok {
+			return letter
+		}
+	}
+	return trimmed
+}
+
+func isObjectiveOptionLabelCorrect(label string, q AssignmentQuestion, canonicalAnswerKey string) bool {
+	if strings.TrimSpace(q.AnswerKey) == "" {
+		return false
+	}
+	if GradeObjectiveAssignmentQuestion(label, q) {
+		return true
+	}
+	if canonicalAnswerKey != "" && strings.EqualFold(strings.TrimSpace(label), canonicalAnswerKey) {
+		return true
+	}
+	labelNorm := normalizeAnswerForCheck(label)
+	keyNorm := normalizeAnswerForCheck(q.AnswerKey)
+	if labelNorm != "" && labelNorm == keyNorm {
+		return true
+	}
+	labelBody := normalizeAnswerForCheck(stripOptionPrefix(label))
+	keyBody := normalizeAnswerForCheck(stripOptionPrefix(q.AnswerKey))
+	return labelBody != "" && keyBody != "" && labelBody == keyBody
 }
 
 func (s *TeacherWorkflowService) GetAssignmentQuestionAnalytics(ctx context.Context, user *auth.AuthUser, assignmentID string) (map[string]any, error) {

@@ -1335,8 +1335,8 @@ const GradebookRow = memo(function GradebookRow({
       <TableCell
         className={
           isHighlighted
-            ? "sticky left-0 z-10 bg-ink-you/10 font-hand font-bold text-ink"
-            : "sticky left-0 z-10 bg-paper font-hand font-bold text-ink"
+            ? "sticky left-0 z-10 border-r border-line-soft bg-[color-mix(in_srgb,var(--ll-ink-you)_12%,var(--ll-paper))] font-hand font-bold text-ink"
+            : "sticky left-0 z-10 border-r border-line-soft bg-paper font-hand font-bold text-ink"
         }
       >
         <div className="flex flex-wrap items-center gap-1.5">
@@ -1389,7 +1389,11 @@ const GradebookRow = memo(function GradebookRow({
         />
       ))}
       <TableCell
-        className="text-right font-mono font-bold tabular-nums text-ink"
+        className={
+          isHighlighted
+            ? "sticky right-0 z-10 border-l border-line-soft bg-[color-mix(in_srgb,var(--ll-ink-you)_12%,var(--ll-paper))] text-right font-mono font-bold tabular-nums text-ink shadow-[-4px_0_8px_-6px_rgba(42,36,32,0.18)]"
+            : "sticky right-0 z-10 border-l border-line-soft bg-paper text-right font-mono font-bold tabular-nums text-ink shadow-[-4px_0_8px_-6px_rgba(42,36,32,0.18)]"
+        }
         data-testid={`gradebook-total-cell-${student.studentId}`}
       >
         <div>{displayScore.value !== null ? displayScore.value.toFixed(1) : "--"}</div>
@@ -1413,7 +1417,7 @@ const GradebookDistributionCard = memo(function GradebookDistributionCard({
   statistics,
 }: GradebookDistributionCardProps) {
   return (
-    <IndexCard seed="gradebook-dist-card" hole className="h-full">
+    <IndexCard seed="gradebook-dist-card" rules="none" hole className="h-full">
       <IndexCardHeader>
         <IndexCardTitle className="font-hand text-lg font-bold text-ink">
           班级成绩分布纸墨图
@@ -2901,7 +2905,8 @@ export function TeacherGradebookView({
                     );
                   })}
                   <TableHead
-                    className="min-w-24 text-right font-bold"
+                    className="sticky right-0 z-10 min-w-24 border-l border-line-soft bg-paper text-right font-bold shadow-[-4px_0_8px_-6px_rgba(42,36,32,0.18)]"
+                    data-testid="gradebook-total-header"
                     aria-sort={
                       sortState?.key.kind === "total"
                         ? sortState.direction === "asc"
@@ -2979,7 +2984,7 @@ export function TeacherGradebookView({
         </div>
 
         <div className="lg:col-span-5">
-          <IndexCard seed="gradebook-weak-card" hole className="h-full">
+          <IndexCard seed="gradebook-weak-card" rules="none" hole className="h-full">
             <IndexCardHeader>
               <IndexCardTitle className="font-hand text-lg font-bold text-ink">
                 薄弱知识点排查卡
