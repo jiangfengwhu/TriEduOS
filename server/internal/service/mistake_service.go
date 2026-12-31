@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"crypto/md5"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -2104,6 +2106,25 @@ func SelectMistakeImportCandidates(
 	}}, 0
 }
 
+func dedupeMistakeImportCandidates(cands []MistakeImportCandidate) (unique []MistakeImportCandidate, hashes []string, texts []string, batchSkipped int) {
+	seen := make(map[string]struct{}, len(cands))
+	unique = make([]MistakeImportCandidate, 0, len(cands))
+	hashes = make([]string, 0, len(cands))
+	texts = make([]string, 0, len(cands))
+	for _, c := range cands {
+		if _, dup := seen[c.QuestionText]; dup {
+			batchSkipped++
+			continue
+		}
+		seen[c.QuestionText] = struct{}{}
+		unique = append(unique, c)
+		sum := md5.Sum([]byte(c.QuestionText))
+		hashes = append(hashes, hex.EncodeToString(sum[:]))
+		texts = append(texts, c.QuestionText)
+	}
+	return unique, hashes, texts, batchSkipped
+}
+
 func (s *MistakeService) ImportFromSubmission(ctx context.Context, student *auth.AuthUser, in ImportMistakeFromSubmissionInput) (map[string]any, error) {
 	pool := s.repo.Pool()
 	var (
@@ -2113,6 +2134,7 @@ func (s *MistakeService) ImportFromSubmission(ctx context.Context, student *auth
 		aiFeedbackJSON                                                                       *string
 		subjectZh                                                                            *string
 		tbID, chID                                                                           *string
+		tbTitleZh, tbTitleEn, chTitleZh, chTitleEn                                           *string
 	)
 	var err error
 	if strings.TrimSpace(in.SubmissionID) != "" {
@@ -2121,26 +2143,40 @@ func (s *MistakeService) ImportFromSubmission(ctx context.Context, student *auth
 			`SELECT s.id, s.assignment_id, a.class_id, a.course_id, a.title_zh, s.content, s.answers_json,
 			        a.questions_json, COALESCE(a.knowledge_points_json, '[]'),
 			        s.question_scores_json, s.feedback, s.ai_feedback_json,
-			        sc.name_zh, a.textbook_id, a.chapter_id
+			        sc.name_zh, a.textbook_id, a.chapter_id,
+			        tb.title_zh, tb.title_en, tc.title_zh, tc.title_en
 			 FROM submissions s
 			 JOIN assignments a ON a.id = s.assignment_id
 			 LEFT JOIN subjects_courses sc ON sc.id = a.course_id
+			 LEFT JOIN textbooks tb ON tb.id = a.textbook_id
+			 LEFT JOIN textbook_chapters tc ON tc.id = a.chapter_id
 			 WHERE s.id = $1 AND s.student_user_id = $2 AND a.deleted_at IS NULL LIMIT 1`,
 			strings.TrimSpace(in.SubmissionID), student.ID,
-		).Scan(&subID, &asgID, &classID, &courseID, &titleZh, &content, &ansJSON, &qsJSON, &knowledgePtsJSON, &qScoresJSON, &teacherFeedback, &aiFeedbackJSON, &subjectZh, &tbID, &chID)
+		).Scan(
+			&subID, &asgID, &classID, &courseID, &titleZh, &content, &ansJSON,
+			&qsJSON, &knowledgePtsJSON, &qScoresJSON, &teacherFeedback, &aiFeedbackJSON,
+			&subjectZh, &tbID, &chID, &tbTitleZh, &tbTitleEn, &chTitleZh, &chTitleEn,
+		)
 	} else if strings.TrimSpace(in.AssignmentID) != "" {
 		err = pool.QueryRow(
 			ctx,
 			`SELECT s.id, s.assignment_id, a.class_id, a.course_id, a.title_zh, s.content, s.answers_json,
 			        a.questions_json, COALESCE(a.knowledge_points_json, '[]'),
 			        s.question_scores_json, s.feedback, s.ai_feedback_json,
-			        sc.name_zh, a.textbook_id, a.chapter_id
+			        sc.name_zh, a.textbook_id, a.chapter_id,
+			        tb.title_zh, tb.title_en, tc.title_zh, tc.title_en
 			 FROM submissions s
 			 JOIN assignments a ON a.id = s.assignment_id
 			 LEFT JOIN subjects_courses sc ON sc.id = a.course_id
+			 LEFT JOIN textbooks tb ON tb.id = a.textbook_id
+			 LEFT JOIN textbook_chapters tc ON tc.id = a.chapter_id
 			 WHERE s.assignment_id = $1 AND s.student_user_id = $2 AND a.deleted_at IS NULL LIMIT 1`,
 			strings.TrimSpace(in.AssignmentID), student.ID,
-		).Scan(&subID, &asgID, &classID, &courseID, &titleZh, &content, &ansJSON, &qsJSON, &knowledgePtsJSON, &qScoresJSON, &teacherFeedback, &aiFeedbackJSON, &subjectZh, &tbID, &chID)
+		).Scan(
+			&subID, &asgID, &classID, &courseID, &titleZh, &content, &ansJSON,
+			&qsJSON, &knowledgePtsJSON, &qScoresJSON, &teacherFeedback, &aiFeedbackJSON,
+			&subjectZh, &tbID, &chID, &tbTitleZh, &tbTitleEn, &chTitleZh, &chTitleEn,
+		)
 	} else {
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "submissionId or assignmentId is required")
 	}
@@ -2184,43 +2220,151 @@ func (s *MistakeService) ImportFromSubmission(ctx context.Context, student *auth
 	}
 
 	cands, skippedCorrect := SelectMistakeImportCandidates(questions, ansByQ, in.QuestionID, titleZh, content, qScores)
+	if len(cands) == 0 {
+		var primary map[string]any
+		return map[string]any{
+			"mistake":             primary,
+			"mistakes":            make([]map[string]any, 0),
+			"importedCount":       0,
+			"createdCount":        0,
+			"skippedCount":        0,
+			"skippedCorrectCount": skippedCorrect,
+			"alreadyImported":     false,
+		}, nil
+	}
 
 	diff := normalizeMistakeDifficulty(in.Difficulty)
+	uniqueCands, candidateHashes, candidateTexts, batchSkipped := dedupeMistakeImportCandidates(cands)
 
 	now := time.Now().UTC()
-	imported := make([]map[string]any, 0)
-	skipped := 0
-	for _, c := range cands {
-		// Dedupe by (student_user_id, submission_id, question_text)
-		var existingID string
-		if pool.QueryRow(
-			ctx,
-			`SELECT id FROM student_mistakes
-			 WHERE student_user_id = $1 AND submission_id = $2
-			   AND md5(question_text) = md5($3) AND question_text = $3
-			 LIMIT 1`,
-			student.ID, subID, c.QuestionText,
-		).Scan(&existingID) == nil && existingID != "" {
-			skipped++
-			continue
-		}
-		errReason := resolveSubmissionMistakeErrorReason(in.ErrorReason, commentByQID[c.QuestionID], teacherFBText, aiFeedbackJSON)
-		id := auth.NewID("mst", 10)
-		if _, err := pool.Exec(
-			ctx,
-			`INSERT INTO student_mistakes (
-			   id, school_id, student_user_id, class_id, course_id, assignment_id, submission_id,
-			   subject, knowledge_point, question_text, student_answer, correct_answer, error_reason,
-			   difficulty, mastery_status, notes, source_type, practice_count,
-			   textbook_id, chapter_id, due_at, created_at, updated_at
-			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'unmastered', '', 'submission', 0, $15, $16, $17, $17, $17)`,
-			id, student.SchoolID, student.ID, classID, courseID, asgID, subID,
-			subject, kpDefault, c.QuestionText, c.StudentAnswer, c.CorrectAnswer, errReason, diff, tbID, chID, now,
-		); err == nil {
-			if row, err := s.repo.GetMistakeByID(ctx, id); err == nil {
-				imported = append(imported, formatMistakeItem(*row, now))
+	imported := make([]map[string]any, 0, len(uniqueCands))
+	skipped := batchSkipped
+
+	if err := repository.WithTxInternal(
+		ctx,
+		pool,
+		"Failed to begin mistake import transaction",
+		"Failed to commit mistake import",
+		func(tx pgx.Tx) error {
+			// 1. 批量去重查询（命中部分索引 idx_student_mistakes_submission_dedupe 并校验精确题干避免哈希碰撞）
+			existingSet := make(map[string]struct{}, len(uniqueCands))
+			dedupeRows, err := tx.Query(
+				ctx,
+				`SELECT question_text
+				 FROM student_mistakes
+				 WHERE student_user_id = $1
+				   AND submission_id = $2
+				   AND md5(question_text) = ANY($3::text[])
+				   AND question_text = ANY($4::text[])`,
+				student.ID, subID, candidateHashes, candidateTexts,
+			)
+			if err != nil {
+				return apierror.Internal("Failed to check existing mistakes")
 			}
-		}
+			for dedupeRows.Next() {
+				var qText string
+				if scanErr := dedupeRows.Scan(&qText); scanErr != nil {
+					dedupeRows.Close()
+					return apierror.Internal("Failed to scan existing mistake")
+				}
+				existingSet[qText] = struct{}{}
+			}
+			if err := dedupeRows.Err(); err != nil {
+				dedupeRows.Close()
+				return apierror.Internal("Failed to iterate existing mistakes")
+			}
+			dedupeRows.Close()
+
+			// 2. 过滤已存在题目并保持原始顺序
+			toInsert := make([]MistakeImportCandidate, 0, len(uniqueCands))
+			for _, c := range uniqueCands {
+				if _, exists := existingSet[c.QuestionText]; exists {
+					skipped++
+					continue
+				}
+				toInsert = append(toInsert, c)
+			}
+			if len(toInsert) == 0 {
+				return nil
+			}
+
+			// 3. 准备 UNNEST 批量插入参数
+			n := len(toInsert)
+			ids := make([]string, n)
+			qTexts := make([]string, n)
+			studentAnswers := make([]string, n)
+			correctAnswers := make([]string, n)
+			errorReasons := make([]string, n)
+			for i, c := range toInsert {
+				ids[i] = auth.NewID("mst", 10)
+				qTexts[i] = c.QuestionText
+				studentAnswers[i] = c.StudentAnswer
+				correctAnswers[i] = c.CorrectAnswer
+				errorReasons[i] = resolveSubmissionMistakeErrorReason(in.ErrorReason, commentByQID[c.QuestionID], teacherFBText, aiFeedbackJSON)
+			}
+
+			// 4. 单条 UNNEST 批量写入并 RETURNING 直接组装响应
+			insRows, err := tx.Query(
+				ctx,
+				`INSERT INTO student_mistakes (
+				   id, school_id, student_user_id, class_id, course_id, assignment_id, submission_id,
+				   subject, knowledge_point, question_text, student_answer, correct_answer, error_reason,
+				   difficulty, mastery_status, notes, source_type, practice_count,
+				   textbook_id, chapter_id, due_at, created_at, updated_at
+				 )
+				 SELECT
+				   v.id, $6::text, $7::text, $8::text, $9::text, $10::text, $11::text,
+				   $12::text, $13::text, v.question_text, v.student_answer, v.correct_answer, v.error_reason,
+				   $14::text, 'unmastered', '', 'submission', 0,
+				   $15::text, $16::text, $17::timestamptz, $17::timestamptz, $17::timestamptz
+				 FROM UNNEST(
+				   $1::text[], $2::text[], $3::text[], $4::text[], $5::text[]
+				 ) WITH ORDINALITY AS v(id, question_text, student_answer, correct_answer, error_reason, ord)
+				 ORDER BY v.ord
+				 RETURNING
+				   id, school_id, student_user_id, class_id, course_id, assignment_id, submission_id,
+				   subject, knowledge_point, question_text, student_answer, correct_answer, error_reason,
+				   difficulty, mastery_status, notes, source_type, practice_count, last_practiced_at,
+				   textbook_id, chapter_id, source_page, image_key, due_at,
+				   fsrs_state, fsrs_stability, fsrs_difficulty, fsrs_reps, fsrs_lapses,
+				   fsrs_scheduled_days, fsrs_learning_steps, fsrs_last_review_at,
+				   created_at, updated_at`,
+				ids, qTexts, studentAnswers, correctAnswers, errorReasons,
+				student.SchoolID, student.ID, classID, courseID, asgID, subID,
+				subject, kpDefault, diff, tbID, chID, now,
+			)
+			if err != nil {
+				return apierror.Internal("Failed to batch insert mistakes")
+			}
+			for insRows.Next() {
+				var row repository.MistakeRow
+				if scanErr := insRows.Scan(
+					&row.ID, &row.SchoolID, &row.StudentUserID, &row.ClassID, &row.CourseID, &row.AssignmentID, &row.SubmissionID,
+					&row.Subject, &row.KnowledgePoint, &row.QuestionText, &row.StudentAnswer, &row.CorrectAnswer, &row.ErrorReason,
+					&row.Difficulty, &row.MasteryStatus, &row.Notes, &row.SourceType, &row.PracticeCount, &row.LastPracticedAt,
+					&row.TextbookID, &row.ChapterID, &row.SourcePage, &row.ImageKey, &row.DueAt,
+					&row.FSRSState, &row.FSRSStability, &row.FSRSDifficulty, &row.FSRSReps, &row.FSRSLapses,
+					&row.FSRSScheduledDays, &row.FSRSLearningSteps, &row.FSRSLastReviewAt,
+					&row.CreatedAt, &row.UpdatedAt,
+				); scanErr != nil {
+					insRows.Close()
+					return apierror.Internal("Failed to scan inserted mistake")
+				}
+				row.TextbookTitle = tbTitleZh
+				row.TextbookTitleEn = tbTitleEn
+				row.ChapterTitle = chTitleZh
+				row.ChapterTitleEn = chTitleEn
+				imported = append(imported, formatMistakeItem(row, now))
+			}
+			if err := insRows.Err(); err != nil {
+				insRows.Close()
+				return apierror.Internal("Failed to iterate inserted mistakes")
+			}
+			insRows.Close()
+			return nil
+		},
+	); err != nil {
+		return nil, err
 	}
 
 	var primary map[string]any
