@@ -366,7 +366,7 @@ export function StudentScheduleNoticesView({
   return (
     <div className="flex flex-col gap-6" data-student-view="schedule">
       {/* 顶部纸眉 */}
-      <Paper stock="paper" rules="ruled" seed="student-schedule-header" className="p-6">
+      <Paper stock="paper" rules="none" seed="student-schedule-header" className="p-6">
         <div className="space-y-1">
           <h2 className="flex items-center gap-2 font-hand text-2xl font-bold text-ink">
             <CalendarDays className="size-5 text-ink-you" />
@@ -703,7 +703,7 @@ export function StudentScheduleNoticesView({
             highlightedTarget?.mode === "wall" ? "ring-2 ring-red/70 bg-red/5 p-1.5" : ""
           }`}
         >
-          <Paper stock="index-card" seed="student-schedule-highlights" className="space-y-4 p-5">
+          <Paper stock="index-card" rules="none" seed="student-schedule-highlights" className="space-y-4 p-5">
             <div className="flex items-center justify-between">
               <h2 className="flex items-center gap-1.5 font-hand text-xl font-bold text-ink">
                 <Heart className="size-4 text-red" />

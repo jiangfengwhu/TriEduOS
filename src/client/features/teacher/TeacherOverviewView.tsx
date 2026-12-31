@@ -122,7 +122,7 @@ export function TeacherOverviewView({
   return (
     <div className="flex flex-col gap-6">
       {/* 顶部纸眉欢迎条 */}
-      <Paper stock="paper" rules="ruled" tape="corner" seed="teacher-desk-header" className="p-5 sm:p-6">
+      <Paper stock="paper" rules="none" tape="corner" seed="teacher-desk-header" className="p-5 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex items-start gap-3.5">
             <Seal
@@ -192,8 +192,8 @@ export function TeacherOverviewView({
         {/* 关键指标索引卡（容器查询：助手停靠压缩宽度时自动由 4 列降为 2 列） */}
         <div className="@container" data-testid="teacher-overview-kpi-container">
           <div className="grid grid-cols-1 gap-4 @md:grid-cols-2 @4xl:grid-cols-4">
-          <IndexCard seed="t-ov-stat-1" hole className="cursor-pointer" onClick={() => onNavigateTab("classes")}>
-            <IndexCardHeader>
+          <IndexCard seed="t-ov-stat-1" rules="none" hole className="min-h-0 cursor-pointer gap-2 pt-4 pb-8" onClick={() => onNavigateTab("classes")}>
+            <IndexCardHeader className="h-auto pb-0">
               <IndexCardTitle className="flex items-center justify-between text-sm text-ink-muted">
                 <span className="flex items-center gap-1.5">
                   <Users className="size-4 text-ink-you" />
@@ -202,16 +202,16 @@ export function TeacherOverviewView({
                 <Tally count={Math.min(classes.length, 15)} size="sm" tone="ink" seed="ov-tally-cls" />
               </IndexCardTitle>
             </IndexCardHeader>
-            <IndexCardContent className="font-hand text-3xl font-bold tabular-nums text-ink">
+            <IndexCardContent className="font-hand text-3xl font-bold leading-tight tabular-nums text-ink">
               {stats?.primaryCount ?? classes.length}
             </IndexCardContent>
-            <IndexCardFooter className="text-xs text-ink-muted">
+            <IndexCardFooter className="text-xs leading-snug text-ink-muted">
               共 {totalStudents} 名在读学生 · 点击进花名册
             </IndexCardFooter>
           </IndexCard>
 
-          <IndexCard seed="t-ov-stat-2" hole className="cursor-pointer" onClick={() => onNavigateTab("assignments")}>
-            <IndexCardHeader>
+          <IndexCard seed="t-ov-stat-2" rules="none" hole className="min-h-0 cursor-pointer gap-2 pt-4 pb-8" onClick={() => onNavigateTab("assignments")}>
+            <IndexCardHeader className="h-auto pb-0">
               <IndexCardTitle className="flex items-center justify-between text-sm text-ink-muted">
                 <span className="flex items-center gap-1.5">
                   <ClipboardCheck className="size-4 text-marker" />
@@ -220,40 +220,40 @@ export function TeacherOverviewView({
                 <Tally count={Math.min(pendingAssignments.length, 15)} size="sm" tone="red" seed="ov-tally-asg" />
               </IndexCardTitle>
             </IndexCardHeader>
-            <IndexCardContent className="font-hand text-3xl font-bold tabular-nums text-ink">
+            <IndexCardContent className="font-hand text-3xl font-bold leading-tight tabular-nums text-ink">
               {stats?.secondaryCount ?? assignments.length}
             </IndexCardContent>
-            <IndexCardFooter className="text-xs text-ink-muted">
+            <IndexCardFooter className="text-xs leading-snug text-ink-muted">
               进入分屏红笔批改工作台
             </IndexCardFooter>
           </IndexCard>
 
-          <IndexCard seed="t-ov-stat-3" hole className="cursor-pointer" onClick={() => onNavigateTab("timetable")}>
-            <IndexCardHeader>
+          <IndexCard seed="t-ov-stat-3" rules="none" hole className="min-h-0 cursor-pointer gap-2 pt-4 pb-8" onClick={() => onNavigateTab("timetable")}>
+            <IndexCardHeader className="h-auto pb-0">
               <IndexCardTitle className="flex items-center gap-1.5 text-sm text-ink-muted">
                 <CalendarDays className="size-4 text-green" />
                 <span>本周出勤率</span>
               </IndexCardTitle>
             </IndexCardHeader>
-            <IndexCardContent className="font-hand text-3xl font-bold tabular-nums text-ink">
+            <IndexCardContent className="font-hand text-3xl font-bold leading-tight tabular-nums text-ink">
               {stats?.tertiaryValue ?? "--"}
             </IndexCardContent>
-            <IndexCardFooter className="text-xs text-ink-muted">
+            <IndexCardFooter className="text-xs leading-snug text-ink-muted">
               {stats?.tertiaryValue ? "周课表与进班点名联动" : "暂无本周出勤统计 · 点击进班点名"}
             </IndexCardFooter>
           </IndexCard>
 
-          <IndexCard seed="t-ov-stat-4" hole className="cursor-pointer" onClick={() => onNavigateTab("messages")}>
-            <IndexCardHeader>
+          <IndexCard seed="t-ov-stat-4" rules="none" hole className="min-h-0 cursor-pointer gap-2 pt-4 pb-8" onClick={() => onNavigateTab("messages")}>
+            <IndexCardHeader className="h-auto pb-0">
               <IndexCardTitle className="flex items-center gap-1.5 text-sm text-ink-muted">
                 <MessageSquare className="size-4 text-ink-you" />
                 <span>家校公告与书信</span>
               </IndexCardTitle>
             </IndexCardHeader>
-            <IndexCardContent className="font-hand text-3xl font-bold tabular-nums text-ink">
+            <IndexCardContent className="font-hand text-3xl font-bold leading-tight tabular-nums text-ink">
               {stats?.quaternaryCount ?? announcements.length}
             </IndexCardContent>
-            <IndexCardFooter className="text-xs text-ink-muted">
+            <IndexCardFooter className="text-xs leading-snug text-ink-muted">
               已读回执与家校私信一站处理
             </IndexCardFooter>
           </IndexCard>
@@ -431,10 +431,11 @@ export function TeacherOverviewView({
                     <IndexCard
                       key={cls.id}
                       seed={`ov-cls-${cls.id}`}
-                      className="cursor-pointer"
+                      rules="none"
+                      className="min-h-0 cursor-pointer pt-4 pb-8"
                       onClick={() => onSelectClassId(cls.id)}
                     >
-                      <IndexCardHeader className="pb-2">
+                      <IndexCardHeader className="h-auto pb-2">
                         <div className="flex items-start justify-between gap-2">
                           <IndexCardTitle className="font-hand text-base font-bold text-ink">
                             {cls.className}
@@ -497,7 +498,7 @@ export function TeacherOverviewView({
         <div className="lg:col-span-5">
           <Paper
             stock="paper"
-            rules="ruled"
+            rules="none"
             fastener="clip"
             fastenerClassName="right-3 sm:right-4"
             seed="ov-recent-assignments"

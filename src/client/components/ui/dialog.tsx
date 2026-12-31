@@ -48,13 +48,16 @@ function DialogOverlay({ className, ...props }: React.ComponentProps<typeof Dial
   )
 }
 
-function DialogFrame({ children }: { children: React.ReactNode }) {
+function DialogFrame({ children, className }: { children: React.ReactNode; className?: string }) {
   const scope = useInkScope()
   return (
     <div
       data-slot="dialog-frame"
       {...scope}
-      className="pointer-events-none fixed inset-0 z-(--ll-z-overlay) flex overflow-y-auto overscroll-contain p-4 *:pointer-events-auto max-sm:p-0"
+      className={cn(
+        "pointer-events-none fixed inset-0 z-(--ll-z-overlay) flex overflow-y-auto overscroll-contain p-4 *:pointer-events-auto max-sm:p-0",
+        className,
+      )}
     >
       {children}
     </div>
@@ -85,6 +88,7 @@ type DialogPaperProps = Pick<PaperProps, "stock" | "edge" | "tilt" | "tape" | "t
 
 function DialogContent({
   className,
+  overlayClassName,
   children,
   showCloseButton = true,
   stock = "paper",
@@ -102,12 +106,13 @@ function DialogContent({
 }: React.ComponentProps<typeof DialogPrimitive.Content> &
   DialogPaperProps & {
     showCloseButton?: boolean
+    overlayClassName?: string
   }) {
   const scope = useInkScope()
   const Frame = React.useContext(ModalContext) ? DialogOverlay : DialogFrame
   return (
     <DialogPortal data-slot="dialog-portal">
-      <Frame>
+      <Frame className={overlayClassName}>
         <DialogPrimitive.Content
           asChild
           {...props}
@@ -130,7 +135,7 @@ function DialogContent({
             seed={seed}
             {...scope}
             className={cn(
-              "group/dialog m-auto grid w-full max-w-lg gap-4 bg-paper p-6 text-foreground outline-hidden compact:p-5 calm:p-4",
+              "group/dialog relative z-10 m-auto grid w-full max-w-lg gap-4 border border-line/80 bg-paper p-6 text-foreground shadow-2xl outline-hidden compact:p-5 calm:p-4",
               "max-sm:[&>svg[data-slot=tape]]:hidden",
               "max-sm:mb-0 max-sm:max-w-none max-sm:pb-[max(1.5rem,env(safe-area-inset-bottom))] max-sm:compact:pb-[max(1.25rem,env(safe-area-inset-bottom))] max-sm:calm:pb-[max(1rem,env(safe-area-inset-bottom))] max-sm:[--ll-tilt:0deg]!",
               "data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 max-sm:data-[state=open]:slide-in-from-bottom-16",

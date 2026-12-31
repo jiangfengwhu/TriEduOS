@@ -49,10 +49,10 @@ function CommandDialog({
   children,
   className,
   showCloseButton = true,
-  stock = "napkin",
-  edge,
-  tape,
-  tilt,
+  stock = "paper",
+  edge = "cut",
+  tape = false,
+  tilt = false,
   seed,
   commandProps,
   ...props
@@ -72,8 +72,10 @@ function CommandDialog({
         edge={edge}
         tape={tape}
         tilt={tilt}
+        rules="none"
         seed={seed}
         showCloseButton={showCloseButton}
+        overlayClassName="z-[1050] bg-black/60 duration-100 dark:bg-black/80"
         onOpenAutoFocus={() => {
           opener.current = document.activeElement
         }}
@@ -85,8 +87,8 @@ function CommandDialog({
           if (!moved && el instanceof HTMLElement && el !== document.body && el.isConnected) el.focus({ preventScroll: true })
         }}
         className={cn(
-          "mt-[12dvh] mb-auto h-auto max-h-[82dvh] max-w-lg grid-cols-1 gap-0 overflow-hidden p-3 compact:p-2.5 calm:p-2",
-          "max-sm:mx-3 max-sm:mt-[8dvh] max-sm:mb-auto max-sm:w-[calc(100%-1.5rem)] max-sm:max-w-lg max-sm:pb-3",
+          "relative z-10 mt-[12dvh] mb-auto h-auto max-h-[82dvh] max-w-lg grid-cols-1 gap-0 overflow-hidden rounded-md border border-line bg-paper p-3 text-foreground opacity-100 shadow-2xl duration-100 compact:p-2.5 calm:p-2 dark:border-line/90 dark:bg-paper dark:shadow-[0_24px_64px_rgba(0,0,0,0.78)]",
+          "max-sm:mx-3 max-sm:mt-[8dvh] max-sm:mb-auto max-sm:w-[calc(100%-1.5rem)] max-sm:max-w-lg max-sm:pb-3 max-sm:data-[state=open]:slide-in-from-bottom-0 max-sm:data-[state=closed]:slide-out-to-bottom-0",
           className
         )}
       >
@@ -94,7 +96,7 @@ function CommandDialog({
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
-        <Command sheet={false} {...commandProps} className={cn("h-auto max-h-full min-w-0 overflow-hidden", commandProps?.className)}>
+        <Command sheet={false} {...commandProps} className={cn("h-auto max-h-full min-w-0 overflow-hidden bg-paper text-foreground", commandProps?.className)}>
           {children}
         </Command>
       </DialogContent>

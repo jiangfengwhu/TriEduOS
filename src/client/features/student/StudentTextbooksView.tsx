@@ -2090,14 +2090,16 @@ export function StudentTextbooksView({
         </div>
 
         <Tabs value={subjectTab} onValueChange={setSubjectTab}>
-          <TabsList>
-            <TabsTrigger value="all">全部教材 ({shelfItems.length})</TabsTrigger>
-            {subjects.map((sub) => (
-              <TabsTrigger key={sub} value={sub}>
-                {sub}
-              </TabsTrigger>
-            ))}
-          </TabsList>
+          <ScrollCueContainer direction="horizontal" className="w-full" viewportClassName="py-0.5">
+            <TabsList layout="scroll" className="w-max max-w-none overflow-x-visible">
+              <TabsTrigger value="all">全部教材 ({shelfItems.length})</TabsTrigger>
+              {subjects.map((sub) => (
+                <TabsTrigger key={sub} value={sub}>
+                  {sub}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </ScrollCueContainer>
         </Tabs>
       </Paper>
 

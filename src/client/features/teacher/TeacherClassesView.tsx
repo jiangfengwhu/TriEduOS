@@ -326,6 +326,21 @@ export function toggleFilteredStudentSelectionIds(
   return prevSelectedIds.filter((id) => !removeSet.has(id));
 }
 
+export function getRosterTierGroupBadgeClassName(groupName: string): string {
+  const normalized = groupName.trim();
+  const base = "text-xs font-medium whitespace-nowrap";
+  if (/冲刺|提高|拔高|竞赛|培优/.test(normalized)) {
+    return `${base} border-blue-500/40 bg-blue-500/12 text-blue-800 dark:border-blue-400/45 dark:bg-blue-400/15 dark:text-blue-200`;
+  }
+  if (/基础|巩固|夯实|补差/.test(normalized)) {
+    return `${base} border-amber-500/40 bg-amber-500/12 text-amber-900 dark:border-amber-400/45 dark:bg-amber-400/15 dark:text-amber-200`;
+  }
+  if (/进阶|拓展|实验|探究/.test(normalized)) {
+    return `${base} border-emerald-500/40 bg-emerald-500/12 text-emerald-900 dark:border-emerald-400/45 dark:bg-emerald-400/15 dark:text-emerald-200`;
+  }
+  return `${base} border-ink-you/40 bg-ink-you/10 text-ink dark:border-ink-you/50 dark:bg-ink-you/20 dark:text-ink`;
+}
+
 export interface RosterResetPopoverState {
   activeClassInviteCode: string;
   directResetResult: ResetClassStudentPasswordResponse | null;
@@ -428,20 +443,20 @@ export const RosterStudentRow = memo(function RosterStudentRow({
         {groups.length > 0 ? (
           <div className="flex flex-wrap gap-1.5">
             {groups.map((g) => (
-              <Stamp
+              <Badge
                 key={g}
-                text={g.slice(0, 6)}
-                shape="rect"
-                ink="ink-you"
-                w={64}
-                h={22}
-                tilt={-1}
-                seed={`grp-${g}`}
-              />
+                disableInk
+                variant="outline"
+                data-testid={`roster-group-badge-${stu.studentId}`}
+                title={g}
+                className={getRosterTierGroupBadgeClassName(g)}
+              >
+                {g}
+              </Badge>
             ))}
           </div>
         ) : (
-          <Badge disableInk variant="outline">
+          <Badge disableInk variant="outline" className="text-xs text-ink-muted">
             标准组
           </Badge>
         )}
@@ -1934,7 +1949,7 @@ export function TeacherClassesView({
   return (
     <div className="flex flex-col gap-6">
       {/* 顶部班级管理工具条 */}
-      <Paper stock="paper" rules="ruled" seed="classes-header-sheet" className="p-5">
+      <Paper stock="paper" rules="none" seed="classes-header-sheet" className="p-5">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1">
             <h2 className="font-hand text-2xl font-bold text-ink">班级花名册与班级管理</h2>
@@ -2164,10 +2179,11 @@ export function TeacherClassesView({
                 <IndexCard
                   key={cls.id}
                   seed={`cls-card-${cls.id}`}
+                  rules="none"
                   hole
-                  className={isSelected ? "ring-2 ring-ink-you/60" : ""}
+                  className={`min-h-0 pt-4 pb-8 ${isSelected ? "ring-2 ring-ink-you/60" : ""}`}
                 >
-                  <IndexCardHeader className="pb-1.5">
+                  <IndexCardHeader className="h-auto pb-1.5">
                     <div className="flex w-full min-w-0 items-center justify-between gap-2">
                       <Button
                         disableInk

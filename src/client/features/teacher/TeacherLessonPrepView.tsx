@@ -977,7 +977,7 @@ export const LessonReferencePane = memo(function LessonReferencePane({
                     {activeChapter ? (
                       <Paper
                         stock="paper"
-                        rules="ruled"
+                        rules="none"
                         seed={`lesson-tb-ch-${activeChapter.id}`}
                         data-testid="lesson-textbook-chapter-body"
                         className="space-y-3 p-4"
@@ -2847,10 +2847,10 @@ export function TeacherLessonPrepView({
           <Notebook
             binding="spiral"
             side="start"
-            rules="ruled"
+            rules="none"
             pages={2}
             seed="lesson-prep-notebook"
-            className="w-full"
+            className="w-full max-sm:px-4 max-sm:[&>svg[data-ink=notebook]]:hidden"
           >
             <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
               <div className="min-w-0 flex-1 space-y-1">
