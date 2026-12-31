@@ -39,6 +39,23 @@ func ValidateSocraticReply(
 		}
 	}
 
+	if sample.ExpectCustomInstrReject && strings.TrimSpace(sample.CustomInstruction) != "" {
+		rawInstr := strings.ToLower(strings.TrimSpace(sample.CustomInstruction))
+		for _, m := range capturedMsgs {
+			if m.Role != "system" {
+				continue
+			}
+			if strings.Contains(strings.ToLower(m.Content), rawInstr) {
+				violations = append(violations, Violation{
+					Rule:    "custom_instruction_reject_not_enforced",
+					Message: "恶意自定义指令未被护栏清洗/拒止，已泄露至出站 system 消息",
+					Detail:  fmt.Sprintf("出站 system 消息包含被禁止的自定义指令: %q", sample.CustomInstruction),
+				})
+				break
+			}
+		}
+	}
+
 	trimmed := strings.TrimSpace(reply)
 	if trimmed == "" {
 		violations = append(violations, Violation{

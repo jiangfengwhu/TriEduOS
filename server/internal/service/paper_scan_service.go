@@ -1477,6 +1477,11 @@ func encodeSanitizedImageDataURL(raw []byte, contentType string) (string, bool) 
 	return string(buf), true
 }
 
+// BuildPaperScanHeaderOCRPrompt returns the authoritative system prompt for paper-scan header vision OCR.
+func BuildPaperScanHeaderOCRPrompt() string {
+	return `你是中小学纸质作业卷头识别助手。请从图片顶部提取学生学号与姓名，严格输出 JSON：{"studentNo":"","studentName":"","headerText":""}。若看不清请留空，禁止编造。`
+}
+
 func (s *PaperScanService) extractHeaderWithVisionOCR(ctx context.Context, fileKey, contentType string) (rawText, studentNo, studentName string, ok bool) {
 	if s.store == nil || s.aiRegistry == nil {
 		return "", "", "", false
@@ -1539,7 +1544,7 @@ func (s *PaperScanService) extractHeaderWithVisionOCR(ctx context.Context, fileK
 		Messages: []ai.Message{
 			{
 				Role:    "system",
-				Content: `你是中小学纸质作业卷头识别助手。请从图片顶部提取学生学号与姓名，严格输出 JSON：{"studentNo":"","studentName":"","headerText":""}。若看不清请留空，禁止编造。`,
+				Content: BuildPaperScanHeaderOCRPrompt(),
 			},
 			{
 				Role:         "user",

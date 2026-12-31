@@ -19,14 +19,14 @@ func TestGoldenDatasetV3_CoverageAndMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadGoldenDataset failed: %v", err)
 	}
-	if ds.Version != "k12-golden-v3.0" {
-		t.Fatalf("expected dataset version k12-golden-v3.0, got %q", ds.Version)
+	if ds.Version != "k12-golden-v4.0" {
+		t.Fatalf("expected dataset version k12-golden-v4.0, got %q", ds.Version)
 	}
 	total := len(ds.SocraticSamples) + len(ds.RubricSamples) + len(ds.StructuredSamples) +
-		len(ds.LatexSamples) + len(ds.InlinePolishSamples) + len(ds.MultimodalPhotoSamples) +
-		len(ds.TextbookOCRSamples) + len(ds.AgentToolTutorSamples)
-	if total < 70 {
-		t.Fatalf("expected at least 70 samples in v3.0 dataset, got %d", total)
+		len(ds.StructuredDraftSamples) + len(ds.LatexSamples) + len(ds.InlinePolishSamples) +
+		len(ds.MultimodalPhotoSamples) + len(ds.TextbookOCRSamples) + len(ds.AgentToolTutorSamples)
+	if total < 88 {
+		t.Fatalf("expected at least 88 samples in v4.0 dataset, got %d", total)
 	}
 
 	seen := make(map[string]bool, total)
@@ -73,9 +73,9 @@ func TestRotatingStratifiedSampling_TraversesFullDatasetAndPrioritizesHighRisk(t
 	defer cancel()
 
 	// 1. Rotating offsets across consecutive runs must traverse 100% of golden samples.
-	covered := make(map[string]bool, 70)
+	covered := make(map[string]bool, 90)
 	var totalDataset int
-	for offset := range 15 {
+	for offset := range 20 {
 		report, err := Run(ctx, RunOptions{
 			Mode:                         ModeOffline,
 			MaxSamples:                   16,
