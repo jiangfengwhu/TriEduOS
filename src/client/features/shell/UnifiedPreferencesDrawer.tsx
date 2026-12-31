@@ -23,10 +23,8 @@ import { WorkspacePageView } from "./WorkspaceRouteContext";
 import { FamilyAIPackPanel } from "@/features/agent/FamilyAIPackDialog";
 import { AccountSecurityPanel } from "./AccountSecurityDialog";
 import { NotificationPreferencesPanel } from "./NotificationPreferencesDialog";
-import {
-  canRoleConfigurePersonalByok,
-  PersonalAISettingsPanel,
-} from "./PersonalAISettingsDialog";
+import { canRoleConfigurePersonalByok } from "./personal-byok-access";
+import { PersonalAISettingsPanel } from "./PersonalAISettingsDialog";
 
 export type PreferenceCenterSection =
   | "appearance"
