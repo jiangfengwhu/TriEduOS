@@ -1,4 +1,4 @@
-import type { CircuitLabToolState, CircuitPresetId } from "../../types";
+import type { CircuitLabToolState, CircuitPresetId, CircuitSourceMode } from "../../types";
 
 export interface CircuitPresetMeta {
   id: CircuitPresetId;
@@ -47,6 +47,13 @@ export interface CircuitComponentReading {
 }
 
 export interface CircuitSolveResult {
+  sourceMode: CircuitSourceMode;
+  frequencyHz: number;
+  rmsVoltageV: number;
+  peakVoltageV: number;
+  rmsCurrentA: number;
+  peakCurrentA: number;
+  activePowerW: number;
   isOpenCircuit: boolean;
   isShortCircuit: boolean;
   shortCircuitReason: string | null;
@@ -55,6 +62,14 @@ export interface CircuitSolveResult {
   voltmeterV: number;
   voltmeterTargetLabel: string;
   readings: CircuitComponentReading[];
+}
+
+export interface CircuitInstantaneousSample {
+  timeSec: number;
+  voltageV: number;
+  currentA: number;
+  instantPowerW: number;
+  phaseRad: number;
 }
 
 const SHORT_CIRCUIT_MIN_OHM = 0.05;
@@ -66,14 +81,112 @@ function calcBrightnessPct(powerW: number, ratedPowerW = 4): number {
   return Math.min(100, Math.max(8, Math.round(ratio * 100)));
 }
 
+function attachAcPowerMetrics(
+  state: CircuitLabToolState,
+  base: Omit<
+    CircuitSolveResult,
+    | "sourceMode"
+    | "frequencyHz"
+    | "rmsVoltageV"
+    | "peakVoltageV"
+    | "rmsCurrentA"
+    | "peakCurrentA"
+    | "activePowerW"
+  >,
+): CircuitSolveResult {
+  const sourceMode: CircuitSourceMode = state.sourceMode === "ac" ? "ac" : "dc";
+  const frequencyHz =
+    typeof state.acFrequencyHz === "number" && Number.isFinite(state.acFrequencyHz)
+      ? Math.min(200, Math.max(1, state.acFrequencyHz))
+      : 50;
+  const rmsVoltageV = state.voltageV;
+  const peakVoltageV = sourceMode === "ac" ? rmsVoltageV * Math.SQRT2 : rmsVoltageV;
+  const rmsCurrentA = base.isOpenCircuit ? 0 : base.totalCurrentA;
+  const peakCurrentA =
+    base.isOpenCircuit || base.isShortCircuit
+      ? rmsCurrentA
+      : sourceMode === "ac"
+        ? rmsCurrentA * Math.SQRT2
+        : rmsCurrentA;
+  const activePowerW =
+    base.isOpenCircuit || base.isShortCircuit ? 0 : rmsVoltageV * rmsCurrentA;
+
+  return {
+    sourceMode,
+    frequencyHz,
+    rmsVoltageV,
+    peakVoltageV,
+    rmsCurrentA,
+    peakCurrentA,
+    activePowerW,
+    ...base,
+  };
+}
+
 /**
- * 实时计算 K12 直流电路拓扑的等效电阻、干路/支路电流、分压、灯泡亮度与短路状态。
+ * 计算任意时刻 t（秒）电路的瞬时电压 u(t)、瞬时电流 i(t) 与瞬时功率 p(t)。
+ * 纯阻性负载下电压与电流同相（Δφ = 0°）：
+ * - DC：u(t) = U，i(t) = I，p(t) = U·I
+ * - AC：u(t) = U_m·sin(2πft)，i(t) = I_m·sin(2πft)，p(t) = u(t)·i(t)
+ */
+export function sampleCircuitInstantaneous(
+  state: CircuitLabToolState,
+  result: CircuitSolveResult,
+  timeSec: number,
+): CircuitInstantaneousSample {
+  const sourceMode: CircuitSourceMode = state.sourceMode === "ac" ? "ac" : "dc";
+  if (sourceMode === "dc") {
+    const u = result.rmsVoltageV;
+    const i = result.isOpenCircuit || result.isShortCircuit ? 0 : result.rmsCurrentA;
+    return {
+      timeSec,
+      voltageV: u,
+      currentA: i,
+      instantPowerW: u * i,
+      phaseRad: 0,
+    };
+  }
+  const omega = 2 * Math.PI * result.frequencyHz;
+  const phaseRad = omega * timeSec;
+  const s = Math.sin(phaseRad);
+  const u = result.peakVoltageV * s;
+  const i = result.isOpenCircuit || result.isShortCircuit ? 0 : result.peakCurrentA * s;
+  return {
+    timeSec,
+    voltageV: u,
+    currentA: i,
+    instantPowerW: u * i,
+    phaseRad,
+  };
+}
+
+/**
+ * 生成虚拟示波器时间窗口内的双通道（电压/电流）及瞬时功率采样点。
+ */
+export function generateCircuitWaveform(
+  state: CircuitLabToolState,
+  result: CircuitSolveResult,
+  timeOffsetSec: number,
+  timeWindowSec: number,
+  samples = 160,
+): CircuitInstantaneousSample[] {
+  const count = Math.max(16, Math.min(400, Math.round(samples)));
+  const out: CircuitInstantaneousSample[] = [];
+  for (let idx = 0; idx < count; idx += 1) {
+    const t = timeOffsetSec + (idx / (count - 1)) * timeWindowSec;
+    out.push(sampleCircuitInstantaneous(state, result, t));
+  }
+  return out;
+}
+
+/**
+ * 实时计算 K12 交直流电路拓扑的等效电阻、干路/支路有效电流、分压、灯泡亮度、有功功率与短路状态。
  */
 export function solveCircuitState(state: CircuitLabToolState): CircuitSolveResult {
   const { presetId, voltageV, mainSwitchClosed, branchSwitchClosed, components } = state;
 
   if (!mainSwitchClosed) {
-    return {
+    return attachAcPowerMetrics(state, {
       isOpenCircuit: true,
       isShortCircuit: false,
       shortCircuitReason: null,
@@ -91,13 +204,13 @@ export function solveCircuitState(state: CircuitLabToolState): CircuitSolveResul
         powerW: 0,
         brightnessPct: 0,
       })),
-    };
+    });
   }
 
   if (presetId === "series" || presetId === "ohms-law") {
     const rTotal = components.reduce((sum, c) => sum + Math.max(0, c.resistanceOhm), 0);
     if (rTotal < SHORT_CIRCUIT_MIN_OHM) {
-      return {
+      return attachAcPowerMetrics(state, {
         isOpenCircuit: false,
         isShortCircuit: true,
         shortCircuitReason: "串联回路总电阻接近 0 Ω，电源发生短路！请增大电阻阻值或立即断开开关。",
@@ -115,7 +228,7 @@ export function solveCircuitState(state: CircuitLabToolState): CircuitSolveResul
           powerW: 0,
           brightnessPct: 0,
         })),
-      };
+      });
     }
 
     const totalCurrentA = voltageV / rTotal;
@@ -135,7 +248,7 @@ export function solveCircuitState(state: CircuitLabToolState): CircuitSolveResul
       };
     });
 
-    return {
+    return attachAcPowerMetrics(state, {
       isOpenCircuit: false,
       isShortCircuit: isShort,
       shortCircuitReason: isShort
@@ -146,7 +259,7 @@ export function solveCircuitState(state: CircuitLabToolState): CircuitSolveResul
       voltmeterV: readings[0]?.voltageV ?? 0,
       voltmeterTargetLabel: readings[0]?.label ?? "R₁",
       readings,
-    };
+    });
   }
 
   if (presetId === "parallel") {
@@ -158,7 +271,7 @@ export function solveCircuitState(state: CircuitLabToolState): CircuitSolveResul
     const b1Short = r1 < SHORT_CIRCUIT_MIN_OHM;
     const b2Short = branchSwitchClosed && r2 < SHORT_CIRCUIT_MIN_OHM;
     if (b1Short || b2Short) {
-      return {
+      return attachAcPowerMetrics(state, {
         isOpenCircuit: false,
         isShortCircuit: true,
         shortCircuitReason: b1Short
@@ -178,7 +291,7 @@ export function solveCircuitState(state: CircuitLabToolState): CircuitSolveResul
           powerW: 0,
           brightnessPct: 0,
         })),
-      };
+      });
     }
 
     const i1 = voltageV / r1;
@@ -216,7 +329,7 @@ export function solveCircuitState(state: CircuitLabToolState): CircuitSolveResul
       });
     }
 
-    return {
+    return attachAcPowerMetrics(state, {
       isOpenCircuit: false,
       isShortCircuit: isShort,
       shortCircuitReason: isShort
@@ -227,7 +340,7 @@ export function solveCircuitState(state: CircuitLabToolState): CircuitSolveResul
       voltmeterV: voltageV,
       voltmeterTargetLabel: "并联支路两端",
       readings,
-    };
+    });
   }
 
   // mixed: 干路 R1 串联 (R2 // L1，branchSwitch 控制 L1)
@@ -249,7 +362,7 @@ export function solveCircuitState(state: CircuitLabToolState): CircuitSolveResul
 
   const rTotal = r1 + rParallel;
   if (rTotal < SHORT_CIRCUIT_MIN_OHM) {
-    return {
+    return attachAcPowerMetrics(state, {
       isOpenCircuit: false,
       isShortCircuit: true,
       shortCircuitReason: "混联干路与并联段总电阻接近 0 Ω，触发电源短路告警！",
@@ -267,7 +380,7 @@ export function solveCircuitState(state: CircuitLabToolState): CircuitSolveResul
         powerW: 0,
         brightnessPct: 0,
       })),
-    };
+    });
   }
 
   const totalCurrentA = voltageV / rTotal;
@@ -319,7 +432,7 @@ export function solveCircuitState(state: CircuitLabToolState): CircuitSolveResul
     });
   }
 
-  return {
+  return attachAcPowerMetrics(state, {
     isOpenCircuit: false,
     isShortCircuit: isShort,
     shortCircuitReason: isShort
@@ -330,5 +443,5 @@ export function solveCircuitState(state: CircuitLabToolState): CircuitSolveResul
     voltmeterV: vParallel,
     voltmeterTargetLabel: "并联段两端",
     readings,
-  };
+  });
 }

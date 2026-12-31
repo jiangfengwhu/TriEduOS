@@ -66,6 +66,9 @@ describe("可扩展学科互动教具插件系统（第一阶段）", () => {
         "math-function-grapher",
         "geometry-function-board",
         "circuit-lab",
+        "physics-mechanics-lab",
+        "physics-optics-lab",
+        "chemistry-solution-lab",
       ]);
 
       for (const id of BUILTIN_SUBJECT_TOOL_IDS) {
@@ -89,6 +92,15 @@ describe("可扩展学科互动教具插件系统（第一阶段）", () => {
         'import("./plugins/geometry-function-board/GeometryFunctionBoardPlugin")',
       );
       expect(registrySrc).toContain('import("./plugins/circuit-lab/CircuitLabPlugin")');
+      expect(registrySrc).toContain(
+        'import("./plugins/physics-mechanics-lab/PhysicsMechanicsLabPlugin")',
+      );
+      expect(registrySrc).toContain(
+        'import("./plugins/physics-optics-lab/PhysicsOpticsLabPlugin")',
+      );
+      expect(registrySrc).toContain(
+        'import("./plugins/chemistry-solution-lab/ChemistrySolutionLabPlugin")',
+      );
       expect(registrySrc).not.toMatch(/from\s+["']\.\/plugins\//);
       expect(indexSrc).not.toMatch(/from\s+["']\.\/plugins\//);
     });
@@ -102,11 +114,16 @@ describe("可扩展学科互动教具插件系统（第一阶段）", () => {
 
       const chemPartition = partitionSubjectToolPluginsBySubject("九年级化学", "teacher");
       expect(chemPartition.normalizedSubject).toBe("chemistry");
-      expect(chemPartition.matched.map((p) => p.id)).toEqual(["periodic-table"]);
+      expect(chemPartition.matched.map((p) => p.id)).toEqual([
+        "periodic-table",
+        "chemistry-solution-lab",
+      ]);
       expect(chemPartition.others.map((p) => p.id)).toEqual([
         "math-function-grapher",
         "geometry-function-board",
         "circuit-lab",
+        "physics-mechanics-lab",
+        "physics-optics-lab",
       ]);
 
       const mathOrdered = listSubjectToolPlugins({ role: "teacher", subject: "数学" });

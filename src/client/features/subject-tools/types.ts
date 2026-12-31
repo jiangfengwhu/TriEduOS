@@ -7,7 +7,10 @@ export type BuiltinSubjectToolId =
   | "periodic-table"
   | "math-function-grapher"
   | "geometry-function-board"
-  | "circuit-lab";
+  | "circuit-lab"
+  | "physics-mechanics-lab"
+  | "physics-optics-lab"
+  | "chemistry-solution-lab";
 
 export type SubjectToolId = BuiltinSubjectToolId | (string & {});
 
@@ -258,9 +261,15 @@ export interface CircuitComponentConfig {
   ratedPowerW?: number;
 }
 
+export type CircuitSourceMode = "dc" | "ac";
+
 export interface CircuitLabToolState {
   presetId: CircuitPresetId;
-  /** 电源电动势（伏特 V） */
+  /** 电源模式：dc 直流 / ac 交流正弦波（默认 dc） */
+  sourceMode?: CircuitSourceMode;
+  /** 交流电频率（Hz，默认 50 Hz） */
+  acFrequencyHz?: number;
+  /** 电源电动势 / 交流有效值 U_rms（伏特 V） */
   voltageV: number;
   /** 主开关闭合状态 */
   mainSwitchClosed: boolean;
@@ -270,9 +279,81 @@ export interface CircuitLabToolState {
   components: CircuitComponentConfig[];
 }
 
+export type MechanicsExperimentTab = "incline" | "pendulum" | "projectile";
+
+export interface PhysicsMechanicsLabState {
+  activeTab: MechanicsExperimentTab;
+  incline: {
+    angleDeg: number;
+    massKg: number;
+    frictionCoeff: number;
+    gravity: number;
+  };
+  pendulum: {
+    lengthM: number;
+    massKg: number;
+    initialAngleDeg: number;
+    damping: number;
+    gravity: number;
+  };
+  projectile: {
+    v0: number;
+    angleDeg: number;
+    h0: number;
+    gravity: number;
+    airDragEnabled: boolean;
+  };
+}
+
+export type OpticsExperimentTab = "lens" | "refraction";
+export type LensType = "convex" | "concave";
+
+export interface PhysicsOpticsLabState {
+  activeTab: OpticsExperimentTab;
+  lens: {
+    lensType: LensType;
+    objectDistanceCm: number;
+    focalLengthCm: number;
+    objectHeightCm: number;
+  };
+  refraction: {
+    incidentAngleDeg: number;
+    n1: number;
+    n2: number;
+  };
+}
+
+export type ChemistrySolutionTab = "titration" | "solubility";
+export type TitrationAnalyteId = "hcl" | "ch3cooh" | "naoh" | "lemon" | "water" | "soap";
+export type TitrationTitrantId = "naoh" | "hcl";
+export type IndicatorId = "phenolphthalein" | "litmus" | "methyl-orange" | "universal-paper";
+export type SoluteId = "nacl" | "cuso4" | "kmno4" | "k2cr2o7" | "glucose";
+
+export interface ChemistrySolutionLabState {
+  activeTab: ChemistrySolutionTab;
+  titration: {
+    analyteId: TitrationAnalyteId;
+    titrantId: TitrationTitrantId;
+    analyteConcM: number;
+    analyteVolMl: number;
+    titrantConcM: number;
+    titrantVolMl: number;
+    addedWaterMl: number;
+    indicatorId: IndicatorId;
+  };
+  solubility: {
+    soluteId: SoluteId;
+    soluteMoles: number;
+    solventVolL: number;
+  };
+}
+
 export interface SubjectToolStateMap {
   "periodic-table": PeriodicTableToolState;
   "math-function-grapher": FunctionGrapherToolState;
   "geometry-function-board": GeometryFunctionBoardState;
   "circuit-lab": CircuitLabToolState;
+  "physics-mechanics-lab": PhysicsMechanicsLabState;
+  "physics-optics-lab": PhysicsOpticsLabState;
+  "chemistry-solution-lab": ChemistrySolutionLabState;
 }
