@@ -758,7 +758,7 @@ async function auditGlobalAssistantContinuity(page, roleSpec, timeoutMs, settleM
   const trigger = page.locator(GLOBAL_ASSISTANT_TRIGGER_SELECTOR).first();
   await trigger.waitFor({ state: "visible", timeout: timeoutMs });
 
-  // 通过快捷键 Ctrl+J 打开右侧全局个人助手
+  // 通过快捷键 Ctrl+J 打开全局个人助手宽屏工作区
   await page.keyboard.press("Control+j");
   const panel = page.locator(`${GLOBAL_ASSISTANT_PANEL_SELECTOR}[data-state='open']`).first();
   await panel.waitFor({ state: "visible", timeout: timeoutMs });
@@ -769,7 +769,8 @@ async function auditGlobalAssistantContinuity(page, roleSpec, timeoutMs, settleM
     .innerText({ timeout: 4000 })
     .catch(() => "");
 
-  // 切换至另一个页签验证跨页签连续性：面板保持打开且上下文胶囊更新
+  // 切换至另一个页签验证全宽覆盖层联动：点击导航自动收起助手工作区以免遮挡目标页签，
+  // 随后再次按 Ctrl+J 重新唤起并验证上下文胶囊同步更新
   const targetItem = roleSpec.navItems[0];
   if (targetItem) {
     const navBtn = page.locator(`[data-testid="nav-item-${roleSpec.role}-${targetItem.id}"]`).first();
@@ -779,7 +780,19 @@ async function auditGlobalAssistantContinuity(page, roleSpec, timeoutMs, settleM
     }
   }
 
-  const stillOpen = await panel.isVisible().catch(() => false);
+  const closedOnNav =
+    (await page
+      .locator(`${GLOBAL_ASSISTANT_PANEL_SELECTOR}[data-state='open']`)
+      .count()
+      .catch(() => 1)) === 0;
+
+  // 切页后再次按 Ctrl+J 重新唤起面板，验证跨页签连续性与上下文胶囊更新
+  await page.keyboard.press("Control+j");
+  const reopened = await panel
+    .waitFor({ state: "visible", timeout: timeoutMs })
+    .then(() => true)
+    .catch(() => false);
+
   const capsuleAfter = await page
     .locator(GLOBAL_ASSISTANT_CAPSULE_SELECTOR)
     .first()
@@ -795,8 +808,14 @@ async function auditGlobalAssistantContinuity(page, roleSpec, timeoutMs, settleM
     .catch(() => 1);
 
   return {
-    passed: stillOpen && closedState === 0 && Boolean(capsuleBefore) && Boolean(capsuleAfter),
-    stillOpen,
+    passed:
+      closedOnNav &&
+      reopened &&
+      closedState === 0 &&
+      Boolean(capsuleBefore) &&
+      Boolean(capsuleAfter),
+    closedOnNav,
+    reopened,
     closed: closedState === 0,
     capsuleBefore,
     capsuleAfter,
@@ -1766,7 +1785,8 @@ async function runRoleWithRetry({
           settleMs,
         ).catch((err) => ({
           passed: false,
-          stillOpen: false,
+          closedOnNav: false,
+          reopened: false,
           closed: false,
           capsuleBefore: "",
           capsuleAfter: "",

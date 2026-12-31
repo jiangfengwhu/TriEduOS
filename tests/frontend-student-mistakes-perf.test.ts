@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { act, createElement, Profiler, type ReactNode } from "react";
+import { act, createContext, createElement, Profiler, useContext, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MistakeNotebookItem } from "@shared/types";
@@ -316,12 +316,23 @@ vi.mock("@/components/ui/flip-card", () => ({
   FlipCardBack: passthrough("div"),
   FlipCardTrigger: passthrough("button"),
 }));
-vi.mock("@/components/ui/tabs", () => ({
-  Tabs: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
-  TabsList: passthrough("div"),
-  TabsTrigger: passthrough("button"),
-  TabsContent: passthrough("div"),
-}));
+vi.mock("@/components/ui/tabs", () => {
+  const TabsValueContext = createContext<string | undefined>(undefined);
+  const BaseTabsContent = passthrough("div");
+  return {
+    Tabs: ({ value, children }: { value?: string; children?: ReactNode }) =>
+      createElement(TabsValueContext.Provider, { value }, createElement("div", null, children)),
+    TabsList: passthrough("div"),
+    TabsTrigger: passthrough("button"),
+    TabsContent: ({ value, children, ...rest }: { value?: string; children?: ReactNode; [key: string]: unknown }) => {
+      const activeValue = useContext(TabsValueContext);
+      if (activeValue !== undefined && value !== undefined && activeValue !== value) {
+        return null;
+      }
+      return createElement(BaseTabsContent, rest, children);
+    },
+  };
+});
 
 import {
   CATALOG_PAGE_SIZE,
