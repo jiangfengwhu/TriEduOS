@@ -91,7 +91,9 @@ func SubjectToolTools() []*ToolDefinition {
 						refAnswers = service.LoadAgentContextReferenceAnswers(ctx, execCtx.Services.Pool, execCtx.User.ID, execCtx.AgentContext)
 					}
 					var onEvent service.GuardrailEventSink
-					if execCtx.Services != nil && execCtx.Services.AISvc != nil {
+					if execCtx.GuardrailEventSink != nil {
+						onEvent = execCtx.GuardrailEventSink
+					} else if execCtx.Services != nil && execCtx.Services.AISvc != nil {
 						onEvent = execCtx.Services.AISvc.RecordGuardrailEvent
 					}
 					sanitized, guardTriggered = service.GuardSubjectToolPayloadForStudent(ctx, sanitized, execCtx.User.ID, execCtx.User.SchoolID, execCtx.Locale, refAnswers, onEvent)

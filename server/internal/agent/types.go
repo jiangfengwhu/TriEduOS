@@ -245,16 +245,17 @@ type ServiceBundle struct {
 }
 
 type ToolExecutionContext struct {
-	User              *auth.AuthUser
-	Services          *ServiceBundle
-	Confirmed         bool
-	ConfirmationToken string
-	Locale            string
-	RequestID         string
-	MaxListItems      int
-	AgentContext      *ai.AgentContextPayload
-	OnCardPreview     func(CardPreviewEvent)
-	OnCitationDelta   func([]CitationItem)
+	User               *auth.AuthUser
+	Services           *ServiceBundle
+	Confirmed          bool
+	ConfirmationToken  string
+	Locale             string
+	RequestID          string
+	MaxListItems       int
+	AgentContext       *ai.AgentContextPayload
+	GuardrailEventSink service.GuardrailEventSink
+	OnCardPreview      func(CardPreviewEvent)
+	OnCitationDelta    func([]CitationItem)
 }
 
 // EmitCardPreview publishes a progressive pre-persistence card preview when streaming is active.
