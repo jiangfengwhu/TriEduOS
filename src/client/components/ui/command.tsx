@@ -8,6 +8,7 @@ import { Icon } from "@/components/ui/icon"
 import { Paper, type PaperProps } from "@/components/ui/paper"
 import { Separator } from "@/components/ui/separator"
 import { Spinner } from "@/components/ui/spinner"
+import { useI18n } from "@/i18n/context"
 import { useInk, useMergedRef } from "@/lib/ink/react"
 import { commandInputRecipe } from "@/lib/ink/recipes/command-ink"
 import { cn } from "@/lib/utils"
@@ -104,14 +105,21 @@ function CommandDialog({
   )
 }
 
-const defaultResultsLabel = (count: number): string => (count === 0 ? "No results" : count === 1 ? "1 result" : `${count} results`)
+function formatLocalizedCommandResults(locale: string, count: number): string {
+  if (locale === "en") {
+    return count === 0 ? "No results" : count === 1 ? "1 result" : `${count} results`
+  }
+  return count === 0 ? "未找到匹配的本地命令或记录" : `找到 ${count} 条匹配结果`
+}
 
-function ResultsAnnouncer({ label }: { label: (count: number) => string }) {
+function ResultsAnnouncer({ label }: { label?: (count: number) => string }) {
+  const { locale } = useI18n()
   const search = useCommandState((s) => s.search) as string
   const count = useCommandState((s) => s.filtered.count) as number
+  const resolveLabel = label ?? ((n: number) => formatLocalizedCommandResults(locale, n))
   return (
     <span role="status" aria-live="polite" className="sr-only">
-      {search ? label(count) : ""}
+      {search ? resolveLabel(count) : ""}
     </span>
   )
 }
@@ -174,7 +182,7 @@ function CommandInput({
   className,
   wrapperClassName,
   seed,
-  resultsLabel = defaultResultsLabel,
+  resultsLabel,
   ref,
   ...props
 }: React.ComponentProps<typeof CommandPrimitive.Input> & { wrapperClassName?: string; seed?: string | number; resultsLabel?: (count: number) => string }) {
@@ -230,6 +238,8 @@ function CommandList({ className, ref, ...props }: React.ComponentProps<typeof C
 }
 
 function CommandEmpty({ className, children, mascot = true, ...props }: React.ComponentProps<typeof CommandPrimitive.Empty> & { mascot?: boolean }) {
+  const { locale } = useI18n()
+  const fallbackEmptyText = locale === "en" ? "No results" : "未找到匹配的本地命令或记录"
   return (
     <CommandPrimitive.Empty data-slot="command-empty" className={cn("grid justify-items-center gap-1 px-4 py-5 text-center font-script text-xl leading-tight text-ink-muted", className)} {...props}>
       {mascot ? (
@@ -237,7 +247,7 @@ function CommandEmpty({ className, children, mascot = true, ...props }: React.Co
           <LazyMascot pose="search" size={64} />
         </React.Suspense>
       ) : null}
-      <span>{children}</span>
+      <span>{children ?? fallbackEmptyText}</span>
     </CommandPrimitive.Empty>
   )
 }

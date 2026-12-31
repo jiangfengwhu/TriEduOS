@@ -33,6 +33,7 @@ import {
 import { Tally } from "@/components/ui/tally";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { formatShortMonthDayTime } from "@/lib/datetime";
+import { useI18n } from "@/core";
 import type { TeacherTabId } from "./shared";
 
 export interface TeacherOverviewViewProps {
@@ -110,6 +111,8 @@ export function TeacherOverviewView({
   onOpenGradingForAssignment,
   onOpenToolkitSheet,
 }: TeacherOverviewViewProps) {
+  const { locale } = useI18n();
+  const isEn = locale === "en";
   const classes = workspace?.classes ?? [];
   const assignments = workspace?.assignments ?? [];
   const announcements = workspace?.announcements ?? [];
@@ -175,7 +178,7 @@ export function TeacherOverviewView({
               <span>课堂工具箱</span>
             </Button>
             <Stamp
-              text="TEACHING"
+              text={isEn ? "TEACHING" : "教学中"}
               shape="rect"
               ink="green"
               w={82}
@@ -284,7 +287,7 @@ export function TeacherOverviewView({
                   <ClipboardCheck className="size-4 text-red" />
                   待红笔批改作业
                 </span>
-                <Stamp text="URGENT" shape="rect" ink="red" w={66} h={24} tilt={-3} seed="note-urgent" />
+                <Stamp text={isEn ? "URGENT" : "待办"} shape="rect" ink="red" w={66} h={24} tilt={-3} seed="note-urgent" />
               </StickyNoteTitle>
               <StickyNoteContent className="mt-2 space-y-1.5 text-sm leading-relaxed">
                 <p>
@@ -328,7 +331,7 @@ export function TeacherOverviewView({
                   <BookOpen className="size-4 text-ink-you" />
                   今日活页备课
                 </span>
-                <Stamp text="PREP" shape="rect" ink="ink-you" w={56} h={24} tilt={2} seed="note-prep" />
+                <Stamp text={isEn ? "PREP" : "备课"} shape="rect" ink="ink-you" w={56} h={24} tilt={2} seed="note-prep" />
               </StickyNoteTitle>
               <StickyNoteContent className="mt-2 space-y-1.5 text-sm leading-relaxed">
                 <p>结合班级高频错题便签与分层教学（基础 / 进阶 / 挑战），10 分钟完成一节结构化活页教案。</p>
@@ -359,7 +362,7 @@ export function TeacherOverviewView({
                   <CalendarDays className="size-4 text-green" />
                   进班上课与考勤
                 </span>
-                <Stamp text="CLASS" shape="rect" ink="green" w={58} h={24} tilt={-2} seed="note-class" />
+                <Stamp text={isEn ? "CLASS" : "课堂"} shape="rect" ink="green" w={58} h={24} tilt={-2} seed="note-class" />
               </StickyNoteTitle>
               <StickyNoteContent className="mt-2 space-y-1.5 text-sm leading-relaxed">
                 <p>查看五日周课表、一键全勤点名、审批家长请假条，或打开课堂工具箱抽签发印章。</p>
@@ -441,7 +444,15 @@ export function TeacherOverviewView({
                             {cls.className}
                           </IndexCardTitle>
                           <Stamp
-                            text={isSelected ? "CURRENT" : `${cls.gradeLevel}G`}
+                            text={
+                              isSelected
+                                ? isEn
+                                  ? "CURRENT"
+                                  : "当前"
+                                : isEn
+                                  ? `${cls.gradeLevel}G`
+                                  : `${cls.gradeLevel}年级`
+                            }
                             shape="rect"
                             ink={isSelected ? "ink-you" : "ink"}
                             w={64}

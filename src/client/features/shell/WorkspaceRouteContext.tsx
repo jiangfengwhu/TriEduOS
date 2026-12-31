@@ -19,6 +19,7 @@ import {
   buildStandaloneHashSubView,
   buildWorkspaceHashUrl,
   isSubViewAllowedForRole,
+  normalizeTabForRole,
   parseStandaloneHashSubView,
   parseWorkspaceUrl,
 } from "@/lib/url-routing";
@@ -369,12 +370,28 @@ export function WorkspaceRouteProvider({
         window.location.hash,
       );
 
-      if (parsed.tab && parsed.tab !== activeTab) {
-        onUrlTabChange?.(parsed.tab, parsed);
+      const hasRoleMismatch = Boolean(parsed.roleHint && parsed.roleHint !== role);
+      const hasInvalidRole = Boolean(parsed.invalidRoleSegment);
+      const hasPathEntityId = Boolean(parsed.pathEntityId);
+      const normalizedParsedTab = normalizeTabForRole(role, parsed.tab, { userRole });
+      const hasNonCanonicalTab = Boolean(
+        parsed.tab &&
+          parsed.tab.trim().toLowerCase() !== normalizedParsedTab.toLowerCase(),
+      );
+      const hasTabChange = Boolean(parsed.tab && parsed.tab !== activeTab);
+
+      if (
+        hasRoleMismatch ||
+        hasInvalidRole ||
+        hasPathEntityId ||
+        hasNonCanonicalTab ||
+        hasTabChange
+      ) {
+        onUrlTabChange?.(parsed.tab ?? "overview", parsed);
       }
 
       let nextSubView: WorkspaceSubViewState | null = null;
-      if (parsed.subview) {
+      if (parsed.subview && !hasRoleMismatch && !hasInvalidRole) {
         if (isSubViewAllowedForRole(role, parsed.subview, userRole)) {
           nextSubView = {
             subview: parsed.subview,
@@ -898,6 +915,7 @@ export function WorkspacePageView({
       {/* 顶部统一面包屑返回栏 + 标题区 */}
       <Paper
         stock="paper"
+        rules="none"
         seed={`workspace-page-header-${subviewId}`}
         className="flex flex-col gap-3 px-4 py-3.5 sm:px-5 sm:py-4 print:hidden"
         data-testid="workspace-page-header"

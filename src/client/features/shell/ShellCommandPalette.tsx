@@ -351,6 +351,10 @@ export const SEARCH_ENTITY_META: Record<
   class_qa: { heading: "班级答疑精华", badge: "答疑" },
 };
 
+export function getCommandPaletteEmptyText(locale: string): string {
+  return locale === "en" ? "No results" : "未找到匹配的本地命令或记录";
+}
+
 export function getCommandPaletteCopy(role: WorkspaceRole): {
   title: string;
   description: string;
@@ -859,17 +863,28 @@ export function ShellCommandPalette({
           setSearchQuery(e.currentTarget.value);
         }}
         placeholder={copy.placeholder}
+        resultsLabel={(count) =>
+          count === 0
+            ? getCommandPaletteEmptyText(locale)
+            : locale === "en"
+              ? count === 1
+                ? "1 result"
+                : `${count} results`
+              : `找到 ${count} 条匹配结果`
+        }
         data-testid="command-palette-input"
       />
       <CommandList>
         {searching ? (
           <CommandLoading data-testid="command-palette-loading">
-            正在检索跨实体内容...
+            {locale === "en" ? "Searching across workspace..." : "正在检索跨实体内容..."}
           </CommandLoading>
         ) : null}
 
         {!searching && !hasRemoteResults ? (
-          <CommandEmpty>未找到匹配的活页命令或实体内容。</CommandEmpty>
+          <CommandEmpty data-testid="command-palette-empty">
+            {getCommandPaletteEmptyText(locale)}
+          </CommandEmpty>
         ) : null}
 
         {queryTooLong ? (

@@ -788,6 +788,25 @@ function AppContent() {
   // 标记下一次 activeTab 变更来源于浏览器 popstate/hashchange 或初始化替换，避免重复 pushState
   const urlSyncModeRef = useRef<"push" | "replace" | "skip">("replace");
 
+  const replaceWorkspaceHashUrl = useCallback(
+    (targetRole: WorkspaceRole, targetTab: string) => {
+      if (typeof window === "undefined") return;
+      const cleanUrl = buildWorkspaceHashUrl(
+        { role: targetRole, tab: targetTab },
+        window.location.pathname,
+        window.location.search,
+      );
+      const currentFull = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      if (currentFull === cleanUrl) return;
+      try {
+        window.history.replaceState(null, "", cleanUrl);
+      } catch {
+        // ignore
+      }
+    },
+    [],
+  );
+
   // Sync URL bookmarks / deep links across all three roles on initial login
   const initialDeepLinkHandledRef = useRef(false);
   useEffect(() => {
@@ -801,20 +820,15 @@ function AppContent() {
     );
     const userWorkspaceRole = toWorkspaceRole(user.role);
 
-    // 跨角色深链权限守卫：优雅回退至当前角色默认页签并提示
-    if (parsed.roleHint && parsed.roleHint !== userWorkspaceRole) {
+    // 跨角色深链或无法识别的角色前缀守卫：立即 replaceState 规范化至当前角色默认页签并提示
+    if ((parsed.roleHint && parsed.roleHint !== userWorkspaceRole) || parsed.invalidRoleSegment) {
       setActiveTab("overview");
-      const cleanUrl = buildWorkspaceHashUrl(
-        { role: userWorkspaceRole, tab: "overview" },
-        window.location.pathname,
-        window.location.search,
+      replaceWorkspaceHashUrl(userWorkspaceRole, "overview");
+      toast.info(
+        parsed.invalidRoleSegment
+          ? "深链页签不可访问或已失效，已为您返回当前工作台首页。"
+          : "深链与当前登录身份不匹配，已为您返回当前工作台首页。",
       );
-      try {
-        window.history.replaceState(null, "", cleanUrl);
-      } catch {
-        // ignore
-      }
-      toast.info("深链与当前登录身份不匹配，已为您返回当前工作台首页。");
       return;
     }
 
@@ -836,10 +850,18 @@ function AppContent() {
           userRole: user.role,
         });
         const aliased = normalizeTabAliasForRole("parent", parsed.tab);
-        if (normalized === "overview" && aliased !== "overview" && !isLegacyTextbooksUrl) {
+        const isInvalid = normalized === "overview" && aliased !== "overview" && !isLegacyTextbooksUrl;
+        if (isInvalid) {
           toast.info("深链页签不可访问或已失效，已为您返回伴学手账。");
         }
         setActiveTab(normalized);
+        if (
+          isInvalid ||
+          parsed.pathEntityId ||
+          parsed.tab.trim().toLowerCase() !== normalized.toLowerCase()
+        ) {
+          replaceWorkspaceHashUrl("parent", normalized);
+        }
       }
       return;
     }
@@ -847,15 +869,22 @@ function AppContent() {
     if (userWorkspaceRole === "teacher") {
       const resolved = resolveTeacherTabWithFallback(parsed.tab, user.role, "overview");
       const aliased = normalizeTabAliasForRole("teacher", parsed.tab);
-      if (
+      const isInvalid =
         resolved.tab === "overview" &&
         aliased !== "overview" &&
         !resolved.notice &&
-        !resolved.openToolkitSheet
-      ) {
+        !resolved.openToolkitSheet;
+      if (isInvalid) {
         toast.info("深链页签不可访问或已失效，已为您返回教学书桌。");
       }
       setActiveTab(resolved.tab);
+      if (
+        isInvalid ||
+        parsed.pathEntityId ||
+        parsed.tab.trim().toLowerCase() !== resolved.tab.toLowerCase()
+      ) {
+        replaceWorkspaceHashUrl("teacher", resolved.tab);
+      }
       if (resolved.openToolkitSheet) {
         setToolkitTriggerNonce((n) => n + 1);
       }
@@ -870,22 +899,41 @@ function AppContent() {
       userRole: user.role,
     });
     const aliasedStudent = normalizeTabAliasForRole("student", parsed.tab);
-    if (
-      resolvedStudentTab === "overview" &&
-      aliasedStudent !== "overview" &&
-      normalizedDeepLinkTab !== "tutor" &&
-      normalizedDeepLinkTab !== "ai-tutor"
-    ) {
+    const isTutorAlias =
+      normalizedDeepLinkTab === "tutor" || normalizedDeepLinkTab === "ai-tutor";
+    const isInvalidStudentTab =
+      resolvedStudentTab === "overview" && aliasedStudent !== "overview" && !isTutorAlias;
+    if (isInvalidStudentTab) {
       toast.info("深链页签不可访问或已失效，已为您返回学习书桌。");
     }
     setActiveTab(resolvedStudentTab);
+
     if (
       userWorkspaceRole === "student" &&
-      (normalizedDeepLinkTab === "tutor" || normalizedDeepLinkTab === "ai-tutor")
+      resolvedStudentTab === "assignments" &&
+      (parsed.pathEntityId || parsed.entityId)
     ) {
+      const targetAssignmentId = parsed.pathEntityId || parsed.entityId;
+      setPendingEntityFocus({
+        nonce: Date.now(),
+        role: "student",
+        tab: "assignments",
+        assignmentId: targetAssignmentId,
+        entityType: "assignment",
+        entityId: targetAssignmentId,
+      });
+    } else if (
+      isInvalidStudentTab ||
+      parsed.pathEntityId ||
+      normalizedDeepLinkTab !== resolvedStudentTab.toLowerCase()
+    ) {
+      replaceWorkspaceHashUrl(userWorkspaceRole, resolvedStudentTab);
+    }
+
+    if (userWorkspaceRole === "student" && isTutorAlias) {
       openGlobalAssistant({ mode: "socratic" });
     }
-  }, [user]);
+  }, [replaceWorkspaceHashUrl, user]);
 
   // 双向同步当前登录用户与 activeTab 至浏览器 URL Hash（保留公开分享与运维 pathname）
   const lastSyncedUserIdRef = useRef<string | null>(null);
@@ -927,8 +975,12 @@ function AppContent() {
       normalizeTabForRole(role, currentParsed.tab, { userId: user.id, userRole: user.role }) ===
         activeTab;
 
-    // 同一角色与页签下若已有 subview，不要覆盖子视图参数
-    if (sameRoleAndTab && currentParsed.subview) {
+    // 同一角色与页签下若已有 subview 或学生作业实体深链，不要覆盖参数（后者由 StudentAssignmentsView 校验后决定保留或回退）
+    if (
+      sameRoleAndTab &&
+      (currentParsed.subview ||
+        (role === "student" && activeTab === "assignments" && currentParsed.pathEntityId))
+    ) {
       return;
     }
 
@@ -955,24 +1007,91 @@ function AppContent() {
     (rawTab: string, parsed: ReturnType<typeof parseWorkspaceUrl>) => {
       if (!user) return;
       urlSyncModeRef.current = "skip";
-      if (parsed.roleHint && parsed.roleHint !== role) {
+      if ((parsed.roleHint && parsed.roleHint !== role) || parsed.invalidRoleSegment) {
         setActiveTab("overview");
-        toast.info("深链与当前登录身份不匹配，已为您返回当前工作台首页。");
+        replaceWorkspaceHashUrl(role, "overview");
+        toast.info(
+          parsed.invalidRoleSegment
+            ? "深链页签不可访问或已失效，已为您返回当前工作台首页。"
+            : "深链与当前登录身份不匹配，已为您返回当前工作台首页。",
+        );
         return;
       }
       if (role === "teacher") {
         const resolved = resolveTeacherTabWithFallback(rawTab, user.role, "overview");
+        const aliased = normalizeTabAliasForRole("teacher", rawTab);
+        const isInvalid =
+          resolved.tab === "overview" &&
+          aliased !== "overview" &&
+          !resolved.notice &&
+          !resolved.openToolkitSheet;
         setActiveTab(resolved.tab);
-        if (resolved.notice) toast.info(resolved.notice);
+        if (
+          isInvalid ||
+          parsed.pathEntityId ||
+          rawTab.trim().toLowerCase() !== resolved.tab.toLowerCase()
+        ) {
+          replaceWorkspaceHashUrl("teacher", resolved.tab);
+        }
+        if (resolved.openToolkitSheet) {
+          setToolkitTriggerNonce((n) => n + 1);
+        }
+        if (resolved.notice) {
+          toast.info(resolved.notice);
+        } else if (isInvalid) {
+          toast.info("深链页签不可访问或已失效，已为您返回教学书桌。");
+        }
         return;
       }
+      const normalizedRaw = rawTab.trim().toLowerCase();
       const nextTab = normalizeTabForRole(role, rawTab, {
         userId: user.id,
         userRole: user.role,
       });
+      const aliased = normalizeTabAliasForRole(role, rawTab);
+      const isStudentTutorAlias =
+        role === "student" && (normalizedRaw === "tutor" || normalizedRaw === "ai-tutor");
+      const isParentLegacyTextbooks = role === "parent" && normalizedRaw === "textbooks";
+      const isInvalid =
+        nextTab === "overview" &&
+        aliased !== "overview" &&
+        !isStudentTutorAlias &&
+        !isParentLegacyTextbooks;
+
       setActiveTab(nextTab);
+
+      if (
+        role === "student" &&
+        nextTab === "assignments" &&
+        (parsed.pathEntityId || parsed.entityId)
+      ) {
+        const targetAssignmentId = parsed.pathEntityId || parsed.entityId;
+        setPendingEntityFocus({
+          nonce: Date.now(),
+          role: "student",
+          tab: "assignments",
+          assignmentId: targetAssignmentId,
+          entityType: "assignment",
+          entityId: targetAssignmentId,
+        });
+        return;
+      }
+
+      if (isInvalid || parsed.pathEntityId || normalizedRaw !== nextTab.toLowerCase()) {
+        replaceWorkspaceHashUrl(role, nextTab);
+      }
+
+      if (isStudentTutorAlias) {
+        openGlobalAssistant({ mode: "socratic" });
+      } else if (isInvalid) {
+        toast.info(
+          role === "parent"
+            ? "深链页签不可访问或已失效，已为您返回伴学手账。"
+            : "深链页签不可访问或已失效，已为您返回学习书桌。",
+        );
+      }
     },
-    [role, user],
+    [replaceWorkspaceHashUrl, role, user],
   );
 
   const handleInvalidSubView = useCallback(() => {

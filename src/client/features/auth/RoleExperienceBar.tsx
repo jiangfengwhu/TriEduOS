@@ -47,7 +47,7 @@ export function RoleExperienceBar({
         data-testid="auth-sandbox-card"
         className="w-full"
       >
-        <PeelCornerPage stock="index-card" className="p-4 pb-5">
+        <PeelCornerPage stock="index-card" rules="none" className="p-4 pb-5">
           <div className="flex flex-col gap-2.5">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="space-y-0.5">

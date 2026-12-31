@@ -945,6 +945,7 @@ export function StudentWorkbench({
           {normalizedTab === "assignments" ? (
             <StudentAssignmentsView
               assignments={effectiveAssignments}
+              assignmentsLoaded={hubLoaded}
               userId={currentUserId}
               studentId={currentUserId}
               studentName={currentStudentName}

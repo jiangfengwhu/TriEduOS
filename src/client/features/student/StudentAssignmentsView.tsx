@@ -135,6 +135,7 @@ import {
   type CalendarAssignmentItem,
 } from "@/features/shared/AssignmentDeadlineCalendar";
 import { formatShortMonthDayTime } from "@/lib/datetime";
+import { buildWorkspaceHashUrl } from "@/lib/url-routing";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 import { useI18n } from "@/i18n/context";
 import { StudentSubjectToolsDrawer } from "./StudentSubjectToolsDrawer";
@@ -246,6 +247,8 @@ export const ExamCountdownBadge = memo(function ExamCountdownBadge({
 
 export interface StudentAssignmentsViewProps {
   assignments: StudentAssignmentDetail[];
+  /** 作业列表是否已完成服务端加载（用于区分尚未加载与深链作业不存在） */
+  assignmentsLoaded?: boolean;
   userId?: string | null;
   studentId?: string | null;
   studentName?: string | null;
@@ -1311,6 +1314,7 @@ export const AnswerEditorPane = memo(function AnswerEditorPane({
 
 export const StudentAssignmentsView = memo(function StudentAssignmentsView({
   assignments,
+  assignmentsLoaded = true,
   userId,
   studentId,
   initialAssignmentId,
@@ -1451,9 +1455,13 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
   const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoSubmittedKeyRef = useRef<string | null>(null);
   const autoSubmitInFlightRef = useRef(false);
+  const deepLinkedAssignmentIdRef = useRef<string | null>(initialAssignmentId ?? null);
+  const missingAssignmentNotifiedRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (initialAssignmentId) {
+      deepLinkedAssignmentIdRef.current = initialAssignmentId;
+      missingAssignmentNotifiedRef.current = null;
       setActiveId(initialAssignmentId);
       onClearInitialAssignment?.();
     }
@@ -1463,10 +1471,45 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
     if (!pendingEntityFocus || pendingEntityFocus.tab !== "assignments") return;
     const targetId = pendingEntityFocus.assignmentId || pendingEntityFocus.entityId;
     if (targetId) {
+      deepLinkedAssignmentIdRef.current = targetId;
+      missingAssignmentNotifiedRef.current = null;
       setActiveId(targetId);
     }
     onClearEntityFocus?.();
   }, [pendingEntityFocus, onClearEntityFocus]);
+
+  useEffect(() => {
+    if (!assignmentsLoaded) return;
+    const targetId = deepLinkedAssignmentIdRef.current;
+    if (!targetId) return;
+    const exists = assignments.some((item) => item.id === targetId);
+    if (exists) {
+      deepLinkedAssignmentIdRef.current = null;
+      return;
+    }
+    deepLinkedAssignmentIdRef.current = null;
+    setActiveId((prev) => (prev === targetId ? null : prev));
+    if (typeof window !== "undefined") {
+      const normalizedUrl = buildWorkspaceHashUrl(
+        { role: "student", tab: "assignments" },
+        window.location.pathname,
+        window.location.search,
+      );
+      try {
+        window.history.replaceState(null, "", normalizedUrl);
+      } catch {
+        // ignore
+      }
+    }
+    if (missingAssignmentNotifiedRef.current !== targetId) {
+      missingAssignmentNotifiedRef.current = targetId;
+      toast.info(
+        locale === "en"
+          ? "Assignment not found. Returned to the assignments list."
+          : "未找到对应作业，已返回作业列表",
+      );
+    }
+  }, [activeId, assignments, assignmentsLoaded, locale]);
 
   useAgentWorkspaceRefresh(["assignments"], () => {
     onRefreshHub?.();

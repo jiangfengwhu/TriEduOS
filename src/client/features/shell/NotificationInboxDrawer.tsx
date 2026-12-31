@@ -467,6 +467,7 @@ export function NotificationInboxDrawer({
         tabIndex={-1}
         side="right"
         stock="paper"
+        rules="none"
         seed={`notification-inbox-${role}`}
         data-testid="notification-inbox-drawer"
         onEscapeKeyDown={(event) => {
@@ -606,6 +607,7 @@ export function NotificationInboxDrawer({
                   <Paper
                     key={idx}
                     stock="slip"
+                    rules="none"
                     seed={`notif-skeleton-${idx}`}
                     className="space-y-2 p-3.5"
                   >
@@ -616,7 +618,7 @@ export function NotificationInboxDrawer({
                 ))}
               </div>
             ) : errorText ? (
-              <Paper stock="slip" seed="notif-error" className="space-y-2 p-4 text-center">
+              <Paper stock="slip" rules="none" seed="notif-error" className="space-y-2 p-4 text-center">
                 <p className="text-sm text-red">{errorText}</p>
                 <Button
                   type="button"
