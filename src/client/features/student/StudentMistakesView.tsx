@@ -34,12 +34,14 @@ import {
 } from "lucide-react";
 import type {
   FsrsRating,
+  Locale,
   MistakeDifficulty,
   MistakeMasteryStatus,
   MistakeNotebookItem,
   MistakePreviousFsrsSnapshot,
   MistakeReviewStats,
 } from "@shared/types";
+import { useI18n } from "@/i18n/context";
 import {
   ApiError,
   createStudentMistake,
@@ -465,6 +467,7 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
   onRequestDiagnosisDraft,
   onConfirmCardDiagnosis,
 }: MistakeCatalogCardProps) {
+  const { locale } = useI18n();
   // 下沉至单卡的行内编辑草稿态，按键输入仅触发当前单卡重渲染
   const [inlineKpEditing, setInlineKpEditing] = useState(false);
   const [inlineKpDraft, setInlineKpDraft] = useState("");
@@ -707,6 +710,7 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
       <IndexCard
         seed={`mistake-card-pool-${hashSeed(item.id) % INK_SEED_POOL_SIZE}`}
         data-mistake-id={item.id}
+        rules="none"
         hole
       >
         <IndexCardHeader className="h-auto min-h-[49px] flex-row items-start justify-between gap-2 pt-2 pb-2.5">
@@ -764,7 +768,7 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
             )}
           </div>
           <Stamp
-            text={MASTERY_STAMPS[item.masteryStatus]}
+            text={getMistakeMasteryStampText(item.masteryStatus, locale)}
             shape="rect"
             ink={
               item.masteryStatus === "mastered"
@@ -1591,11 +1595,19 @@ const DIFFICULTY_LABELS: Record<MistakeDifficulty, string> = {
   hard: "进阶",
 };
 
-const MASTERY_STAMPS: Record<MistakeMasteryStatus, string> = {
-  unmastered: "TODO",
-  reviewing: "REVIEW",
-  mastered: "MASTERED",
-};
+export function getMistakeMasteryStampText(
+  status: MistakeMasteryStatus,
+  locale: Locale = "zh-CN",
+): string {
+  const isEn = locale === "en";
+  if (status === "mastered") return isEn ? "MASTERED" : "已掌握";
+  if (status === "reviewing") return isEn ? "REVIEW" : "复习中";
+  return isEn ? "TODO" : "待复习";
+}
+
+export function getMistakeDueSealText(dueCount: number, locale: Locale = "zh-CN"): string {
+  return locale === "en" ? `DUE ${dueCount}` : `到期 ${dueCount}`;
+}
 
 export interface InferredMistakeFields {
   subject?: string;
@@ -1788,19 +1800,47 @@ function isKeyboardInputTarget(target: EventTarget | null): boolean {
   return false;
 }
 
-const RATING_META: Array<{
+export interface FsrsRatingButtonMeta {
   rating: FsrsRating;
   shortcut: string;
   label: string;
-  stamp: string;
-  ink: "red" | "ink" | "ink-you" | "green";
+  toneClass: string;
   fallbackInterval: string;
-}> = [
-  { rating: 1, shortcut: "1", label: "重来", stamp: "AGAIN", ink: "red", fallbackInterval: "10 分钟后" },
-  { rating: 2, shortcut: "2", label: "困难", stamp: "HARD", ink: "ink", fallbackInterval: "1 天后" },
-  { rating: 3, shortcut: "3", label: "良好", stamp: "GOOD", ink: "ink-you", fallbackInterval: "3 天后" },
-  { rating: 4, shortcut: "4", label: "简单", stamp: "EASY", ink: "green", fallbackInterval: "7 天后" },
-];
+}
+
+export function getFsrsRatingButtons(locale: Locale = "zh-CN"): FsrsRatingButtonMeta[] {
+  const isEn = locale === "en";
+  return [
+    {
+      rating: 1,
+      shortcut: "1",
+      label: isEn ? "Again" : "重来",
+      toneClass: "text-red border-t-2 border-t-red/70",
+      fallbackInterval: isEn ? "10 min" : "10 分钟后",
+    },
+    {
+      rating: 2,
+      shortcut: "2",
+      label: isEn ? "Hard" : "困难",
+      toneClass: "text-ink border-t-2 border-t-ink/60",
+      fallbackInterval: isEn ? "1 day" : "1 天后",
+    },
+    {
+      rating: 3,
+      shortcut: "3",
+      label: isEn ? "Good" : "良好",
+      toneClass: "text-ink-you border-t-2 border-t-ink-you/70",
+      fallbackInterval: isEn ? "3 days" : "3 天后",
+    },
+    {
+      rating: 4,
+      shortcut: "4",
+      label: isEn ? "Easy" : "简单",
+      toneClass: "text-green border-t-2 border-t-green/70",
+      fallbackInterval: isEn ? "7 days" : "7 天后",
+    },
+  ];
+}
 
 export function StudentMistakesView({
   userId,
@@ -1815,6 +1855,8 @@ export function StudentMistakesView({
   onLaunchTutor,
   onRefreshHub,
 }: StudentMistakesViewProps) {
+  const { locale } = useI18n();
+  const ratingButtons = useMemo(() => getFsrsRatingButtons(locale), [locale]);
   const { guardWrite } = useRoleSandboxWriteGuard("学生");
   const assistantExamLocked = useGlobalAssistantExamLocked();
   const effectiveExamLocked = Boolean(isExamLocked ?? assistantExamLocked);
@@ -1868,6 +1910,7 @@ export function StudentMistakesView({
   const [inlineDraft, setInlineDraft] = useState<InlineMistakeDraft | null>(null);
   const [inlineDraftScrollNonce, setInlineDraftScrollNonce] = useState(0);
   const inlineDraftCardRef = useRef<HTMLDivElement | null>(null);
+  const inlineDraftQuestionRef = useRef<HTMLTextAreaElement | null>(null);
   const [savingInlineDraft, setSavingInlineDraft] = useState(false);
   const [moreToolsOpen, setMoreToolsOpen] = useState(false);
   const [openCardMenuId, setOpenCardMenuId] = useState<string | null>(null);
@@ -1901,18 +1944,22 @@ export function StudentMistakesView({
 
   useEffect(() => {
     if (inlineDraftScrollNonce <= 0 || mode !== "catalog") return;
-    const scrollToDraft = () => {
+    const scrollAndFocusDraft = () => {
       const node = inlineDraftCardRef.current;
       if (node && typeof node.scrollIntoView === "function") {
         node.scrollIntoView({ behavior: getScrollBehavior(node), block: "start" });
       }
+      const focusEl = inlineDraftQuestionRef.current;
+      if (focusEl && typeof focusEl.focus === "function") {
+        focusEl.focus({ preventScroll: true });
+      }
     };
     const rafId =
       typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
-        ? window.requestAnimationFrame(scrollToDraft)
+        ? window.requestAnimationFrame(scrollAndFocusDraft)
         : null;
     if (rafId === null) {
-      scrollToDraft();
+      scrollAndFocusDraft();
     }
     return () => {
       if (rafId !== null && typeof window !== "undefined") {
@@ -2091,7 +2138,7 @@ export function StudentMistakesView({
         );
         onRefreshHub?.();
 
-        const ratingLabel = RATING_META.find((r) => r.rating === rating)?.label ?? "已评分";
+        const ratingLabel = ratingButtons.find((r) => r.rating === rating)?.label ?? "已评分";
         toast.success(`已记录「${ratingLabel}」，系统已规划下次记忆巩固时间`, {
           action: undoInfo
             ? {
@@ -2106,7 +2153,7 @@ export function StudentMistakesView({
         setReviewing(false);
       }
     },
-    [activeReviewCard, guardWrite, handleUndoReview, onRefreshHub, reviewing],
+    [activeReviewCard, guardWrite, handleUndoReview, onRefreshHub, ratingButtons, reviewing],
   );
 
   // Full keyboard review flow: Space to flip, 1-4 to rate, Ctrl/Cmd+Z to undo (ignored on inputs/dialogs)
@@ -2157,14 +2204,36 @@ export function StudentMistakesView({
     reviewing,
   ]);
 
-  const closeInlineDraft = () => {
+  const closeInlineDraft = useCallback(() => {
     photoAbortRef.current?.abort();
     photoAbortRef.current = null;
     setRecognizingPhoto(false);
     setPhotoStatusNote(null);
     setPhotoGuardNotice(null);
     setInlineDraft(null);
-  };
+  }, []);
+
+  // 新增/编辑错题草稿卡展开时支持 Escape 快捷收起（避开输入法组合态 isComposing）
+  useEffect(() => {
+    if (!inlineDraft || typeof window === "undefined") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (e.isComposing) return;
+      if (e.defaultPrevented) return;
+      if (savingInlineDraft || deleteTarget || worksheetDialogOpen || backfillDialogOpen) return;
+      e.preventDefault();
+      closeInlineDraft();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    backfillDialogOpen,
+    closeInlineDraft,
+    deleteTarget,
+    inlineDraft,
+    savingInlineDraft,
+    worksheetDialogOpen,
+  ]);
 
   const openInlineDraft = useCallback(
     (prefillStem = "", openPhoto = false) => {
@@ -2802,7 +2871,7 @@ export function StudentMistakesView({
       {/* 顶部纸眉 */}
       <Paper
         stock="paper"
-        rules="ruled"
+        rules="none"
         fastener="clip"
         fastenerClassName="right-3 sm:right-4"
         seed="student-mistakes-header"
@@ -2911,7 +2980,7 @@ export function StudentMistakesView({
             </div>
             <Seal
               variant="scallop"
-              text={`DUE ${dueQueue.length}`}
+              text={getMistakeDueSealText(dueQueue.length, locale)}
               tone="marker"
               size={54}
               seed="mistakes-due-seal"
@@ -2950,6 +3019,7 @@ export function StudentMistakesView({
               <div ref={inlineDraftCardRef}>
                 <Paper
                   stock="index-card"
+                  rules="none"
                   seed="inline-mistake-draft"
                   className="space-y-3 border-green/50 p-4"
                   data-testid="inline-mistake-draft-card"
@@ -3119,6 +3189,7 @@ export function StudentMistakesView({
                       原题题干
                     </Label>
                     <Textarea
+                      ref={inlineDraftQuestionRef}
                       id="inline-draft-question"
                       data-testid="inline-draft-question-input"
                       rows={2}
@@ -3398,7 +3469,7 @@ export function StudentMistakesView({
             {loading ? (
               <WorkbenchSectionSkeleton rows={3} seed="student-skeleton-sheet" />
             ) : filteredMistakes.length === 0 ? (
-              <Paper stock="index-card" seed="mistakes-empty" className="p-8">
+              <Paper stock="index-card" rules="none" seed="mistakes-empty" className="p-8">
                 <Empty>
                   <EmptyMedia pose="celebrate" size={84} seed="mistakes-empty-mascot" />
                   <EmptyHeader>
@@ -3551,6 +3622,7 @@ export function StudentMistakesView({
                   className="h-80 w-full max-w-2xl sm:h-96"
                 >
                   <FlipCardFront
+                    rules="none"
                     seed={`flip-front-${activeReviewCard.id}`}
                     onClick={() => setFlipped((prev) => !prev)}
                     className="cursor-pointer items-start justify-between p-6 text-left font-sans text-base"
@@ -3616,6 +3688,7 @@ export function StudentMistakesView({
                   </FlipCardFront>
 
                   <FlipCardBack
+                    rules="none"
                     seed={`flip-back-${activeReviewCard.id}`}
                     onClick={() => setFlipped((prev) => !prev)}
                     className="cursor-pointer items-start justify-between p-6 text-left font-sans text-base"
@@ -3695,14 +3768,18 @@ export function StudentMistakesView({
                   </FlipCardBack>
                 </FlipCard>
 
-                {/* 4 档记忆自评印章按钮 */}
+                {/* 4 档记忆自评按钮 */}
                 <div className="w-full space-y-2">
                   <p className="text-center text-xs text-ink-muted">
-                    记忆自评印章（快捷键：Space 翻卡 · 1-4 对应 4 档评分 · Ctrl+Z 撤销）
+                    记忆自评（快捷键：Space 翻卡 · 1-4 对应 4 档评分 · Ctrl+Z 撤销）
                   </p>
                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                    {RATING_META.map((meta) => {
+                    {ratingButtons.map((meta) => {
                       const preview = activeReviewCard.schedulePreview?.[meta.rating];
+                      const intervalLabel =
+                        locale === "en"
+                          ? preview?.intervalLabelEn || meta.fallbackInterval
+                          : preview?.intervalLabelZh || meta.fallbackInterval;
                       return (
                         <Button
                           key={meta.rating}
@@ -3711,26 +3788,15 @@ export function StudentMistakesView({
                           disabled={reviewing}
                           data-testid={`review-rate-btn-${meta.rating}`}
                           onClick={() => void handleRateCard(meta.rating)}
-                          className="flex h-auto flex-col items-center gap-1.5 py-3"
+                          className={`flex h-auto flex-col items-center gap-1.5 py-3 ${meta.toneClass}`}
                         >
-                          <Stamp
-                            text={meta.stamp}
-                            shape="rect"
-                            ink={meta.ink}
-                            w={66}
-                            h={26}
-                            tilt={-2}
-                            seed={`rate-stamp-${meta.rating}`}
-                          />
-                          <span className="flex items-center gap-1.5 font-hand text-sm font-bold text-ink">
+                          <span className="flex items-center gap-1.5 font-hand text-base font-bold">
                             <span>{meta.label}</span>
                             <kbd className="rounded border border-line-soft bg-paper-shade/60 px-1.5 py-0.5 font-mono text-xs leading-none text-ink-muted">
                               {meta.shortcut}
                             </kbd>
                           </span>
-                          <span className="text-xs text-ink-muted">
-                            {preview?.intervalLabelZh || meta.fallbackInterval}
-                          </span>
+                          <span className="text-xs text-ink-muted">{intervalLabel}</span>
                         </Button>
                       );
                     })}

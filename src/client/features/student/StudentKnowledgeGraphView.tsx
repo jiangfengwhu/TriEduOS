@@ -3,6 +3,8 @@ import {
   AlertCircle,
   ArrowRight,
   BookMarked,
+  ChevronDown,
+  ChevronUp,
   Compass,
   GitBranch,
   RotateCcw,
@@ -88,6 +90,54 @@ const SUBJECT_CHART_CONFIG: ChartConfig = {
   },
 };
 
+export interface WeakKnowledgeNodePartition {
+  activeWeak: KnowledgeGraphNode[];
+  unpracticedWeak: KnowledgeGraphNode[];
+}
+
+export function partitionWeakKnowledgeNodes(
+  weakNodes: KnowledgeGraphNode[],
+): WeakKnowledgeNodePartition {
+  const activeWeak: KnowledgeGraphNode[] = [];
+  const unpracticedWeak: KnowledgeGraphNode[] = [];
+
+  for (const node of weakNodes) {
+    const attempts = node.attempts ?? 0;
+    const mistakeCount = node.mistakeCount ?? 0;
+    if (attempts > 0 || mistakeCount > 0) {
+      activeWeak.push(node);
+    } else {
+      unpracticedWeak.push(node);
+    }
+  }
+
+  activeWeak.sort((a, b) => {
+    const mistakeDiff = (b.mistakeCount ?? 0) - (a.mistakeCount ?? 0);
+    if (mistakeDiff !== 0) return mistakeDiff;
+    const attemptDiff = (b.attempts ?? 0) - (a.attempts ?? 0);
+    if (attemptDiff !== 0) return attemptDiff;
+    const masteryDiff = a.pKnow - b.pKnow;
+    if (masteryDiff !== 0) return masteryDiff;
+    return a.nameZh.localeCompare(b.nameZh, "zh-CN");
+  });
+
+  unpracticedWeak.sort((a, b) => {
+    const masteryDiff = a.pKnow - b.pKnow;
+    if (masteryDiff !== 0) return masteryDiff;
+    const subjectDiff = a.subjectZh.localeCompare(b.subjectZh, "zh-CN");
+    if (subjectDiff !== 0) return subjectDiff;
+    return a.nameZh.localeCompare(b.nameZh, "zh-CN");
+  });
+
+  return { activeWeak, unpracticedWeak };
+}
+
+const MASTERY_BADGE_TONE_CLASS = {
+  red: "border-red/40 bg-red/10 text-red",
+  "ink-you": "border-ink-you/40 bg-ink-you/10 text-ink-you",
+  green: "border-green/40 bg-green/10 text-green",
+} as const;
+
 export function StudentKnowledgeGraphView({
   embedded = false,
   isExamLocked = false,
@@ -102,6 +152,7 @@ export function StudentKnowledgeGraphView({
   const [graphError, setGraphError] = useState<string | null>(null);
   const [progressError, setProgressError] = useState<string | null>(null);
   const [selectedNode, setSelectedNode] = useState<KnowledgeGraphNode | null>(null);
+  const [unpracticedWeakExpanded, setUnpracticedWeakExpanded] = useState(false);
 
   const loadData = useCallback(async (selectedSubject: string) => {
     setLoading(true);
@@ -136,6 +187,7 @@ export function StudentKnowledgeGraphView({
   }, []);
 
   useEffect(() => {
+    setUnpracticedWeakExpanded(false);
     void loadData(subject);
   }, [loadData, subject]);
 
@@ -170,12 +222,17 @@ export function StudentKnowledgeGraphView({
   }, [onFocusContextChange, selectedNode, subject, summary]);
 
   const groupedNodes = useMemo(() => {
+    const rawWeak = nodes.filter((n) => n.masteryBand === "weak");
+    const { activeWeak, unpracticedWeak } = partitionWeakKnowledgeNodes(rawWeak);
     return {
-      weak: nodes.filter((n) => n.masteryBand === "weak"),
+      weak: activeWeak,
+      unpracticedWeak,
       developing: nodes.filter((n) => n.masteryBand === "developing"),
       mastered: nodes.filter((n) => n.masteryBand === "mastered"),
     };
   }, [nodes]);
+
+  const primaryAdviceNode = groupedNodes.weak[0] ?? groupedNodes.unpracticedWeak[0] ?? null;
 
   const trendData = useMemo(() => {
     const raw = progress?.scoreTrend ?? [];
@@ -212,7 +269,7 @@ export function StudentKnowledgeGraphView({
   return (
     <div className="flex flex-col gap-6" data-student-view="knowledge-graph">
       {/* 顶部纸眉与学科筛选 */}
-      <Paper stock="paper" rules="ruled" seed="student-kg-header" className="space-y-4 p-6">
+      <Paper stock="paper" rules="none" seed="student-kg-header" className="space-y-4 p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
             {embedded ? (
@@ -371,73 +428,133 @@ export function StudentKnowledgeGraphView({
             <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
               {(
                 [
-                  { key: "weak", title: "优先突破区", items: groupedNodes.weak, ink: "red" as const },
+                  {
+                    key: "weak",
+                    title: "优先突破区",
+                    items: groupedNodes.weak,
+                    unpracticedItems: groupedNodes.unpracticedWeak,
+                    ink: "red" as const,
+                  },
                   {
                     key: "developing",
                     title: "稳步巩固区",
                     items: groupedNodes.developing,
+                    unpracticedItems: [] as KnowledgeGraphNode[],
                     ink: "ink-you" as const,
                   },
                   {
                     key: "mastered",
                     title: "已掌握基石区",
                     items: groupedNodes.mastered,
+                    unpracticedItems: [] as KnowledgeGraphNode[],
                     ink: "green" as const,
                   },
                 ] as const
-              ).map((lane) => (
-                <div key={lane.key} className="space-y-3">
-                  <div className="flex items-center justify-between border-b border-line-soft pb-2">
-                    <span className="font-hand text-base font-bold text-ink">{lane.title}</span>
-                    <Badge variant="outline">{lane.items.length}</Badge>
-                  </div>
-                  {lane.items.length === 0 ? (
-                    <p className="text-xs text-ink-muted">本区域暂无节点</p>
-                  ) : (
-                    <div className="flex flex-col gap-3">
-                      {lane.items.map((node) => {
-                        const pct = Math.round(Math.max(0, Math.min(1, node.pKnow)) * 100);
-                        return (
-                          <Button
-                            key={node.id}
-                            type="button"
-                            variant="ghost"
-                            onClick={() => setSelectedNode(node)}
-                            className="block h-auto w-full p-0 text-left font-normal whitespace-normal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              ).map((lane) => {
+                const renderNodeCard = (node: KnowledgeGraphNode) => {
+                  const pct = Math.round(Math.max(0, Math.min(1, node.pKnow)) * 100);
+                  return (
+                    <Button
+                      key={node.id}
+                      type="button"
+                      variant="ghost"
+                      data-testid={`kg-node-card-${node.id}`}
+                      onClick={() => setSelectedNode(node)}
+                      className="block h-auto w-full p-0 text-left font-normal whitespace-normal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <IndexCard
+                        seed={`kg-node-${node.id}`}
+                        rules="none"
+                        className="min-h-0 max-w-none px-4 py-3.5 leading-normal"
+                      >
+                        <IndexCardHeader className="h-auto min-h-0 flex-row items-start justify-between gap-2 pb-2">
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs text-ink-muted">{node.subjectZh}</p>
+                            <IndexCardTitle className="whitespace-normal font-hand text-base leading-snug font-bold text-ink">
+                              {node.nameZh}
+                            </IndexCardTitle>
+                          </div>
+                          <span
+                            data-testid={`kg-node-mastery-badge-${node.id}`}
+                            aria-label={`掌握度 ${pct}%`}
+                            className={`ll-num inline-flex shrink-0 items-center rounded-sm border px-2 py-0.5 text-xs leading-tight font-bold tabular-nums ${MASTERY_BADGE_TONE_CLASS[lane.ink]}`}
                           >
-                            <IndexCard seed={`kg-node-${node.id}`} hole>
-                              <IndexCardHeader className="flex flex-row items-start justify-between gap-2 pb-2">
-                                <div className="min-w-0">
-                                  <p className="text-xs text-ink-muted">{node.subjectZh}</p>
-                                  <IndexCardTitle className="font-hand text-base font-bold text-ink">
-                                    {node.nameZh}
-                                  </IndexCardTitle>
-                                </div>
-                                <Stamp
-                                  text={`${pct}%`}
-                                  shape="rect"
-                                  ink={lane.ink}
-                                  w={52}
-                                  h={24}
-                                  tilt={-2}
-                                  seed={`kg-node-stamp-${node.id}`}
-                                />
-                              </IndexCardHeader>
-                              <IndexCardContent className="space-y-1.5 pt-0">
-                                <Progress value={pct} />
-                                <div className="ll-num flex items-center justify-between text-xs tabular-nums text-ink-muted">
-                                  <span>练习 {node.attempts} 次</span>
-                                  <span>关联错题 {node.mistakeCount ?? 0} 道</span>
-                                </div>
-                              </IndexCardContent>
-                            </IndexCard>
-                          </Button>
-                        );
-                      })}
+                            {pct}%
+                          </span>
+                        </IndexCardHeader>
+                        <IndexCardContent className="space-y-1.5 pt-0">
+                          <Progress value={pct} />
+                          <div className="ll-num flex items-center justify-between text-xs tabular-nums text-ink-muted">
+                            <span>练习 {node.attempts} 次</span>
+                            <span>关联错题 {node.mistakeCount ?? 0} 道</span>
+                          </div>
+                        </IndexCardContent>
+                      </IndexCard>
+                    </Button>
+                  );
+                };
+
+                const totalLaneCount = lane.items.length + lane.unpracticedItems.length;
+                return (
+                  <div key={lane.key} className="space-y-3" data-testid={`kg-lane-${lane.key}`}>
+                    <div className="flex items-center justify-between border-b border-line-soft pb-2">
+                      <span className="font-hand text-base font-bold text-ink">{lane.title}</span>
+                      <Badge variant="outline">
+                        {lane.key === "weak" && lane.unpracticedItems.length > 0
+                          ? `${lane.items.length} / ${totalLaneCount}`
+                          : lane.items.length}
+                      </Badge>
                     </div>
-                  )}
-                </div>
-              ))}
+                    {lane.items.length === 0 && lane.unpracticedItems.length === 0 ? (
+                      <p className="text-xs text-ink-muted">本区域暂无节点</p>
+                    ) : (
+                      <div className="flex flex-col gap-3">
+                        {lane.items.length > 0 ? (
+                          lane.items.map(renderNodeCard)
+                        ) : (
+                          <p className="text-xs text-ink-muted">
+                            暂无已练习或含错题的薄弱知识点，可展开下方未开始练习列表查看全部。
+                          </p>
+                        )}
+                        {lane.unpracticedItems.length > 0 ? (
+                          <div
+                            className="space-y-2.5 rounded-sm border border-dashed border-line-soft bg-paper-shade/25 p-2.5"
+                            data-testid="kg-unpracticed-weak-section"
+                          >
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              aria-expanded={unpracticedWeakExpanded}
+                              data-testid="kg-unpracticed-weak-toggle"
+                              onClick={() => setUnpracticedWeakExpanded((prev) => !prev)}
+                              className="flex h-auto w-full items-center justify-between px-1.5 py-1 text-xs font-medium text-ink-soft hover:text-ink"
+                            >
+                              <span>未开始练习（{lane.unpracticedItems.length} 个）</span>
+                              <span className="inline-flex items-center gap-1 text-ink-muted">
+                                <span>{unpracticedWeakExpanded ? "收起" : "展开查看"}</span>
+                                {unpracticedWeakExpanded ? (
+                                  <ChevronUp className="size-3.5" />
+                                ) : (
+                                  <ChevronDown className="size-3.5" />
+                                )}
+                              </span>
+                            </Button>
+                            {unpracticedWeakExpanded ? (
+                              <div
+                                className="flex flex-col gap-2.5"
+                                data-testid="kg-unpracticed-weak-list"
+                              >
+                                {lane.unpracticedItems.map(renderNodeCard)}
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </Paper>
@@ -466,7 +583,7 @@ export function StudentKnowledgeGraphView({
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="lg:col-span-7">
-          <IndexCard seed="student-growth-curve" hole className="h-full">
+          <IndexCard seed="student-growth-curve" rules="none" className="h-full max-w-none">
             <IndexCardHeader>
               <IndexCardTitle className="flex items-center gap-2 font-hand text-lg font-bold text-ink">
                 <TrendingUp className="size-4 text-ink-you" />
@@ -500,7 +617,7 @@ export function StudentKnowledgeGraphView({
         </div>
 
         <div className="flex flex-col gap-4 lg:col-span-5">
-          <IndexCard seed="student-subject-mastery" hole>
+          <IndexCard seed="student-subject-mastery" rules="none" className="max-w-none">
             <IndexCardHeader>
               <IndexCardTitle className="font-hand text-lg font-bold text-ink">
                 各学科掌握度分布
@@ -539,8 +656,8 @@ export function StudentKnowledgeGraphView({
             </StickyNoteTitle>
             <StickyNoteContent className="space-y-3 text-sm leading-relaxed">
               <p>
-                {groupedNodes.weak[0]
-                  ? `建议先巩固「${groupedNodes.weak[0].nameZh}」，再搭配 2 道同类变式练习，掌握度提升最快。`
+                {primaryAdviceNode
+                  ? `建议先巩固「${primaryAdviceNode.nameZh}」，再搭配 2 道同类变式练习，掌握度提升最快。`
                   : "目前各学科基础扎实，可以尝试在苏格拉底助教中挑战一道综合拓展题！"}
               </p>
               {onLaunchTutor ? (
@@ -552,13 +669,13 @@ export function StudentKnowledgeGraphView({
                   data-testid="knowledge-launch-tutor-btn"
                   onClick={() =>
                     onLaunchTutor(
-                      groupedNodes.weak[0]
+                      primaryAdviceNode
                         ? {
-                            subject: groupedNodes.weak[0].subjectZh,
-                            knowledgePoint: groupedNodes.weak[0].nameZh,
+                            subject: primaryAdviceNode.subjectZh,
+                            knowledgePoint: primaryAdviceNode.nameZh,
                             sourceTab: "mistakes",
-                            sourceLabel: `知识掌握 · ${groupedNodes.weak[0].nameZh}`,
-                            prompt: `请用启发式提问帮我梳理薄弱知识点「${groupedNodes.weak[0].nameZh}」的核心思路与前置基础。`,
+                            sourceLabel: `知识掌握 · ${primaryAdviceNode.nameZh}`,
+                            prompt: `请用启发式提问帮我梳理薄弱知识点「${primaryAdviceNode.nameZh}」的核心思路与前置基础。`,
                           }
                         : {
                             sourceTab: "mistakes",
@@ -595,7 +712,7 @@ export function StudentKnowledgeGraphView({
               </SheetHeader>
 
               <div className="mt-5 space-y-4">
-                <IndexCard seed={`sheet-node-${selectedNode.id}`} hole>
+                <IndexCard seed={`sheet-node-${selectedNode.id}`} rules="none" className="min-h-0 max-w-none">
                   <IndexCardHeader>
                     <IndexCardTitle className="text-sm font-bold text-ink">
                       当前掌握进度评估
