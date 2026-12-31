@@ -2553,20 +2553,22 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 				wave2Ctx,
 				`SELECT ts.id, ts.class_id, ts.teacher_user_id, ts.day_of_week, ts.period_label,
 				        ts.start_time, ts.end_time, ts.subject, ts.room, ts.note,
-				        gc.class_name, gc.class_name_en
+				        gc.class_name, gc.class_name_en,
+				        COALESCE(u.display_name, ''), COALESCE(u.display_name_en, '')
 				 FROM class_timetable_slots ts
 				 JOIN grades_classes gc ON gc.id = ts.class_id
+				 LEFT JOIN users u ON u.id = ts.teacher_user_id
 				 WHERE ts.class_id = ANY($1)
 				 ORDER BY ts.start_time ASC`,
 				classIDs,
 			)
 			if err == nil {
 				for ttRows.Next() {
-					var id, cid, tid, dow, pl, st, et, subj, room, note, cn, cne string
-					if ttRows.Scan(&id, &cid, &tid, &dow, &pl, &st, &et, &subj, &room, &note, &cn, &cne) == nil {
+					var id, cid, tid, dow, pl, st, et, subj, room, note, cn, cne, tn, tne string
+					if ttRows.Scan(&id, &cid, &tid, &dow, &pl, &st, &et, &subj, &room, &note, &cn, &cne, &tn, &tne) == nil {
 						localTT = append(localTT, map[string]any{
-							"id": id, "classId": cid, "teacherUserId": tid, "dayOfWeek": dow,
-							"periodLabel": pl, "startTime": st, "endTime": et, "subject": subj,
+							"id": id, "classId": cid, "teacherUserId": tid, "teacherName": tn, "teacherNameEn": tne,
+							"dayOfWeek": dow, "periodLabel": pl, "startTime": st, "endTime": et, "subject": subj,
 							"room": room, "note": note, "className": cn, "classNameEn": cne,
 						})
 					}

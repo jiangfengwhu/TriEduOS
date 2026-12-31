@@ -225,7 +225,8 @@ export function ParentWeeklyReportView({
   defaultAutoSettingsOpen = false,
 }: ParentWeeklyReportViewProps) {
   const { locale } = useI18n();
-  const autoCopy = locale === "en" ? AUTO_REPORT_COPY.en : AUTO_REPORT_COPY["zh-CN"];
+  const isEn = locale === "en";
+  const autoCopy = isEn ? AUTO_REPORT_COPY.en : AUTO_REPORT_COPY["zh-CN"];
   const { guardWrite } = useRoleSandboxWriteGuard("家长");
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
   const [activeSubtab, setActiveSubtab] = useState<"weekly" | "term-cards">("weekly");
@@ -1154,7 +1155,7 @@ export function ParentWeeklyReportView({
             <>
               {weeklyReportDraftShell}
               {!reportsError ? (
-                <Paper stock="paper" rules="ruled" seed="parent-report-empty-sheet" className="p-6 sm:p-8">
+                <Paper stock="paper" rules="none" seed="parent-report-empty-sheet" className="p-6 sm:p-8">
                   <Empty>
                     <EmptyMedia doodle="sprout" size={78} seed="parent-report-empty-doodle" />
                     <EmptyHeader>
@@ -1220,10 +1221,10 @@ export function ParentWeeklyReportView({
               {/* 原位 AI 结构化周报草稿区（无聊天气泡） */}
               {weeklyReportDraftShell}
 
-              {/* 活页信纸质感周报正文（左侧装订孔安全留白） */}
+              {/* 素纸质感周报正文 */}
               <Paper
                 stock="paper"
-                rules="ruled"
+                rules="none"
                 seed={`weekly-report-letter-${activeReport.id}`}
                 data-testid="weekly-report-paper"
                 className="space-y-5 py-5 pr-4 pl-7 sm:space-y-6 sm:py-8 sm:pr-8 sm:pl-12 print:shadow-none"
@@ -1259,14 +1260,14 @@ export function ParentWeeklyReportView({
             </Button>
             <Seal
               variant="scallop"
-              text="WEEK"
+              text={isEn ? "WEEK" : "周报"}
               tone="green"
               size={46}
               seed={`report-seal-${activeReport.id}`}
               decorative
             />
             <Stamp
-              text="PRINTED"
+              text={isEn ? "PRINTED" : "已归档"}
               shape="rect"
               ink="ink-you"
               w={82}
@@ -1283,8 +1284,8 @@ export function ParentWeeklyReportView({
 
         {/* 4 项核心指标 IndexCard */}
         <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-          <IndexCard seed="report-kpi-1" hole>
-            <IndexCardHeader>
+          <IndexCard seed="report-kpi-1" rules="none" hole className="min-h-0 max-w-none pb-4">
+            <IndexCardHeader className="h-auto pt-4 pb-1">
               <IndexCardTitle className="flex items-center gap-1.5 text-xs text-ink-muted">
                 <CalendarHeart className="size-3.5 text-green" />
                 <span>本周出勤节奏</span>
@@ -1298,8 +1299,8 @@ export function ParentWeeklyReportView({
             </IndexCardFooter>
           </IndexCard>
 
-          <IndexCard seed="report-kpi-2" hole>
-            <IndexCardHeader>
+          <IndexCard seed="report-kpi-2" rules="none" hole className="min-h-0 max-w-none pb-4">
+            <IndexCardHeader className="h-auto pt-4 pb-1">
               <IndexCardTitle className="flex items-center gap-1.5 text-xs text-ink-muted">
                 <BookOpenCheck className="size-3.5 text-ink-you" />
                 <span>作业完成度</span>
@@ -1313,8 +1314,8 @@ export function ParentWeeklyReportView({
             </IndexCardFooter>
           </IndexCard>
 
-          <IndexCard seed="report-kpi-3" hole>
-            <IndexCardHeader>
+          <IndexCard seed="report-kpi-3" rules="none" hole className="min-h-0 max-w-none pb-4">
+            <IndexCardHeader className="h-auto pt-4 pb-1">
               <IndexCardTitle className="flex items-center gap-1.5 text-xs text-ink-muted">
                 <TrendingUp className="size-3.5 text-marker" />
                 <span>错题巩固率</span>
@@ -1349,8 +1350,8 @@ export function ParentWeeklyReportView({
             </IndexCardFooter>
           </IndexCard>
 
-          <IndexCard seed="report-kpi-4" hole>
-            <IndexCardHeader>
+          <IndexCard seed="report-kpi-4" rules="none" hole className="min-h-0 max-w-none pb-4">
+            <IndexCardHeader className="h-auto pt-4 pb-1">
               <IndexCardTitle className="flex items-center gap-1.5 text-xs text-ink-muted">
                 <Sparkles className="size-3.5 text-green" />
                 <span>本周亮点记录</span>
@@ -1368,7 +1369,7 @@ export function ParentWeeklyReportView({
         {/* 多周成长趋势图表（Looseleaf 原生 ChartContainer） */}
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
           <div className="lg:col-span-7">
-            <IndexCard seed="report-trend-chart" className="h-full">
+            <IndexCard seed="report-trend-chart" rules="none" className="h-full max-w-none">
               <IndexCardHeader>
                 <IndexCardTitle className="font-hand text-lg font-bold text-ink">
                   多周出勤与作业完成趋势
@@ -1395,7 +1396,7 @@ export function ParentWeeklyReportView({
                       <EmptyHeader>
                         <EmptyTitle>等待更多周次形成成长趋势</EmptyTitle>
                         <EmptyDescription>
-                          积累 2 期及以上成长周报后，将在此自动绘制多周出勤与作业完成趋势曲线；您可以点击右上角「生成新一期周报」补充最新周报。
+                          积累 2 期及以上成长周报后，将在此自动绘制多周出勤与作业完成趋势曲线，无需手动操作。
                         </EmptyDescription>
                       </EmptyHeader>
                     </Empty>
@@ -1406,7 +1407,7 @@ export function ParentWeeklyReportView({
           </div>
 
           <div className="lg:col-span-5">
-            <IndexCard seed="report-subject-chart" className="h-full">
+            <IndexCard seed="report-subject-chart" rules="none" className="h-full max-w-none">
               <IndexCardHeader>
                 <IndexCardTitle className="font-hand text-lg font-bold text-ink">
                   各学科参与节奏
@@ -1434,7 +1435,7 @@ export function ParentWeeklyReportView({
                       <EmptyHeader>
                         <EmptyTitle>本周暂无分科作业统计</EmptyTitle>
                         <EmptyDescription>
-                          孩子完成本周各科作业或测验后，将在此自动汇总各学科真实进度；您也可以在有新记录后点击右上角「生成新一期周报」刷新统计。
+                          孩子完成本周各科作业或测验后，将在此自动汇总各学科真实进度，无需手动操作。
                         </EmptyDescription>
                       </EmptyHeader>
                     </Empty>

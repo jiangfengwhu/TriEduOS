@@ -241,7 +241,19 @@ func TestParentHub_PeriodAttendanceOverridesAndDashboardMetricsParity_PG(t *test
 		t.Fatalf("expected at least one attendance event in timeline")
 	}
 
-	// 2. Verify timetableOverrides returned
+	// 2. Verify base timetable slots include real teacherName / teacherNameEn and timetableOverrides returned
+	ttSlots, ok := hub["timetable"].([]map[string]any)
+	if !ok || len(ttSlots) != 2 {
+		t.Fatalf("expected 2 base timetable slots, got %T (%d)", hub["timetable"], len(ttSlots))
+	}
+	for _, sl := range ttSlots {
+		if got, _ := sl["teacherName"].(string); got != "林老师" {
+			t.Fatalf("expected base timetable slot teacherName=%q, got %q (slot=%+v)", "林老师", got, sl)
+		}
+		if got, _ := sl["teacherNameEn"].(string); got != "林老师" {
+			t.Fatalf("expected base timetable slot teacherNameEn=%q, got %q (slot=%+v)", "林老师", got, sl)
+		}
+	}
 	overrides := hub["timetableOverrides"].([]repository.TimetableDateOverride)
 	if len(overrides) != 2 {
 		t.Fatalf("expected 2 timetableOverrides, got %d", len(overrides))

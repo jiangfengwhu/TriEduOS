@@ -59,6 +59,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Seal } from "@/components/ui/seal";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
+import { useI18n } from "@/i18n/context";
 import { AnnouncementFormCard } from "@/features/shared/AnnouncementFormCard";
 import {
   useRoleSandboxWriteGuard,
@@ -304,13 +305,15 @@ export function ParentUnlinkedGuide({
   activeTab = "overview",
   onRefreshWorkspace,
 }: ParentUnlinkedGuideProps) {
+  const { locale } = useI18n();
+  const isEn = locale === "en";
   return (
     <div
       className="flex flex-col gap-6"
       data-parent-unlinked-guide="true"
       data-parent-view={activeTab}
     >
-      <Paper stock="paper" rules="ruled" seed="parent-unlinked-hero" className="p-6 sm:p-8">
+      <Paper stock="paper" rules="none" seed="parent-unlinked-hero" className="p-6 sm:p-8">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-2">
             <p className="text-sm text-ink-muted">{schoolName} · 家长陪伴台 · 温暖家校伴学手账</p>
@@ -324,14 +327,14 @@ export function ParentUnlinkedGuide({
           <div className="flex items-center gap-3">
             <Seal
               variant="scallop"
-              text="HOME"
+              text={isEn ? "HOME" : "家校"}
               tone="green"
               size={48}
               seed="parent-unlinked-seal"
               decorative
             />
             <Stamp
-              text="WELCOME"
+              text={isEn ? "WELCOME" : "欢迎"}
               shape="rect"
               ink="green"
               w={84}
@@ -363,7 +366,7 @@ export function ParentUnlinkedGuide({
 
       {/* 周报预览示例卡 */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-        <IndexCard seed="unlinked-preview-1" hole>
+        <IndexCard seed="unlinked-preview-1" rules="none" hole className="min-h-0 max-w-none pb-4">
           <IndexCardHeader>
             <IndexCardTitle className="flex items-center gap-2 font-hand text-base font-bold text-ink">
               <Sparkles className="size-4 text-marker" />
@@ -378,7 +381,7 @@ export function ParentUnlinkedGuide({
           </IndexCardFooter>
         </IndexCard>
 
-        <IndexCard seed="unlinked-preview-2" hole>
+        <IndexCard seed="unlinked-preview-2" rules="none" hole className="min-h-0 max-w-none pb-4">
           <IndexCardHeader>
             <IndexCardTitle className="flex items-center gap-2 font-hand text-base font-bold text-ink">
               <HeartHandshake className="size-4 text-green" />
@@ -393,7 +396,7 @@ export function ParentUnlinkedGuide({
           </IndexCardFooter>
         </IndexCard>
 
-        <IndexCard seed="unlinked-preview-3" hole>
+        <IndexCard seed="unlinked-preview-3" rules="none" hole className="min-h-0 max-w-none pb-4">
           <IndexCardHeader>
             <IndexCardTitle className="flex items-center gap-2 font-hand text-base font-bold text-ink">
               <Link2 className="size-4 text-ink-you" />
@@ -571,7 +574,15 @@ export function ParentNoticeAckCardList({
   const isCompact = variant === "compact";
 
   return (
-    <div className={isCompact ? "space-y-2.5" : "space-y-3"}>
+    <div
+      className={
+        isCompact
+          ? items.length > 1
+            ? "grid grid-cols-1 gap-3 md:grid-cols-2"
+            : "grid grid-cols-1 gap-3"
+          : "space-y-3"
+      }
+    >
       {items.map((ann) => {
         const acked = isAcked(ann);
         const isHighlighted = highlightedNoticeId === ann.id;

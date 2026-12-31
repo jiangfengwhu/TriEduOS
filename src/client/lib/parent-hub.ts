@@ -292,6 +292,7 @@ export function mergeTimetableSlotsWithOverrides(
         ...existing,
         teacherUserId: ov.teacherUserId || existing.teacherUserId,
         teacherName: ov.teacherName || existing.teacherName,
+        teacherNameEn: ov.teacherNameEn || existing.teacherNameEn,
         periodLabel: ov.periodLabel || existing.periodLabel,
         startTime: ov.startTime || existing.startTime,
         endTime: ov.endTime || existing.endTime,

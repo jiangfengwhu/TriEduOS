@@ -214,7 +214,11 @@ export function MessageTimelineBubbleList({
       prevLastIdRef.current = null;
     }
 
-    if (loading || messages.length === 0) {
+    if (loading) {
+      initialScrolledForThreadRef.current = false;
+      return;
+    }
+    if (messages.length === 0) {
       return;
     }
 
@@ -236,6 +240,7 @@ export function MessageTimelineBubbleList({
     };
 
     let rafId: number | null = null;
+    let rafId2: number | null = null;
 
     if (!initialScrolledForThreadRef.current) {
       initialScrolledForThreadRef.current = true;
@@ -244,6 +249,9 @@ export function MessageTimelineBubbleList({
         if (typeof window !== "undefined") {
           rafId = window.requestAnimationFrame(() => {
             scrollViewportToBottom(false);
+            rafId2 = window.requestAnimationFrame(() => {
+              scrollViewportToBottom(false);
+            });
           });
         }
       }
@@ -263,6 +271,9 @@ export function MessageTimelineBubbleList({
     return () => {
       if (rafId !== null && typeof window !== "undefined") {
         window.cancelAnimationFrame(rafId);
+      }
+      if (rafId2 !== null && typeof window !== "undefined") {
+        window.cancelAnimationFrame(rafId2);
       }
     };
   }, [isMine, loading, messages, threadKey]);
