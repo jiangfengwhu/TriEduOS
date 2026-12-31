@@ -1415,26 +1415,24 @@ const GradebookDistributionCard = memo(function GradebookDistributionCard({
   return (
     <IndexCard seed="gradebook-dist-card" hole className="h-full">
       <IndexCardHeader>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <IndexCardTitle className="font-hand text-lg font-bold text-ink">
-            班级成绩分布纸墨图
-          </IndexCardTitle>
-          {statistics && statistics.count > 0 ? (
-            <div
-              className="flex flex-wrap items-center gap-1.5 text-xs tabular-nums"
-              data-testid="gradebook-statistics-summary"
-            >
-              <Badge variant="secondary">均值 {statistics.mean.toFixed(1)}</Badge>
-              <Badge variant="outline">中位数 {statistics.median.toFixed(1)}</Badge>
-              <Badge variant="outline">标准差 {statistics.stdDev.toFixed(1)}</Badge>
-              <Badge variant="outline">
-                区间 {statistics.min.toFixed(0)}~{statistics.max.toFixed(0)}
-              </Badge>
-            </div>
-          ) : null}
-        </div>
+        <IndexCardTitle className="font-hand text-lg font-bold text-ink">
+          班级成绩分布纸墨图
+        </IndexCardTitle>
       </IndexCardHeader>
-      <IndexCardContent>
+      <IndexCardContent className="space-y-3 pt-2">
+        {statistics && statistics.count > 0 ? (
+          <div
+            className="flex flex-wrap items-center gap-1.5 text-xs tabular-nums"
+            data-testid="gradebook-statistics-summary"
+          >
+            <Badge variant="secondary">均值 {statistics.mean.toFixed(1)}</Badge>
+            <Badge variant="outline">中位数 {statistics.median.toFixed(1)}</Badge>
+            <Badge variant="outline">标准差 {statistics.stdDev.toFixed(1)}</Badge>
+            <Badge variant="outline">
+              区间 {statistics.min.toFixed(0)}~{statistics.max.toFixed(0)}
+            </Badge>
+          </div>
+        ) : null}
         <Suspense
           fallback={
             <div

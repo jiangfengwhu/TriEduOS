@@ -518,8 +518,8 @@ export const AssignmentCard = memo(function AssignmentCard({
   return (
     <IndexCard seed={resolvePooledAssignmentCardSeed(asg.id)} hole>
       <IndexCardHeader className="pb-2">
-        <div className="flex items-start justify-between gap-2">
-          <IndexCardTitle className="font-hand text-base font-bold text-ink">
+        <div className="flex w-full min-w-0 items-center justify-between gap-2">
+          <IndexCardTitle className="min-w-0 flex-1 truncate font-hand text-base font-bold text-ink">
             {asg.titleZh}
           </IndexCardTitle>
           <Stamp
@@ -529,6 +529,7 @@ export const AssignmentCard = memo(function AssignmentCard({
             w={62}
             h={24}
             tilt={-2}
+            className="shrink-0"
             seed={resolvePooledAssignmentStampSeed(statusText)}
           />
         </div>

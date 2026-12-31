@@ -1487,8 +1487,14 @@ export function ParentWeeklyReportView({
 
           <div className="space-y-4 lg:col-span-6">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="font-hand text-lg font-bold text-ink">家庭陪伴行动清单</h3>
-              <Callout direction="left" tone="blue" arrow={false} seed="report-tips-callout">
+              <h3 className="shrink-0 font-hand text-lg font-bold text-ink">家庭陪伴行动清单</h3>
+              <Callout
+                direction="left"
+                tone="blue"
+                arrow={false}
+                seed="report-tips-callout"
+                className="shrink-0 whitespace-nowrap [&_[data-slot=callout-text]]:max-w-none"
+              >
                 今晚花 10 分钟轻松聊聊
               </Callout>
             </div>

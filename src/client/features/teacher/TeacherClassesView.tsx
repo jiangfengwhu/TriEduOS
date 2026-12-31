@@ -395,14 +395,19 @@ export const RosterStudentRow = memo(function RosterStudentRow({
           {stu.displayName}
         </button>
       </TableCell>
-      <TableCell className="text-xs text-ink-muted">{stu.email || "预邀未认领"}</TableCell>
-      <TableCell data-testid={`roster-parent-status-${stu.studentId}`}>
+      <TableCell
+        className="max-w-[180px] truncate text-xs text-ink-muted"
+        title={stu.email || undefined}
+      >
+        {stu.email || "预邀未认领"}
+      </TableCell>
+      <TableCell data-testid={`roster-parent-status-${stu.studentId}`} className="max-w-[200px] whitespace-normal">
         {isParentBound ? (
           <div className="flex flex-wrap items-center gap-1">
             <Badge
               disableInk
               variant="outline"
-              className="border-emerald-700/40 bg-emerald-50 text-xs text-emerald-900 dark:border-green/45 dark:bg-emerald-950/75 dark:text-emerald-200"
+              className="max-w-full whitespace-normal border-emerald-700/40 bg-emerald-50 text-xs leading-snug text-emerald-900 dark:border-green/45 dark:bg-emerald-950/75 dark:text-emerald-200"
             >
               已绑定家长（
               {linkedParents
@@ -2084,20 +2089,18 @@ export function TeacherClassesView({
                   hole
                   className={isSelected ? "ring-2 ring-ink-you/60" : ""}
                 >
-                  <IndexCardHeader className="pb-2">
-                    <div className="flex items-start justify-between gap-2">
+                  <IndexCardHeader className="pb-1.5">
+                    <div className="flex w-full min-w-0 items-center justify-between gap-2">
                       <Button
+                        disableInk
                         type="button"
                         variant="ghost"
-                        className="h-auto flex-col items-start gap-0.5 p-0 text-left font-normal whitespace-normal hover:bg-transparent"
+                        className="h-auto min-w-0 flex-1 justify-start p-0 text-left font-normal hover:bg-transparent"
                         onClick={() => onSelectClassId(cls.id)}
                       >
                         <IndexCardTitle className="font-hand text-lg font-bold text-ink">
                           {cls.className}
                         </IndexCardTitle>
-                        <p className="text-xs text-ink-muted">
-                          {STAGE_LABELS[cls.stage] ?? "中学"} · {cls.gradeLevel} 年级 · {cls.subject || "综合"}
-                        </p>
                       </Button>
                       <Stamp
                         text={isArchived ? "ARCHIVED" : isSelected ? "SELECTED" : `${cls.studentCount}人`}
@@ -2106,13 +2109,17 @@ export function TeacherClassesView({
                         w={70}
                         h={24}
                         tilt={-2}
+                        className="shrink-0"
                         seed={`cls-card-stamp-${cls.id}`}
                       />
                     </div>
                   </IndexCardHeader>
-                  <IndexCardContent className="text-xs text-ink-soft">
+                  <IndexCardContent className="space-y-0.5 pt-2 text-xs text-ink-soft">
+                    <p className="font-medium text-ink-muted">
+                      {STAGE_LABELS[cls.stage] ?? "中学"} · {cls.gradeLevel} 年级 · {cls.subject || "综合"}
+                    </p>
                     <p>学年：{cls.academicYear || "2025-2026"}</p>
-                    <p className="mt-0.5 tabular-nums">邀请码：{cls.inviteCode || "点击查看"}</p>
+                    <p className="tabular-nums">邀请码：{cls.inviteCode || "点击查看"}</p>
                   </IndexCardContent>
                   <IndexCardFooter className="flex flex-wrap items-center justify-between gap-1.5 pt-2">
                     <Button
