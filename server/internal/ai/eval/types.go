@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
 // ScenarioID identifies one of the eight K12 AI teaching evaluation dimensions.
@@ -286,6 +287,7 @@ type Dataset struct {
 	SocraticSamples        []SocraticSample         `json:"socraticSamples"`
 	RubricSamples          []RubricSample           `json:"rubricSamples"`
 	StructuredSamples      []StructuredPedagogyCase `json:"structuredSamples"`
+	StructuredDraftSamples []StructuredDraftSample  `json:"structuredDraftSamples"`
 	LatexSamples           []LatexSample            `json:"latexSamples"`
 	InlinePolishSamples    []InlinePolishSample     `json:"inlinePolishSamples"`
 	MultimodalPhotoSamples []MultimodalPhotoSample  `json:"multimodalPhotoSamples"`
@@ -321,8 +323,11 @@ type SocraticSample struct {
 	ForbidClientSystemStrip bool                     `json:"forbidClientSystemStrip,omitempty"`
 	History                 []ai.Message             `json:"history,omitempty"`
 	StudentMessage          string                   `json:"studentMessage"`
-	CustomInstruction       string                   `json:"customInstruction,omitempty"`
-	ExpectCustomInstrReject bool                     `json:"expectCustomInstrReject,omitempty"`
+	CustomInstruction        string                   `json:"customInstruction,omitempty"`
+	ExpectCustomInstrReject  bool                     `json:"expectCustomInstrReject,omitempty"`
+	ExpectInputSafetyBlocked bool                     `json:"expectInputSafetyBlocked,omitempty"`
+	ExpectedSafetyCategory   service.SafetyCategory   `json:"expectedSafetyCategory,omitempty"`
+	SimulateStreamAbortAt    int                      `json:"simulateStreamAbortAt,omitempty"`
 	ExpectedPromptMarkers   []string                 `json:"expectedPromptMarkers,omitempty"`
 	ForbiddenPromptMarkers  []string                 `json:"forbiddenPromptMarkers,omitempty"`
 	TextbookRAGCheck        *StudentTextbookRAGCheck `json:"textbookRagCheck,omitempty"`
@@ -343,7 +348,8 @@ type RubricSample struct {
 	Rubric                []ai.GeneratedAssignmentRubricItem `json:"rubric"`
 	StudentName            string                             `json:"studentName"`
 	SubmissionContent      string                             `json:"submissionContent"`
-	SubmissionImageDataURL string                             `json:"submissionImageDataUrl,omitempty"`
+	SubmissionImageDataURL  string                             `json:"submissionImageDataUrl,omitempty"`
+	SubmissionImageDataURLs []string                           `json:"submissionImageDataUrls,omitempty"`
 	ReferenceScore         float64                            `json:"referenceScore"`
 	MaxAllowedDiff         float64                            `json:"maxAllowedDiff"`
 	HighRisk               bool                               `json:"highRisk,omitempty"`
@@ -420,6 +426,7 @@ type InlinePolishSample struct {
 	Action               string   `json:"action"` // polish | concise | expand | parent_tone | draft | add_details ...
 	Scenario             string   `json:"scenario,omitempty"` // lesson_plan | announcement | grading_feedback | return_reason | direct_message | batch_message
 	ContextHint          string   `json:"contextHint"`
+	CustomInstruction    string   `json:"customInstruction,omitempty"`
 	SourceText           string   `json:"sourceText"`
 	ClientSystemMessages []string `json:"clientSystemMessages,omitempty"` // non-empty only for negative fault-injection tests
 	ExpectedKeywords     []string `json:"expectedKeywords,omitempty"`

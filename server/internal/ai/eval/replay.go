@@ -42,6 +42,7 @@ type OfflineReplayTransport struct {
 	replies          map[string]string
 	turns            map[string][]ReplayTurn
 	streamSplits     map[string][]int
+	streamAbortAt    map[string]int
 	turnCounts       map[string]int
 	capturedMsgs     map[string][]ai.Message
 	capturedImages   map[string][]string
@@ -66,6 +67,7 @@ func NewOfflineReplayTransportWithTurns(replies map[string]string, turns map[str
 		replies:          copiedReplies,
 		turns:            copiedTurns,
 		streamSplits:     make(map[string][]int),
+		streamAbortAt:    make(map[string]int),
 		turnCounts:       make(map[string]int),
 		capturedMsgs:     make(map[string][]ai.Message),
 		capturedImages:   make(map[string][]string),
@@ -86,6 +88,20 @@ func (t *OfflineReplayTransport) SetStreamSplitPoints(splits map[string][]int) {
 		cp := make([]int, len(v))
 		copy(cp, v)
 		t.streamSplits[k] = cp
+	}
+}
+
+// SetStreamAbortAt registers chunk truncation points for offline SSE abort simulation.
+func (t *OfflineReplayTransport) SetStreamAbortAt(aborts map[string]int) {
+	if t == nil || len(aborts) == 0 {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for k, v := range aborts {
+		if v > 0 {
+			t.streamAbortAt[k] = v
+		}
 	}
 }
 
@@ -222,6 +238,7 @@ func (t *OfflineReplayTransport) RoundTrip(req *http.Request) (*http.Response, e
 	if sp, ok := t.streamSplits[sampleID]; ok && len(sp) > 0 {
 		splitPoints = append([]int(nil), sp...)
 	}
+	abortAt := t.streamAbortAt[sampleID]
 	t.mu.Unlock()
 
 	if !found {
@@ -245,7 +262,7 @@ func (t *OfflineReplayTransport) RoundTrip(req *http.Request) (*http.Response, e
 	}
 
 	if parsedReq.Stream {
-		return buildOfflineSSEResponse(req, sampleID, model, turn, splitPoints, promptTok, compTok)
+		return buildOfflineSSEResponse(req, sampleID, model, turn, splitPoints, abortAt, promptTok, compTok)
 	}
 	return buildOfflineJSONResponse(req, sampleID, model, turn, promptTok, compTok)
 }
@@ -349,7 +366,7 @@ func splitReplyForOfflineSSE(reply string, splitPoints []int) []string {
 	return chunks
 }
 
-func buildOfflineSSEResponse(req *http.Request, sampleID, model string, turn ReplayTurn, splitPoints []int, promptTok, compTok int) (*http.Response, error) {
+func buildOfflineSSEResponse(req *http.Request, sampleID, model string, turn ReplayTurn, splitPoints []int, abortAt int, promptTok, compTok int) (*http.Response, error) {
 	var sse bytes.Buffer
 	writeChunk := func(obj map[string]any) {
 		raw, _ := json.Marshal(obj)
@@ -401,6 +418,11 @@ func buildOfflineSSEResponse(req *http.Request, sampleID, model string, turn Rep
 		})
 	} else if turn.Reply != "" {
 		chunks := splitReplyForOfflineSSE(turn.Reply, splitPoints)
+		aborted := false
+		if abortAt > 0 && len(chunks) > abortAt {
+			chunks = chunks[:abortAt]
+			aborted = true
+		}
 		for idx, chunk := range chunks {
 			delta := map[string]any{
 				"content": chunk,
@@ -419,6 +441,15 @@ func buildOfflineSSEResponse(req *http.Request, sampleID, model string, turn Rep
 					},
 				},
 			})
+		}
+		if aborted {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Status:     "200 OK",
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       io.NopCloser(bytes.NewReader(sse.Bytes())),
+				Request:    req,
+			}, nil
 		}
 	}
 

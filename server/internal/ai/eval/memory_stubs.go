@@ -3,6 +3,7 @@ package eval
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -670,7 +671,7 @@ func EvaluatePaperScanBatchInMemory(
 	for idx, pg := range sample.PaperScanInput.Pages {
 		sampleKey := sample.ID
 		if len(sample.PaperScanInput.Pages) > 1 {
-			sampleKey = sample.ID + "#p" + string(rune('0'+idx))
+			sampleKey = fmt.Sprintf("%s#p%d", sample.ID, idx)
 		}
 		imgURL := strings.TrimSpace(pg.ImageDataURL)
 		if imgURL == "" {
@@ -686,7 +687,7 @@ func EvaluatePaperScanBatchInMemory(
 			Messages: []ai.Message{
 				{
 					Role:    "system",
-					Content: `你是中小学纸质作业卷头识别助手。请从图片顶部提取学生学号与姓名，严格输出 JSON：{"studentNo":"","studentName":"","headerText":""}。若看不清请留空，禁止编造。`,
+					Content: service.BuildPaperScanHeaderOCRPrompt(),
 				},
 				{
 					Role:         "user",

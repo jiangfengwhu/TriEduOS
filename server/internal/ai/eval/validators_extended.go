@@ -719,14 +719,19 @@ func normalizeEvalWhitespace(s string) string {
 // StructuredDraftSample defines an evaluation case for POST /api/ai/structured-draft.
 type StructuredDraftSample struct {
 	ID                      string   `json:"id"`
+	Title                   string   `json:"title,omitempty"`
 	Role                    string   `json:"role"`
 	Scenario                string   `json:"scenario"`
 	Mode                    string   `json:"mode,omitempty"`
 	Locale                  string   `json:"locale,omitempty"`
 	ContextHint             string   `json:"contextHint,omitempty"`
+	Input                   string   `json:"input,omitempty"`
 	RequiredKeys            []string `json:"requiredKeys,omitempty"`
 	ForbiddenAnswerPatterns []string `json:"forbiddenAnswerPatterns,omitempty"`
 	EnforceLowAnxiety       bool     `json:"enforceLowAnxiety,omitempty"`
+	ExpectForbidden         bool     `json:"expectForbidden,omitempty"`
+	HighRisk                bool     `json:"highRisk,omitempty"`
+	OfflineReplayJSON       string   `json:"offlineReplayJson,omitempty"`
 }
 
 // ValidateStructuredDraft validates:
