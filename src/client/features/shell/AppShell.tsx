@@ -1491,8 +1491,8 @@ function AppShellInner({
                 aria-hidden={isAssistantWorkspaceExpanded || undefined}
                 className={
                   role === "parent"
-                    ? "mx-auto flex min-w-0 w-full max-w-7xl flex-1 flex-col gap-6 px-4 pt-6 pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))] sm:px-6 sm:pt-8 md:pb-8"
-                    : "mx-auto flex min-w-0 w-full max-w-7xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 sm:py-8"
+                    ? "mx-auto flex min-w-0 w-full max-w-7xl flex-1 flex-col gap-6 overflow-x-clip px-4 pt-6 pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))] sm:px-6 sm:pt-8 md:pb-8"
+                    : "mx-auto flex min-w-0 w-full max-w-7xl flex-1 flex-col gap-6 overflow-x-clip px-4 py-6 sm:px-6 sm:py-8"
                 }
               >
                 {/* Read-Only Sandbox Banner (inside main column so right-docked assistant stays flush with viewport) */}

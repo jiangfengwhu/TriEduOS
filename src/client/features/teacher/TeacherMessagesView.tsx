@@ -64,6 +64,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   Select,
   SelectContent,
@@ -881,24 +882,30 @@ export function TeacherMessagesView({
         onValueChange={(v) => setActiveSubTab(v as "letters" | "announcements" | "class-qa" | "conferences")}
         className="w-full"
       >
-        <TabsList layout="scroll" className="w-full max-w-full sm:w-fit">
-          <TabsTrigger value="letters" className="gap-1.5">
-            <Mail className="size-4" />
-            <span>家校书信 ({contacts.length})</span>
-          </TabsTrigger>
-          <TabsTrigger value="announcements" className="gap-1.5">
-            <Megaphone className="size-4" />
-            <span>班级公告 ({announcements.length})</span>
-          </TabsTrigger>
-          <TabsTrigger value="class-qa" className="gap-1.5" data-testid="teacher-class-qa-tab">
-            <MessageSquare className="size-4" />
-            <span>班级答疑区</span>
-          </TabsTrigger>
-          <TabsTrigger value="conferences" className="gap-1.5" data-testid="teacher-conferences-tab">
-            <CalendarClock className="size-4" />
-            <span>家长会与答疑</span>
-          </TabsTrigger>
-        </TabsList>
+        <ScrollCueContainer
+          direction="horizontal"
+          className="w-full sm:w-fit sm:max-w-full"
+          viewportClassName="py-0.5"
+        >
+          <TabsList layout="scroll" className="w-max max-w-none overflow-x-visible">
+            <TabsTrigger value="letters" className="gap-1.5">
+              <Mail className="size-4" />
+              <span>家校书信 ({contacts.length})</span>
+            </TabsTrigger>
+            <TabsTrigger value="announcements" className="gap-1.5">
+              <Megaphone className="size-4" />
+              <span>班级公告 ({announcements.length})</span>
+            </TabsTrigger>
+            <TabsTrigger value="class-qa" className="gap-1.5" data-testid="teacher-class-qa-tab">
+              <MessageSquare className="size-4" />
+              <span>班级答疑区</span>
+            </TabsTrigger>
+            <TabsTrigger value="conferences" className="gap-1.5" data-testid="teacher-conferences-tab">
+              <CalendarClock className="size-4" />
+              <span>家长会与答疑</span>
+            </TabsTrigger>
+          </TabsList>
+        </ScrollCueContainer>
 
         {/* 家校书信 Master-Detail */}
         <TabsContent value="letters" className="mt-4 space-y-4">
@@ -945,7 +952,7 @@ export function TeacherMessagesView({
               className={`${mobileShowDetail ? "hidden lg:block" : "block"} lg:col-span-4`}
               data-testid="teacher-messages-contacts-sidebar"
             >
-              <Paper stock="index-card" seed="msg-contacts-dir" className="flex h-[560px] flex-col p-4">
+              <Paper stock="index-card" rules="none" seed="msg-contacts-dir" className="flex h-[560px] flex-col p-4">
                 <div className="mb-3 flex items-center justify-between">
                   <span className="font-hand text-base font-bold text-ink">
                     家校通讯录 ({filteredContacts.length})
@@ -1020,7 +1027,7 @@ export function TeacherMessagesView({
 
             {/* 右栏纸质信笺对话区 */}
             <div className={`${mobileShowDetail ? "block" : "hidden lg:block"} lg:col-span-8`}>
-              <Paper stock="paper" rules="ruled" seed="msg-letter-pane" className="flex h-[560px] flex-col p-4 sm:p-5">
+              <Paper stock="paper" rules="none" seed="msg-letter-pane" className="flex h-[560px] flex-col p-4 sm:p-5">
                 {!activeContact ? (
                   <Empty seed="letter-select-empty" className="m-auto">
                     <EmptyHeader>
@@ -1118,7 +1125,7 @@ export function TeacherMessagesView({
 
         {/* 班级公告 */}
         <TabsContent value="announcements" className="mt-4">
-          <Paper stock="paper" rules="ruled" seed="ann-board-paper" className="space-y-4 p-5">
+          <Paper stock="paper" rules="none" seed="ann-board-paper" className="space-y-4 p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="font-hand text-xl font-bold text-ink">

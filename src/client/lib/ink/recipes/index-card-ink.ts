@@ -36,7 +36,11 @@ export const indexCardRecipe = defineRecipe<IndexCardParams>({
       }
       s += ctx.dir === 'rtl' ? mirrorX(w, inner) : inner
       ink.raw(s, 'top')
-      ink.grow([-26, -26, w + 26, h + 26])
+      if (flag !== 'none' || stack > 0) {
+        ink.grow([-26, -26, w + 26, h + 26])
+      } else {
+        ink.grow([0, 0, w, h])
+      }
     })
   },
 })

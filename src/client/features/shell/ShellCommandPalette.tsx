@@ -844,6 +844,8 @@ export function ShellCommandPalette({
       onOpenChange={onOpenChange}
       showCloseButton
       stock="paper"
+      edge="cut"
+      tilt={false}
       title={copy.title}
       description={copy.description}
       commandProps={{ shouldFilter: false }}

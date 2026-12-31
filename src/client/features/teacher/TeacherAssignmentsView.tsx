@@ -523,8 +523,8 @@ export const AssignmentCard = memo(function AssignmentCard({
   };
 
   return (
-    <IndexCard seed={resolvePooledAssignmentCardSeed(asg.id)} hole>
-      <IndexCardHeader className="pb-2">
+    <IndexCard seed={resolvePooledAssignmentCardSeed(asg.id)} rules="none" hole className="min-h-0 pt-4 pb-8">
+      <IndexCardHeader className="h-auto pb-2">
         <div className="flex w-full min-w-0 items-center justify-between gap-2">
           <IndexCardTitle className="min-w-0 flex-1 truncate font-hand text-base font-bold text-ink">
             {asg.titleZh}
@@ -2572,7 +2572,7 @@ export function TeacherAssignmentsView({
         </Paper>
       ) : null}
 
-      <Paper stock="paper" rules="ruled" seed="assignments-dir-paper" className="p-5">
+      <Paper stock="paper" rules="none" seed="assignments-dir-paper" className="p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="font-hand text-2xl font-bold text-ink">

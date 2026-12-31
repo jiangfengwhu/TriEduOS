@@ -550,12 +550,15 @@ describe("TeacherClassesView 性能优化：记忆化学生行、延迟搜索、
       "roster-select-stu_3": 1,
     });
 
-    // 两个同分组学生均应使用分组级复用 seed（grp-冲刺提高组），而非包含 studentId 的唯一 seed
-    expect(mockStampCalls).toHaveLength(2);
-    expect(mockStampCalls[0]).toEqual({ text: "冲刺提高组", seed: "grp-冲刺提高组" });
-    expect(mockStampCalls[1]).toEqual({ text: "冲刺提高组", seed: "grp-冲刺提高组" });
-    // art-draw memo 命中缓存：两个同组学生仅生成 1 次 Stamp SVG
-    expect(mockArtDrawStampSpy).toHaveBeenCalledTimes(1);
+    // 分层分组列已由可读的 12px Badge 替代微型 Stamp，零 Stamp SVG 渲染开销
+    expect(mockStampCalls).toHaveLength(0);
+    expect(mockArtDrawStampSpy).toHaveBeenCalledTimes(0);
+    const groupBadges = container.findAll(
+      (el) => el.getAttribute("data-testid")?.startsWith("roster-group-badge-") ?? false,
+    );
+    expect(groupBadges).toHaveLength(2);
+    expect(groupBadges[0].textContent).toBe("冲刺提高组");
+    expect(groupBadges[1].textContent).toBe("冲刺提高组");
 
     // 勾选第 1 名学生：仅 stu_1 应重渲染，stu_2 与 stu_3 保持 1 次渲染不变
     const toggleStu1 = mockCheckboxHandlers.get("roster-select-stu_1");
@@ -630,7 +633,7 @@ describe("TeacherClassesView 性能优化：记忆化学生行、延迟搜索、
     expect(src).toContain("const selectedStudentIdSet = useMemo(() => new Set(selectedStudentIds)");
     expect(src).toContain("selectedStudentIdSet.has(s.studentId)");
     expect(src).toContain("export const RosterStudentRow = memo(function RosterStudentRow(");
-    expect(src).toContain('seed={`grp-${g}`}');
+    expect(src).toContain("data-testid={`roster-group-badge-${stu.studentId}`}");
     expect(src).not.toContain('seed={`grp-${stu.studentId}-${g}`}');
     expect(src).toContain('data-density="calm"');
 
