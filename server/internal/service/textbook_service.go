@@ -940,6 +940,140 @@ func (s *TextbookService) AttemptOERQuestion(ctx context.Context, user *auth.Aut
 	return res, nil
 }
 
+const oerQuestionBatchSize = 500
+
+type oerQuestionInsertRow struct {
+	ID                       string
+	ExternalID               string
+	SubjectCode              string
+	Difficulty               string
+	QuestionText             string
+	OptionsJSON              string
+	AnswerKey                string
+	Explanation              string
+	KnowledgePointRoutesJSON string
+	Locale                   string
+}
+
+func buildOERQuestionInsertRow(parsed *NormalizedOERQuestion, defaultSubjectCode string) (oerQuestionInsertRow, error) {
+	options := parsed.Options
+	if options == nil {
+		options = []string{}
+	}
+	optJSON, err := json.Marshal(options)
+	if err != nil {
+		return oerQuestionInsertRow{}, apierror.Internal("Failed to serialize OER question options")
+	}
+	routes := parsed.KnowledgePointRoutes
+	if routes == nil {
+		routes = []string{}
+	}
+	kpJSON, err := json.Marshal(routes)
+	if err != nil {
+		return oerQuestionInsertRow{}, apierror.Internal("Failed to serialize OER question knowledge point routes")
+	}
+
+	subj := strings.TrimSpace(parsed.SubjectCode)
+	if subj == "" {
+		subj = defaultSubjectCode
+	}
+	locale := parsed.Locale
+	if locale != "en" {
+		locale = "zh-CN"
+	}
+
+	return oerQuestionInsertRow{
+		ID:                       auth.NewID("oerq", 10),
+		ExternalID:               parsed.ExternalID,
+		SubjectCode:              subj,
+		Difficulty:               parsed.Difficulty,
+		QuestionText:             parsed.QuestionText,
+		OptionsJSON:              string(optJSON),
+		AnswerKey:                parsed.AnswerKey,
+		Explanation:              parsed.Explanation,
+		KnowledgePointRoutesJSON: string(kpJSON),
+		Locale:                   locale,
+	}, nil
+}
+
+func prepareOERQuestionRows(records []map[string]any, defaultSubjectCode string) ([]oerQuestionInsertRow, error) {
+	defaultSubject := strings.TrimSpace(defaultSubjectCode)
+	if defaultSubject == "" {
+		defaultSubject = "math"
+	}
+	if len(records) == 0 {
+		return make([]oerQuestionInsertRow, 0), nil
+	}
+	rows := make([]oerQuestionInsertRow, 0, len(records))
+	for i, raw := range records {
+		parsed := ParseTalScq5kRecord(raw, i)
+		if parsed == nil {
+			continue
+		}
+		row, err := buildOERQuestionInsertRow(parsed, defaultSubject)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
+}
+
+func bulkInsertOERQuestions(ctx context.Context, tx pgx.Tx, sourceID string, rows []oerQuestionInsertRow, now time.Time) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	for start := 0; start < len(rows); start += oerQuestionBatchSize {
+		end := min(start+oerQuestionBatchSize, len(rows))
+		batch := rows[start:end]
+		ids := make([]string, len(batch))
+		externalIDs := make([]string, len(batch))
+		subjectCodes := make([]string, len(batch))
+		difficulties := make([]string, len(batch))
+		questionTexts := make([]string, len(batch))
+		optionsJSONs := make([]string, len(batch))
+		answerKeys := make([]string, len(batch))
+		explanations := make([]string, len(batch))
+		kpRoutesJSONs := make([]string, len(batch))
+		locales := make([]string, len(batch))
+		for i, row := range batch {
+			ids[i] = row.ID
+			externalIDs[i] = row.ExternalID
+			subjectCodes[i] = row.SubjectCode
+			difficulties[i] = row.Difficulty
+			questionTexts[i] = row.QuestionText
+			optionsJSONs[i] = row.OptionsJSON
+			answerKeys[i] = row.AnswerKey
+			explanations[i] = row.Explanation
+			kpRoutesJSONs[i] = row.KnowledgePointRoutesJSON
+			locales[i] = row.Locale
+		}
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO oer_questions (
+			   id, source_id, external_id, subject_code, difficulty, question_text,
+			   options_json, answer_key, explanation, knowledge_point_routes_json, locale, created_at
+			 )
+			 SELECT
+			   t.id, $1::text, t.external_id, t.subject_code, t.difficulty, t.question_text,
+			   t.options_json, t.answer_key, t.explanation, t.knowledge_point_routes_json, t.locale, $2::timestamptz
+			 FROM UNNEST(
+			   $3::text[], $4::text[], $5::text[], $6::text[], $7::text[],
+			   $8::text[], $9::text[], $10::text[], $11::text[], $12::text[]
+			 ) AS t(
+			   id, external_id, subject_code, difficulty, question_text,
+			   options_json, answer_key, explanation, knowledge_point_routes_json, locale
+			 )`,
+			sourceID, now,
+			ids, externalIDs, subjectCodes, difficulties, questionTexts,
+			optionsJSONs, answerKeys, explanations, kpRoutesJSONs, locales,
+		); err != nil {
+			return apierror.Internal("Failed to insert OER question")
+		}
+	}
+	return nil
+}
+
 type ImportOERSourceInput struct {
 	Name           string           `json:"name"`
 	RepoURL        string           `json:"repoUrl"`
@@ -983,7 +1117,12 @@ func (s *TextbookService) ImportOERSource(ctx context.Context, user *auth.AuthUs
 		subjectCode = "math"
 	}
 
-	imported := 0
+	rows, err := prepareOERQuestionRows(in.Records, subjectCode)
+	if err != nil {
+		return nil, err
+	}
+	imported := len(rows)
+
 	if err := repository.WithTxInternal(
 		ctx,
 		pool,
@@ -993,43 +1132,14 @@ func (s *TextbookService) ImportOERSource(ctx context.Context, user *auth.AuthUs
 			if _, err := tx.Exec(
 				ctx,
 				`INSERT INTO oer_sources (id, name, repo_url, code_license, content_license, status, rejection_reason, imported_count, imported_by_user_id, created_at, updated_at)
-				 VALUES ($1, $2, $3, $4, $5, 'approved', '', 0, $6, $7, $7)`,
-				sourceID, name, strings.TrimSpace(in.RepoURL), strings.TrimSpace(in.CodeLicense), check.NormalizedContentLicense, user.ID, now,
+				 VALUES ($1, $2, $3, $4, $5, 'approved', '', $6, $7, $8, $8)`,
+				sourceID, name, strings.TrimSpace(in.RepoURL), strings.TrimSpace(in.CodeLicense), check.NormalizedContentLicense, imported, user.ID, now,
 			); err != nil {
 				return apierror.Internal("Failed to create OER source")
 			}
 
-			for i, raw := range in.Records {
-				parsed := ParseTalScq5kRecord(raw, i)
-				if parsed == nil {
-					continue
-				}
-				optJSON, _ := json.Marshal(parsed.Options)
-				kpJSON, _ := json.Marshal(parsed.KnowledgePointRoutes)
-				subj := parsed.SubjectCode
-				if subj == "" {
-					subj = subjectCode
-				}
-				locale := parsed.Locale
-				if locale != "en" {
-					locale = "zh-CN"
-				}
-				if _, err := tx.Exec(
-					ctx,
-					`INSERT INTO oer_questions (
-					   id, source_id, external_id, subject_code, difficulty, question_text,
-					   options_json, answer_key, explanation, knowledge_point_routes_json, locale, created_at
-					 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-					auth.NewID("oerq", 10), sourceID, parsed.ExternalID, subj, parsed.Difficulty,
-					parsed.QuestionText, string(optJSON), parsed.AnswerKey, parsed.Explanation, string(kpJSON), locale, now,
-				); err != nil {
-					return apierror.Internal("Failed to insert OER question")
-				}
-				imported++
-			}
-
-			if _, err := tx.Exec(ctx, `UPDATE oer_sources SET imported_count = $1, updated_at = $2 WHERE id = $3`, imported, now, sourceID); err != nil {
-				return apierror.Internal("Failed to update OER source count")
+			if err := bulkInsertOERQuestions(ctx, tx, sourceID, rows, now); err != nil {
+				return err
 			}
 			return nil
 		},
