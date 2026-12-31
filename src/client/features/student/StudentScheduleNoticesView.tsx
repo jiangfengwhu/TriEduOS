@@ -42,6 +42,7 @@ import { downloadIcsFile, generateTimetableIcs } from "@/lib/ics-export";
 import type { PendingEntityFocus } from "@/lib/agent-store";
 import { formatShortMonthDayTime } from "@/lib/datetime";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
+import { useI18n } from "@/i18n/context";
 import {
   ENCOURAGEMENT_HIGHLIGHT_DURATION_MS,
   evaluateTimetableSchedule,
@@ -94,6 +95,8 @@ export function StudentScheduleNoticesView({
   onClearEntityFocus,
   onRefreshHub,
 }: StudentScheduleNoticesViewProps) {
+  const { locale } = useI18n();
+  const isEn = locale === "en";
   const { guardWrite } = useRoleSandboxWriteGuard("学生");
   const assistantExamLocked = useGlobalAssistantExamLocked();
   const effectiveExamLocked = Boolean(isExamLocked ?? assistantExamLocked);
@@ -428,7 +431,7 @@ export function StudentScheduleNoticesView({
                 <span>导出 .ics</span>
               </Button>
             ) : null}
-            <Stamp text="WEEKLY" shape="rect" ink="ink-you" w={78} h={28} tilt={-2} seed="week-stamp" />
+            <Stamp text={isEn ? "WEEKLY" : "周课表"} shape="rect" ink="ink-you" w={78} h={28} tilt={-2} seed="week-stamp" />
           </div>
         </div>
 
@@ -512,21 +515,35 @@ export function StudentScheduleNoticesView({
                               {slot.subject}
                             </span>
                             {slot.overrideType ? (
-                              <Stamp
-                                text={
-                                  slot.overrideType === "cancelled"
-                                    ? "CANCEL"
-                                    : slot.overrideType === "substitute"
-                                      ? "SUB"
-                                      : "SHIFT"
+                              <Badge
+                                disableInk
+                                variant="outline"
+                                size="sm"
+                                title={
+                                  slot.overrideReason?.trim()
+                                    ? `${slot.overrideType === "cancelled" ? (isEn ? "Cancelled" : "已停课") : isEn ? "Shifted" : "已调代课"} · ${slot.overrideReason.trim()}`
+                                    : slot.overrideType === "cancelled"
+                                      ? isEn
+                                        ? "Cancelled"
+                                        : "已停课"
+                                      : isEn
+                                        ? "Shifted"
+                                        : "已调代课"
                                 }
-                                shape="rect"
-                                ink="red"
-                                w={54}
-                                h={22}
-                                tilt={-3}
-                                seed={`tt-ovr-${slot.id}`}
-                              />
+                                className={`h-5 w-fit shrink-0 px-1.5 font-sans text-xs font-semibold leading-none ${
+                                  slot.overrideType === "cancelled"
+                                    ? "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-700 dark:bg-rose-950/80 dark:text-rose-200"
+                                    : "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950/80 dark:text-amber-200"
+                                }`}
+                              >
+                                {slot.overrideType === "cancelled"
+                                  ? isEn
+                                    ? "Cancelled"
+                                    : "已停课"
+                                  : isEn
+                                    ? "Shifted"
+                                    : "已调代课"}
+                              </Badge>
                             ) : isOngoing ? (
                               <Badge
                                 variant="secondary"

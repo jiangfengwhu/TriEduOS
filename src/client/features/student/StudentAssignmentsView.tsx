@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 import type {
   AssignmentQuestion,
+  Locale,
   StartAssignmentResponse,
   StudentAssignmentDetail,
   SubmissionVersionItem,
@@ -61,6 +62,7 @@ import {
   SubjectToolContentRenderer,
 } from "@/features/subject-tools";
 import {
+  extractSubjectToolBlocks,
   removeSubjectToolBlockAt,
   replaceSubjectToolBlockAt,
   type SubjectToolBlockMatch,
@@ -134,6 +136,7 @@ import {
 } from "@/features/shared/AssignmentDeadlineCalendar";
 import { formatShortMonthDayTime } from "@/lib/datetime";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
+import { useI18n } from "@/i18n/context";
 import { StudentSubjectToolsDrawer } from "./StudentSubjectToolsDrawer";
 import {
   formatSecondsClock,
@@ -255,6 +258,7 @@ export interface StudentAssignmentsViewProps {
   onNavigateMistakes?: () => void;
   onLaunchTutor?: (ctx?: TutorLaunchContext) => void;
   onExamLockChange?: (locked: boolean) => void;
+  onExamBannerVisibleChange?: (visible: boolean) => void;
 }
 
 type StatusFilter = "pending" | "submitted" | "graded";
@@ -400,32 +404,136 @@ export function canOpenStudentPrivateComments(
   return Boolean(assignment.submissionId && assignment.submissionStatus !== "pending");
 }
 
-function getStatusStamp(asg: StudentAssignmentDetail): {
+export function getAssignmentCountStampText(count: number, locale: Locale = "zh-CN"): string {
+  return locale === "en" ? `${count} TASKS` : `共 ${count} 项`;
+}
+
+export function getAssignmentStatusStamp(
+  asg: Pick<
+    StudentAssignmentDetail,
+    "submissionStatus" | "score" | "isOverdue" | "assignmentType"
+  >,
+  locale: Locale = "zh-CN",
+): {
   text: string;
   labelZh: string;
   ink: "ink" | "ink-you" | "red" | "green";
 } {
+  const isEn = locale === "en";
   if (asg.submissionStatus === "graded") {
     return {
-      text: asg.score !== null ? `${asg.score} PTS` : "GRADED",
+      text:
+        asg.score !== null
+          ? isEn
+            ? `${asg.score} PTS`
+            : `${asg.score} 分`
+          : isEn
+            ? "GRADED"
+            : "已批改",
       labelZh: asg.score !== null ? `已批改 ${asg.score} 分` : "已批改",
       ink: "red",
     };
   }
   if (asg.submissionStatus === "submitted") {
-    return { text: "DONE", labelZh: "已提交", ink: "green" };
+    return { text: isEn ? "DONE" : "已提交", labelZh: "已提交", ink: "green" };
   }
   if (asg.submissionStatus === "returned") {
-    return { text: "REDO", labelZh: "待订正", ink: "red" };
+    return { text: isEn ? "REDO" : "待订正", labelZh: "待订正", ink: "red" };
   }
   if (asg.isOverdue) {
-    return { text: "LATE", labelZh: "已逾期", ink: "red" };
+    return { text: isEn ? "LATE" : "已逾期", labelZh: "已逾期", ink: "red" };
   }
   return {
-    text: asg.assignmentType === "quiz" ? "QUIZ" : "TODO",
+    text:
+      asg.assignmentType === "quiz"
+        ? isEn
+          ? "QUIZ"
+          : "限时测"
+        : isEn
+          ? "TODO"
+          : "待完成",
     labelZh: asg.assignmentType === "quiz" ? "限时测验" : "待完成",
     ink: "ink-you",
   };
+}
+
+/** 仅当某题存在有效的分题数字评分时才渲染红/绿得分徽章，避免总分批改答卷误显 0 / Y 分红标 */
+export function hasValidQuestionEarnedScore(
+  grade?: QuestionGradeRecord | null,
+): grade is QuestionGradeRecord & { earnedPoints: number } {
+  return Boolean(
+    grade && typeof grade.earnedPoints === "number" && Number.isFinite(grade.earnedPoints),
+  );
+}
+
+/** 判断已录入分题得分的题目是否达到绿色/正常样式 */
+export function isQuestionGradePassing(
+  grade: QuestionGradeRecord & { earnedPoints: number },
+): boolean {
+  if (typeof grade.isCorrect === "boolean") {
+    return grade.isCorrect;
+  }
+  return grade.maxPoints > 0 ? grade.earnedPoints / grade.maxPoints >= 0.6 : grade.earnedPoints > 0;
+}
+
+/** 只读视图下空分题作答提示：若下方补充解答区有内容则引导查看补充解答区 */
+export function resolveReadonlyEmptyQuestionAnswerHint(hasSupplementaryContent: boolean): string {
+  return hasSupplementaryContent ? "作答见下方补充解答区" : "未单独填写分题作答";
+}
+
+/** 退回订正对照区上次原答案回退文案：仅当分题答案与补充解答均为空时才提示「（上次未作答）」 */
+export function resolvePreviousQuestionAnswerFallback(
+  prevAnswer: string,
+  prevSupplementaryContent: string,
+): string | null {
+  if (prevAnswer.trim().length > 0) {
+    return null;
+  }
+  if (prevSupplementaryContent.trim().length > 0) {
+    return "见下方补充解答对照区";
+  }
+  return "（上次未作答）";
+}
+
+/** 格式化作业卡片题目数量标签：0 题时区分互动探究任务与自由作答题 */
+export function formatAssignmentQuestionCountLabel(
+  asg: Pick<StudentAssignmentDetail, "questions" | "descriptionZh">,
+): string {
+  const count = asg.questions?.length ?? 0;
+  if (count > 0) {
+    return `题目数：${count} 题`;
+  }
+  const desc = asg.descriptionZh ?? "";
+  if (desc.includes("```subject-tool") || extractSubjectToolBlocks(desc).length > 0) {
+    return "互动探究任务";
+  }
+  return "自由作答题";
+}
+
+/** 格式化限时测验开考前确认框题量与满分摘要：0 题时改为开放作答题型 */
+export function formatQuizStartGateSummary(questionCount: number, maxScore: number): string {
+  if (questionCount > 0) {
+    return `本测验共 ${questionCount} 道题，满分 ${maxScore} 分。`;
+  }
+  return `本测验为开放作答题型，满分 ${maxScore} 分。`;
+}
+
+export type TimedQuizBannerState = "none" | "preparing" | "active";
+
+/** 区分限时测验开考前准备态（无有效 startedAt）与正式开考进行中态 */
+export function resolveTimedQuizBannerState(params: {
+  assignmentType?: StudentAssignmentDetail["assignmentType"] | null;
+  submissionStatus?: StudentAssignmentDetail["submissionStatus"] | null;
+  startedAt?: string | null;
+}): TimedQuizBannerState {
+  if (params.assignmentType !== "quiz") return "none";
+  const editable =
+    params.submissionStatus === "pending" || params.submissionStatus === "returned";
+  if (!editable) return "none";
+  if (params.submissionStatus === "pending" && !params.startedAt) {
+    return "preparing";
+  }
+  return "active";
 }
 
 function isMultipleChoiceQuestion(q: AssignmentQuestion): boolean {
@@ -447,6 +555,8 @@ export interface QuizQuestionCardProps {
   index: number;
   answer: string;
   prevAnswer: string;
+  prevSupplementaryContent?: string;
+  hasSupplementaryContent?: boolean;
   isReturned: boolean;
   showRevisionCompare: boolean;
   canEditAnswers: boolean;
@@ -476,6 +586,8 @@ export const QuizQuestionCard = memo(function QuizQuestionCard({
   index: idx,
   answer,
   prevAnswer,
+  prevSupplementaryContent = "",
+  hasSupplementaryContent = false,
   isReturned,
   showRevisionCompare,
   canEditAnswers,
@@ -659,9 +771,12 @@ export const QuizQuestionCard = memo(function QuizQuestionCard({
             </Badge>
           ) : null}
           <Badge variant="outline">{q.points} 分</Badge>
-          {grade ? (
-            <Badge variant={grade.isCorrect ? "secondary" : "destructive"}>
-              {grade.earnedPoints ?? 0} / {grade.maxPoints} 分
+          {hasValidQuestionEarnedScore(grade) ? (
+            <Badge
+              variant={isQuestionGradePassing(grade) ? "secondary" : "destructive"}
+              data-testid={`question-score-badge-${q.id}`}
+            >
+              {grade.earnedPoints} / {grade.maxPoints} 分
             </Badge>
           ) : null}
         </div>
@@ -680,7 +795,9 @@ export const QuizQuestionCard = memo(function QuizQuestionCard({
               className="mt-1 text-ink-soft"
             />
           ) : (
-            <span className="text-ink-muted">（上次未作答）</span>
+            <span className="text-ink-muted">
+              {resolvePreviousQuestionAnswerFallback(prevAnswer, prevSupplementaryContent)}
+            </span>
           )}
         </div>
       ) : null}
@@ -775,17 +892,30 @@ export const QuizQuestionCard = memo(function QuizQuestionCard({
         </RadioGroup>
       ) : (
         <div className="space-y-2">
-          <Textarea
-            ref={handleTextareaRef}
-            data-testid={`question-textarea-${q.id}`}
-            value={localValue}
-            onFocus={handleTextareaFocus}
-            onChange={handleSubjectiveChange}
-            onBlur={handleSubjectiveBlur}
-            disabled={!canEditAnswers}
-            rows={3}
-            placeholder="在此写下你的解题步骤与答案（支持 $LaTeX$ 公式）..."
-          />
+          {!canEditAnswers && !localValue.trim() ? (
+            <div
+              data-testid={`question-readonly-empty-${q.id}`}
+              className="rounded-sm border border-dashed border-line-soft bg-paper-shade/35 px-3 py-2.5 text-xs text-ink-muted"
+            >
+              {resolveReadonlyEmptyQuestionAnswerHint(hasSupplementaryContent)}
+            </div>
+          ) : (
+            <Textarea
+              ref={handleTextareaRef}
+              data-testid={`question-textarea-${q.id}`}
+              value={localValue}
+              onFocus={handleTextareaFocus}
+              onChange={handleSubjectiveChange}
+              onBlur={handleSubjectiveBlur}
+              disabled={!canEditAnswers}
+              rows={3}
+              placeholder={
+                canEditAnswers
+                  ? "在此写下你的解题步骤与答案（支持 $LaTeX$ 公式）..."
+                  : undefined
+              }
+            />
+          )}
           {showQuestionFormulaPreview ? (
             <div
               data-testid={`question-live-preview-${q.id}`}
@@ -1191,7 +1321,9 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
   onNavigateMistakes,
   onLaunchTutor,
   onExamLockChange,
+  onExamBannerVisibleChange,
 }: StudentAssignmentsViewProps) {
+  const { locale } = useI18n();
   const effectiveUserId = userId ?? studentId ?? "anon";
   const { isSandbox, guardWrite } = useRoleSandboxWriteGuard("学生");
   const [filter, setFilter] = useState<StatusFilter>(() => {
@@ -1582,10 +1714,14 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
     startedQuizSession?.deadlineAt,
   ]);
 
-  // Strict exam anti-spoiler lock when taking or preparing to start an active quiz
-  const isExamLocked = Boolean(
-    activeAssignment && activeAssignment.assignmentType === "quiz" && isEditable,
-  );
+  // 区分开考前准备态与正式开考防作弊锁态：未确认开考（无有效 startedAt）前不提前锁定为「限时测验进行中」
+  const examBannerState = resolveTimedQuizBannerState({
+    assignmentType: activeAssignment?.assignmentType,
+    submissionStatus: activeAssignment?.submissionStatus,
+    startedAt: effectiveStartedAt,
+  });
+  const isExamLocked = examBannerState === "active";
+  const isExamBannerVisible = examBannerState !== "none";
 
   // 将当前选中作业与限时测验锁定状态同步到全局个人助手
   const assignmentAssistantContext = useMemo(
@@ -1628,6 +1764,13 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
   useEffect(() => {
     onExamLockChange?.(isExamLocked);
   }, [isExamLocked, onExamLockChange]);
+
+  useEffect(() => {
+    onExamBannerVisibleChange?.(isExamBannerVisible);
+    return () => {
+      onExamBannerVisibleChange?.(false);
+    };
+  }, [isExamBannerVisible, onExamBannerVisibleChange]);
 
   // Latest submission snapshot for stable onExpire auto-submit callback
   const latestAutoSubmitContextRef = useRef({
@@ -2457,7 +2600,7 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
 
   // =================== 专注单栏活页答题纸态 ===================
   if (activeAssignment) {
-    const statusStamp = getStatusStamp(activeAssignment);
+    const statusStamp = getAssignmentStatusStamp(activeAssignment, locale);
     const questions = activeAssignment.questions ?? [];
     const rubricItems = activeAssignment.rubric ?? [];
     const rubricTotalPoints = rubricItems.reduce(
@@ -2704,25 +2847,50 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
           </Button>
         </div>
 
-        {/* 考场专注防泄题锁定提示 */}
-        {isExamLocked ? (
-          <Alert data-exam-lock="true">
-            <ShieldAlert className="size-4 text-red" />
-            <AlertTitle className="flex flex-wrap items-center gap-2">
-              <span>限时测验考场专注模式已开启</span>
-              <Badge variant="destructive">AI 助手与答案提示已锁定</Badge>
+        {/* 限时测验单一状态横幅（高对比度素纸容器，明确区分开考前准备态与正式开考进行中态） */}
+        {examBannerState !== "none" ? (
+          <Alert
+            data-exam-lock="true"
+            data-exam-phase={examBannerState}
+            data-testid="assignment-exam-status-banner"
+            className={
+              examBannerState === "preparing"
+                ? "border-amber-400/60 bg-paper text-ink shadow-sm dark:border-amber-600/60"
+                : "border-red/45 bg-paper text-ink shadow-sm"
+            }
+          >
+            <ShieldAlert
+              className={`size-4 ${examBannerState === "preparing" ? "text-amber-700 dark:text-amber-400" : "text-red"}`}
+            />
+            <AlertTitle className="flex flex-wrap items-center gap-2 text-ink">
+              {examBannerState === "preparing" ? (
+                <>
+                  <span>限时测验考前准备</span>
+                  <Badge
+                    variant="outline"
+                    className="border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950/80 dark:text-amber-200"
+                  >
+                    开考后将自动锁定 AI 助教与搜题
+                  </Badge>
+                </>
+              ) : (
+                <>
+                  <span>限时测验进行中</span>
+                  <Badge variant="destructive">防作弊锁已开启</Badge>
+                </>
+              )}
             </AlertTitle>
-            <AlertDescription className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <AlertDescription className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-soft">
               <span>
-                {needsQuizStartGate
+                {examBannerState === "preparing"
                   ? "请先阅读下方测验说明并点击「确认开始测验」，开考后系统将同步服务端时间并正式启动倒计时。"
-                  : `为保证测验公平与真实检测效果，交卷前已自动锁定全局个人 AI 助手，请独立完成作答。${
+                  : `为保证测验公平与真实检测效果，交卷前已自动锁定全局个人 AI 助手与搜题功能，请独立完成作答。${
                       tabSwitchWarnings > 0
                         ? `（已检测到 ${tabSwitchWarnings} 次切屏提醒，请保持专注）`
                         : ""
                     }`}
               </span>
-              {!needsQuizStartGate && quizTiming !== null ? (
+              {examBannerState === "active" && quizTiming !== null ? (
                 <ExamCountdownBadge
                   deadlineMs={quizTiming.deadlineMs}
                   clockOffsetMs={quizTiming.clockOffsetMs}
@@ -2768,10 +2936,10 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
           </Paper>
         ) : null}
 
-        {/* 单栏活页考卷纸 */}
+        {/* 单栏素纸活页考卷纸（避免横线穿透题干、评分量规、分题卡片与互动教具画布） */}
         <Paper
           stock="paper"
-          rules="ruled"
+          rules="none"
           fastener="clip"
           fastenerClassName="right-3 sm:right-4"
           seed={`exam-sheet-${activeAssignment.id}`}
@@ -3039,6 +3207,7 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
                           return (
                             <Paper
                               stock="index-card"
+                              rules="none"
                               seed="graded-actions"
                               className="space-y-3 p-4"
                               data-testid="graded-auto-ingested-card"
@@ -3082,6 +3251,7 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
                         return (
                           <Paper
                             stock="index-card"
+                            rules="none"
                             seed="graded-actions"
                             className="space-y-3 p-4"
                             data-testid="graded-manual-ingest-card"
@@ -3216,6 +3386,7 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
           {needsQuizStartGate ? (
             <Paper
               stock="index-card"
+              rules="none"
               seed={`quiz-start-gate-${activeAssignment.id}`}
               data-testid="quiz-start-gate-card"
               className="space-y-4 p-5 sm:p-6"
@@ -3229,7 +3400,7 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
                   ) : null}
                 </div>
                 <p className="text-sm leading-relaxed text-ink-soft">
-                  本测验共 {questions.length} 道题，满分 {activeAssignment.maxScore} 分。点击下方「确认开始测验」后，系统将向服务端登记正式开考时间并启动倒计时，答题期间将保持防作弊锁定，时间截止后自动交卷。
+                  {formatQuizStartGateSummary(questions.length, activeAssignment.maxScore)}点击下方「确认开始测验」后，系统将向服务端登记正式开考时间并启动倒计时，答题期间将保持防作弊锁定，时间截止后自动交卷。
                 </p>
               </div>
 
@@ -3447,6 +3618,8 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
                   index={idx}
                   answer={quizAnswers[q.id] ?? ""}
                   prevAnswer={baselineQuizMap[q.id] ?? ""}
+                  prevSupplementaryContent={baselineContent}
+                  hasSupplementaryContent={hasEssayOrAttachment}
                   isReturned={isReturned}
                   showRevisionCompare={showRevisionCompare}
                   canEditAnswers={canEditAnswers}
@@ -3793,7 +3966,7 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
   // =================== 作业目录态 ===================
   return (
     <div className="flex flex-col gap-6" data-student-view="assignments">
-      <Paper stock="paper" rules="ruled" seed="student-assignments-header" className="space-y-4 p-6">
+      <Paper stock="paper" rules="none" seed="student-assignments-header" className="space-y-4 p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
             <h2 className="font-hand text-2xl font-bold text-ink">我的活页作业本</h2>
@@ -3802,7 +3975,7 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
             </p>
           </div>
           <Stamp
-            text={`${assignments.length} TASKS`}
+            text={getAssignmentCountStampText(assignments.length, locale)}
             shape="round"
             ink="ink-you"
             size={60}
@@ -3901,7 +4074,7 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
           onSelectAssignment={(item) => setActiveId(item.id)}
         />
       ) : filteredAssignments.length === 0 ? (
-        <Paper stock="index-card" seed="student-asg-empty" className="p-8">
+        <Paper stock="index-card" rules="none" seed="student-asg-empty" className="p-8">
           <Empty>
             <EmptyMedia pose="write" size={84} seed="student-asg-empty-mascot" />
             <EmptyHeader>
@@ -3915,9 +4088,9 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           {filteredAssignments.map((asg) => {
-            const stamp = getStatusStamp(asg);
+            const stamp = getAssignmentStatusStamp(asg, locale);
             return (
-              <IndexCard key={asg.id} seed={getAssignmentCardPoolSeed(asg.id)} hole>
+              <IndexCard key={asg.id} rules="none" seed={getAssignmentCardPoolSeed(asg.id)} hole>
                 <IndexCardHeader className="h-auto min-h-[49px] flex-row items-start justify-between gap-3 pt-2 pb-2.5">
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -3963,7 +4136,7 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
                   <div className="flex flex-wrap items-center gap-3 text-xs text-ink-muted">
                     <span className="tabular-nums">截止：{formatShortMonthDayTime(asg.dueAt, "灵活安排")}</span>
                     <span className="tabular-nums">满分：{asg.maxScore} 分</span>
-                    <span className="tabular-nums">题目数：{asg.questions?.length ?? 0} 题</span>
+                    <span className="tabular-nums">{formatAssignmentQuestionCountLabel(asg)}</span>
                   </div>
                 </IndexCardContent>
 

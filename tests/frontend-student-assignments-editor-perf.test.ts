@@ -903,9 +903,9 @@ describe("StudentAssignmentsView 倒计时轻量徽章、预览按需挂载、�
       expect(uniqueCardSeeds.has(getAssignmentCardPoolSeed(asg.id))).toBe(true);
     }
 
-    // 过滤掉顶部计数印章，只检查列表状态印章（TODO / QUIZ）
+    // 过滤掉顶部计数印章，只检查列表状态印章（待完成 / 限时测）
     const cardStamps = capturedStampProps.filter(
-      (s) => s.text === "TODO" || s.text === "QUIZ",
+      (s) => s.text === "待完成" || s.text === "限时测",
     );
     expect(cardStamps).toHaveLength(12);
     for (const s of cardStamps) {
