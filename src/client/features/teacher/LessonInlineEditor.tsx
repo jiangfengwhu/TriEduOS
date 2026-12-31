@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Command,
   CornerDownLeft,
@@ -139,7 +139,7 @@ interface ActiveGenerationRequest {
  * - 键入 `/` 唤起斜杠指令菜单（完整教案大纲 / 导入环节 / 重难点突破 / 小结与板书 / 分层作业）；
  * - 原位流式预览并支持一键「替换 / 插入 / 撤销」，全程零多轮聊天气泡。
  */
-export function LessonInlineEditor({
+export const LessonInlineEditor = memo(function LessonInlineEditor({
   value,
   onChange,
   placeholder,
@@ -696,4 +696,4 @@ export function LessonInlineEditor({
       ) : null}
     </div>
   );
-}
+});
