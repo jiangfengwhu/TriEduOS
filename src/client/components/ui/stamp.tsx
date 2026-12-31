@@ -5,7 +5,8 @@ import * as React from "react"
 import { cn } from "@/lib/utils"
 import { useEnsureInkDefs } from "@/lib/ink/react"
 import { stampPresets } from "@/lib/ink/art/stickers/stamp-presets"
-import { memo, stamp } from "@/lib/ink/art-draw"
+import { stamp } from "@/lib/ink/art/rubber-stamp"
+import { memo } from "@/lib/ink/art-skeleton"
 import type { StampGen, StickerDef } from "@/lib/ink/art/types"
 
 const Stamp = React.memo(function Stamp({
