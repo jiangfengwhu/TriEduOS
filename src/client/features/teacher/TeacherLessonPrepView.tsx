@@ -29,6 +29,12 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { useI18n } from "@/i18n/context";
+import {
+  getLessonStatusStampText,
+  partitionReaderTextbooks,
+  selectDefaultTextbookForClass,
+} from "@/lib/lesson-prep-utils";
 import {
   buildLessonPlanPrintModel,
   hasRichDocMarker,
@@ -110,7 +116,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Notebook, NotebookTitle } from "@/components/ui/notebook";
 import { Paper } from "@/components/ui/paper";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   Select,
@@ -294,6 +299,7 @@ interface LessonReferencePaneProps {
   weakPoints: NonNullable<ClassMistakesAnalyticsResponse["knowledgeGroups"]>;
   onOpenClassWorksheet: () => void;
   availableTextbooks: TextbookSummary[];
+  boundTextbookIds: ReadonlySet<string>;
   selectedTextbookId: string;
   onSelectTextbookId: (id: string) => void;
   onOpenTextbookReader: (textbookId?: string) => void;
@@ -331,6 +337,7 @@ export const LessonReferencePane = memo(function LessonReferencePane({
   weakPoints,
   onOpenClassWorksheet,
   availableTextbooks,
+  boundTextbookIds,
   selectedTextbookId,
   onSelectTextbookId,
   onOpenTextbookReader,
@@ -362,6 +369,17 @@ export const LessonReferencePane = memo(function LessonReferencePane({
 }: LessonReferencePaneProps) {
   const visiblePlans = libraryScope === "mine" ? plans : sharedPlans;
   const [pdfPreviewOpen, setPdfPreviewOpen] = useState(false);
+  const [showAllCatalogTextbooks, setShowAllCatalogTextbooks] = useState(false);
+
+  const { primaryTextbooks, otherTextbooks } = useMemo(
+    () =>
+      partitionReaderTextbooks({
+        availableTextbooks,
+        boundTextbookIds,
+        activeTextbookId: activeTextbook?.id ?? selectedTextbookId,
+      }),
+    [activeTextbook?.id, availableTextbooks, boundTextbookIds, selectedTextbookId],
+  );
 
   return (
     <>
@@ -471,7 +489,12 @@ export const LessonReferencePane = memo(function LessonReferencePane({
               </Button>
             </div>
             {availableTextbooks.length > 0 ? (
-              <ScrollArea className="max-h-52 pr-1">
+              <ScrollCueContainer
+                direction="vertical"
+                className="overflow-hidden"
+                viewportClassName="max-h-52 overscroll-contain pr-1"
+                data-testid="lesson-textbook-ref-list"
+              >
                 <div className="space-y-2">
                   {availableTextbooks.map((tb) => {
                     const chosen = selectedTextbookId === tb.id;
@@ -509,7 +532,7 @@ export const LessonReferencePane = memo(function LessonReferencePane({
                     );
                   })}
                 </div>
-              </ScrollArea>
+              </ScrollCueContainer>
             ) : (
               <p className="text-xs text-ink-muted">
                 当前工作台暂无已绑定的电子教材，可随时自由备课或导出 Markdown 教案。
@@ -792,18 +815,20 @@ export const LessonReferencePane = memo(function LessonReferencePane({
               </Empty>
             ) : (
               <>
-                {/* 纯按钮教材切换条（零输入控件，严格遵守侧边栏零输入规则） */}
-                <div className="space-y-1.5" data-testid="lesson-textbook-switcher">
+                {/* 紧凑教材切换条：默认仅展示当前班级已绑定教材，其余全校教材折叠收纳（零输入控件，严格遵守侧边栏零输入规则） */}
+                <div className="space-y-2" data-testid="lesson-textbook-switcher">
                   <div className="flex items-center justify-between gap-2 text-xs text-ink-muted">
-                    <span className="font-medium text-ink">切换参考教材</span>
+                    <span className="font-medium text-ink">
+                      切换参考教材（已绑定 {primaryTextbooks.length} 本）
+                    </span>
                     {activeTextbook ? (
                       <Badge disableInk variant="secondary" className="text-xs">
                         已绑定 {activeTextbookBindingsCount} 个班
                       </Badge>
                     ) : null}
                   </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {availableTextbooks.map((tb) => {
+                  <div className="flex flex-wrap gap-1.5" data-testid="lesson-textbook-primary-list">
+                    {primaryTextbooks.map((tb) => {
                       const isSelected = activeTextbook?.id === tb.id;
                       return (
                         <Button
@@ -825,6 +850,66 @@ export const LessonReferencePane = memo(function LessonReferencePane({
                       );
                     })}
                   </div>
+                  {otherTextbooks.length > 0 ? (
+                    <div className="space-y-1.5">
+                      <Button
+                        disableInk
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        data-testid="lesson-textbook-toggle-all-btn"
+                        aria-expanded={showAllCatalogTextbooks}
+                        onClick={() => setShowAllCatalogTextbooks((prev) => !prev)}
+                        className="h-7 px-2 text-xs text-ink-muted hover:text-ink"
+                      >
+                        {showAllCatalogTextbooks ? (
+                          <ChevronUp className="size-3.5" />
+                        ) : (
+                          <ChevronDown className="size-3.5" />
+                        )}
+                        <span>
+                          {showAllCatalogTextbooks
+                            ? `收起其余 ${otherTextbooks.length} 本教材`
+                            : `展开全部可用教材（共 ${availableTextbooks.length} 本）`}
+                        </span>
+                      </Button>
+                      {showAllCatalogTextbooks ? (
+                        <ScrollCueContainer
+                          direction="vertical"
+                          className="overflow-hidden rounded-sm border border-line-soft bg-paper-shade/25"
+                          viewportClassName="max-h-44 overscroll-contain p-2"
+                          data-testid="lesson-textbook-other-list"
+                        >
+                          <div className="flex flex-wrap gap-1.5">
+                            {otherTextbooks.map((tb) => {
+                              const isSelected = activeTextbook?.id === tb.id;
+                              return (
+                                <Button
+                                  disableInk
+                                  key={tb.id}
+                                  type="button"
+                                  size="sm"
+                                  variant={isSelected ? "secondary" : "outline"}
+                                  data-testid={`lesson-textbook-option-${tb.id}`}
+                                  className="h-auto max-w-full justify-start px-2.5 py-1.5 text-left text-xs"
+                                  onClick={() => {
+                                    onSelectTextbookId(tb.id);
+                                    setShowAllCatalogTextbooks(false);
+                                  }}
+                                >
+                                  <BookOpen className="size-3.5 shrink-0" />
+                                  <span className="truncate">
+                                    {tb.titleZh}
+                                    {tb.isCustom ? "（校本）" : ""}
+                                  </span>
+                                </Button>
+                              );
+                            })}
+                          </div>
+                        </ScrollCueContainer>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </div>
 
                 {loadingChapters ? (
@@ -847,7 +932,11 @@ export const LessonReferencePane = memo(function LessonReferencePane({
                       <p className="font-hand text-xs font-bold text-ink">
                         章节目录（共 {flatChapters.length} 节）
                       </p>
-                      <ScrollArea className="max-h-44 rounded-sm border border-line-soft p-2">
+                      <ScrollCueContainer
+                        direction="vertical"
+                        className="overflow-hidden rounded-sm border border-line-soft"
+                        viewportClassName="max-h-44 overscroll-contain p-2"
+                      >
                         <div className="space-y-1">
                           {flatChapters.map((ch) => {
                             const isCurrent = ch.id === activeChapter?.id;
@@ -881,7 +970,7 @@ export const LessonReferencePane = memo(function LessonReferencePane({
                             );
                           })}
                         </div>
-                      </ScrollArea>
+                      </ScrollCueContainer>
                     </div>
 
                     {/* 当前章节正文与知识点阅读区 */}
@@ -977,7 +1066,11 @@ export const LessonReferencePane = memo(function LessonReferencePane({
                               正在加载教材章节正文...
                             </p>
                           ) : chapterChunks.length > 0 ? (
-                            <ScrollArea className="max-h-72 pr-2">
+                            <ScrollCueContainer
+                              direction="vertical"
+                              className="overflow-hidden"
+                              viewportClassName="max-h-72 overscroll-contain pr-2"
+                            >
                               <div className="space-y-3 text-sm leading-7 text-ink">
                                 {chapterChunks.map((chunk) => (
                                   <div
@@ -994,7 +1087,7 @@ export const LessonReferencePane = memo(function LessonReferencePane({
                                   </div>
                                 ))}
                               </div>
-                            </ScrollArea>
+                            </ScrollCueContainer>
                           ) : (
                             <p className="text-xs leading-relaxed text-ink-muted">
                               本章节暂未解析出电子书正文段落，可参考上方学习目标与核心知识点进行备课摘录。
@@ -1062,6 +1155,7 @@ export function TeacherLessonPrepView({
   const [activePlanId, setActivePlanId] = useState<string | null>(null);
   const activePlanIdRef = useRef<string | null>(null);
   const skipAutoSelectFirstPlanRef = useRef(false);
+  const { locale } = useI18n();
   const topicInputRef = useRef<HTMLInputElement | null>(null);
   const loadSeqRef = useRef(0);
   const prevClassIdRef = useRef<string | undefined>(activeClass?.id);
@@ -1311,6 +1405,7 @@ export function TeacherLessonPrepView({
       skipAutoSelectFirstPlanRef.current = false;
       setActivePlanIdSync(null);
       setMistakes(null);
+      setSelectedTextbookId("");
     }
     void loadData();
   }, [activeClass?.id, loadData, setActivePlanIdSync]);
@@ -1993,12 +2088,48 @@ export function TeacherLessonPrepView({
     return list;
   }, [textbooks, catalogTextbooks]);
 
+  const currentClassBoundTextbookIds = useMemo(() => {
+    const classIds = new Set<string>();
+    const activeClassId = activeClass?.id;
+    if (activeClassId) {
+      for (const item of textbooks) {
+        if (item.textbook && item.bindings?.some((b) => b.classId === activeClassId)) {
+          classIds.add(item.textbook.id);
+        }
+      }
+      for (const binding of textbookBindings) {
+        if (binding.classId === activeClassId && binding.textbookId) {
+          classIds.add(binding.textbookId);
+        }
+      }
+    }
+    if (classIds.size > 0) {
+      return classIds;
+    }
+    const workbenchIds = new Set<string>();
+    for (const item of textbooks) {
+      if (item.textbook) {
+        workbenchIds.add(item.textbook.id);
+      }
+    }
+    return workbenchIds;
+  }, [activeClass?.id, textbookBindings, textbooks]);
+
+  const preferredDefaultTextbook = useMemo(
+    () =>
+      selectDefaultTextbookForClass({
+        activeClass,
+        availableTextbooks,
+        boundTextbookIds: currentClassBoundTextbookIds,
+      }),
+    [activeClass, availableTextbooks, currentClassBoundTextbookIds],
+  );
+
   const activeTextbook = useMemo(
     () =>
       availableTextbooks.find((tb) => tb.id === selectedTextbookId) ??
-      availableTextbooks[0] ??
-      null,
-    [availableTextbooks, selectedTextbookId],
+      preferredDefaultTextbook,
+    [availableTextbooks, preferredDefaultTextbook, selectedTextbookId],
   );
 
   const flatChapters = useMemo(() => flattenTextbookChapters(chapters), [chapters]);
@@ -2146,14 +2277,11 @@ export function TeacherLessonPrepView({
   // Load textbook chapter outline when textbook reader tab is open
   useEffect(() => {
     if (!libraryOpen || libraryTab !== "textbook") return;
-    const targetId = selectedTextbookId || availableTextbooks[0]?.id || "";
+    const targetId = selectedTextbookId || preferredDefaultTextbook?.id || "";
     if (!targetId) {
       setChapters([]);
       setSelectedChapterId("");
       return;
-    }
-    if (!selectedTextbookId) {
-      setSelectedTextbookId(targetId);
     }
     const resolvePreferredChapterId = (flat: TextbookChapterNode[], prevId: string): string => {
       const pendingFocus = pendingTextbookFocusRef.current;
@@ -2213,7 +2341,7 @@ export function TeacherLessonPrepView({
     return () => {
       cancelled = true;
     };
-  }, [availableTextbooks, libraryOpen, libraryTab, selectedTextbookId]);
+  }, [libraryOpen, libraryTab, preferredDefaultTextbook?.id, selectedTextbookId]);
 
   // Lazily fetch chapter text chunks when a chapter is selected in the reader drawer
   useEffect(() => {
@@ -2291,14 +2419,14 @@ export function TeacherLessonPrepView({
     (textbookId?: string) => {
       if (textbookId) {
         setSelectedTextbookId(textbookId);
-      } else if (!selectedTextbookId && availableTextbooks[0]) {
-        setSelectedTextbookId(availableTextbooks[0].id);
+      } else if (!selectedTextbookId && preferredDefaultTextbook) {
+        setSelectedTextbookId(preferredDefaultTextbook.id);
       }
       setWorkspaceView("editor");
       setLibraryTab("textbook");
       setLibraryOpen(true);
     },
-    [availableTextbooks, selectedTextbookId],
+    [preferredDefaultTextbook, selectedTextbookId],
   );
 
   const referencePaneMode: "insights" | "plans" | "textbook" = libraryOpen
@@ -2311,14 +2439,14 @@ export function TeacherLessonPrepView({
         setLibraryOpen(false);
         return;
       }
-      if (mode === "textbook" && !selectedTextbookId && availableTextbooks[0]) {
-        setSelectedTextbookId(availableTextbooks[0].id);
+      if (mode === "textbook" && !selectedTextbookId && preferredDefaultTextbook) {
+        setSelectedTextbookId(preferredDefaultTextbook.id);
       }
       setWorkspaceView("editor");
       setLibraryTab(mode);
       setLibraryOpen(true);
     },
-    [availableTextbooks, selectedTextbookId],
+    [preferredDefaultTextbook, selectedTextbookId],
   );
 
   const handleOpenClassWorksheet = useCallback(() => {
@@ -2670,7 +2798,7 @@ export function TeacherLessonPrepView({
           <TeacherLessonPacingPanel
             activeClass={activeClass}
             availableTextbooks={availableTextbooks}
-            selectedTextbookId={selectedTextbookId}
+            selectedTextbookId={activeTextbook?.id ?? ""}
             onSelectTextbookId={setSelectedTextbookId}
             guardWrite={guardWrite}
             onPrepChapter={handlePrepFromPacingChapter}
@@ -2743,13 +2871,14 @@ export function TeacherLessonPrepView({
                   <span>{generatingAI ? "AI 生成中..." : "AI 生成教案"}</span>
                 </Button>
                 <Stamp
-                  text={activePlanId ? "SAVED" : "DRAFT"}
+                  text={getLessonStatusStampText(Boolean(activePlanId), locale)}
                   shape="rect"
                   ink={activePlanId ? "green" : "ink-you"}
                   w={68}
                   h={26}
                   tilt={-2}
                   seed="lesson-status-stamp"
+                  data-testid="lesson-status-stamp"
                 />
                 <span className="sr-only">{activePlanId ? "已保存教案" : "草稿快照"}</span>
               </div>
@@ -2769,7 +2898,7 @@ export function TeacherLessonPrepView({
                 </CollapsibleTrigger>
               </div>
               <CollapsibleContent className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-12">
-                <div className="sm:col-span-6">
+                <div className={libraryOpen ? "sm:col-span-12" : "sm:col-span-12 2xl:col-span-6"}>
                   <Label htmlFor="lp-topic" className="text-xs">课题名称</Label>
                   <Input
                     ref={topicInputRef}
@@ -2783,7 +2912,7 @@ export function TeacherLessonPrepView({
                     className="mt-1"
                   />
                 </div>
-                <div className="sm:col-span-4">
+                <div className={libraryOpen ? "sm:col-span-7" : "sm:col-span-7 2xl:col-span-4"}>
                   <Label htmlFor="lp-subject" className="text-xs">学科</Label>
                   <Input
                     id="lp-subject"
@@ -2792,7 +2921,7 @@ export function TeacherLessonPrepView({
                     className="mt-1"
                   />
                 </div>
-                <div className="sm:col-span-2">
+                <div className={libraryOpen ? "sm:col-span-5" : "sm:col-span-5 2xl:col-span-2"}>
                   <Label htmlFor="lp-duration" className="text-xs">时长(分)</Label>
                   <Input
                     id="lp-duration"
@@ -3007,6 +3136,7 @@ export function TeacherLessonPrepView({
             weakPoints={weakPoints}
             onOpenClassWorksheet={handleOpenClassWorksheet}
             availableTextbooks={availableTextbooks}
+            boundTextbookIds={currentClassBoundTextbookIds}
             selectedTextbookId={selectedTextbookId}
             onSelectTextbookId={setSelectedTextbookId}
             onOpenTextbookReader={handleOpenTextbookReader}

@@ -329,11 +329,41 @@ export const LessonInlineEditor = memo(function LessonInlineEditor({
     [onChange, value],
   );
 
+  const closeSlashMenuAndRestoreFocus = useCallback(() => {
+    setSlashState(null);
+    const el = textareaRef.current;
+    if (el) {
+      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+        window.requestAnimationFrame(() => {
+          el.focus({ preventScroll: true });
+        });
+      } else {
+        el.focus({ preventScroll: true });
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!slashState) return;
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeSlashMenuAndRestoreFocus();
+      }
+    };
+    document.addEventListener("keydown", handleGlobalKeyDown, true);
+    return () => {
+      document.removeEventListener("keydown", handleGlobalKeyDown, true);
+    };
+  }, [closeSlashMenuAndRestoreFocus, slashState]);
+
   const handleOpenSlashMenuManual = () => {
     const el = textareaRef.current;
     const pos = el?.selectionEnd ?? value.length;
     setCaretPos(pos);
     setSlashState({ start: pos, end: pos, query: "" });
+    el?.focus({ preventScroll: true });
   };
 
   const handleApplyPreview = (mode: "replace" | "insert") => {
@@ -489,7 +519,8 @@ export const LessonInlineEditor = memo(function LessonInlineEditor({
               type="button"
               size="sm"
               variant="ghost"
-              onClick={() => setSlashState(null)}
+              data-testid={`${testIdPrefix}-slash-close`}
+              onClick={closeSlashMenuAndRestoreFocus}
               className="h-6 px-1.5 text-xs text-ink-muted"
             >
               关闭
@@ -548,7 +579,14 @@ export const LessonInlineEditor = memo(function LessonInlineEditor({
         onMouseUp={syncSelectionState}
         onKeyUp={syncSelectionState}
         onKeyDown={(e) => {
-          if (!slashState || totalSlashItems === 0) return;
+          if (!slashState) return;
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            closeSlashMenuAndRestoreFocus();
+            return;
+          }
+          if (totalSlashItems === 0) return;
           if (e.key === "ArrowDown") {
             e.preventDefault();
             setSlashHighlightIdx((i) => (i + 1) % totalSlashItems);
@@ -561,9 +599,6 @@ export const LessonInlineEditor = memo(function LessonInlineEditor({
             e.preventDefault();
             const chosen = filteredSlashCommands[slashHighlightIdx];
             if (chosen) handleTriggerSlashCommand(chosen.id, chosen.labelZh);
-          } else if (e.key === "Escape") {
-            e.preventDefault();
-            setSlashState(null);
           }
         }}
         className="font-hand text-sm leading-7"

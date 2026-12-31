@@ -31,6 +31,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { toast } from "@/components/ui/sonner";
+import { computePacingMetrics, selectDefaultTextbookForClass } from "@/lib/lesson-prep-utils";
 
 export interface TeacherLessonPacingPanelProps {
   activeClass: SchoolClassSummary | null;
@@ -68,10 +69,14 @@ export function TeacherLessonPacingPanel({
   const activeTextbook = useMemo(
     () =>
       availableTextbooks.find((tb) => tb.id === selectedTextbookId) ??
-      availableTextbooks[0] ??
-      null,
-    [availableTextbooks, selectedTextbookId],
+      selectDefaultTextbookForClass({
+        activeClass,
+        availableTextbooks,
+      }),
+    [activeClass, availableTextbooks, selectedTextbookId],
   );
+
+  const pacingMetrics = useMemo(() => computePacingMetrics(pacing), [pacing]);
 
   const loadPacing = useCallback(
     async (signal?: AbortSignal) => {
@@ -325,17 +330,20 @@ export function TeacherLessonPacingPanel({
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <Paper stock="slip" edge="cut" tilt={false} seed="pacing-stat-taught" className="p-3.5">
             <p className="text-xs text-ink-muted">已授课章节</p>
-            <p className="mt-1 flex items-baseline gap-1 font-hand text-2xl font-bold text-ink tabular-nums">
-              <span>{pacing.summary.taughtCount}</span>
+            <p
+              className="mt-1 flex items-baseline gap-1 font-hand text-2xl font-bold text-ink tabular-nums"
+              data-testid="lesson-pacing-stat-taught"
+            >
+              <span>{pacingMetrics.taughtCount}</span>
               <span className="text-xs font-normal text-ink-muted">
-                / {pacing.summary.taughtCount + pacing.summary.readyCount + pacing.summary.plannedCount} 节
+                / {pacingMetrics.totalChapters} 节
               </span>
             </p>
           </Paper>
           <Paper stock="slip" edge="cut" tilt={false} seed="pacing-stat-ready" className="p-3.5">
             <p className="text-xs text-ink-muted">已备课待授</p>
             <p className="mt-1 font-hand text-2xl font-bold text-ink tabular-nums">
-              {pacing.summary.readyCount}
+              {pacingMetrics.readyCount}
             </p>
           </Paper>
           <Paper stock="slip" edge="cut" tilt={false} seed="pacing-stat-plans" className="p-3.5">
