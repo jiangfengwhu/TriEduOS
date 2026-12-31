@@ -501,8 +501,15 @@ export function ParentTimetableNoticesView({
       if (typeof window !== "undefined") {
         window.requestAnimationFrame(() => {
           const node = leaveFormRef.current;
-          if (node && typeof node.scrollIntoView === "function") {
+          if (!node) return;
+          if (typeof node.scrollIntoView === "function") {
             node.scrollIntoView({ behavior: getScrollBehavior(node), block: "nearest" });
+          }
+          const focusTarget = node.querySelector<HTMLElement>(
+            'textarea, input:not([type="hidden"]):not([disabled])',
+          );
+          if (focusTarget && typeof focusTarget.focus === "function") {
+            focusTarget.focus({ preventScroll: true });
           }
         });
       }

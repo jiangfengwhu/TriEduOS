@@ -6,6 +6,7 @@ import {
   BookOpenCheck,
   CalendarHeart,
   FileSpreadsheet,
+  MessageSquare,
   RefreshCw,
   UserPlus,
   Users,
@@ -956,6 +957,15 @@ export function ParentWorkbench({
           icon: <CalendarHeart className="size-4 text-ink-you" />,
           shortcut: "请假",
           onSelect: () => handleNavigateTimetableSection("schedule", { openLeaveDialog: true }),
+        },
+        {
+          id: "parent-contact-teacher",
+          label: "联系任课老师 / 发送家校消息",
+          description: "直达家校书信，向班主任或任课老师留言沟通",
+          keywords: ["message", "teacher", "letter", "contact", "联系", "老师", "私信", "消息", "书信", "家校"],
+          icon: <MessageSquare className="size-4 text-ink-you" />,
+          shortcut: "书信",
+          onSelect: () => handleNavigateMessagesSection("letters"),
         },
         {
           id: "parent-weekly-report",

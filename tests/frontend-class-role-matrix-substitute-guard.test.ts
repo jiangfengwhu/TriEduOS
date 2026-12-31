@@ -159,6 +159,9 @@ describe("班级角色能力矩阵与全站代课边界守卫", () => {
       const blockedIds = [
         "action-upload-textbook",
         "action-create-assignment",
+        "action-create-announcement",
+        "action-send-parent-message",
+        "action-create-lesson-plan",
         "action-timetable-slot",
         "action-pending-leaves",
         "action-create-study-group",

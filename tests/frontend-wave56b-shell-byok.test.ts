@@ -151,7 +151,7 @@ describe("Wave 56B：下线空转功能开关抽屉、精简全局壳层并统�
       expect(shouldShowTopbarStaffControls("parent", "parent")).toBe(false);
     });
 
-    it("SSR 渲染验证：教师/管理员顶栏保留 ⌘K 与帮助按钮，学生/家长顶栏收口隐藏且四视角无功能开关抽屉", () => {
+    it("SSR 渲染验证：三端常规态均保留 ⌘K 入口，帮助按钮仅教师/管理员可见且四视角无功能开关抽屉", () => {
       const teacherHtml = renderShellForRole("teacher", "teacher");
       const adminHtml = renderShellForRole("teacher", "admin");
       const studentHtml = renderShellForRole("student", "student");
@@ -162,22 +162,21 @@ describe("Wave 56B：下线空转功能开关抽屉、精简全局壳层并统�
         expect(html).not.toContain("功能开关");
         expect(html).not.toContain("书桌偏好");
         expect(html).toContain('aria-label="刷新工作台数据"');
-        // 日常模式下三端顶栏均保留全局个人助手入口与统一通知铃铛
+        // 日常模式下三端顶栏均保留全局个人助手入口、全局搜索（⌘K）入口与统一通知铃铛
         expect(html).toContain('data-testid="app-shell-assistant-trigger"');
+        expect(html).toContain('data-testid="app-shell-command-trigger"');
         expect(html).toContain('data-testid="app-shell-notifications-trigger"');
         // 四视角均不再于顶栏重复渲染「个人 AI」按钮，统一收口至左下角账号菜单
         expect(html).not.toContain('data-testid="app-shell-topbar-ai-settings"');
       }
 
-      // 教师与管理员顶栏保留全局搜索（⌘K）与帮助（?）入口
+      // 教师与管理员顶栏保留帮助（?）入口
       for (const staffHtml of [teacherHtml, adminHtml]) {
-        expect(staffHtml).toContain('data-testid="app-shell-command-trigger"');
         expect(staffHtml).toContain('data-testid="app-shell-help-trigger"');
       }
 
-      // 学生与家长顶栏不渲染全局搜索与帮助图标，保持低干扰学习/伴学界面
+      // 学生与家长顶栏不渲染帮助图标，保持低干扰学习/伴学界面
       for (const nonStaffHtml of [studentHtml, parentHtml]) {
-        expect(nonStaffHtml).not.toContain('data-testid="app-shell-command-trigger"');
         expect(nonStaffHtml).not.toContain('data-testid="app-shell-help-trigger"');
       }
     });
