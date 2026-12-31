@@ -301,11 +301,11 @@ export function StudentOverviewView({
         {dailyGoal ? (
           <>
             <Separator disableInk className="my-5" />
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div className="min-w-0 flex-1 space-y-1.5">
-                <div className="flex items-center justify-between text-xs text-ink-muted">
-                  <span className="font-bold text-ink">今日自习小目标</span>
-                  <span className="ll-num tabular-nums">
+            <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-4">
+              <div className="w-full min-w-0 space-y-1.5 sm:min-w-[220px] sm:flex-1">
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-ink-muted">
+                  <span className="whitespace-nowrap font-bold text-ink">今日自习小目标</span>
+                  <span className="ll-num whitespace-nowrap tabular-nums">
                     已完成 {dailyGoal.completed} / {dailyGoal.total} 项（{dailyGoalPercent}%）
                   </span>
                 </div>

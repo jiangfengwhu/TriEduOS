@@ -160,6 +160,13 @@ const LazyWorksheetBackfillDialog = lazy(() =>
   })),
 );
 
+const LATEX_MATH_PATTERN = /(?:\$\$[\s\S]+?\$\$|\$[^$\n]+\$|\\\([\s\S]+?\\\)|\\\[[\s\S]+?\\\])/;
+
+export function hasMathFormula(text?: string | null): boolean {
+  if (!text) return false;
+  return LATEX_MATH_PATTERN.test(text);
+}
+
 interface QuickPasteStemBarProps {
   examLocked: boolean;
   onOpenInlineDraft: (prefillStem?: string, openPhoto?: boolean) => void;
@@ -193,7 +200,7 @@ const QuickPasteStemBar = memo(function QuickPasteStemBar({
           }
         }}
         placeholder="粘贴或输入错题题干，直接在列表顶部生成原位草稿卡..."
-        className="min-w-0 flex-1 text-sm"
+        className="w-full text-sm sm:w-auto sm:min-w-[220px] sm:flex-1"
         aria-label="粘贴题干快速建卡"
         data-testid="quick-paste-stem-input"
       />
@@ -976,6 +983,12 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
                 </Button>
               </div>
             </form>
+          ) : hasMathFormula(item.questionText) ? (
+            <RichMarkdownMath
+              content={item.questionText}
+              compact
+              className="line-clamp-3 font-medium text-ink [&>p]:my-0 [&>p]:inline"
+            />
           ) : (
             <p className="line-clamp-3 font-medium text-ink">{item.questionText}</p>
           )}
@@ -1017,7 +1030,18 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
               title="点击行内编辑错因归类"
             >
               <span className="min-w-0 flex-1">
-                错因归类：{item.errorReason || "点击快速补充错因..."}
+                {item.errorReason && hasMathFormula(item.errorReason) ? (
+                  <span className="inline">
+                    <span>错因归类：</span>
+                    <RichMarkdownMath
+                      content={item.errorReason}
+                      compact
+                      className="inline text-xs text-inherit [&>p]:my-0 [&>p]:inline"
+                    />
+                  </span>
+                ) : (
+                  <>错因归类：{item.errorReason || "点击快速补充错因..."}</>
+                )}
               </span>
               <Edit3 className="mt-0.5 size-3 shrink-0 opacity-60 group-hover:opacity-100" />
             </button>
@@ -1060,7 +1084,18 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
               title="点击行内编辑个人反思"
             >
               <span className="min-w-0 flex-1">
-                个人反思：{item.notes || "点击直接记录避坑反思..."}
+                {item.notes && hasMathFormula(item.notes) ? (
+                  <span className="inline">
+                    <span>个人反思：</span>
+                    <RichMarkdownMath
+                      content={item.notes}
+                      compact
+                      className="inline text-xs text-inherit [&>p]:my-0 [&>p]:inline"
+                    />
+                  </span>
+                ) : (
+                  <>个人反思：{item.notes || "点击直接记录避坑反思..."}</>
+                )}
               </span>
               <Edit3 className="mt-0.5 size-3 shrink-0 opacity-60 group-hover:opacity-100" />
             </button>
