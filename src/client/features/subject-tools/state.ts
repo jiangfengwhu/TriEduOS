@@ -1,8 +1,11 @@
 import type {
   BoardViewport,
+  ChemistrySolutionLabState,
+  ChemistrySolutionTab,
   CircuitComponentConfig,
   CircuitLabToolState,
   CircuitPresetId,
+  CircuitSourceMode,
   ElementCategoryKey,
   ElementPhaseFilter,
   FunctionCurveItem,
@@ -13,9 +16,18 @@ import type {
   GraphCoordinateMode,
   GraphCurveColor,
   GraphCurveItem,
+  IndicatorId,
+  LensType,
+  MechanicsExperimentTab,
+  OpticsExperimentTab,
   ParameterSliderItem,
   PeriodicTableToolState,
+  PhysicsMechanicsLabState,
+  PhysicsOpticsLabState,
   SciCalcHistoryItem,
+  SoluteId,
+  TitrationAnalyteId,
+  TitrationTitrantId,
 } from "./types";
 
 const VALID_ELEMENT_CATEGORIES: ReadonlySet<ElementCategoryKey> = new Set([
@@ -551,6 +563,8 @@ export function createCircuitPresetComponents(presetId: CircuitPresetId): Circui
 export function createDefaultCircuitLabState(presetId: CircuitPresetId = "series"): CircuitLabToolState {
   return {
     presetId,
+    sourceMode: "dc",
+    acFrequencyHz: 50,
     voltageV: presetId === "ohms-law" ? 6 : 9,
     mainSwitchClosed: true,
     branchSwitchClosed: true,
@@ -569,6 +583,8 @@ export function deserializeCircuitLabState(raw: unknown): CircuitLabToolState {
 
   const defaults = createDefaultCircuitLabState(presetId);
 
+  const sourceMode: CircuitSourceMode = obj.sourceMode === "ac" ? "ac" : "dc";
+  const acFrequencyHz = clampNumber(obj.acFrequencyHz, defaults.acFrequencyHz ?? 50, 1, 200);
   const voltageV = clampNumber(obj.voltageV, defaults.voltageV, 1.5, 24);
   const mainSwitchClosed =
     typeof obj.mainSwitchClosed === "boolean" ? obj.mainSwitchClosed : defaults.mainSwitchClosed;
@@ -598,10 +614,241 @@ export function deserializeCircuitLabState(raw: unknown): CircuitLabToolState {
 
   return {
     presetId,
+    sourceMode,
+    acFrequencyHz,
     voltageV,
     mainSwitchClosed,
     branchSwitchClosed,
     components,
+  };
+}
+
+/* ==========================================================================
+ * 4. 物理力学交互仿真状态工厂与容错反序列化
+ * ========================================================================== */
+
+const VALID_MECHANICS_TABS: ReadonlySet<MechanicsExperimentTab> = new Set([
+  "incline",
+  "pendulum",
+  "projectile",
+]);
+
+export function createDefaultPhysicsMechanicsLabState(): PhysicsMechanicsLabState {
+  return {
+    activeTab: "incline",
+    incline: {
+      angleDeg: 30,
+      massKg: 4,
+      frictionCoeff: 0.2,
+      gravity: 9.8,
+    },
+    pendulum: {
+      lengthM: 1.2,
+      massKg: 1.5,
+      initialAngleDeg: 30,
+      damping: 0,
+      gravity: 9.8,
+    },
+    projectile: {
+      v0: 20,
+      angleDeg: 45,
+      h0: 5,
+      gravity: 9.8,
+      airDragEnabled: false,
+    },
+  };
+}
+
+export function deserializePhysicsMechanicsLabState(raw: unknown): PhysicsMechanicsLabState {
+  const defaults = createDefaultPhysicsMechanicsLabState();
+  const obj = asRecord(raw);
+  if (!obj) return defaults;
+
+  const activeTab: MechanicsExperimentTab =
+    typeof obj.activeTab === "string" &&
+    VALID_MECHANICS_TABS.has(obj.activeTab as MechanicsExperimentTab)
+      ? (obj.activeTab as MechanicsExperimentTab)
+      : defaults.activeTab;
+
+  const inc = asRecord(obj.incline);
+  const pen = asRecord(obj.pendulum);
+  const pro = asRecord(obj.projectile);
+
+  return {
+    activeTab,
+    incline: {
+      angleDeg: clampNumber(inc?.angleDeg, defaults.incline.angleDeg, 5, 60),
+      massKg: clampNumber(inc?.massKg, defaults.incline.massKg, 0.5, 20),
+      frictionCoeff: clampNumber(inc?.frictionCoeff, defaults.incline.frictionCoeff, 0, 0.8),
+      gravity: clampNumber(inc?.gravity, defaults.incline.gravity, 1, 25),
+    },
+    pendulum: {
+      lengthM: clampNumber(pen?.lengthM, defaults.pendulum.lengthM, 0.2, 3.0),
+      massKg: clampNumber(pen?.massKg, defaults.pendulum.massKg, 0.2, 10),
+      initialAngleDeg: clampNumber(pen?.initialAngleDeg, defaults.pendulum.initialAngleDeg, 5, 75),
+      damping: clampNumber(pen?.damping, defaults.pendulum.damping, 0, 0.5),
+      gravity: clampNumber(pen?.gravity, defaults.pendulum.gravity, 1, 25),
+    },
+    projectile: {
+      v0: clampNumber(pro?.v0, defaults.projectile.v0, 5, 50),
+      angleDeg: clampNumber(pro?.angleDeg, defaults.projectile.angleDeg, 0, 85),
+      h0: clampNumber(pro?.h0, defaults.projectile.h0, 0, 30),
+      gravity: clampNumber(pro?.gravity, defaults.projectile.gravity, 1, 25),
+      airDragEnabled: pro?.airDragEnabled === true,
+    },
+  };
+}
+
+/* ==========================================================================
+ * 5. 物理光学折射与透镜成像仿真状态工厂与容错反序列化
+ * ========================================================================== */
+
+const VALID_OPTICS_TABS: ReadonlySet<OpticsExperimentTab> = new Set(["lens", "refraction"]);
+const VALID_LENS_TYPES: ReadonlySet<LensType> = new Set(["convex", "concave"]);
+
+export function createDefaultPhysicsOpticsLabState(): PhysicsOpticsLabState {
+  return {
+    activeTab: "lens",
+    lens: {
+      lensType: "convex",
+      objectDistanceCm: 18,
+      focalLengthCm: 10,
+      objectHeightCm: 4,
+    },
+    refraction: {
+      incidentAngleDeg: 35,
+      n1: 1.0,
+      n2: 1.5,
+    },
+  };
+}
+
+export function deserializePhysicsOpticsLabState(raw: unknown): PhysicsOpticsLabState {
+  const defaults = createDefaultPhysicsOpticsLabState();
+  const obj = asRecord(raw);
+  if (!obj) return defaults;
+
+  const activeTab: OpticsExperimentTab =
+    typeof obj.activeTab === "string" &&
+    VALID_OPTICS_TABS.has(obj.activeTab as OpticsExperimentTab)
+      ? (obj.activeTab as OpticsExperimentTab)
+      : defaults.activeTab;
+
+  const lens = asRecord(obj.lens);
+  const ref = asRecord(obj.refraction);
+
+  return {
+    activeTab,
+    lens: {
+      lensType:
+        typeof lens?.lensType === "string" && VALID_LENS_TYPES.has(lens.lensType as LensType)
+          ? (lens.lensType as LensType)
+          : defaults.lens.lensType,
+      objectDistanceCm: clampNumber(lens?.objectDistanceCm, defaults.lens.objectDistanceCm, 4, 40),
+      focalLengthCm: clampNumber(lens?.focalLengthCm, defaults.lens.focalLengthCm, 4, 20),
+      objectHeightCm: clampNumber(lens?.objectHeightCm, defaults.lens.objectHeightCm, 1, 8),
+    },
+    refraction: {
+      incidentAngleDeg: clampNumber(ref?.incidentAngleDeg, defaults.refraction.incidentAngleDeg, 0, 89),
+      n1: clampNumber(ref?.n1, defaults.refraction.n1, 1.0, 2.6),
+      n2: clampNumber(ref?.n2, defaults.refraction.n2, 1.0, 2.6),
+    },
+  };
+}
+
+/* ==========================================================================
+ * 6. 化学酸碱 pH 与溶液浓度配比仿真状态工厂与容错反序列化
+ * ========================================================================== */
+
+const VALID_CHEM_TABS: ReadonlySet<ChemistrySolutionTab> = new Set(["titration", "solubility"]);
+const VALID_ANALYTES: ReadonlySet<TitrationAnalyteId> = new Set([
+  "hcl",
+  "ch3cooh",
+  "naoh",
+  "lemon",
+  "water",
+  "soap",
+]);
+const VALID_TITRANTS: ReadonlySet<TitrationTitrantId> = new Set(["naoh", "hcl"]);
+const VALID_INDICATORS: ReadonlySet<IndicatorId> = new Set([
+  "phenolphthalein",
+  "litmus",
+  "methyl-orange",
+  "universal-paper",
+]);
+const VALID_SOLUTES: ReadonlySet<SoluteId> = new Set([
+  "nacl",
+  "cuso4",
+  "kmno4",
+  "k2cr2o7",
+  "glucose",
+]);
+
+export function createDefaultChemistrySolutionLabState(): ChemistrySolutionLabState {
+  return {
+    activeTab: "titration",
+    titration: {
+      analyteId: "hcl",
+      titrantId: "naoh",
+      analyteConcM: 0.1,
+      analyteVolMl: 25,
+      titrantConcM: 0.1,
+      titrantVolMl: 0,
+      addedWaterMl: 0,
+      indicatorId: "phenolphthalein",
+    },
+    solubility: {
+      soluteId: "cuso4",
+      soluteMoles: 0.3,
+      solventVolL: 0.5,
+    },
+  };
+}
+
+export function deserializeChemistrySolutionLabState(raw: unknown): ChemistrySolutionLabState {
+  const defaults = createDefaultChemistrySolutionLabState();
+  const obj = asRecord(raw);
+  if (!obj) return defaults;
+
+  const activeTab: ChemistrySolutionTab =
+    typeof obj.activeTab === "string" &&
+    VALID_CHEM_TABS.has(obj.activeTab as ChemistrySolutionTab)
+      ? (obj.activeTab as ChemistrySolutionTab)
+      : defaults.activeTab;
+
+  const tit = asRecord(obj.titration);
+  const sol = asRecord(obj.solubility);
+
+  return {
+    activeTab,
+    titration: {
+      analyteId:
+        typeof tit?.analyteId === "string" && VALID_ANALYTES.has(tit.analyteId as TitrationAnalyteId)
+          ? (tit.analyteId as TitrationAnalyteId)
+          : defaults.titration.analyteId,
+      titrantId:
+        typeof tit?.titrantId === "string" && VALID_TITRANTS.has(tit.titrantId as TitrationTitrantId)
+          ? (tit.titrantId as TitrationTitrantId)
+          : defaults.titration.titrantId,
+      analyteConcM: clampNumber(tit?.analyteConcM, defaults.titration.analyteConcM, 0.05, 0.5),
+      analyteVolMl: clampNumber(tit?.analyteVolMl, defaults.titration.analyteVolMl, 10, 50),
+      titrantConcM: clampNumber(tit?.titrantConcM, defaults.titration.titrantConcM, 0.05, 0.5),
+      titrantVolMl: clampNumber(tit?.titrantVolMl, defaults.titration.titrantVolMl, 0, 60),
+      addedWaterMl: clampNumber(tit?.addedWaterMl, defaults.titration.addedWaterMl, 0, 100),
+      indicatorId:
+        typeof tit?.indicatorId === "string" &&
+        VALID_INDICATORS.has(tit.indicatorId as IndicatorId)
+          ? (tit.indicatorId as IndicatorId)
+          : defaults.titration.indicatorId,
+    },
+    solubility: {
+      soluteId:
+        typeof sol?.soluteId === "string" && VALID_SOLUTES.has(sol.soluteId as SoluteId)
+          ? (sol.soluteId as SoluteId)
+          : defaults.solubility.soluteId,
+      soluteMoles: clampNumber(sol?.soluteMoles, defaults.solubility.soluteMoles, 0, 2.0),
+      solventVolL: clampNumber(sol?.solventVolL, defaults.solubility.solventVolL, 0.1, 1.0),
+    },
   };
 }
 
