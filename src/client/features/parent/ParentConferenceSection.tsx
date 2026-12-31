@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
   CalendarClock,
   CheckCircle2,
@@ -40,6 +40,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { useI18n } from "@/i18n/context";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 
+const LazyInAppWebPreviewDialog = lazy(() =>
+  import("@/features/shared/InAppWebPreviewDialog").then((m) => ({
+    default: m.InAppWebPreviewDialog,
+  })),
+);
+
 export interface ParentConferenceSectionProps {
   studentId: string;
   studentName: string;
@@ -73,6 +79,11 @@ export function ParentConferenceSection({
   // 取消预约确认弹窗
   const [cancelBookingId, setCancelBookingId] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  const [activeMeeting, setActiveMeeting] = useState<{
+    url: string;
+    title: string;
+    subtitle: string;
+  } | null>(null);
   const eventRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   // 多子女切换时清空已选时段、备注与取消确认态，防止跨子女串台
@@ -278,15 +289,21 @@ export function ParentConferenceSection({
                         </span>
                       ) : null}
                       {event.meetingLink ? (
-                        <a
-                          href={event.meetingLink}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-ink-you underline underline-offset-2"
+                        <button
+                          type="button"
+                          data-testid={`parent-conference-meeting-btn-${event.id}`}
+                          className="inline-flex items-center gap-1 text-ink-you underline underline-offset-2 hover:text-ink"
+                          onClick={() =>
+                            setActiveMeeting({
+                              url: event.meetingLink!,
+                              title: `${event.title} · 线上会议`,
+                              subtitle: `${event.className} · ${event.teacherName} · ${event.eventDate} ${event.startTime}–${event.endTime}`,
+                            })
+                          }
                         >
                           <Video className="size-3.5" />
-                          <span>线上会议入口</span>
-                        </a>
+                          <span>站内进入线上会议</span>
+                        </button>
                       ) : null}
                     </div>
                   </div>
@@ -501,6 +518,23 @@ export function ParentConferenceSection({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {/* 线上会议站内入口工作台 */}
+      {activeMeeting ? (
+        <Suspense fallback={null}>
+          <LazyInAppWebPreviewDialog
+            open
+            onOpenChange={(open) => {
+              if (!open) setActiveMeeting(null);
+            }}
+            url={activeMeeting.url}
+            title={activeMeeting.title}
+            subtitle={activeMeeting.subtitle}
+            mode="conference"
+            testId="parent-conference-meeting-dialog"
+          />
+        </Suspense>
+      ) : null}
     </Paper>
   );
 }
