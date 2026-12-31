@@ -1,5 +1,6 @@
-import type { ReactNode } from "react";
-import { Lock, Mic, Send } from "lucide-react";
+import { useRef, type ReactNode } from "react";
+import { Loader2, Lock, Mic, MicOff, Send } from "lucide-react";
+import type { Locale } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import type { PaperProps } from "@/components/ui/paper";
 import {
@@ -10,7 +11,10 @@ import {
   PromptInputTextarea,
   PromptInputTools,
 } from "@/components/ui/prompt-input";
+import { VoiceDictationStatusBar } from "@/features/shared/VoiceDictationStatusBar";
 import { VoiceRecorderBar, type RecordedVoicePayload } from "@/features/shared/VoiceRecorderBar";
+import { useSpeechRecognition } from "@/hooks/useSpeechRecognition";
+import { appendTranscriptText } from "@/lib/chat-attachments";
 
 export interface VoiceComposeBarProps {
   draft: string;
@@ -33,6 +37,7 @@ export interface VoiceComposeBarProps {
   promptSeed: string;
   placeholder: string;
   textareaAriaLabel?: string;
+  locale?: Locale;
   extraTools?: ReactNode;
   footerHint?: ReactNode;
 }
@@ -58,9 +63,22 @@ export function VoiceComposeBar({
   promptSeed,
   placeholder,
   textareaAriaLabel,
+  locale = "zh-CN",
   extraTools,
   footerHint,
 }: VoiceComposeBarProps) {
+  const isEn = locale === "en";
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+
+  const speech = useSpeechRecognition({
+    locale,
+    disabled: isSandbox || sending,
+    onFinalTranscript: (transcript) => {
+      onDraftChange(appendTranscriptText(draftRef.current, transcript));
+    },
+  });
+
   return (
     <>
       {isSandbox && sandboxNotice ? (
@@ -109,11 +127,37 @@ export function VoiceComposeBar({
         value={draft}
         onValueChange={onDraftChange}
         status={sending ? "submitted" : "ready"}
-        onSubmit={(val) => void onSubmit(val)}
+        onSubmit={(val) => {
+          if (speech.isListening) {
+            speech.stop();
+          }
+          void onSubmit(val);
+        }}
         stock={promptStock}
         seed={promptSeed}
         className="w-full"
       >
+        <VoiceDictationStatusBar
+          locale={locale}
+          status={speech.status}
+          isListening={speech.isListening}
+          isLoadingModel={speech.isLoadingModel}
+          loadProgress={speech.loadProgress}
+          activeEngine={speech.activeEngine}
+          enginePreference={speech.enginePreference}
+          isTinyAsrAvailable={speech.isTinyAsrAvailable}
+          isBrowserSpeechAvailable={speech.isBrowserSpeechAvailable}
+          interimTranscript={speech.interimTranscript}
+          fallbackNotice={speech.fallbackNotice}
+          error={speech.error}
+          onStop={speech.stop}
+          onCancel={speech.cancel}
+          onClearError={speech.clearError}
+          onEnginePreferenceChange={speech.setEnginePreference}
+          listeningTestId={`${voiceRecorderTestIdPrefix}-dictation-listening-bar`}
+          errorTestId={`${voiceRecorderTestIdPrefix}-dictation-error-bar`}
+          loadingTestId={`${voiceRecorderTestIdPrefix}-dictation-loading-bar`}
+        />
         <PromptInputBody>
           <PromptInputTextarea placeholder={placeholder} aria-label={textareaAriaLabel} />
         </PromptInputBody>
@@ -130,6 +174,46 @@ export function VoiceComposeBar({
             >
               <Mic className="size-3.5" />
               <span>{showVoiceRecorder ? "收起语音" : "语音消息"}</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={speech.isListening || speech.isLoadingModel ? "secondary" : "ghost"}
+              className="h-7 gap-1 px-2 text-xs text-ink-muted hover:text-ink"
+              disabled={isSandbox || sending || !speech.isSupported}
+              title={
+                speech.unsupportedMessage ??
+                (isEn
+                  ? "Voice to text (TinyASR / Browser)"
+                  : "语音转文字（本地 TinyASR / 浏览器语音）")
+              }
+              aria-pressed={speech.isListening || speech.isLoadingModel}
+              data-testid={`${voiceRecorderTestIdPrefix}-dictate-btn`}
+              onClick={speech.toggle}
+            >
+              {speech.isLoadingModel ? (
+                <>
+                  <Loader2 className="size-3.5 animate-spin text-ink-you motion-reduce:animate-none" />
+                  <span className="tabular-nums">
+                    {speech.status === "requesting_mic"
+                      ? isEn
+                        ? "Mic..."
+                        : "权限中"
+                      : `${Math.max(0, Math.min(100, Math.round(speech.loadProgress?.percent ?? 0)))}%`}
+                  </span>
+                </>
+              ) : speech.isListening ? (
+                <>
+                  {/* motion-allow: pulse */}
+                  <MicOff className="size-3.5 animate-pulse text-red motion-reduce:animate-none" />
+                  <span className="text-red">{isEn ? "Stop" : "停止转写"}</span>
+                </>
+              ) : (
+                <>
+                  <Mic className="size-3.5 text-ink-you" />
+                  <span>{isEn ? "Dictate" : "语音转文字"}</span>
+                </>
+              )}
             </Button>
             {extraTools}
             {footerHint ? <span className="text-xs text-ink-muted">{footerHint}</span> : null}

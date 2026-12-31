@@ -27,6 +27,7 @@ import {
   ImagePlus,
   KeyRound,
   Lightbulb,
+  Loader2,
   Lock,
   Mic,
   MicOff,
@@ -162,6 +163,7 @@ import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import { ReadAloudButton } from "@/features/shared/ReadAloudButton";
+import { VoiceDictationStatusBar } from "@/features/shared/VoiceDictationStatusBar";
 import { useSpeechRecognition } from "@/hooks/useSpeechRecognition";
 import {
   appendTranscriptText,
@@ -1521,56 +1523,27 @@ export const AssistantComposer = memo(function AssistantComposer({
               })()
             : null}
 
-          {speech.isListening ? (
-            <div
-              data-testid="assistant-voice-listening-bar"
-              className="mx-1 mt-1 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-ink-you/40 bg-paper-shade/70 px-2.5 py-1.5 text-xs text-ink"
-            >
-              <div className="flex min-w-0 items-center gap-2">
-                <span
-                  aria-hidden="true"
-                  /* motion-allow: pulse */
-                  className="size-2 shrink-0 animate-pulse rounded-full bg-red motion-reduce:animate-none"
-                />
-                <span className="truncate">
-                  {speech.interimTranscript
-                    ? locale === "en"
-                      ? `Listening: ${speech.interimTranscript}`
-                      : `正在识别：${speech.interimTranscript}`
-                    : locale === "en"
-                      ? "Listening... speak your question"
-                      : "正在聆听，请说出你的问题..."}
-                </span>
-              </div>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className="min-h-9 px-2 text-xs text-ink-you sm:min-h-0 sm:h-6"
-                onClick={speech.stop}
-              >
-                {locale === "en" ? "Stop" : "结束口述"}
-              </Button>
-            </div>
-          ) : null}
-
-          {speech.error ? (
-            <div
-              data-testid="assistant-voice-error-bar"
-              className="mx-1 mt-1 flex items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/60 px-2.5 py-1.5 text-xs text-ink-muted"
-            >
-              <span>{speech.error}</span>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className="min-h-9 px-2 text-xs sm:min-h-0 sm:h-6 sm:px-1.5"
-                onClick={speech.clearError}
-              >
-                {locale === "en" ? "Got it" : "知道了"}
-              </Button>
-            </div>
-          ) : null}
+          <VoiceDictationStatusBar
+            locale={locale}
+            status={speech.status}
+            isListening={speech.isListening}
+            isLoadingModel={speech.isLoadingModel}
+            loadProgress={speech.loadProgress}
+            activeEngine={speech.activeEngine}
+            enginePreference={speech.enginePreference}
+            isTinyAsrAvailable={speech.isTinyAsrAvailable}
+            isBrowserSpeechAvailable={speech.isBrowserSpeechAvailable}
+            interimTranscript={speech.interimTranscript}
+            fallbackNotice={speech.fallbackNotice}
+            error={speech.error}
+            onStop={speech.stop}
+            onCancel={speech.cancel}
+            onClearError={speech.clearError}
+            onEnginePreferenceChange={speech.setEnginePreference}
+            listeningTestId="assistant-voice-listening-bar"
+            errorTestId="assistant-voice-error-bar"
+            loadingTestId="assistant-voice-loading-bar"
+          />
 
           <PromptInputBody>
             <PromptInputTextarea
@@ -1639,28 +1612,43 @@ export const AssistantComposer = memo(function AssistantComposer({
               </Button>
               <Button
                 type="button"
-                variant={speech.isListening ? "secondary" : "ghost"}
+                variant={speech.isListening || speech.isLoadingModel ? "secondary" : "ghost"}
                 size="sm"
                 disabled={isExamLocked || status === "streaming" || !speech.isSupported}
                 title={
                   speech.unsupportedMessage ??
-                  (locale === "en" ? "Voice dictation" : "点击语音口述提问")
+                  (locale === "en" ? "Voice dictation (TinyASR / Browser)" : "点击语音口述提问（本地 TinyASR / 浏览器语音）")
                 }
                 aria-label={
                   speech.isListening
                     ? locale === "en"
                       ? "Stop voice input"
                       : "停止语音输入"
-                    : locale === "en"
-                      ? "Voice input"
-                      : "语音提问"
+                    : speech.isLoadingModel
+                      ? locale === "en"
+                        ? "Cancel voice model loading"
+                        : "取消语音模型加载"
+                      : locale === "en"
+                        ? "Voice input"
+                        : "语音提问"
                 }
-                aria-pressed={speech.isListening}
+                aria-pressed={speech.isListening || speech.isLoadingModel}
                 className="min-h-9 h-9 gap-1 px-2 text-xs text-ink-muted hover:text-ink"
                 data-testid="assistant-voice-input-btn"
                 onClick={speech.toggle}
               >
-                {speech.isListening ? (
+                {speech.isLoadingModel ? (
+                  <>
+                    <Loader2 className="size-3.5 animate-spin text-ink-you motion-reduce:animate-none" />
+                    <span className="tabular-nums text-ink">
+                      {speech.status === "requesting_mic"
+                        ? locale === "en"
+                          ? "Mic..."
+                          : "申请权限"
+                        : `${Math.max(0, Math.min(100, Math.round(speech.loadProgress?.percent ?? 0)))}%`}
+                    </span>
+                  </>
+                ) : speech.isListening ? (
                   <>
                     {/* motion-allow: pulse */}
                     <MicOff className="size-3.5 animate-pulse text-red motion-reduce:animate-none" />
