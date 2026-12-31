@@ -1232,6 +1232,7 @@ export function ParentMessagesView({
                 </div>
 
                 <MessageTimelineBubbleList
+                  threadKey={`${activeChild.studentId}:${selectedTeacher.teacherId}`}
                   messages={messages}
                   isMine={(msg) => msg.senderId === currentUserId}
                   voiceTestIdPrefix="parent-msg-voice"

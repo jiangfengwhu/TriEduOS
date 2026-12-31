@@ -119,19 +119,23 @@ export interface RedPenGradingPanelProps {
   commentDraftSlot?: ReactNode;
 }
 
-function buildInitialGradingDraft(
+export function buildInitialGradingDraft(
   submission: SubmissionItem | null,
-  maxScore: number,
+  _maxScore: number,
 ): GradingDraftSnapshot {
   const rubricMap: Record<string, number> = {};
   for (const rs of submission?.rubricScores ?? []) {
     rubricMap[rs.criterion] = rs.score;
   }
+  const existingScore =
+    typeof submission?.score === "number"
+      ? submission.score
+      : typeof submission?.autoObjectiveScore === "number"
+        ? submission.autoObjectiveScore
+        : null;
   return {
-    scoreInput:
-      submission?.score ??
-      submission?.autoObjectiveScore ??
-      Math.round((maxScore * 85) / 100),
+    scoreInput: existingScore ?? 0,
+    scoreTouched: existingScore !== null,
     feedbackInput: submission?.feedback ?? "",
     recordedVoice: null,
     clearSavedVoice: false,
@@ -154,7 +158,8 @@ const RedPenRubricSection = memo(function RedPenRubricSection({
     <div className="space-y-2 rounded-sm border border-line-soft/70 bg-paper/50 p-3">
       <p className="font-hand text-xs font-bold text-ink">评分量规（Rubric）</p>
       {rubric.map((r) => {
-        const val = rubricScores[r.criterion] ?? Math.round(r.maxPoints * 0.85);
+        const hasVal = rubricScores[r.criterion] !== undefined;
+        const val = hasVal ? rubricScores[r.criterion] : "";
         return (
           <div key={r.criterion} className="flex items-center justify-between gap-2 text-xs">
             <span className="truncate text-ink">{r.criterion}</span>
@@ -164,8 +169,13 @@ const RedPenRubricSection = memo(function RedPenRubricSection({
                 min={0}
                 max={r.maxPoints}
                 value={val}
+                placeholder="—"
                 onChange={(e) => {
-                  const nextVal = Math.max(0, Math.min(r.maxPoints, Number(e.target.value) || 0));
+                  const raw = e.target.value.trim();
+                  const nextVal =
+                    raw === ""
+                      ? 0
+                      : Math.max(0, Math.min(r.maxPoints, Number(raw) || 0));
                   onRubricScoreChange(r.criterion, nextVal);
                 }}
                 className="h-7 w-16 text-right font-mono text-xs tabular-nums"
@@ -1161,6 +1171,7 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
   const initial = getInitialSnapshot();
   const [syncedSubId, setSyncedSubId] = useState<string | null>(subId);
   const [scoreInput, setScoreInput] = useState<number>(initial.scoreInput);
+  const [scoreTouched, setScoreTouched] = useState<boolean>(initial.scoreTouched ?? true);
   const [feedbackInput, setFeedbackInput] = useState<string>(initial.feedbackInput);
   const [recordedVoice, setRecordedVoice] = useState<RecordedVoicePayload | null>(
     initial.recordedVoice,
@@ -1194,6 +1205,7 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
       buildInitialGradingDraft(activeSubmission, maxScore);
     setSyncedSubId(subId);
     setScoreInput(next.scoreInput);
+    setScoreTouched(next.scoreTouched ?? true);
     setFeedbackInput(next.feedbackInput);
     setRecordedVoice(next.recordedVoice);
     setClearSavedVoice(next.clearSavedVoice);
@@ -1213,6 +1225,7 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
     if (!subId) return;
     gradingDraftCacheRef.current.set(subId, {
       scoreInput,
+      scoreTouched,
       feedbackInput,
       recordedVoice,
       clearSavedVoice,
@@ -1221,6 +1234,7 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
   }, [
     subId,
     scoreInput,
+    scoreTouched,
     feedbackInput,
     recordedVoice,
     clearSavedVoice,
@@ -1233,11 +1247,12 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
     if (!guardWrite("保存红笔批改成绩")) return;
     setSavingGrade(true);
     try {
+      const hasRubricEntries = Object.keys(rubricScores).length > 0;
       const rubricPayload =
-        gradingAssignment.rubric && gradingAssignment.rubric.length > 0
+        gradingAssignment.rubric && gradingAssignment.rubric.length > 0 && hasRubricEntries
           ? gradingAssignment.rubric.map((r) => ({
               criterion: r.criterion,
-              score: rubricScores[r.criterion] ?? Math.round(r.maxPoints * 0.85),
+              score: rubricScores[r.criterion] ?? 0,
               maxPoints: r.maxPoints,
             }))
           : undefined;
@@ -1370,6 +1385,7 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
     (draft: PreGradeDraft) => {
       const boundedScore = Math.max(0, Math.min(maxScore, Math.round(draft.suggestedScore)));
       setScoreInput(boundedScore);
+      setScoreTouched(true);
       if (draft.rubricScores.length > 0) {
         const nextMap: Record<string, number> = { ...rubricScoresRef.current };
         for (const item of draft.rubricScores) {
@@ -1395,10 +1411,11 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
       rubricScoresRef.current = nextMap;
       setRubricScores(nextMap);
       const sum = (gradingAssignment.rubric ?? []).reduce(
-        (acc, item) => acc + (nextMap[item.criterion] ?? Math.round(item.maxPoints * 0.85)),
+        (acc, item) => acc + (nextMap[item.criterion] ?? 0),
         0,
       );
       setScoreInput(Math.min(maxScore, sum));
+      setScoreTouched(true);
     },
     [gradingAssignment.rubric, maxScore],
   );
@@ -1420,6 +1437,7 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
         computeQuestionScoresTotal(gradingAssignment.questions, updated),
       );
       setScoreInput(summed);
+      setScoreTouched(true);
     },
     [gradingAssignment.questions, maxScore],
   );
@@ -1431,6 +1449,7 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
     );
     setQuestionScoresTouched(true);
     setScoreInput(total);
+    setScoreTouched(true);
   }, [gradingAssignment.questions, maxScore]);
 
   const handleAdoptAiWrongQuestions = useCallback(() => {
@@ -1464,7 +1483,7 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
   const stampScore = deferredSyncedSubId === syncedSubId ? deferredScoreInput : scoreInput;
   const stampSeed = `score-stamp-${activeSubmission?.id ?? gradingAssignment.id}`;
   const scorePercent = Math.round((scoreInput / maxScore) * 100);
-  const stampText = `${stampScore}/${maxScore}`;
+  const stampText = scoreTouched ? `${stampScore}/${maxScore}` : "未打分";
 
   return (
     <div className="flex h-full flex-col gap-4 pl-1">
@@ -1488,8 +1507,11 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
               <Label htmlFor="redpen-score" className="text-xs font-bold text-ink">
                 红笔总分（满分 {maxScore}）
               </Label>
-              <span className="font-mono text-sm font-bold tabular-nums text-red">
-                {scoreInput} 分 ({scorePercent}%)
+              <span
+                data-testid="redpen-score-readout"
+                className={`font-mono text-sm font-bold tabular-nums ${scoreTouched ? "text-red" : "text-ink-muted"}`}
+              >
+                {scoreTouched ? `${scoreInput} 分 (${scorePercent}%)` : "未打分"}
               </span>
             </div>
             <div className="flex items-center gap-3">
@@ -1497,7 +1519,10 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
                 value={[scoreInput]}
                 max={maxScore}
                 step={1}
-                onValueChange={(vals) => setScoreInput(vals[0] ?? 0)}
+                onValueChange={(vals) => {
+                  setScoreInput(vals[0] ?? 0);
+                  setScoreTouched(true);
+                }}
                 className="flex-1"
               />
               <Input
@@ -1505,8 +1530,18 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
                 type="number"
                 min={0}
                 max={maxScore}
-                value={scoreInput}
-                onChange={(e) => setScoreInput(Math.max(0, Math.min(maxScore, Number(e.target.value) || 0)))}
+                value={scoreTouched ? scoreInput : ""}
+                placeholder="未打分"
+                onChange={(e) => {
+                  const raw = e.target.value.trim();
+                  if (raw === "") {
+                    setScoreInput(0);
+                    setScoreTouched(false);
+                    return;
+                  }
+                  setScoreInput(Math.max(0, Math.min(maxScore, Number(raw) || 0)));
+                  setScoreTouched(true);
+                }}
                 className="w-20 text-right font-mono tabular-nums"
               />
             </div>

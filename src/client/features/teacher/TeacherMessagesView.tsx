@@ -1035,6 +1035,7 @@ export function TeacherMessagesView({
                     <Separator />
 
                     <MessageTimelineBubbleList
+                      threadKey={`${activeContact.studentId}:${activeContact.parentId}`}
                       messages={threadMessages}
                       isMine={(msg) => msg.senderId === currentUserId || msg.senderRole === "teacher"}
                       voiceTestIdPrefix="teacher-msg-voice"

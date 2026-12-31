@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 export interface ShellNavItem {
   id: string;
   label: string;
+  keywords?: string[];
   badge?: number;
   statusTag?: string;
   statusTone?: "readonly" | "restricted";

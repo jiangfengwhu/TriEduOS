@@ -262,7 +262,10 @@ export function planSearchStateCommandSections<TBuiltIn extends { label: string;
     if (group.items.length === 0) continue;
     const matched = filterAndCapLocalItems(
       group.items,
-      (item) => [item.label, item.description, ...(item.keywords ?? [])].filter(Boolean).join(" "),
+      (item) =>
+        [item.label, item.description, item.shortcut, ...(item.keywords ?? [])]
+          .filter(Boolean)
+          .join(" "),
       normalizedQuery,
       groupItemLimit,
     );
@@ -302,7 +305,7 @@ export function planSearchStateCommandSections<TBuiltIn extends { label: string;
 
   const navItems = filterAndCapLocalItems(
     input.navItems,
-    (item) => `${item.label} 活页导航`,
+    (item) => [item.label, ...(item.keywords ?? []), "活页导航"].filter(Boolean).join(" "),
     normalizedQuery,
     navLimit,
   );
@@ -837,6 +840,7 @@ export function ShellCommandPalette({
       stock="paper"
       title={copy.title}
       description={copy.description}
+      commandProps={{ shouldFilter: false }}
     >
       <CommandInput
         value={searchQuery}
@@ -1035,6 +1039,7 @@ export function ShellCommandPalette({
             <CommandGroup heading="全局个人助手">
               {showAssistantToggle ? (
                 <CommandItem
+                  value={`${assistantOpen ? "收起全局个人助手" : "唤起全局个人助手"} 自动感知当前页签与选中对象 AI 助手`}
                   data-testid="command-item-toggle-global-assistant"
                   onSelect={() => {
                     onOpenChange(false);
@@ -1114,6 +1119,8 @@ export function ShellCommandPalette({
               {visibleNavItems.map((item) => (
                 <CommandItem
                   key={item.id}
+                  value={[item.label, ...(item.keywords ?? []), "活页导航"].filter(Boolean).join(" ")}
+                  data-testid={`command-item-nav-${item.id}`}
                   onSelect={() => {
                     const updated = recordRecentCommandItem(userId, role, {
                       id: `tab:${item.id}`,
@@ -1209,6 +1216,7 @@ export function ShellCommandPalette({
                   .map((opt) => (
                     <CommandItem
                       key={opt.value}
+                      value={`排版密度：${opt.label}（${opt.hint}） ${opt.value} density`}
                       onSelect={() => {
                         onSetDensity(opt.value);
                         onOpenChange(false);
@@ -1223,6 +1231,7 @@ export function ShellCommandPalette({
                   ))}
                 {visiblePreferenceKeys?.has("locale-zh") ? (
                   <CommandItem
+                    value="界面语言：简体中文（默认） zh-CN chinese language"
                     data-testid="command-palette-locale-zh"
                     onSelect={() => {
                       setLocale("zh-CN");
@@ -1236,6 +1245,7 @@ export function ShellCommandPalette({
                 ) : null}
                 {visiblePreferenceKeys?.has("locale-en") ? (
                   <CommandItem
+                    value="界面语言：English（Beta 实验版） en english language"
                     data-testid="command-palette-locale-en"
                     onSelect={() => {
                       setLocale("en");
@@ -1249,6 +1259,11 @@ export function ShellCommandPalette({
                 ) : null}
                 {isStaff && visiblePreferenceKeys?.has("personal-ai-settings") ? (
                   <CommandItem
+                    value={
+                      canConfigurePersonalModelKey
+                        ? "个人模型密钥与配额 AI 模型 settings"
+                        : "学校 AI 配额与扩容申请 AI 配额 settings"
+                    }
                     data-testid="command-palette-personal-ai-settings"
                     onSelect={() => {
                       onOpenChange(false);

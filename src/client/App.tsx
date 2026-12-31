@@ -159,27 +159,64 @@ export function buildNavItems(
 ): ShellNavItem[] {
   if (role === "student") {
     return [
-      { id: "overview", label: "学习书桌", icon: <LayoutGrid className="size-4" /> },
-      { id: "assignments", label: "活页作业", icon: <NotebookPen className="size-4" /> },
-      { id: "mistakes", label: "错题与学情", icon: <BookMarked className="size-4" /> },
-      { id: "textbooks", label: "教材阅读台", icon: <BookOpen className="size-4" /> },
-      { id: "schedule", label: "课表与公告", icon: <CalendarDays className="size-4" /> },
+      {
+        id: "overview",
+        label: "学习书桌",
+        keywords: ["overview", "home", "desk", "首页", "总览", "学习书桌"],
+        icon: <LayoutGrid className="size-4" />,
+      },
+      {
+        id: "assignments",
+        label: "活页作业",
+        keywords: ["assignment", "homework", "exam", "作业", "测验", "考试", "练习"],
+        icon: <NotebookPen className="size-4" />,
+      },
+      {
+        id: "mistakes",
+        label: "错题与学情",
+        keywords: ["mistake", "wrong", "review", "analytics", "错题", "错题本", "复习", "学情", "薄弱"],
+        icon: <BookMarked className="size-4" />,
+      },
+      {
+        id: "textbooks",
+        label: "教材阅读台",
+        keywords: ["textbook", "ebook", "book", "pdf", "教材", "电子书", "课本", "阅读"],
+        icon: <BookOpen className="size-4" />,
+      },
+      {
+        id: "schedule",
+        label: "课表与公告",
+        keywords: ["schedule", "timetable", "calendar", "announcement", "notice", "课表", "日程", "课程表", "公告", "通知"],
+        icon: <CalendarDays className="size-4" />,
+      },
     ];
   }
   if (role === "parent") {
     const unreadAnnouncements = options?.unreadAnnouncements ?? 0;
     const parentItems: RoleNavItem<"parent">[] = [
-      { id: "overview", label: "伴学手账", icon: <HeartHandshake className="size-4" /> },
-      { id: "weekly-report", label: "成长周报", icon: <FileSpreadsheet className="size-4" /> },
+      {
+        id: "overview",
+        label: "伴学手账",
+        keywords: ["overview", "companion", "mistake", "textbook", "伴学", "手账", "总览", "错题", "错题本", "复习", "作业"],
+        icon: <HeartHandshake className="size-4" />,
+      },
+      {
+        id: "weekly-report",
+        label: "成长周报",
+        keywords: ["weekly", "report", "growth", "周报", "成长", "学情", "成绩", "复习"],
+        icon: <FileSpreadsheet className="size-4" />,
+      },
       {
         id: "timetable",
         label: "课表与通知",
+        keywords: ["timetable", "schedule", "leave", "attendance", "课表", "日程", "通知", "请假", "考勤"],
         icon: <CalendarDays className="size-4" />,
         badge: unreadAnnouncements > 0 ? unreadAnnouncements : undefined,
       },
       {
         id: "messages",
         label: "家校信箱",
+        keywords: ["message", "letter", "conference", "notice", "家校", "信箱", "消息", "书信", "家长会", "预约", "沟通", "公告"],
         icon: <Mail className="size-4" />,
         badge: unreadMessages > 0 ? unreadMessages : undefined,
       },
@@ -197,19 +234,41 @@ export function buildNavItems(
     };
   };
   const teacherItems: RoleNavItem<"teacher">[] = [
-    applyTeacherAccess({ id: "overview", label: "教学书桌", icon: <LayoutGrid className="size-4" /> }),
-    applyTeacherAccess({ id: "classes", label: "班级花名册", icon: <Users className="size-4" /> }),
-    applyTeacherAccess({ id: "lesson-prep", label: "活页备课", icon: <NotebookPen className="size-4" /> }),
+    applyTeacherAccess({
+      id: "overview",
+      label: "教学书桌",
+      keywords: ["overview", "home", "desk", "教学", "书桌", "总览", "首页"],
+      icon: <LayoutGrid className="size-4" />,
+    }),
+    applyTeacherAccess({
+      id: "classes",
+      label: "班级花名册",
+      keywords: ["class", "roster", "student", "group", "班级", "花名册", "学生", "档案", "名单", "分层"],
+      icon: <Users className="size-4" />,
+    }),
+    applyTeacherAccess({
+      id: "lesson-prep",
+      label: "活页备课",
+      keywords: ["lesson", "prep", "plan", "textbook", "备课", "教案", "教材", "电子书", "课本"],
+      icon: <NotebookPen className="size-4" />,
+    }),
     applyTeacherAccess({
       id: "assignments",
       label: "作业与成绩",
+      keywords: ["assignment", "homework", "grade", "gradebook", "score", "作业", "成绩", "成绩册", "分数", "批改", "红笔"],
       icon: <ClipboardCheck className="size-4" />,
       matchTabs: ["assignments", "gradebook"],
     }),
-    applyTeacherAccess({ id: "timetable", label: "课表与考勤", icon: <CalendarDays className="size-4" /> }),
+    applyTeacherAccess({
+      id: "timetable",
+      label: "课表与考勤",
+      keywords: ["timetable", "schedule", "attendance", "leave", "roll call", "课表", "日程", "考勤", "点名", "请假", "调代课"],
+      icon: <CalendarDays className="size-4" />,
+    }),
     applyTeacherAccess({
       id: "messages",
       label: "家校书信",
+      keywords: ["message", "announcement", "conference", "parent", "家校", "书信", "消息", "私信", "公告", "家长会", "沟通"],
       icon: <MessageSquare className="size-4" />,
       badge: unreadMessages > 0 ? unreadMessages : undefined,
     }),

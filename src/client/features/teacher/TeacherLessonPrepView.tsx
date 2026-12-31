@@ -2800,7 +2800,7 @@ export function TeacherLessonPrepView({
                     className="mt-1"
                   />
                 </div>
-                <div className="sm:col-span-5">
+                <div className={libraryOpen ? "sm:col-span-6" : "sm:col-span-6 2xl:col-span-4"}>
                   <Label className="text-xs">教研共享范围</Label>
                   <div
                     className="mt-1 flex items-center gap-1 rounded-sm border border-line-soft bg-paper-shade/40 p-1"
@@ -2813,7 +2813,7 @@ export function TeacherLessonPrepView({
                         size="sm"
                         variant={visibility === vis ? "secondary" : "ghost"}
                         disabled={Boolean(viewingSharedPlan)}
-                        className="h-7 flex-1 px-2 text-xs"
+                        className="h-7 min-w-0 flex-1 whitespace-nowrap px-2 text-xs"
                         onClick={() => setVisibility(vis)}
                       >
                         {VISIBILITY_META[vis].shortLabel}
@@ -2821,7 +2821,7 @@ export function TeacherLessonPrepView({
                     ))}
                   </div>
                 </div>
-                <div className="sm:col-span-3">
+                <div className={libraryOpen ? "sm:col-span-6" : "sm:col-span-6 2xl:col-span-3"}>
                   <Label htmlFor="lp-scheduled-date" className="text-xs">计划授课日期</Label>
                   <Input
                     id="lp-scheduled-date"
@@ -2829,10 +2829,10 @@ export function TeacherLessonPrepView({
                     value={scheduledDate}
                     disabled={Boolean(viewingSharedPlan)}
                     onChange={(e) => setScheduledDate(e.target.value)}
-                    className="mt-1 tabular-nums"
+                    className="mt-1 min-w-0 tabular-nums"
                   />
                 </div>
-                <div className="sm:col-span-1">
+                <div className={libraryOpen ? "sm:col-span-4" : "sm:col-span-4 2xl:col-span-2"}>
                   <Label htmlFor="lp-pacing-week" className="text-xs">周次</Label>
                   <Input
                     id="lp-pacing-week"
@@ -2843,10 +2843,10 @@ export function TeacherLessonPrepView({
                     value={pacingWeek}
                     disabled={Boolean(viewingSharedPlan)}
                     onChange={(e) => setPacingWeek(e.target.value)}
-                    className="mt-1 px-2 tabular-nums"
+                    className="mt-1 min-w-0 px-2 tabular-nums"
                   />
                 </div>
-                <div className="sm:col-span-3">
+                <div className={libraryOpen ? "sm:col-span-8" : "sm:col-span-8 2xl:col-span-3"}>
                   <Label className="text-xs">授课进度状态</Label>
                   <div
                     className="mt-1 grid grid-cols-3 gap-1 rounded-sm border border-line-soft bg-paper-shade/40 p-1"
@@ -2859,7 +2859,7 @@ export function TeacherLessonPrepView({
                         size="sm"
                         variant={pacingStatus === st ? "secondary" : "ghost"}
                         disabled={Boolean(viewingSharedPlan)}
-                        className="h-7 min-w-0 px-1 text-xs"
+                        className="h-7 min-w-0 whitespace-nowrap px-2 text-xs"
                         onClick={() => setPacingStatus(st)}
                       >
                         {PACING_STATUS_META[st]}
