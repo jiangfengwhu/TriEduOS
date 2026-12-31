@@ -547,7 +547,7 @@ func TestStructuredGenerators_FallbackAndUpstream(t *testing.T) {
 			"model": "gpt-4o-mini",
 			"choices": []map[string]any{
 				{
-					"message":       map[string]any{"role": "assistant", "content": `{"isCorrect":true,"earnedPoints":20,"feedback":"回答准确，指出了直角三角形条件。"}`},
+					"message":       map[string]any{"role": "assistant", "content": `{"isCorrect":true,"scoreRatio":1,"feedback":"回答准确，指出了直角三角形条件。"}`},
 					"finish_reason": "stop",
 				},
 			},

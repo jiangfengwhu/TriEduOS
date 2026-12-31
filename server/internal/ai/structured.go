@@ -159,15 +159,16 @@ func runStructuredJSON[T any](
 }
 
 // runOptionalStructuredJSON executes an optional structured JSON turn (e.g. subjective grading)
-// that returns (nil, nil) when the registry is unavailable, the call fails, mock is used, or
-// no valid JSON object can be extracted.
+// that validates parsed output (performing at most one corrective retry when a non-mock provider
+// returns malformed or invalid JSON) and returns (nil, nil) when the registry is unavailable,
+// the call fails, mock is used, or no valid JSON object can be extracted.
 func runOptionalStructuredJSON[T any](
 	ctx context.Context,
 	registry *Registry,
 	params structuredChatParams,
 	parse func(parsed map[string]any) *T,
 ) (*T, error) {
-	if registry == nil {
+	if registry == nil || parse == nil {
 		return nil, nil
 	}
 	req := buildStructuredChatRequest(params.Config, params.Role, params.Locale, params.AllowFallback, []Message{
@@ -187,7 +188,39 @@ func runOptionalStructuredJSON[T any](
 		return nil, nil
 	}
 	parsed := ExtractJSONObject(aiResp.Reply)
-	if parsed == nil || parse == nil {
+	valid := parsed != nil
+	reason := "response was not a valid JSON object"
+	if valid && params.Validate != nil {
+		valid, reason = params.Validate(parsed)
+	}
+
+	// Perform at most one deterministic corrective retry when the first non-mock output fails parsing or validation.
+	if !valid && ctx.Err() == nil {
+		retryReq := req
+		retryReq.Temperature = new(0.0)
+		retryReq.ResponseFormat = "json_object"
+		retryReq.AllowFallback = new(false)
+		retryReq.Messages = append(append([]Message{}, req.Messages...),
+			Message{Role: "assistant", Content: aiResp.Reply},
+			Message{
+				Role:    "user",
+				Content: fmt.Sprintf("Your previous output failed JSON validation (%s). Return ONLY one strictly valid JSON object matching the exact schema with all required fields.", reason),
+			},
+		)
+		if retryResp, retryErr := registry.Chat(ctx, retryReq); retryErr == nil && retryResp.Provider != ProviderMock {
+			retryParsed := ExtractJSONObject(retryResp.Reply)
+			retryValid := retryParsed != nil
+			if retryValid && params.Validate != nil {
+				retryValid, _ = params.Validate(retryParsed)
+			}
+			if retryValid {
+				parsed = retryParsed
+				valid = true
+			}
+		}
+	}
+
+	if !valid || parsed == nil {
 		return nil, nil
 	}
 	return parse(parsed), nil
@@ -2452,28 +2485,48 @@ func GradePracticeSubjectiveAnswer(ctx context.Context, registry *Registry, in P
 			AllowFallback:  false,
 			Temperature:    new(0.0),
 			ResponseFormat: "json_object",
+			Validate: func(parsed map[string]any) (bool, string) {
+				ratio, ok := floatVal(parsed["scoreRatio"])
+				if !ok || ratio < 0 || ratio > 1 {
+					return false, "missing or invalid scoreRatio (must be a finite number in [0, 1])"
+				}
+				isCorrect, ok := parsed["isCorrect"].(bool)
+				if !ok {
+					return false, "missing or invalid isCorrect (must be boolean)"
+				}
+				if isCorrect && ratio < 0.85 {
+					return false, "inconsistent fields: isCorrect is true while scoreRatio < 0.85"
+				}
+				if !isCorrect && ratio >= 0.85 {
+					return false, "inconsistent fields: isCorrect is false while scoreRatio >= 0.85"
+				}
+				return true, ""
+			},
 		},
 		func(parsed map[string]any) *PracticeSubjectiveGradeResult {
-			ratio := 0.0
-			if v, ok := floatVal(parsed["scoreRatio"]); ok {
-				if v < 0 {
-					v = 0
+			ratio, _ := floatVal(parsed["scoreRatio"])
+			if ratio < 0 {
+				ratio = 0
+			}
+			if ratio > 1 {
+				ratio = 1
+			}
+			isCorrect := ratio >= 0.85
+			earned := 0
+			if in.MaxPoints > 0 {
+				earned = int(math.Round(float64(in.MaxPoints) * ratio))
+				if earned < 0 {
+					earned = 0
 				}
-				if v > 1 {
-					v = 1
+				if earned > in.MaxPoints {
+					earned = in.MaxPoints
 				}
-				ratio = v
-			}
-			isCorrect := false
-			if b, ok := parsed["isCorrect"].(bool); ok {
-				isCorrect = b
-			}
-			if ratio >= 0.85 {
-				isCorrect = true
-			}
-			earned := int(math.Round(float64(in.MaxPoints) * ratio))
-			if isCorrect {
-				earned = in.MaxPoints
+				if isCorrect && ratio >= 0.999 {
+					earned = in.MaxPoints
+				}
+				if isCorrect && earned == 0 {
+					earned = 1
+				}
 			}
 			feedback := strVal(parsed["feedback"])
 			if feedback == "" {
@@ -2491,10 +2544,11 @@ func GradePracticeSubjectiveAnswer(ctx context.Context, registry *Registry, in P
 					}
 				}
 			}
+			repairedFeedback, _ := ValidateAndRepairLaTeX(feedback)
 			return &PracticeSubjectiveGradeResult{
 				IsCorrect:    isCorrect,
 				EarnedPoints: earned,
-				Feedback:     feedback,
+				Feedback:     repairedFeedback,
 			}
 		},
 	)
