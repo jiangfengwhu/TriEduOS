@@ -9,13 +9,14 @@ import (
 const (
 	// DefaultContentSecurityPolicy enforces strict same-origin script execution (no 'unsafe-inline')
 	// while remaining compatible with KaTeX, JSXGraph, Mafs, Matter.js, ECharts, PDF.js blob: previews,
-	// MathLive self-hosted fonts, Google Fonts, and data: SVG icons/images.
+	// MathLive self-hosted fonts, Google Fonts, data: SVG icons/images, and browser-local Piper TTS
+	// (ONNX Runtime Web WASM + rhasspy/piper-voices model downloads from HuggingFace / hf-mirror).
 	DefaultContentSecurityPolicy = "default-src 'self'; " +
-		"script-src 'self'; " +
+		"script-src 'self' 'wasm-unsafe-eval'; " +
 		"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
 		"img-src 'self' data: blob:; " +
 		"font-src 'self' data: https://fonts.gstatic.com; " +
-		"connect-src 'self' blob: data:; " +
+		"connect-src 'self' blob: data: https://huggingface.co https://*.huggingface.co https://*.hf.co https://hf-mirror.com https://*.hf-mirror.com; " +
 		"worker-src 'self' blob:; " +
 		"child-src 'self' blob:; " +
 		"frame-src 'self' blob:; " +
