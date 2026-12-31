@@ -61,14 +61,25 @@ vi.mock("@/components/ui/sonner", () => ({
   },
 }));
 
-vi.mock("@/lib/ink/art-draw", async () => {
-  const actual = await vi.importActual<typeof import("@/lib/ink/art-draw")>("@/lib/ink/art-draw");
+vi.mock("@/lib/ink/art-skeleton", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/ink/art-skeleton")>(
+    "@/lib/ink/art-skeleton",
+  );
   return {
     ...actual,
     memo: <T,>(key: string, fn: () => T): T => {
       mockArtDrawMemoSpy(key);
       return actual.memo(key, fn);
     },
+  };
+});
+
+vi.mock("@/lib/ink/art/rubber-stamp", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/ink/art/rubber-stamp")>(
+    "@/lib/ink/art/rubber-stamp",
+  );
+  return {
+    ...actual,
     stamp: (...args: Parameters<typeof actual.stamp>) => {
       mockArtDrawStampSpy(...args);
       return actual.stamp(...args);

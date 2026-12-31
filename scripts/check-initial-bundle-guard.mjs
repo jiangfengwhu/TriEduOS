@@ -25,6 +25,7 @@ const FORBIDDEN_INITIAL_CHUNK_PREFIXES = [
   "markdown-vendor",
   "vendor-radix",
   "icons-vendor",
+  "vendor-cmdk",
 ];
 
 // Baseline before lazy WorkspaceDirtyLeaveDialog + Radix/Lucide split was 281.37 KB gzip.
@@ -178,6 +179,26 @@ if (totalGzipBytes > MAX_INITIAL_JS_GZIP_BYTES) {
   violations.push(
     `Initial JS total gzip size ${(totalGzipBytes / 1024).toFixed(2)} KB exceeds budget ${(MAX_INITIAL_JS_GZIP_BYTES / 1024).toFixed(2)} KB`,
   );
+}
+
+// Verify stamp-*.js chunks do not statically import vendor-cmdk or other forbidden chunks
+const stampChunks = fs
+  .readdirSync(ASSETS_DIR)
+  .filter((name) => /^stamp-[^/]+\.js$/.test(name))
+  .sort();
+
+for (const stampFile of stampChunks) {
+  const stampCode = fs.readFileSync(path.join(ASSETS_DIR, stampFile), "utf8");
+  const stampStaticImports = extractStaticImports(stampCode);
+  for (const spec of stampStaticImports) {
+    const importedFile = path.basename(spec);
+    const forbidden = getForbiddenMatch(importedFile);
+    if (forbidden) {
+      violations.push(
+        `Stamp chunk "${stampFile}" statically imports forbidden chunk "${forbidden}" (${spec})`,
+      );
+    }
+  }
 }
 
 if (violations.length > 0) {

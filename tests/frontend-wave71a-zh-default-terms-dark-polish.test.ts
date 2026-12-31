@@ -192,6 +192,77 @@ describe("Wave 71A：简体中文默认语言、K12 术语治理与暗黑模式�
       expect(parentOverviewSrc).not.toContain('text="WARM HUB"');
     });
 
+    it("rubber-stamp 脱离 glyph-text 静态导入，中英文四类印章统一使用原生 SVG text 并自适应缩放", () => {
+      const rubberStampSrc = readClient("lib/ink/art/rubber-stamp.ts");
+      const stampComponentSrc = readClient("components/ui/stamp.tsx");
+      expect(rubberStampSrc).not.toContain("glyph-text");
+      expect(rubberStampSrc).not.toContain("GLYPH_FONTS");
+      expect(stampComponentSrc).not.toContain("@/lib/ink/art-draw");
+      expect(stampComponentSrc).toContain("@/lib/ink/art/rubber-stamp");
+      expect(stampComponentSrc).toContain("@/lib/ink/art-skeleton");
+
+      // rect: 英文/数字使用 var(--font-type, monospace)，中文使用 var(--font-hand, sans-serif)
+      const rectEn = stamp("Approved", "rect", { w: 160, h: 56, sub: "* 03.14.26 *", ink: "green", seed: "en-rect" });
+      expect(rectEn.svg).toContain(">APPROVED</text>");
+      expect(rectEn.svg).toContain(">* 03.14.26 *</text>");
+      expect(rectEn.svg).toContain("var(--font-type, monospace)");
+
+      const rectZh = stamp("教师端", "rect", { w: 160, h: 56, sub: "批改完成", ink: "ink-you", seed: "zh-rect" });
+      expect(rectZh.svg).toContain(">教师端</text>");
+      expect(rectZh.svg).toContain(">批改完成</text>");
+      expect(rectZh.svg).toContain("var(--font-hand, sans-serif)");
+
+      // 超长文案字号应明显小于短文案，防止溢出印章边框
+      const rectLongZh = stamp("高三年级数学冲刺提高组特训营", "rect", { w: 160, h: 56, ink: "ink-you", seed: "zh-long" });
+      const shortSizeMatch = rectZh.svg.match(/font-size="([\d.]+)"[^>]*>教师端<\/text>/);
+      const longSizeMatch = rectLongZh.svg.match(/font-size="([\d.]+)"[^>]*>高三年级数学冲刺提高组特训营<\/text>/);
+      expect(shortSizeMatch).not.toBeNull();
+      expect(longSizeMatch).not.toBeNull();
+      expect(Number(longSizeMatch![1])).toBeLessThan(Number(shortSizeMatch![1]));
+
+      // round: 支持环形文案旋转与副文案
+      const roundEn = stamp("Club", "round", {
+        w: 96,
+        ring: "MEMBERS ONLY",
+        sub: "EST. 2026",
+        ink: "ink-you",
+        seed: "en-round",
+      });
+      expect(roundEn.svg).toContain(">CLUB</text>");
+      expect(roundEn.svg).toContain(">EST. 2026</text>");
+      expect(roundEn.svg).toContain("var(--font-type, monospace)");
+      expect(roundEn.svg).toMatch(/transform="rotate\([^)]+\)"/);
+
+      const roundZh = stamp("已批阅", "round", {
+        w: 96,
+        ring: "三端教育教研专用章",
+        sub: "优秀",
+        ink: "red",
+        seed: "zh-round",
+      });
+      expect(roundZh.svg).toContain(">已批阅</text>");
+      expect(roundZh.svg).toContain(">优秀</text>");
+      expect(roundZh.svg).toContain(">专</text>");
+      expect(roundZh.svg).toContain("var(--font-hand, sans-serif)");
+
+      // burst: 支持主文案与副文案
+      const burstRes = stamp("New", "burst", { w: 96, sub: "issue", ink: "ink", seed: "en-burst" });
+      expect(burstRes.svg).toContain(">NEW</text>");
+      expect(burstRes.svg).toContain(">ISSUE</text>");
+      expect(burstRes.svg).toContain("<path");
+
+      // void: 斜向旋转文本配合斜杠路径
+      const voidEn = stamp("Void", "void", { w: 160, h: 64, ink: "red", seed: "en-void" });
+      expect(voidEn.svg).toContain(">VOID</text>");
+      expect(voidEn.svg).toContain('transform="rotate(-8 80.0 32.0)"');
+      expect(voidEn.svg).toContain("<path");
+
+      const voidZh = stamp("作废", "void", { w: 160, h: 64, ink: "red", seed: "zh-void" });
+      expect(voidZh.svg).toContain(">作废</text>");
+      expect(voidZh.svg).toContain("var(--font-hand, sans-serif)");
+      expect(voidZh.svg).toContain('transform="rotate(-8 80.0 32.0)"');
+    });
+
     it("BarChart 支持 integerAxis，小样本人数分布 Y 轴刻度严格为整数（不出现 0.5）", () => {
       for (const maxVal of [0, 1, 2, 3, 4, 7, 15]) {
         const sc = niceIntegerScale(0, maxVal, 5);
