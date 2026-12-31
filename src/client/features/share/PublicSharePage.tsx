@@ -31,6 +31,7 @@ import {
 export interface PublicSharePageProps {
   token: string;
   onBackToLogin?: () => void;
+  embedded?: boolean;
 }
 
 function formatDisplayTime(iso?: string): string {
@@ -45,7 +46,7 @@ function formatDisplayTime(iso?: string): string {
   return `${y}-${m}-${day} ${hh}:${mm}`;
 }
 
-export function PublicSharePage({ token, onBackToLogin }: PublicSharePageProps) {
+export function PublicSharePage({ token, onBackToLogin, embedded = false }: PublicSharePageProps) {
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<PublicShareViewResponse | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
@@ -138,25 +139,20 @@ export function PublicSharePage({ token, onBackToLogin }: PublicSharePageProps) 
   const isPasscodeRequired =
     errorCode === "SHARE_PASSCODE_REQUIRED" || errorCode === "SHARE_PASSCODE_INVALID";
 
-  return (
-    <Desk
-      as="main"
-      seed={`public-share-${token.slice(0, 8)}`}
-      className="min-h-svh px-4 py-6 sm:px-6 sm:py-10"
-    >
-      <div className="mx-auto w-full max-w-xl space-y-4">
-        {/* 顶部轻量化品牌栏 */}
-        <header className="flex items-center justify-between gap-2 px-1">
-          <div className="flex items-center gap-2 text-sm font-medium text-ink">
-            <ShieldCheck className="size-4 text-green" />
-            <span>三元教务 · 免登录只读分享</span>
-          </div>
-          {onBackToLogin ? (
-            <Button type="button" variant="ghost" size="sm" onClick={onBackToLogin}>
-              登录完整工作台
-            </Button>
-          ) : null}
-        </header>
+  const content = (
+    <div className={embedded ? "mx-auto w-full max-w-2xl space-y-4" : "mx-auto w-full max-w-xl space-y-4"}>
+      {/* 顶部轻量化品牌栏 */}
+      <header className="flex items-center justify-between gap-2 px-1">
+        <div className="flex items-center gap-2 text-sm font-medium text-ink">
+          <ShieldCheck className="size-4 text-green" />
+          <span>三元教务 · 免登录只读分享</span>
+        </div>
+        {onBackToLogin && !embedded ? (
+          <Button type="button" variant="ghost" size="sm" onClick={onBackToLogin}>
+            登录完整工作台
+          </Button>
+        ) : null}
+      </header>
 
         {loading ? (
           <Paper stock="paper" seed="share-loading" className="space-y-4 p-6">
@@ -530,6 +526,19 @@ export function PublicSharePage({ token, onBackToLogin }: PublicSharePageProps) 
           </Reveal>
         )}
       </div>
+  );
+
+  if (embedded) {
+    return <div className="px-1 py-2 sm:px-2">{content}</div>;
+  }
+
+  return (
+    <Desk
+      as="main"
+      seed={`public-share-${token.slice(0, 8)}`}
+      className="min-h-svh px-4 py-6 sm:px-6 sm:py-10"
+    >
+      {content}
     </Desk>
   );
 }

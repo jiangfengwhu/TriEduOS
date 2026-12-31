@@ -1,5 +1,19 @@
 import "katex/dist/katex.min.css";
-import { memo, useEffect, useMemo, useRef, type ComponentProps, type ReactNode } from "react";
+import {
+  createContext,
+  lazy,
+  memo,
+  Suspense,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
@@ -9,7 +23,82 @@ import {
   attachScrollCueToElement,
   useScrollCue,
 } from "@/components/ui/scroll-cue-container";
+import { detectDocumentPreviewKind } from "@/features/shared/document-preview-utils";
 import { cn } from "@/lib/utils";
+
+const LazyInAppDocumentPreviewDialog = lazy(() =>
+  import("@/features/shared/InAppDocumentPreviewDialog").then((m) => ({
+    default: m.InAppDocumentPreviewDialog,
+  })),
+);
+const LazyInAppWebPreviewDialog = lazy(() =>
+  import("@/features/shared/InAppWebPreviewDialog").then((m) => ({
+    default: m.InAppWebPreviewDialog,
+  })),
+);
+
+interface MarkdownPreviewTarget {
+  href: string;
+  title: string;
+  kind: "document" | "web";
+}
+
+const MarkdownLinkOpenContext = createContext<((target: MarkdownPreviewTarget) => void) | null>(
+  null,
+);
+
+function shouldOpenInAppDocument(href: string): boolean {
+  if (/\/api\/storage\/download\b/i.test(href) || /\/api\/textbooks\/[^/]+\/pdf\b/i.test(href)) {
+    return true;
+  }
+  const detected = detectDocumentPreviewKind({ url: href });
+  return detected !== "binary";
+}
+
+function MarkdownAnchor({
+  href,
+  children,
+}: {
+  href?: string;
+  children?: ReactNode;
+}) {
+  const openLink = useContext(MarkdownLinkOpenContext);
+  const resolvedHref = typeof href === "string" ? href.trim() : "";
+  const isExternal = /^https?:\/\//i.test(resolvedHref);
+  const isDocument = resolvedHref ? shouldOpenInAppDocument(resolvedHref) : false;
+
+  const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (!resolvedHref || !openLink) return;
+    if (isDocument) {
+      event.preventDefault();
+      openLink({
+        href: resolvedHref,
+        title: typeof children === "string" ? children : "",
+        kind: "document",
+      });
+      return;
+    }
+    if (isExternal) {
+      event.preventDefault();
+      openLink({
+        href: resolvedHref,
+        title: typeof children === "string" ? children : "",
+        kind: "web",
+      });
+    }
+  };
+
+  return (
+    <a
+      href={resolvedHref || undefined}
+      rel={isExternal ? "noopener noreferrer" : undefined}
+      onClick={handleClick}
+      className="text-ink-you underline underline-offset-2 hover:text-ink"
+    >
+      {children}
+    </a>
+  );
+}
 
 export interface RichMarkdownMathCoreProps {
   content: string;
@@ -286,19 +375,7 @@ function buildMarkdownComponents(compact: boolean): Components {
     ),
     hr: () => <hr className="my-2.5 border-line-soft" />,
     strong: ({ children }) => <strong className="font-semibold text-ink">{children}</strong>,
-    a: ({ href, children }) => {
-      const isExternal = typeof href === "string" && /^https?:\/\//i.test(href);
-      return (
-        <a
-          href={href}
-          target={isExternal ? "_blank" : undefined}
-          rel={isExternal ? "noopener noreferrer" : undefined}
-          className="text-ink-you underline underline-offset-2 hover:text-ink"
-        >
-          {children}
-        </a>
-      );
-    },
+    a: ({ href, children }) => <MarkdownAnchor href={href}>{children}</MarkdownAnchor>,
   };
 }
 
@@ -333,6 +410,11 @@ export const RichMarkdownMathCore = memo(function RichMarkdownMathCore({
 }: RichMarkdownMathCoreProps) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const attachedScrollCuesRef = useRef<Map<HTMLElement, () => void>>(new Map());
+  const [previewTarget, setPreviewTarget] = useState<MarkdownPreviewTarget | null>(null);
+
+  const handleOpenLink = useCallback((target: MarkdownPreviewTarget) => {
+    setPreviewTarget(target);
+  }, []);
 
   const streamingBlocks = useMemo(
     () => (isStreaming ? splitMarkdownIntoSafeBlocks(content) : null),
@@ -392,30 +474,58 @@ export const RichMarkdownMathCore = memo(function RichMarkdownMathCore({
   if (!content) return null;
 
   return (
-    <div
-      ref={rootRef}
-      data-rich-markdown-math="true"
-      className={cn(
-        "min-w-0 max-w-full break-words font-sans text-ink",
-        compact ? "text-xs leading-relaxed" : "text-sm leading-relaxed",
-        "[&_.katex]:text-current [&_.katex-display]:my-2 [&_.katex-display]:max-w-full [&_.katex-display]:overflow-x-auto [&_.katex-display]:overflow-y-hidden [&_.katex-display]:py-1",
-        className,
-      )}
-    >
-      {streamingBlocks ? (
-        streamingBlocks.map((block, index) => (
-          <MemoizedMarkdownBlock key={index} content={block} compact={compact} />
-        ))
-      ) : (
-        <ReactMarkdown
-          remarkPlugins={REMARK_PLUGINS}
-          rehypePlugins={REHYPE_PLUGINS}
-          components={compact ? COMPACT_COMPONENTS : DEFAULT_COMPONENTS}
-        >
-          {content}
-        </ReactMarkdown>
-      )}
-    </div>
+    <MarkdownLinkOpenContext.Provider value={handleOpenLink}>
+      <div
+        ref={rootRef}
+        data-rich-markdown-math="true"
+        className={cn(
+          "min-w-0 max-w-full break-words font-sans text-ink",
+          compact ? "text-xs leading-relaxed" : "text-sm leading-relaxed",
+          "[&_.katex]:text-current [&_.katex-display]:my-2 [&_.katex-display]:max-w-full [&_.katex-display]:overflow-x-auto [&_.katex-display]:overflow-y-hidden [&_.katex-display]:py-1",
+          className,
+        )}
+      >
+        {streamingBlocks ? (
+          streamingBlocks.map((block, index) => (
+            <MemoizedMarkdownBlock key={index} content={block} compact={compact} />
+          ))
+        ) : (
+          <ReactMarkdown
+            remarkPlugins={REMARK_PLUGINS}
+            rehypePlugins={REHYPE_PLUGINS}
+            components={compact ? COMPACT_COMPONENTS : DEFAULT_COMPONENTS}
+          >
+            {content}
+          </ReactMarkdown>
+        )}
+      </div>
+      {previewTarget ? (
+        <Suspense fallback={null}>
+          {previewTarget.kind === "document" ? (
+            <LazyInAppDocumentPreviewDialog
+              open
+              onOpenChange={(open) => {
+                if (!open) setPreviewTarget(null);
+              }}
+              url={previewTarget.href}
+              title={previewTarget.title || undefined}
+              testId="markdown-in-app-doc-preview-dialog"
+            />
+          ) : (
+            <LazyInAppWebPreviewDialog
+              open
+              onOpenChange={(open) => {
+                if (!open) setPreviewTarget(null);
+              }}
+              url={previewTarget.href}
+              title={previewTarget.title || "站内参考链接预览"}
+              mode="reference"
+              testId="markdown-in-app-web-preview-dialog"
+            />
+          )}
+        </Suspense>
+      ) : null}
+    </MarkdownLinkOpenContext.Provider>
   );
 });
 
