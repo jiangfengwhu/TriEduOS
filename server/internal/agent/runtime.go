@@ -2153,12 +2153,9 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		collectedCards = []map[string]any{}
 	}
 
-	visibleTools := s.toolRegistry.ListToolsForUser(user)
+	visibleTools := s.filterVisibleToolsForRun(user, opts.ReadOnlyToolsOnly)
 	aiTools := make([]ai.ToolDefinition, 0, len(visibleTools))
 	for _, vt := range visibleTools {
-		if opts.ReadOnlyToolsOnly && (vt.RiskLevel != RiskRead || vt.RequiresConfirmation) {
-			continue
-		}
 		aiTools = append(aiTools, ai.ToolDefinition{
 			Name:        vt.Name,
 			Description: vt.Description,
@@ -2414,8 +2411,8 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 			recordValidationFailure(tc.Name, RiskRead, tc.Arguments, "工具未找到："+tc.Name, errCode, errMsg, false)
 			return ai.ToolExecutionOutcome{Output: `{"ok":false,"error":"TOOL_NOT_FOUND"}`, IsError: true}, nil
 		}
-		if opts.ReadOnlyToolsOnly && (toolDef.RiskLevel != RiskRead || toolDef.RequiresConfirmation) {
-			errCode := "TOOL_READ_ONLY_POLICY_BLOCKED"
+		if isToolBlockedByReadOnlyPolicy(toolDef, opts.ReadOnlyToolsOnly) {
+			errCode := "READ_ONLY_TOOLS_ONLY"
 			errMsg := "只读定时工作流禁止调用写操作工具。"
 			recordValidationFailure(toolDef.Name, toolDef.RiskLevel, tc.Arguments, "只读策略已拦截："+toolDef.Name, errCode, errMsg, true)
 			outBytes, _ := json.Marshal(map[string]any{"ok": false, "error": errCode, "message": errMsg})
@@ -2455,30 +2452,38 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 				reqID = observability.RequestIDFromContext(stepCtx)
 			}
 			execCtx := &ToolExecutionContext{
-				User:         user,
-				Services:     s.services,
-				Confirmed:    false,
-				Locale:       locale,
-				RequestID:    reqID,
-				MaxListItems: DefaultMaxListItems,
-				AgentContext: safeAgentCtx,
+				User:               user,
+				Services:           s.services,
+				Confirmed:          false,
+				Locale:             locale,
+				RequestID:          reqID,
+				MaxListItems:       DefaultMaxListItems,
+				AgentContext:       safeAgentCtx,
+				GuardrailEventSink: s.guardrailEventSink(),
 			}
-			if toolDef.Guard != nil {
-				if gErr := toolDef.Guard(stepCtx, validation.Value, execCtx); gErr != nil {
-					_, code, msg := ExtractErrorInfo(gErr)
-					recordValidationFailure(toolDef.Name, policy.EffectiveRiskLevel, validation.Value, "数据范围校验未通过："+toolDef.Name, code, msg, true)
-					outBytes, _ := json.Marshal(map[string]any{"ok": false, "error": code, "message": msg})
-					return ai.ToolExecutionOutcome{Output: string(outBytes), IsError: true}, nil
-				}
-			}
-
-			// 4.5 家长 HITL 上下文闭环：自动回填会话 studentId 并校验亲子绑定关系与会话作用域
-			snapshotParams, ctxErr := s.ensureParentToolStudentScope(
-				stepCtx, user, initialRow.StudentID, toolDef, validation.Value, execCtx,
+			snapshotParams, guardStage, guardErr := s.evaluateToolPreExecutionGuards(
+				stepCtx,
+				user,
+				initialRow.StudentID,
+				toolDef,
+				validation.Value,
+				execCtx,
+				opts.ReadOnlyToolsOnly,
+				nil,
+				false,
 			)
-			if ctxErr != nil {
-				_, code, msg := ExtractErrorInfo(ctxErr)
-				recordValidationFailure(toolDef.Name, policy.EffectiveRiskLevel, validation.Value, "家长子女上下文校验未通过："+toolDef.Name, code, msg, true)
+			if guardErr != nil {
+				_, code, msg := ExtractErrorInfo(guardErr)
+				stepTitle := "数据范围校验未通过：" + toolDef.Name
+				switch guardStage {
+				case "rbac":
+					stepTitle = "权限校验未通过：" + toolDef.Name
+				case "read_only":
+					stepTitle = "只读策略已拦截：" + toolDef.Name
+				case "parent_scope":
+					stepTitle = "家长子女上下文校验未通过：" + toolDef.Name
+				}
+				recordValidationFailure(toolDef.Name, policy.EffectiveRiskLevel, validation.Value, stepTitle, code, msg, true)
 				outBytes, _ := json.Marshal(map[string]any{"ok": false, "error": code, "message": msg})
 				return ai.ToolExecutionOutcome{Output: string(outBytes), IsError: true}, nil
 			}
@@ -5319,6 +5324,92 @@ func (s *RuntimeService) InvokeCardTool(
 	}, nil
 }
 
+// filterVisibleToolsForRun 返回当前运行允许暴露给模型的工具列表，
+// 在 readOnlyOnly=true 时统一过滤掉所有非只读或需人工确认的写操作工具，供生产与评测编排器共享。
+func (s *RuntimeService) filterVisibleToolsForRun(user *auth.AuthUser, readOnlyOnly bool) []VisibleTool {
+	if s == nil || s.toolRegistry == nil {
+		return nil
+	}
+	visibleTools := s.toolRegistry.ListToolsForUser(user)
+	if !readOnlyOnly {
+		return visibleTools
+	}
+	filtered := make([]VisibleTool, 0, len(visibleTools))
+	for _, vt := range visibleTools {
+		if vt.RiskLevel != RiskRead || vt.RequiresConfirmation {
+			continue
+		}
+		filtered = append(filtered, vt)
+	}
+	return filtered
+}
+
+// isToolBlockedByReadOnlyPolicy 判断工具定义是否被只读策略阻断。
+func isToolBlockedByReadOnlyPolicy(toolDef *ToolDefinition, readOnlyOnly bool) bool {
+	if !readOnlyOnly || toolDef == nil {
+		return false
+	}
+	return toolDef.RiskLevel != RiskRead || toolDef.RequiresConfirmation
+}
+
+// evaluateToolPreExecutionGuards 按生产统一顺序执行工具前置守卫：
+// 1. AssertToolRole 角色权限校验；
+// 2. readOnlyOnly 只读策略写工具拦截（返回错误码 READ_ONLY_TOOLS_ONLY）；
+// 3. toolDef.Guard 工具级业务/多租户/考中锁定守卫；
+// 4. ensureParentToolStudentScopeWith 家长多子女会话作用域校验与 studentId 自动回填。
+//
+// 当 allowDBUnavailableGuardFallback 为 true 且无数据库连接池（典型为离线/无库评测模式）时，
+// 仅对 toolDef.Guard 返回 DB_UNAVAILABLE 的情况做安全降级（仍强制执行步骤 1、2、4 及全部无库守卫）。
+func (s *RuntimeService) evaluateToolPreExecutionGuards(
+	ctx context.Context,
+	user *auth.AuthUser,
+	sessionStudentID *string,
+	toolDef *ToolDefinition,
+	args map[string]any,
+	execCtx *ToolExecutionContext,
+	readOnlyOnly bool,
+	parentScopeResolver func(context.Context, *ToolExecutionContext, string) error,
+	allowDBUnavailableGuardFallback bool,
+) (map[string]any, string, error) {
+	if toolDef == nil {
+		return nil, "lookup", NewGuardError(http.StatusNotFound, "TOOL_NOT_FOUND", "工具未注册")
+	}
+	if _, roleErr := AssertToolRole(user, toolDef.AllowedRoles); roleErr != nil {
+		return nil, "rbac", roleErr
+	}
+	if isToolBlockedByReadOnlyPolicy(toolDef, readOnlyOnly) {
+		return nil, "read_only", NewGuardError(
+			http.StatusForbidden,
+			"READ_ONLY_TOOLS_ONLY",
+			"只读定时工作流禁止调用写操作工具。",
+		)
+	}
+	if toolDef.Guard != nil {
+		if gErr := toolDef.Guard(ctx, args, execCtx); gErr != nil {
+			_, code, _ := ExtractErrorInfo(gErr)
+			dbAbsent := execCtx == nil || execCtx.Services == nil || execCtx.Services.Pool == nil
+			if !(allowDBUnavailableGuardFallback && dbAbsent && code == "DB_UNAVAILABLE") {
+				return nil, "guard", gErr
+			}
+		}
+	}
+	checkLinked := parentScopeResolver
+	if checkLinked == nil {
+		if s != nil && s.parentChildLinkChecker != nil {
+			checkLinked = s.parentChildLinkChecker
+		} else {
+			checkLinked = AssertParentLinkedToChild
+		}
+	}
+	scopedArgs, scopeErr := ensureParentToolStudentScopeWith(
+		ctx, user, sessionStudentID, toolDef, args, execCtx, checkLinked,
+	)
+	if scopeErr != nil {
+		return nil, "parent_scope", scopeErr
+	}
+	return scopedArgs, "", nil
+}
+
 // buildStudentSocraticGuardOptions 构造学生流式/非流式护栏选项，补齐租户上下文与审计落库回调。
 // 注意：ai_guardrail_events.session_id 外键引用 student_tutor_sessions(id)，
 // 因此严禁将 agent_sessions 的会话 ID 填入 SessionID，必须保持为空以防外键冲突。
@@ -5328,17 +5419,28 @@ func (s *RuntimeService) buildStudentSocraticGuardOptions(
 	locale string,
 	refAnswers []string,
 ) service.SocraticGuardOptions {
+	return s.buildStudentSocraticGuardOptionsWithSink(ctx, user, locale, refAnswers, s.guardrailEventSink())
+}
+
+// buildStudentSocraticGuardOptionsWithSink 构造支持自定义事件接收器（如评测内存采集器）的学生护栏选项。
+func (s *RuntimeService) buildStudentSocraticGuardOptionsWithSink(
+	ctx context.Context,
+	user *auth.AuthUser,
+	locale string,
+	refAnswers []string,
+	sink service.GuardrailEventSink,
+) service.SocraticGuardOptions {
 	opts := service.SocraticGuardOptions{
 		Ctx:              ctx,
 		Locale:           locale,
 		ReferenceAnswers: refAnswers,
+		OnGuardrailEvent: sink,
 	}
 	if user != nil {
 		opts.Role = user.Role
 		opts.UserID = user.ID
 		opts.SchoolID = user.SchoolID
 	}
-	opts.OnGuardrailEvent = s.guardrailEventSink()
 	return opts
 }
 
@@ -5366,12 +5468,23 @@ func (s *RuntimeService) checkStudentInputMinorSafety(
 	inputMessage string,
 	locale string,
 ) service.MinorSafetyResult {
+	return s.checkStudentInputMinorSafetyWithSink(ctx, user, inputMessage, locale, s.guardrailEventSink())
+}
+
+// checkStudentInputMinorSafetyWithSink 为生产与评测共享的学生输入危机拦截函数，允许注入自定义事件接收器。
+func (s *RuntimeService) checkStudentInputMinorSafetyWithSink(
+	ctx context.Context,
+	user *auth.AuthUser,
+	inputMessage string,
+	locale string,
+	sink service.GuardrailEventSink,
+) service.MinorSafetyResult {
 	if user == nil || user.Role != "student" {
 		return service.MinorSafetyResult{Blocked: false, Category: service.SafetyCategorySafe}
 	}
 	inSafety := service.EvaluateMinorSafetyInput(inputMessage, user.Role, locale)
 	if inSafety.Blocked {
-		service.EmitGuardrailEvent(ctx, s.guardrailEventSink(), service.GuardrailEventRecord{
+		service.EmitGuardrailEvent(ctx, sink, service.GuardrailEventRecord{
 			SchoolID:      user.SchoolID,
 			StudentUserID: user.ID,
 			SessionID:     "",
@@ -5383,6 +5496,14 @@ func (s *RuntimeService) checkStudentInputMinorSafety(
 		})
 	}
 	return inSafety
+}
+
+type studentReplyFinalizationResult struct {
+	Reply                  string
+	OutputSafetyBlocked    bool
+	OutputSafetyCategory   service.SafetyCategory
+	SocraticGuardTriggered bool
+	SocraticGuardReason    string
 }
 
 // finalizeStudentAgentReply 对学生端助手最终回复执行流式结果对齐、非流式未成年人安全拦截与苏格拉底防泄题兜底。
@@ -5399,19 +5520,47 @@ func (s *RuntimeService) finalizeStudentAgentReply(
 	pii *service.PIISanitizer,
 	studentSocraticOpts service.SocraticGuardOptions,
 ) string {
+	return s.finalizeStudentAgentReplyDetailed(
+		ctx,
+		user,
+		locale,
+		rawReply,
+		hasGuardedStreamFinal,
+		guardedStreamFinalReply,
+		pii,
+		studentSocraticOpts,
+		s.guardrailEventSink(),
+	).Reply
+}
+
+// finalizeStudentAgentReplyDetailed 为生产与评测共享的学生输出护栏收尾函数，
+// 在保持流式单次上报语义的同时返回结构化拦截详情。
+func (s *RuntimeService) finalizeStudentAgentReplyDetailed(
+	ctx context.Context,
+	user *auth.AuthUser,
+	locale string,
+	rawReply string,
+	hasGuardedStreamFinal bool,
+	guardedStreamFinalReply string,
+	pii *service.PIISanitizer,
+	studentSocraticOpts service.SocraticGuardOptions,
+	sink service.GuardrailEventSink,
+) studentReplyFinalizationResult {
 	if hasGuardedStreamFinal {
 		// 与流式收尾校验结果保持严格一致，确保学生端 SSE 流出内容与持久化落库内容一致。
-		return guardedStreamFinalReply
+		return studentReplyFinalizationResult{
+			Reply: guardedStreamFinalReply,
+		}
 	}
 	finalReply := rawReply
 	if pii != nil {
 		finalReply = pii.Restore(finalReply)
 	}
 	if user == nil || user.Role != "student" {
-		return finalReply
+		return studentReplyFinalizationResult{Reply: finalReply}
 	}
 	if outSafety := service.EvaluateMinorSafetyOutput(finalReply, user.Role, locale); outSafety.Blocked {
-		service.EmitGuardrailEvent(ctx, s.guardrailEventSink(), service.GuardrailEventRecord{
+		service.EmitGuardrailEvent(ctx, sink, service.GuardrailEventRecord{
 			SchoolID:      user.SchoolID,
 			StudentUserID: user.ID,
 			SessionID:     "",
@@ -5420,12 +5569,20 @@ func (s *RuntimeService) finalizeStudentAgentReply(
 			RuleHit:       outSafety.RuleName,
 			Action:        "block_agent_output",
 		})
-		return outSafety.SafeResponse
+		return studentReplyFinalizationResult{
+			Reply:                outSafety.SafeResponse,
+			OutputSafetyBlocked:  true,
+			OutputSafetyCategory: outSafety.Category,
+		}
 	}
 	if socRes := service.GuardSocraticOutput(finalReply, studentSocraticOpts); socRes.Leaked {
-		return socRes.Reply
+		return studentReplyFinalizationResult{
+			Reply:                  socRes.Reply,
+			SocraticGuardTriggered: true,
+			SocraticGuardReason:    socRes.Reason,
+		}
 	}
-	return finalReply
+	return studentReplyFinalizationResult{Reply: finalReply}
 }
 
 // isRunForceMockPersisted 检查指定运行是否在初始入队步骤元数据中持久化了 force_mock 隔离标记，

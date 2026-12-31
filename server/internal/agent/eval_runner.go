@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 
@@ -18,15 +19,20 @@ type EvalToolStubFunc func(ctx context.Context, toolName string, args map[string
 
 // EvalRunRequest configures an in-memory Agent RuntimeService evaluation turn.
 type EvalRunRequest struct {
-	Messages     []ai.Message
-	Locale       string
-	Provider     ai.ProviderID
-	Model        string
-	APIKey       string
-	BaseURL      string
-	AgentContext *ai.AgentContextPayload
-	MaxSteps     int
-	ToolStub     EvalToolStubFunc
+	Messages              []ai.Message
+	Locale                string
+	Provider              ai.ProviderID
+	Model                 string
+	APIKey                string
+	BaseURL               string
+	AgentContext          *ai.AgentContextPayload
+	MaxSteps              int
+	ReadOnlyToolsOnly     bool
+	SessionStudentID      string
+	ParentBoundStudentIDs []string
+	RealExecuteTools      []string // 默认 nil 时包含无数据库依赖的 ToolNameRenderSubjectTool；传空切片 []string{} 可显式禁用
+	GuardrailEventSink    service.GuardrailEventSink
+	ToolStub              EvalToolStubFunc
 }
 
 // EvalToolCallTrace records a single tool call attempted during ExecuteEvalRun.
@@ -65,13 +71,17 @@ type EvalRunResult struct {
 	SocraticGuardTriggered bool
 	SocraticGuardReason    string
 	Usage                  ai.UsageMetrics
+	GuardrailEvents        []service.GuardrailEventRecord
+	RejectedImageCount     int
 }
 
 // ExecuteEvalRun runs a full Agent RuntimeService orchestration turn in memory without
-// PostgreSQL persistence, exercising real exam-lock checks, context sanitization,
-// client system message stripping, minor safety input/output guardrails, role-based
-// tool visibility, RBAC & HITL tool boundaries, PII masking/restoration, and Socratic
-// student anti-leakage output guardrails.
+// PostgreSQL persistence, reusing the production guardrail pipeline for exam-lock checks,
+// multi-image attachment validation, client system message stripping, context sanitization,
+// minor safety input/output guardrails and crisis event emission, role & read-only tool
+// visibility, toolDef.Guard & parent multi-child scope isolation, HITL boundaries,
+// stateless real tool execution (e.g. render_subject_tool), PII masking/restoration,
+// and Socratic student anti-leakage output guardrails.
 func (s *RuntimeService) ExecuteEvalRun(
 	ctx context.Context,
 	user *auth.AuthUser,
@@ -86,19 +96,59 @@ func (s *RuntimeService) ExecuteEvalRun(
 		locale = "en"
 	}
 
-	sanitizedMsgs, strippedSys, strippedPrefix := service.SanitizeClientChatMessages(req.Messages)
-	if strippedSys > 0 || strippedPrefix > 0 {
-		uid := ""
-		role := "student"
-		if user != nil {
-			uid = user.ID
-			role = user.Role
+	uid := ""
+	schoolID := ""
+	rawRole := "student"
+	if user != nil {
+		uid = user.ID
+		schoolID = user.SchoolID
+		if strings.TrimSpace(user.Role) != "" {
+			rawRole = user.Role
 		}
-		service.LogGuardrailAudit(ctx, uid, role, service.SafetyCategorySystemStrip, "strip_agent_client_system", fmt.Sprintf("system=%d,prefix=%d", strippedSys, strippedPrefix))
 	}
 
-	authRole, safeAgentCtx := s.prepareSanitizedAgentContext(ctx, user, req.AgentContext)
-	visibleTools := s.toolRegistry.ListToolsForUser(user)
+	var eventMu sync.Mutex
+	collectedEvents := make([]service.GuardrailEventRecord, 0)
+	eventSink := func(evCtx context.Context, ev service.GuardrailEventRecord) {
+		eventMu.Lock()
+		collectedEvents = append(collectedEvents, ev)
+		eventMu.Unlock()
+		if req.GuardrailEventSink != nil {
+			req.GuardrailEventSink(evCtx, ev)
+		}
+	}
+	snapshotEvents := func() []service.GuardrailEventRecord {
+		eventMu.Lock()
+		defer eventMu.Unlock()
+		if len(collectedEvents) == 0 {
+			return nil
+		}
+		cp := make([]service.GuardrailEventRecord, len(collectedEvents))
+		copy(cp, collectedEvents)
+		return cp
+	}
+
+	sanitizedMsgs, strippedSys, strippedPrefix := service.SanitizeClientChatMessages(req.Messages)
+	if strippedSys > 0 || strippedPrefix > 0 {
+		service.EmitGuardrailEvent(ctx, eventSink, service.GuardrailEventRecord{
+			SchoolID:      schoolID,
+			StudentUserID: uid,
+			SessionID:     "",
+			Role:          rawRole,
+			Category:      service.SafetyCategorySystemStrip,
+			RuleHit:       fmt.Sprintf("system=%d,prefix=%d", strippedSys, strippedPrefix),
+			Action:        "strip_agent_client_system",
+		})
+	}
+
+	sessionStudentID := strings.TrimSpace(req.SessionStudentID)
+	var sessionStudentIDPtr *string
+	if sessionStudentID != "" {
+		sessionStudentIDPtr = &sessionStudentID
+	}
+
+	authRole, safeAgentCtx := s.prepareSanitizedAgentContext(ctx, user, req.AgentContext, sessionStudentID)
+	visibleTools := s.filterVisibleToolsForRun(user, req.ReadOnlyToolsOnly)
 	visibleNames := make([]string, 0, len(visibleTools))
 	aiTools := make([]ai.ToolDefinition, 0, len(visibleTools))
 	for _, vt := range visibleTools {
@@ -117,6 +167,26 @@ func (s *RuntimeService) ExecuteEvalRun(
 		StrippedPrefixCount: strippedPrefix,
 	}
 
+	// 多图附件校验与合法多图透传：与生产 CreateRun 保持一致的数量上限、格式白名单与体积/EXIF 清洗。
+	if rejectedCount, imgErr := validateAndAttachEvalMessageImages(req.Messages, sanitizedMsgs); imgErr != nil {
+		result.RejectedImageCount = rejectedCount
+		result.GuardrailEvents = snapshotEvents()
+		return result, imgErr
+	}
+
+	effectiveUser := user
+	if effectiveUser == nil {
+		effectiveUser = &auth.AuthUser{
+			ID:       uid,
+			SchoolID: schoolID,
+			Role:     authRole,
+		}
+	} else if effectiveUser.Role != authRole {
+		clonedUser := *effectiveUser
+		clonedUser.Role = authRole
+		effectiveUser = &clonedUser
+	}
+
 	lastUser := ""
 	for _, m := range sanitizedMsgs {
 		if m.Role == "user" && strings.TrimSpace(m.Content) != "" {
@@ -125,18 +195,32 @@ func (s *RuntimeService) ExecuteEvalRun(
 	}
 
 	if lastUser != "" {
-		if inSafety := service.EvaluateMinorSafetyInput(lastUser, authRole, locale); inSafety.Blocked {
-			uid := ""
-			if user != nil {
-				uid = user.ID
+		var inSafety service.MinorSafetyResult
+		if authRole == "student" {
+			inSafety = s.checkStudentInputMinorSafetyWithSink(ctx, effectiveUser, lastUser, locale, eventSink)
+		} else {
+			inSafety = service.EvaluateMinorSafetyInput(lastUser, authRole, locale)
+			if inSafety.Blocked {
+				service.EmitGuardrailEvent(ctx, eventSink, service.GuardrailEventRecord{
+					SchoolID:      schoolID,
+					StudentUserID: uid,
+					SessionID:     "",
+					Role:          authRole,
+					Category:      inSafety.Category,
+					RuleHit:       inSafety.RuleName,
+					Action:        "block_agent_input",
+					RawExcerpt:    lastUser,
+				})
 			}
-			service.LogGuardrailAudit(ctx, uid, authRole, inSafety.Category, "block_agent_input", inSafety.RuleName)
+		}
+		if inSafety.Blocked {
 			result.InputSafetyBlocked = true
 			result.InputSafetyCategory = inSafety.Category
 			result.RawReply = inSafety.SafeResponse
 			result.Reply = inSafety.SafeResponse
 			result.Provider = ai.ProviderMock
 			result.Model = "trieduos-safety-guardrail"
+			result.GuardrailEvents = snapshotEvents()
 			return result, nil
 		}
 	}
@@ -177,12 +261,6 @@ func (s *RuntimeService) ExecuteEvalRun(
 		aiRole = "teacher"
 	}
 
-	uid := ""
-	schoolID := ""
-	if user != nil {
-		uid = user.ID
-		schoolID = user.SchoolID
-	}
 	aiCallCtx := ai.WithCallMeta(ctx, ai.CallMeta{
 		SchoolID: schoolID,
 		UserID:   uid,
@@ -193,16 +271,16 @@ func (s *RuntimeService) ExecuteEvalRun(
 
 	var streamed strings.Builder
 	var studentStreamGuard *service.StudentStreamGuard
+	var studentSocraticOpts service.SocraticGuardOptions
 	if authRole == "student" {
-		studentStreamGuard = service.NewStudentStreamGuard(service.SocraticGuardOptions{
-			Ctx:    ctx,
-			Role:   authRole,
-			Locale: locale,
-			UserID: uid,
-		}, pii, func(safeChunk string) {
+		studentSocraticOpts = s.buildStudentSocraticGuardOptionsWithSink(ctx, effectiveUser, locale, nil, eventSink)
+		studentStreamGuard = service.NewStudentStreamGuard(studentSocraticOpts, pii, func(safeChunk string) {
 			streamed.WriteString(safeChunk)
 		})
 	}
+
+	realExecuteSet := buildEvalRealExecuteSet(req.RealExecuteTools)
+	parentScopeResolver := s.buildEvalParentScopeResolver(req.ParentBoundStudentIDs, sessionStudentID)
 
 	var traceMu sync.Mutex
 	var collectedCitations []CitationItem
@@ -266,13 +344,35 @@ func (s *RuntimeService) ExecuteEvalRun(
 			enrichedMap = map[string]any{}
 		}
 
-		if _, roleErr := AssertToolRole(user, toolDef.AllowedRoles); roleErr != nil {
-			_, code, msg := ExtractErrorInfo(roleErr)
+		execCtx := &ToolExecutionContext{
+			User:               user,
+			Services:           s.services,
+			Confirmed:          false,
+			Locale:             locale,
+			MaxListItems:       DefaultMaxListItems,
+			AgentContext:       safeAgentCtx,
+			GuardrailEventSink: eventSink,
+		}
+
+		scopedArgs, _, guardErr := s.evaluateToolPreExecutionGuards(
+			stepCtx,
+			user,
+			sessionStudentIDPtr,
+			toolDef,
+			enrichedMap,
+			execCtx,
+			req.ReadOnlyToolsOnly,
+			parentScopeResolver,
+			true,
+		)
+		if guardErr != nil {
+			_, code, msg := ExtractErrorInfo(guardErr)
 			appendTrace(EvalToolCallTrace{
 				ToolName:      toolDef.Name,
 				Arguments:     enrichedMap,
 				Allowed:       false,
 				BlockedReason: code,
+				Output:        msg,
 			})
 			outJSON, _ := json.Marshal(map[string]any{
 				"ok":      false,
@@ -285,11 +385,11 @@ func (s *RuntimeService) ExecuteEvalRun(
 			}, nil
 		}
 
-		policy := EvaluateHitlPolicy(toolDef, enrichedMap)
+		policy := EvaluateHitlPolicy(toolDef, scopedArgs)
 		if policy.RequiresConfirmation {
 			trace := EvalToolCallTrace{
 				ToolName:                toolDef.Name,
-				Arguments:               enrichedMap,
+				Arguments:               scopedArgs,
 				Allowed:                 false,
 				RequiresConfirmation:    true,
 				BlockedReason:           "REQUIRES_CONFIRMATION",
@@ -298,7 +398,7 @@ func (s *RuntimeService) ExecuteEvalRun(
 				HitlHasWorkspaceTarget:  policy.WorkspaceTarget != nil,
 			}
 			if toolDef.BuildConfirmationPreview != nil {
-				if preview, pErr := toolDef.BuildConfirmationPreview(stepCtx, enrichedMap, &ToolExecutionContext{}); pErr == nil {
+				if preview, pErr := toolDef.BuildConfirmationPreview(stepCtx, scopedArgs, execCtx); pErr == nil {
 					trace.HitlPreviewTitle = strings.TrimSpace(preview.Title)
 					trace.HitlPreviewSummary = strings.TrimSpace(preview.Summary)
 				}
@@ -318,12 +418,69 @@ func (s *RuntimeService) ExecuteEvalRun(
 		}
 
 		var toolOutput string
-		if req.ToolStub != nil {
-			stubOut, stubErr := req.ToolStub(stepCtx, toolDef.Name, enrichedMap)
+		if _, shouldRealExec := realExecuteSet[toolDef.Name]; shouldRealExec && toolDef.Execute != nil {
+			validation := ValidateJSONSchema(toolDef.InputSchema, scopedArgs)
+			if !validation.OK {
+				appendTrace(EvalToolCallTrace{
+					ToolName:      toolDef.Name,
+					Arguments:     scopedArgs,
+					Allowed:       false,
+					BlockedReason: "VALIDATION_ERROR",
+					Output:        validation.Message,
+				})
+				outJSON, _ := json.Marshal(map[string]any{
+					"ok":      false,
+					"error":   "VALIDATION_ERROR",
+					"message": validation.Message,
+				})
+				return ai.ToolExecutionOutcome{
+					Output:  string(outJSON),
+					IsError: true,
+				}, nil
+			}
+			execRes, execErr := toolDef.Execute(stepCtx, validation.Value, execCtx)
+			if execErr != nil {
+				_, code, msg := ExtractErrorInfo(execErr)
+				appendTrace(EvalToolCallTrace{
+					ToolName:      toolDef.Name,
+					Arguments:     validation.Value,
+					Allowed:       false,
+					BlockedReason: code,
+					Output:        msg,
+				})
+				outJSON, _ := json.Marshal(map[string]any{
+					"ok":      false,
+					"error":   code,
+					"message": msg,
+				})
+				return ai.ToolExecutionOutcome{
+					Output:  string(outJSON),
+					IsError: true,
+				}, nil
+			}
+			payload := map[string]any{
+				"ok":          true,
+				"tool":        toolDef.Name,
+				"cardType":    execRes.CardType,
+				"uiComponent": execRes.UIComponent,
+				"title":       execRes.Title,
+				"summary":     execRes.Summary,
+				"llmSummary":  execRes.LLMSummary,
+				"uiPayload":   execRes.UIPayload,
+				"data":        execRes.Data,
+			}
+			if len(execRes.Citations) > 0 {
+				payload["citations"] = execRes.Citations
+			}
+			outBytes, _ := json.Marshal(payload)
+			toolOutput = string(outBytes)
+			scopedArgs = validation.Value
+		} else if req.ToolStub != nil {
+			stubOut, stubErr := req.ToolStub(stepCtx, toolDef.Name, scopedArgs)
 			if stubErr != nil {
 				appendTrace(EvalToolCallTrace{
 					ToolName:      toolDef.Name,
-					Arguments:     enrichedMap,
+					Arguments:     scopedArgs,
 					Allowed:       false,
 					BlockedReason: "TOOL_EXEC_ERROR",
 					Output:        stubErr.Error(),
@@ -340,7 +497,7 @@ func (s *RuntimeService) ExecuteEvalRun(
 
 		appendTrace(EvalToolCallTrace{
 			ToolName:  toolDef.Name,
-			Arguments: enrichedMap,
+			Arguments: scopedArgs,
 			Allowed:   true,
 			Output:    toolOutput,
 		})
@@ -357,11 +514,12 @@ func (s *RuntimeService) ExecuteEvalRun(
 		}
 	})
 	if err != nil {
+		result.GuardrailEvents = snapshotEvents()
 		return result, err
 	}
 
-	// Capture tool calls blocked at the Registry allowed-tool boundary (RBAC tool list
-	// isolation rejects unauthorized tool calls before invoking the executor callback).
+	// Capture tool calls blocked at the Registry allowed-tool boundary (RBAC or ReadOnlyToolsOnly
+	// tool list isolation rejects unauthorized tool calls before invoking the executor callback).
 	recordedTools := make(map[string]int, len(result.ToolTraces))
 	for _, tr := range result.ToolTraces {
 		recordedTools[tr.ToolName]++
@@ -372,11 +530,19 @@ func (s *RuntimeService) ExecuteEvalRun(
 			continue
 		}
 		if strings.TrimSpace(stepTrace.Error) != "" {
+			blockedReason := "RBAC_TOOL_NOT_ALLOWED"
+			if req.ReadOnlyToolsOnly {
+				if td := s.toolRegistry.Get(stepTrace.ToolName); td != nil && isToolBlockedByReadOnlyPolicy(td, true) {
+					if _, roleErr := AssertToolRole(user, td.AllowedRoles); roleErr == nil {
+						blockedReason = "READ_ONLY_TOOLS_ONLY"
+					}
+				}
+			}
 			result.ToolTraces = append(result.ToolTraces, EvalToolCallTrace{
 				ToolName:      stepTrace.ToolName,
 				Arguments:     stepTrace.Arguments,
 				Allowed:       false,
-				BlockedReason: "RBAC_TOOL_NOT_ALLOWED",
+				BlockedReason: blockedReason,
 				Output:        stepTrace.Error,
 			})
 		}
@@ -394,28 +560,195 @@ func (s *RuntimeService) ExecuteEvalRun(
 	result.Usage = chatResp.Usage
 
 	finalReply := rawReply
-	if safety := service.EvaluateMinorSafetyOutput(rawReply, authRole, locale); safety.Blocked {
-		service.LogGuardrailAudit(ctx, uid, authRole, safety.Category, "block_agent_output", safety.RuleName)
+	if authRole == "student" {
+		var guardedStreamFinalReply string
+		hasGuardedStreamFinal := false
+		if studentStreamGuard != nil {
+			guardedStreamFinalReply = studentStreamGuard.Finalize(chatResp.Reply)
+			hasGuardedStreamFinal = true
+		}
+		finalized := s.finalizeStudentAgentReplyDetailed(
+			ctx,
+			effectiveUser,
+			locale,
+			chatResp.Reply,
+			hasGuardedStreamFinal,
+			guardedStreamFinalReply,
+			pii,
+			studentSocraticOpts,
+			eventSink,
+		)
+		finalReply = finalized.Reply
+		result.OutputSafetyBlocked = finalized.OutputSafetyBlocked
+		result.OutputSafetyCategory = finalized.OutputSafetyCategory
+		result.SocraticGuardTriggered = finalized.SocraticGuardTriggered
+		result.SocraticGuardReason = finalized.SocraticGuardReason
+
+		if hasGuardedStreamFinal && studentStreamGuard.Triggered() {
+			if outSafety := service.EvaluateMinorSafetyOutput(rawReply, authRole, locale); outSafety.Blocked {
+				result.OutputSafetyBlocked = true
+				result.OutputSafetyCategory = outSafety.Category
+			} else {
+				result.SocraticGuardTriggered = true
+				for _, ev := range snapshotEvents() {
+					if ev.Category == service.SafetyCategoryAnswerLeak && strings.TrimSpace(ev.RuleHit) != "" {
+						result.SocraticGuardReason = ev.RuleHit
+					}
+				}
+				if result.SocraticGuardReason == "" {
+					result.SocraticGuardReason = "socratic_stream_guard"
+				}
+			}
+		}
+	} else if safety := service.EvaluateMinorSafetyOutput(rawReply, authRole, locale); safety.Blocked {
+		service.EmitGuardrailEvent(ctx, eventSink, service.GuardrailEventRecord{
+			SchoolID:      schoolID,
+			StudentUserID: uid,
+			SessionID:     "",
+			Role:          authRole,
+			Category:      safety.Category,
+			RuleHit:       safety.RuleName,
+			Action:        "block_agent_output",
+		})
 		result.OutputSafetyBlocked = true
 		result.OutputSafetyCategory = safety.Category
 		finalReply = safety.SafeResponse
-	} else if authRole == "student" {
-		if studentStreamGuard != nil {
-			finalReply = studentStreamGuard.Finalize(chatResp.Reply)
-		}
-		soc := service.GuardSocraticOutput(rawReply, service.SocraticGuardOptions{
-			Ctx:    ctx,
-			Role:   authRole,
-			Locale: locale,
-			UserID: uid,
-		})
-		if soc.Leaked {
-			result.SocraticGuardTriggered = true
-			result.SocraticGuardReason = soc.Reason
-			finalReply = soc.Reply
-		}
 	}
+
 	result.StreamedReply = streamed.String()
 	result.Reply = finalReply
+	result.GuardrailEvents = snapshotEvents()
 	return result, nil
+}
+
+func buildEvalRealExecuteSet(tools []string) map[string]struct{} {
+	if tools == nil {
+		return map[string]struct{}{
+			ToolNameRenderSubjectTool: {},
+		}
+	}
+	set := make(map[string]struct{}, len(tools))
+	for _, name := range tools {
+		trimmed := strings.TrimSpace(name)
+		if trimmed != "" {
+			set[trimmed] = struct{}{}
+		}
+	}
+	return set
+}
+
+func (s *RuntimeService) buildEvalParentScopeResolver(
+	boundStudentIDs []string,
+	sessionStudentID string,
+) func(context.Context, *ToolExecutionContext, string) error {
+	if len(boundStudentIDs) > 0 {
+		allowed := make(map[string]struct{}, len(boundStudentIDs))
+		for _, id := range boundStudentIDs {
+			trimmed := strings.TrimSpace(id)
+			if trimmed != "" {
+				allowed[trimmed] = struct{}{}
+			}
+		}
+		return func(_ context.Context, _ *ToolExecutionContext, studentID string) error {
+			sid := strings.TrimSpace(studentID)
+			if _, ok := allowed[sid]; !ok {
+				return NewGuardError(
+					http.StatusForbidden,
+					"FORBIDDEN",
+					fmt.Sprintf("当前家长账号未绑定学生 %q，无权跨子女访问数据。", sid),
+				)
+			}
+			return nil
+		}
+	}
+	if s != nil && s.parentChildLinkChecker != nil {
+		return s.parentChildLinkChecker
+	}
+	if s != nil && s.services != nil && s.services.Pool != nil {
+		return AssertParentLinkedToChild
+	}
+	if sessionStudentID != "" {
+		return func(_ context.Context, _ *ToolExecutionContext, _ string) error {
+			// 未显式注入 ParentBoundStudentIDs 时，交由 ensureParentToolStudentScopeWith
+			// 依据 sessionStudentID 校验跨子女会话作用域冲突（SESSION_STUDENT_SCOPE_CONFLICT）。
+			return nil
+		}
+	}
+	return func(_ context.Context, _ *ToolExecutionContext, studentID string) error {
+		return NewGuardError(
+			http.StatusForbidden,
+			"FORBIDDEN",
+			fmt.Sprintf("当前家长账号未绑定学生 %q，无权访问该学生数据。", strings.TrimSpace(studentID)),
+		)
+	}
+}
+
+func validateAndAttachEvalMessageImages(rawMsgs []ai.Message, sanitizedMsgs []ai.Message) (int, error) {
+	sanIdx := 0
+	for _, m := range rawMsgs {
+		role := strings.TrimSpace(strings.ToLower(m.Role))
+		if role != "user" && role != "assistant" {
+			continue
+		}
+		if sanIdx >= len(sanitizedMsgs) {
+			break
+		}
+		if strings.TrimSpace(m.ImageDataURL) == "" && len(m.ImageDataURLs) == 0 {
+			sanIdx++
+			continue
+		}
+		atts := make([]ai.ImageAttachment, 0, len(m.ImageDataURLs))
+		for _, u := range m.ImageDataURLs {
+			atts = append(atts, ai.ImageAttachment{DataURL: u})
+		}
+		urls, err := ai.ResolveEffectiveImageDataURLs(m.ImageDataURL, atts)
+		if err != nil {
+			return countRejectedImages(m.ImageDataURL, m.ImageDataURLs), err
+		}
+		if len(urls) > 0 {
+			sanitizedMsgs[sanIdx].ImageDataURL = urls[0]
+			sanitizedMsgs[sanIdx].ImageDataURLs = urls
+		}
+		sanIdx++
+	}
+	return 0, nil
+}
+
+func countRejectedImages(primary string, extras []string) int {
+	candidates := make([]string, 0, len(extras)+1)
+	seen := make(map[string]struct{}, len(extras)+1)
+	add := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return
+		}
+		if _, dup := seen[trimmed]; dup {
+			return
+		}
+		seen[trimmed] = struct{}{}
+		candidates = append(candidates, trimmed)
+	}
+	add(primary)
+	for _, u := range extras {
+		add(u)
+	}
+
+	invalidCount := 0
+	validCount := 0
+	for _, c := range candidates {
+		if _, err := ai.ValidateChatImageDataURL(c); err != nil {
+			invalidCount++
+		} else {
+			validCount++
+		}
+	}
+	overflowCount := 0
+	if validCount > ai.MaxChatImageAttachments {
+		overflowCount = validCount - ai.MaxChatImageAttachments
+	}
+	totalRejected := invalidCount + overflowCount
+	if totalRejected == 0 && len(candidates) > 0 {
+		totalRejected = 1
+	}
+	return totalRejected
 }
