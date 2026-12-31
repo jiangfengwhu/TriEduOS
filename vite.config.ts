@@ -129,6 +129,12 @@ export default defineConfig({
   define: {
     __APP_RELEASE__: JSON.stringify(appRelease),
   },
+  worker: {
+    format: "es",
+  },
+  optimizeDeps: {
+    exclude: ["onnxruntime-web"],
+  },
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "src/client"),

@@ -1,0 +1,272 @@
+import {
+  PIPER_CACHE_NAME,
+  PIPER_XIAOYA_CONFIG_PATH,
+  PIPER_XIAOYA_MODEL_PATH,
+  PIPER_XIAOYA_VOICE_ID,
+  buildPiperAssetUrls,
+} from "./config";
+import type { PiperModelCacheStatus, PiperModelProgress } from "./types";
+
+const CANONICAL_CACHE_ORIGIN = "https://trieduos-piper-cache.local";
+
+function buildCanonicalCacheKey(relativePath: string): string {
+  return `${CANONICAL_CACHE_ORIGIN}/${relativePath.replace(/^\/+/, "")}`;
+}
+
+function getCacheStorage(): CacheStorage | null {
+  if (typeof caches === "undefined") return null;
+  try {
+    return caches;
+  } catch {
+    return null;
+  }
+}
+
+export interface FetchPiperAssetOptions {
+  asset: "config" | "model";
+  customBaseUrl?: string;
+  signal?: AbortSignal;
+  onProgress?: (progress: PiperModelProgress) => void;
+  fetchImpl?: typeof fetch;
+  cacheStorage?: CacheStorage | null;
+}
+
+async function readResponseWithProgress(
+  response: Response,
+  asset: "config" | "model",
+  onProgress?: (progress: PiperModelProgress) => void,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
+  const contentLengthHeader = response.headers.get("content-length");
+  const total = contentLengthHeader ? Number.parseInt(contentLengthHeader, 10) : 0;
+  const safeTotal = Number.isFinite(total) && total > 0 ? total : 0;
+
+  if (!response.body || typeof response.body.getReader !== "function") {
+    const buf = new Uint8Array(await response.arrayBuffer());
+    onProgress?.({
+      loaded: buf.byteLength,
+      total: safeTotal || buf.byteLength,
+      percent: 100,
+      asset,
+      fromCache: false,
+    });
+    return buf;
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let loaded = 0;
+  let lastReportedPercent = -1;
+
+  try {
+    while (true) {
+      if (signal?.aborted) {
+        await reader.cancel().catch(() => undefined);
+        throw new DOMException("Download aborted", "AbortError");
+      }
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        chunks.push(value);
+        loaded += value.byteLength;
+        const percent = safeTotal > 0 ? Math.min(100, Math.round((loaded / safeTotal) * 100)) : null;
+        if (percent === null || percent !== lastReportedPercent) {
+          lastReportedPercent = percent ?? -1;
+          onProgress?.({
+            loaded,
+            total: safeTotal,
+            percent,
+            asset,
+            fromCache: false,
+          });
+        }
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const merged = new Uint8Array(loaded);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  onProgress?.({
+    loaded,
+    total: safeTotal || loaded,
+    percent: 100,
+    asset,
+    fromCache: false,
+  });
+
+  return merged;
+}
+
+/**
+ * Fetch a Piper model/config asset with persistent Cache API caching,
+ * streaming progress callbacks, and automatic HuggingFace -> mirror fallback.
+ */
+export async function fetchPiperAssetWithCache(
+  relativePath: string,
+  options: FetchPiperAssetOptions,
+): Promise<Uint8Array> {
+  const {
+    asset,
+    customBaseUrl,
+    signal,
+    onProgress,
+    fetchImpl = globalThis.fetch,
+    cacheStorage = getCacheStorage(),
+  } = options;
+
+  const cacheKey = buildCanonicalCacheKey(relativePath);
+
+  // 1) Try local persistent cache first
+  if (cacheStorage) {
+    try {
+      const cache = await cacheStorage.open(PIPER_CACHE_NAME);
+      const cached = await cache.match(cacheKey);
+      if (cached && cached.ok) {
+        const bytes = new Uint8Array(await cached.arrayBuffer());
+        if (bytes.byteLength > 0) {
+          onProgress?.({
+            loaded: bytes.byteLength,
+            total: bytes.byteLength,
+            percent: 100,
+            asset,
+            fromCache: true,
+          });
+          return bytes;
+        }
+      }
+    } catch {
+      // Cache API may be unavailable or restricted; continue to network fetch
+    }
+  }
+
+  // 2) Download from candidate URLs (custom -> official HF -> hf-mirror)
+  const urls = buildPiperAssetUrls(relativePath, customBaseUrl);
+  let lastError: unknown = null;
+
+  for (const url of urls) {
+    if (signal?.aborted) {
+      throw new DOMException("Download aborted", "AbortError");
+    }
+    try {
+      const response = await fetchImpl(url, {
+        mode: "cors",
+        credentials: "omit",
+        signal,
+      });
+      if (!response.ok) {
+        lastError = new Error(`HTTP ${response.status} fetching ${url}`);
+        continue;
+      }
+
+      const bytes = await readResponseWithProgress(response, asset, onProgress, signal);
+      if (bytes.byteLength === 0) {
+        lastError = new Error(`Empty response body from ${url}`);
+        continue;
+      }
+
+      // Persist in Cache API for instant offline/subsequent loads
+      if (cacheStorage) {
+        try {
+          const cache = await cacheStorage.open(PIPER_CACHE_NAME);
+          const contentType =
+            asset === "config" ? "application/json" : "application/octet-stream";
+          const copy = new Uint8Array(bytes.byteLength);
+          copy.set(bytes);
+          await cache.put(
+            cacheKey,
+            new Response(copy.buffer, {
+              status: 200,
+              headers: {
+                "Content-Type": contentType,
+                "Content-Length": String(copy.byteLength),
+              },
+            }),
+          );
+        } catch {
+          // Ignore quota or Cache API write errors; synthesis still succeeds in-memory
+        }
+      }
+
+      return bytes;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        throw err;
+      }
+      lastError = err;
+    }
+  }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new Error(`Failed to fetch Piper asset: ${relativePath}`);
+}
+
+export async function getCachedPiperModelStatus(
+  cacheStorage: CacheStorage | null = getCacheStorage(),
+): Promise<PiperModelCacheStatus> {
+  if (!cacheStorage) {
+    return {
+      cached: false,
+      sizeBytes: 0,
+      voiceId: PIPER_XIAOYA_VOICE_ID,
+    };
+  }
+  try {
+    const cache = await cacheStorage.open(PIPER_CACHE_NAME);
+    const [modelRes, configRes] = await Promise.all([
+      cache.match(buildCanonicalCacheKey(PIPER_XIAOYA_MODEL_PATH)),
+      cache.match(buildCanonicalCacheKey(PIPER_XIAOYA_CONFIG_PATH)),
+    ]);
+
+    if (!modelRes || !configRes) {
+      return {
+        cached: false,
+        sizeBytes: 0,
+        voiceId: PIPER_XIAOYA_VOICE_ID,
+      };
+    }
+
+    const resolveSize = async (res: Response): Promise<number> => {
+      const headerLen = res.headers.get("content-length");
+      const parsed = headerLen ? Number.parseInt(headerLen, 10) : NaN;
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+      const buf = await res.clone().arrayBuffer();
+      return buf.byteLength;
+    };
+
+    const [modelSize, configSize] = await Promise.all([
+      resolveSize(modelRes),
+      resolveSize(configRes),
+    ]);
+
+    return {
+      cached: modelSize > 0 && configSize > 0,
+      sizeBytes: modelSize + configSize,
+      voiceId: PIPER_XIAOYA_VOICE_ID,
+    };
+  } catch {
+    return {
+      cached: false,
+      sizeBytes: 0,
+      voiceId: PIPER_XIAOYA_VOICE_ID,
+    };
+  }
+}
+
+export async function clearCachedPiperModel(
+  cacheStorage: CacheStorage | null = getCacheStorage(),
+): Promise<boolean> {
+  if (!cacheStorage) return false;
+  try {
+    return await cacheStorage.delete(PIPER_CACHE_NAME);
+  } catch {
+    return false;
+  }
+}

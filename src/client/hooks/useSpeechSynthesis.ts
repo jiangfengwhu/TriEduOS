@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { detectMessageSourceLocale } from "@/lib/messaging-utils";
+import {
+  getTtsEnginePreference,
+  isAnyTtsSupported,
+  isBrowserSpeechSynthesisSupported,
+  stopAllTts,
+  subscribeTtsEnginePreference,
+  ttsService,
+  type TtsActiveEngine,
+} from "@/lib/tts";
 
 export type SpeechRate = 0.8 | 1 | 1.25;
 export type SpeechStatus = "idle" | "speaking" | "paused";
@@ -12,12 +21,7 @@ export function detectSpeechLang(text: string): "zh-CN" | "en-US" {
 }
 
 export function isSpeechSynthesisSupported(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    "speechSynthesis" in window &&
-    typeof window.speechSynthesis !== "undefined" &&
-    typeof SpeechSynthesisUtterance !== "undefined"
-  );
+  return isBrowserSpeechSynthesisSupported();
 }
 
 export interface UseSpeechSynthesisReturn {
@@ -25,6 +29,10 @@ export interface UseSpeechSynthesisReturn {
   status: SpeechStatus;
   rate: SpeechRate;
   activeId: string | null;
+  engine: TtsActiveEngine;
+  isLoadingModel: boolean;
+  modelLoadProgress: number | null;
+  fallbackReason: string | null;
   setRate: (nextRate: SpeechRate) => void;
   cycleRate: () => SpeechRate;
   speak: (text: string, id?: string) => void;
@@ -36,10 +44,15 @@ export interface UseSpeechSynthesisReturn {
 let activeSpeechOwnerToken: symbol | null = null;
 
 export function useSpeechSynthesis(initialRate: SpeechRate = 1): UseSpeechSynthesisReturn {
-  const isSupported = isSpeechSynthesisSupported();
+  const isSupported = isAnyTtsSupported();
   const [status, setStatus] = useState<SpeechStatus>("idle");
   const [rate, setRateState] = useState<SpeechRate>(initialRate);
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [engine, setEngine] = useState<TtsActiveEngine>(() => getTtsEnginePreference());
+  const [isLoadingModel, setIsLoadingModel] = useState<boolean>(false);
+  const [modelLoadProgress, setModelLoadProgress] = useState<number | null>(null);
+  const [fallbackReason, setFallbackReason] = useState<string | null>(null);
+
   const currentTextRef = useRef<string>("");
   const currentIdRef = useRef<string | null>(null);
   const rateRef = useRef<SpeechRate>(initialRate);
@@ -50,6 +63,14 @@ export function useSpeechSynthesis(initialRate: SpeechRate = 1): UseSpeechSynthe
   if (ownerTokenRef.current === null) {
     ownerTokenRef.current = Symbol("speech-synthesis-owner");
   }
+
+  useEffect(() => {
+    return subscribeTtsEnginePreference((pref) => {
+      if (statusRef.current === "idle") {
+        setEngine(pref);
+      }
+    });
+  }, []);
 
   const updateStatus = useCallback((next: SpeechStatus) => {
     statusRef.current = next;
@@ -62,14 +83,17 @@ export function useSpeechSynthesis(initialRate: SpeechRate = 1): UseSpeechSynthe
     utteranceSeqRef.current += 1;
     if (activeSpeechOwnerToken === ownerTokenRef.current || statusRef.current !== "idle") {
       try {
-        window.speechSynthesis.cancel();
+        stopAllTts();
       } catch {
-        // Ignore browser speechSynthesis cancellation errors
+        // Ignore TTS cancellation errors
       }
       if (activeSpeechOwnerToken === ownerTokenRef.current) {
         activeSpeechOwnerToken = null;
       }
     }
+    setIsLoadingModel(false);
+    setModelLoadProgress(null);
+    setFallbackReason(null);
     updateStatus("idle");
     setActiveId(null);
     currentTextRef.current = "";
@@ -86,73 +110,50 @@ export function useSpeechSynthesis(initialRate: SpeechRate = 1): UseSpeechSynthe
       utteranceSeqRef.current = seq;
       pendingRateRestartRef.current = false;
 
-      try {
-        activeSpeechOwnerToken = ownerTokenRef.current;
-        window.speechSynthesis.cancel();
-        const utterance = new SpeechSynthesisUtterance(cleaned);
-        const lang = detectSpeechLang(cleaned);
-        utterance.lang = lang;
-        utterance.rate = nextRate;
+      const resolvedId = id ?? "__default__";
+      currentTextRef.current = cleaned;
+      currentIdRef.current = resolvedId;
+      activeSpeechOwnerToken = ownerTokenRef.current;
+      setActiveId(resolvedId);
 
-        const voices =
-          typeof window.speechSynthesis.getVoices === "function"
-            ? window.speechSynthesis.getVoices()
-            : [];
-        if (voices.length > 0) {
-          const langPrefix = lang.toLowerCase();
-          const baseLang = langPrefix.split("-")[0];
-          const preferred =
-            voices.find((v) => v.lang.toLowerCase() === langPrefix) ??
-            voices.find((v) => v.lang.toLowerCase().startsWith(baseLang));
-          if (preferred) {
-            utterance.voice = preferred;
+      ttsService.speak(cleaned, nextRate, {
+        onStateChange: (snapshot) => {
+          if (utteranceSeqRef.current !== seq) return;
+          setEngine(snapshot.engine);
+          setFallbackReason(snapshot.fallbackReason);
+          if (snapshot.status === "loading") {
+            setIsLoadingModel(true);
+            setModelLoadProgress(snapshot.progress);
+            updateStatus("speaking");
+          } else if (snapshot.status === "speaking") {
+            setIsLoadingModel(false);
+            setModelLoadProgress(null);
+            updateStatus("speaking");
+          } else if (snapshot.status === "paused") {
+            setIsLoadingModel(false);
+            setModelLoadProgress(null);
+            updateStatus("paused");
+          } else {
+            setIsLoadingModel(false);
+            setModelLoadProgress(null);
+            if (activeSpeechOwnerToken === ownerTokenRef.current) {
+              activeSpeechOwnerToken = null;
+            }
+            updateStatus("idle");
+            setActiveId(null);
           }
-        }
-
-        const resolvedId = id ?? "__default__";
-        currentTextRef.current = cleaned;
-        currentIdRef.current = resolvedId;
-
-        utterance.onstart = () => {
+        },
+        onEnd: () => {
           if (utteranceSeqRef.current !== seq) return;
-          updateStatus("speaking");
-          setActiveId(resolvedId);
-        };
-        utterance.onpause = () => {
-          if (utteranceSeqRef.current !== seq) return;
-          updateStatus("paused");
-        };
-        utterance.onresume = () => {
-          if (utteranceSeqRef.current !== seq) return;
-          updateStatus("speaking");
-        };
-        utterance.onend = () => {
-          if (utteranceSeqRef.current !== seq) return;
+          setIsLoadingModel(false);
+          setModelLoadProgress(null);
           if (activeSpeechOwnerToken === ownerTokenRef.current) {
             activeSpeechOwnerToken = null;
           }
           updateStatus("idle");
           setActiveId(null);
-        };
-        utterance.onerror = () => {
-          if (utteranceSeqRef.current !== seq) return;
-          if (activeSpeechOwnerToken === ownerTokenRef.current) {
-            activeSpeechOwnerToken = null;
-          }
-          updateStatus("idle");
-          setActiveId(null);
-        };
-
-        updateStatus("speaking");
-        setActiveId(resolvedId);
-        window.speechSynthesis.speak(utterance);
-      } catch {
-        if (activeSpeechOwnerToken === ownerTokenRef.current) {
-          activeSpeechOwnerToken = null;
-        }
-        updateStatus("idle");
-        setActiveId(null);
-      }
+        },
+      });
     },
     [isSupported, updateStatus],
   );
@@ -167,7 +168,7 @@ export function useSpeechSynthesis(initialRate: SpeechRate = 1): UseSpeechSynthe
   const pause = useCallback(() => {
     if (!isSupported) return;
     try {
-      window.speechSynthesis.pause();
+      ttsService.pause();
       updateStatus("paused");
     } catch {
       // Ignore
@@ -182,7 +183,7 @@ export function useSpeechSynthesis(initialRate: SpeechRate = 1): UseSpeechSynthe
       return;
     }
     try {
-      window.speechSynthesis.resume();
+      ttsService.resume();
       updateStatus("speaking");
     } catch {
       // Ignore
@@ -216,7 +217,7 @@ export function useSpeechSynthesis(initialRate: SpeechRate = 1): UseSpeechSynthe
       if (isSupported && activeSpeechOwnerToken === token) {
         activeSpeechOwnerToken = null;
         try {
-          window.speechSynthesis.cancel();
+          stopAllTts();
         } catch {
           // Ignore cleanup errors
         }
@@ -229,6 +230,10 @@ export function useSpeechSynthesis(initialRate: SpeechRate = 1): UseSpeechSynthe
     status,
     rate,
     activeId,
+    engine,
+    isLoadingModel,
+    modelLoadProgress,
+    fallbackReason,
     setRate,
     cycleRate,
     speak,
