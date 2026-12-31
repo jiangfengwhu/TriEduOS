@@ -203,7 +203,7 @@ vi.mock("@/features/shared/ClassCommentThread", () => ({
 }));
 
 import { Stamp } from "@/components/ui/stamp";
-import { RedPenGradingPanel } from "@/features/teacher/TeacherAssignmentsView";
+import { RedPenGradingPanel } from "@/features/teacher/TeacherRedPenGradingPanel";
 
 // =================== 轻量级内存 DOM 垫片（供 React 19 createRoot 在 Node 环境运行） ===================
 
@@ -695,7 +695,7 @@ describe("红笔批改面板：Stamp 种子稳定化与子区域/评论流重渲
     expect(stampSrc).toContain("React.useMemo(");
 
     const viewSrc = readFileSync(
-      resolve(process.cwd(), "src/client/features/teacher/TeacherAssignmentsView.tsx"),
+      resolve(process.cwd(), "src/client/features/teacher/TeacherRedPenGradingPanel.tsx"),
       "utf8",
     );
     expect(viewSrc).not.toContain("seed={`score-stamp-${scoreInput}`}");

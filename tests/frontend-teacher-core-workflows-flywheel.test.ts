@@ -132,7 +132,10 @@ describe("教师端 7 项核心工作流与 4 项跨页飞轮：API 契约守卫
     expect(gradebookSrc).toContain('data-testid="gradebook-heatmap-toggle"');
     expect(gradebookSrc).toContain("normalizeRemediationContext");
 
-    const assignmentsSrc = readClient("features/teacher/TeacherAssignmentsView.tsx");
+    const assignmentsSrc = [
+      readClient("features/teacher/TeacherAssignmentsView.tsx"),
+      readClient("features/teacher/TeacherRedPenGradingPanel.tsx"),
+    ].join("\n");
     expect(assignmentsSrc).toContain("collectQuestionsFromAssignmentApi");
     expect(assignmentsSrc).toContain("getAssignmentQuestionAnalyticsApi");
     expect(assignmentsSrc).toContain("buildQuestionAnalyticsRemediationContext");

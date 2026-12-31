@@ -130,10 +130,16 @@ describe("纸质作业批量扫卷归档与跨角色可打印错题巩固卷闭�
     expect(css).toContain("break-before: page");
     expect(css).toContain("body.printing-worksheet");
 
-    const teacherAssignmentsSrc = readFileSync(
-      resolve(ROOT, "src/client/features/teacher/TeacherAssignmentsView.tsx"),
-      "utf8",
-    );
+    const teacherAssignmentsSrc = [
+      readFileSync(
+        resolve(ROOT, "src/client/features/teacher/TeacherAssignmentsView.tsx"),
+        "utf8",
+      ),
+      readFileSync(
+        resolve(ROOT, "src/client/features/teacher/TeacherAssignmentEditorDrawer.tsx"),
+        "utf8",
+      ),
+    ].join("\n");
     expect(teacherAssignmentsSrc).toContain("setEditingAsg(null);\n      setFormAllowComments(true);");
     expect(teacherAssignmentsSrc).toContain("PaperScanArchiveDialog");
     expect(teacherAssignmentsSrc).toContain("PrintableWorksheetDialog");

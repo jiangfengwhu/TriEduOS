@@ -247,7 +247,7 @@ describe("Wave 71A：简体中文默认语言、K12 术语治理与暗黑模式�
     });
 
     it("TeacherAssignmentsView 截止时间表单项占满两列避免 datetime-local 截断", () => {
-      const assignmentsSrc = readClient("features/teacher/TeacherAssignmentsView.tsx");
+      const assignmentsSrc = readClient("features/teacher/TeacherAssignmentEditorDrawer.tsx");
       expect(assignmentsSrc).toContain('type="datetime-local"');
       expect(assignmentsSrc).toContain("sm:col-span-2");
     });

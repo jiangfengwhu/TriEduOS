@@ -23,7 +23,7 @@ describe("Heavy workflows (>30s) layout guard: main workspace secondary views & 
   }> = [
     {
       name: "教师端 · 作业布置与编辑表单",
-      file: "src/client/features/teacher/TeacherAssignmentsView.tsx",
+      file: "src/client/features/teacher/TeacherAssignmentEditorDrawer.tsx",
       testId: "teacher-assignment-unified-drawer",
       forbidAnySheet: true,
       forbidNestedInterceptPatch: true,
