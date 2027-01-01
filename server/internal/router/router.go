@@ -373,6 +373,7 @@ func New(deps Dependencies) *gin.Engine {
 	})
 	aiMeteringSvc.SetFamilyPackReleaseCallback(billingSvc.ReleaseFamilyAIPackReservation)
 	billingSvc.SetQuotaChangedCallback(aiGovernor.InvalidateQuotaPolicy)
+	paperScanSvc.SetQuotaGovernor(aiGovernor)
 	voiceTranscriptionSvc.SetAdmissionController(aiGovernor.AcquireBackgroundAdmission)
 	voiceTranscriptionSvc.SetUsageHook(aiMeteringSvc.UsageHook())
 
