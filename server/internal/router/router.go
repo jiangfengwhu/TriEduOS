@@ -256,6 +256,7 @@ func New(deps Dependencies) *gin.Engine {
 	parentConferenceSvc := service.NewParentConferenceService(parentConferenceRepo, classRepo, ttRepo)
 	parentConferenceSvc.SetTrustedMeetingDomains(deps.Config.EffectiveTrustedConferenceDomains())
 	parentConferenceSvc.SetErrorRecorder(obsSvc)
+	parentConferenceSvc.SetAuditService(auditSvc)
 	if deps.OnParentConferenceReady != nil {
 		deps.OnParentConferenceReady(parentConferenceSvc)
 	}
