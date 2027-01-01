@@ -3435,15 +3435,17 @@ func (s *AIService) SubmitTutorMasteryCheck(
 		}
 	} else {
 		graded := GradeSubjectiveAnswerSafely(ctx, SafeSubjectiveGradeInput{
-			ProviderConfig: in.RequestProviderConfig,
-			Registry:       s.registry,
-			Student:        student,
-			Subject:        sess.Subject,
-			Question:       q,
-			StudentAnswer:  studentAns,
-			MaxPoints:      pts,
-			AuditDetail:    practiceID,
-			Endpoint:       "student.tutor.mastery_submit",
+			ProviderConfig:   in.RequestProviderConfig,
+			Registry:         s.registry,
+			Student:          student,
+			SessionID:        sessionID,
+			Subject:          sess.Subject,
+			Question:         q,
+			StudentAnswer:    studentAns,
+			MaxPoints:        pts,
+			AuditDetail:      practiceID,
+			Endpoint:         "student.tutor.mastery_submit",
+			OnGuardrailEvent: s.recordGuardrailEvent,
 		})
 		isCorrect = graded.IsCorrect
 		earned = graded.EarnedPoints

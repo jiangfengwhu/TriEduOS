@@ -21,10 +21,19 @@ import (
 )
 
 type MistakeService struct {
-	repo             *repository.MistakeRepository
-	aiRegistry       *ai.Registry
-	examLockChecker  func(ctx context.Context, user *auth.AuthUser) error
-	bktBatchInTxFunc func(ctx context.Context, tx pgx.Tx, observations []KnowledgeObservationInput) ([]*MasteryUpdateResult, error)
+	repo               *repository.MistakeRepository
+	aiRegistry         *ai.Registry
+	examLockChecker    func(ctx context.Context, user *auth.AuthUser) error
+	bktBatchInTxFunc   func(ctx context.Context, tx pgx.Tx, observations []KnowledgeObservationInput) ([]*MasteryUpdateResult, error)
+	guardrailEventSink GuardrailEventSink
+}
+
+// SetGuardrailEventSink 注入主观题护栏事件持久化与危机告警回调（如 aiSvc.RecordGuardrailEvent）。
+func (s *MistakeService) SetGuardrailEventSink(sink GuardrailEventSink) {
+	if s == nil {
+		return
+	}
+	s.guardrailEventSink = sink
 }
 
 // CheckExamAILock 校验学生是否处于活跃限时测验倒计时中；命中时返回 403 EXAM_IN_PROGRESS_AI_LOCKED。
@@ -2460,15 +2469,17 @@ func (s *MistakeService) SubmitPracticeSession(ctx context.Context, student *aut
 			}
 		} else {
 			graded := GradeSubjectiveAnswerSafely(ctx, SafeSubjectiveGradeInput{
-				ProviderConfig: in.RequestProviderConfig,
-				Registry:       s.aiRegistry,
-				Student:        student,
-				Subject:        sess.Subject,
-				Question:       q,
-				StudentAnswer:  studentAns,
-				MaxPoints:      pts,
-				AuditDetail:    sessionID + ":" + q.ID,
-				Endpoint:       "student.practice.subjective_grade",
+				ProviderConfig:   in.RequestProviderConfig,
+				Registry:         s.aiRegistry,
+				Student:          student,
+				SessionID:        derefStr(sess.TutorSessionID),
+				Subject:          sess.Subject,
+				Question:         q,
+				StudentAnswer:    studentAns,
+				MaxPoints:        pts,
+				AuditDetail:      sessionID + ":" + q.ID,
+				Endpoint:         "student.practice.subjective_grade",
+				OnGuardrailEvent: s.guardrailEventSink,
 			})
 			isCorrect = graded.IsCorrect
 			earned = graded.EarnedPoints

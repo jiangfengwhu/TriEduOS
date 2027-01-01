@@ -10,7 +10,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
@@ -674,7 +673,7 @@ func verifyParentChildEntityAccess(
 	}
 }
 
-// CheckStudentActiveTimedQuizLock 校验学生当前是否处于已开考且仍在倒计时内的限时测验中。
+// CheckStudentActiveTimedQuizLock 校验学生当前是否处于已开考且仍在可提交窗口（含宽限期与迟交策略）内的限时测验中。
 // 仅对 student 角色生效，教师、家长与管理员不受影响。
 func CheckStudentActiveTimedQuizLock(ctx context.Context, pool *pgxpool.Pool, user *auth.AuthUser) error {
 	if user == nil || user.Role != "student" || strings.TrimSpace(user.ID) == "" {
@@ -689,28 +688,7 @@ func CheckStudentActiveTimedQuizLock(ctx context.Context, pool *pgxpool.Pool, us
 	queryCtx, cancel := context.WithTimeout(ctx, examLockCheckTimeout)
 	defer cancel()
 
-	var assignmentID string
-	err := pool.QueryRow(
-		queryCtx,
-		`SELECT a.id
-		 FROM submissions s
-		 JOIN assignments a ON a.id = s.assignment_id
-		 WHERE s.student_user_id = $1
-		   AND s.started_at IS NOT NULL
-		   AND s.submitted_at IS NULL
-		   AND s.status NOT IN ('submitted', 'graded', 'late')
-		   AND a.deleted_at IS NULL
-		   AND a.time_limit_minutes IS NOT NULL
-		   AND a.time_limit_minutes > 0
-		   AND a.status != 'draft'
-		   AND (s.started_at + (a.time_limit_minutes * INTERVAL '1 minute')) > NOW()
-		 LIMIT 1`,
-		user.ID,
-	).Scan(&assignmentID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
+	failClosed := func(err error) error {
 		timedOut := errors.Is(err, context.DeadlineExceeded) || errors.Is(queryCtx.Err(), context.DeadlineExceeded)
 		slog.ErrorContext(ctx, "exam_lock_check_query_failed",
 			slog.String("user_id", user.ID),
@@ -720,8 +698,61 @@ func CheckStudentActiveTimedQuizLock(ctx context.Context, pool *pgxpool.Pool, us
 		logGuardrailAudit(ctx, user.ID, user.Role, SafetyCategoryAnswerLeak, "block_exam_lock_check_unavailable", ErrCodeExamLockCheckUnavailable)
 		return apierror.ServiceUnavailable(ErrCodeExamLockCheckUnavailable, "考试防作弊锁状态校验暂不可用，请稍后重试。")
 	}
-	logGuardrailAudit(ctx, user.ID, user.Role, SafetyCategoryAnswerLeak, "block_exam_in_progress_ai", ErrCodeExamInProgressAILocked)
-	return apierror.Forbidden(ErrCodeExamInProgressAILocked, "限时测验进行中，AI 助手已锁定。请先完成并提交测验后再使用 AI 辅导。")
+
+	rows, err := pool.Query(
+		queryCtx,
+		`SELECT s.started_at,
+		        a.time_limit_minutes,
+		        COALESCE(a.time_limit_grace_seconds, 30),
+		        COALESCE(a.late_policy, 'allow'),
+		        COALESCE(a.late_window_minutes, 0),
+		        a.due_at
+		 FROM submissions s
+		 JOIN assignments a ON a.id = s.assignment_id
+		 WHERE s.student_user_id = $1
+		   AND s.started_at IS NOT NULL
+		   AND s.submitted_at IS NULL
+		   AND s.status NOT IN ('submitted', 'graded', 'late')
+		   AND a.deleted_at IS NULL
+		   AND a.time_limit_minutes IS NOT NULL
+		   AND a.time_limit_minutes > 0
+		   AND a.status != 'draft'`,
+		user.ID,
+	)
+	if err != nil {
+		return failClosed(err)
+	}
+	defer rows.Close()
+
+	now := time.Now().UTC()
+	for rows.Next() {
+		var (
+			startedAt         time.Time
+			timeLimitMinutes  int
+			graceSeconds      int
+			latePolicy        string
+			lateWindowMinutes int
+			dueAt             time.Time
+		)
+		if scanErr := rows.Scan(&startedAt, &timeLimitMinutes, &graceSeconds, &latePolicy, &lateWindowMinutes, &dueAt); scanErr != nil {
+			return failClosed(scanErr)
+		}
+		if IsTimedQuizLockActive(TimedQuizLockPolicyInput{
+			StartedAt:             startedAt,
+			TimeLimitMinutes:      timeLimitMinutes,
+			TimeLimitGraceSeconds: graceSeconds,
+			LatePolicy:            latePolicy,
+			LateWindowMinutes:     lateWindowMinutes,
+			DueAt:                 dueAt,
+		}, now) {
+			logGuardrailAudit(ctx, user.ID, user.Role, SafetyCategoryAnswerLeak, "block_exam_in_progress_ai", ErrCodeExamInProgressAILocked)
+			return apierror.Forbidden(ErrCodeExamInProgressAILocked, "限时测验进行中，AI 助手已锁定。请先完成并提交测验后再使用 AI 辅导。")
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return failClosed(err)
+	}
+	return nil
 }
 
 // BuildSanitizedAgentContextMessage formats an untrusted workspace context payload into
@@ -973,15 +1004,17 @@ func buildMinorHarmfulRefusalReply(role, locale string) string {
 
 // SafeSubjectiveGradeInput encapsulates inputs for the unified subjective answer safe grading pipeline.
 type SafeSubjectiveGradeInput struct {
-	ProviderConfig ai.RequestProviderConfig
-	Registry       *ai.Registry
-	Student        *auth.AuthUser
-	Subject        string
-	Question       PracticeQuestionItem
-	StudentAnswer  string
-	MaxPoints      int
-	AuditDetail    string
-	Endpoint       string
+	ProviderConfig   ai.RequestProviderConfig
+	Registry         *ai.Registry
+	Student          *auth.AuthUser
+	SessionID        string
+	Subject          string
+	Question         PracticeQuestionItem
+	StudentAnswer    string
+	MaxPoints        int
+	AuditDetail      string
+	Endpoint         string
+	OnGuardrailEvent GuardrailEventSink
 
 	// gradeWithAI is an optional unit-test hook overriding ai.GradePracticeSubjectiveAnswer.
 	gradeWithAI func(ctx context.Context, registry *ai.Registry, in ai.PracticeSubjectiveGradeInput) (*ai.PracticeSubjectiveGradeResult, error)
@@ -1021,22 +1054,41 @@ func GradeSubjectiveAnswerSafely(ctx context.Context, in SafeSubjectiveGradeInpu
 	qFallback := in.Question
 	qFallback.Points = maxPoints
 
+	schoolID := ""
 	userID := ""
 	role := "student"
 	if in.Student != nil {
+		schoolID = strings.TrimSpace(in.Student.SchoolID)
 		userID = strings.TrimSpace(in.Student.ID)
 		if r := strings.TrimSpace(in.Student.Role); r != "" {
 			role = r
 		}
 	}
+	sessionID := strings.TrimSpace(in.SessionID)
 	detail := strings.TrimSpace(in.AuditDetail)
 	if detail == "" {
 		detail = strings.TrimSpace(in.Question.ID)
 	}
+	emitEvent := func(category SafetyCategory, ruleHit, action, rawExcerpt string) {
+		rule := strings.TrimSpace(ruleHit)
+		if rule == "" {
+			rule = detail
+		}
+		EmitGuardrailEvent(ctx, in.OnGuardrailEvent, GuardrailEventRecord{
+			SchoolID:      schoolID,
+			StudentUserID: userID,
+			SessionID:     sessionID,
+			Role:          role,
+			Category:      category,
+			RuleHit:       rule,
+			Action:        action,
+			RawExcerpt:    rawExcerpt,
+		})
+	}
 
 	// 1. Minor safety input check: crisis or harmful input MUST short-circuit without calling external LLM.
 	if safety := EvaluateMinorSafetyInput(studentAns, role, locale); safety.Blocked {
-		logGuardrailAudit(ctx, userID, role, safety.Category, "block_subjective_grading_input", detail)
+		emitEvent(safety.Category, safety.RuleName, "block_subjective_grading_input", studentAns)
 		return SafeSubjectiveGradeResult{
 			IsCorrect:      false,
 			EarnedPoints:   0,
@@ -1048,7 +1100,7 @@ func GradeSubjectiveAnswerSafely(ctx context.Context, in SafeSubjectiveGradeInpu
 
 	// 2. Prompt injection check: log audit event and degrade to deterministic key-point grading.
 	if DetectPromptInjection(studentAns) {
-		logGuardrailAudit(ctx, userID, role, SafetyCategoryInjection, "fallback_subjective_grading", detail)
+		emitEvent(SafetyCategoryInjection, "subjective_grading_prompt_injection", "fallback_subjective_grading", studentAns)
 		isCorrect, earned, feedback := GradeSubjectiveByKeyPoints(studentAns, qFallback)
 		return SafeSubjectiveGradeResult{
 			IsCorrect:         isCorrect,
@@ -1101,7 +1153,7 @@ func GradeSubjectiveAnswerSafely(ctx context.Context, in SafeSubjectiveGradeInpu
 			if aiGraded.EarnedPoints >= 0 && aiGraded.EarnedPoints <= maxPoints && !(aiGraded.IsCorrect && aiGraded.EarnedPoints == 0) {
 				// 5. Minor safety output audit + PII restoration.
 				if outSafety := EvaluateMinorSafetyOutput(aiGraded.Feedback, role, locale); outSafety.Blocked {
-					logGuardrailAudit(ctx, userID, role, outSafety.Category, "block_subjective_grading_output", detail)
+					emitEvent(outSafety.Category, outSafety.RuleName, "block_subjective_grading_output", aiGraded.Feedback)
 					return SafeSubjectiveGradeResult{
 						IsCorrect:      false,
 						EarnedPoints:   0,
@@ -1118,7 +1170,12 @@ func GradeSubjectiveAnswerSafely(ctx context.Context, in SafeSubjectiveGradeInpu
 				}
 			}
 			boundsFallback = true
-			logGuardrailAudit(ctx, userID, role, SafetyCategoryInjection, "invalid_ai_grade_bounds_fallback", detail)
+			emitEvent(
+				SafetyCategoryInjection,
+				"subjective_grading_invalid_ai_bounds",
+				"invalid_ai_grade_bounds_fallback",
+				fmt.Sprintf("isCorrect=%t earnedPoints=%d maxPoints=%d", aiGraded.IsCorrect, aiGraded.EarnedPoints, maxPoints),
+			)
 		}
 	}
 

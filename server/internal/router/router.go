@@ -299,6 +299,7 @@ func New(deps Dependencies) *gin.Engine {
 	aiSvc.SetStorage(deps.Storage)
 	aiSvc.SetStorageDownloader(storageSvc)
 	aiSvc.SetClassMistakesAnalyticsProvider(twSvc)
+	mistakeSvc.SetGuardrailEventSink(aiSvc.RecordGuardrailEvent)
 	var aiMeteringStore repository.AIMeteringStore = deps.AIMeteringStore
 	if aiMeteringStore == nil {
 		aiMeteringStore = aiRepo
