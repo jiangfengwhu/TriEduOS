@@ -2516,6 +2516,54 @@ func (s *BillingService) ConfirmSandboxFamilyAIPack(
 	return res.FamilyPack, nil
 }
 
+// CancelFamilyAIPack 严格仅允许家长角色取消归属当前学校与自身的待支付家庭 AI 加量包订单，
+// 通过仓储条件更新防止与异步支付成功 Webhook 竞态覆写，并写入审计日志。
+func (s *BillingService) CancelFamilyAIPack(
+	ctx context.Context,
+	user *auth.AuthUser,
+	packID string,
+) (*repository.FamilyAIPack, error) {
+	if user == nil || strings.TrimSpace(user.ID) == "" {
+		return nil, apierror.Unauthorized("UNAUTHORIZED", "请先登录后再操作")
+	}
+	if strings.TrimSpace(user.Role) != "parent" {
+		return nil, apierror.Forbidden("MINOR_PAYMENT_FORBIDDEN", "依据 K-12 未成年人支付保护规范，仅限家长账号取消家庭 AI 加量包订单")
+	}
+	schoolID := strings.TrimSpace(user.SchoolID)
+	if schoolID == "" {
+		return nil, apierror.Forbidden("FORBIDDEN", "当前家长账号未绑定学校")
+	}
+	pid := strings.TrimSpace(packID)
+	if pid == "" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "家庭 AI 加量包订单 ID 不能为空")
+	}
+	if s == nil || s.store == nil {
+		return nil, apierror.Internal("家庭加量包服务未就绪")
+	}
+
+	cancelled, err := s.store.CancelFamilyAIPack(ctx, schoolID, user.ID, pid)
+	if err != nil {
+		return nil, err
+	}
+	if s.auditSvc != nil {
+		_ = s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     schoolID,
+			ActorID:      user.ID,
+			ActorRole:    user.Role,
+			Action:       "billing.family_ai_pack_order_cancelled",
+			ResourceType: "family_ai_pack",
+			ResourceID:   cancelled.ID,
+			AfterSnapshot: map[string]any{
+				"orderNo":    cancelled.OrderNo,
+				"packCode":   cancelled.PackCode,
+				"priceCents": cancelled.PriceCents,
+				"status":     cancelled.Status,
+			},
+		})
+	}
+	return cancelled, nil
+}
+
 // RefundFamilyAIPack 仅限绑定家长对未使用（used_tokens == 0）且在退款窗口内的生效加量包发起原路退款。
 // 采用两阶段状态机：先在数据库事务内 FOR UPDATE 锁定并校验状态、消耗量、在途预占与窗口，
 // 原子推进至 refund_pending 冻结额度并释放行锁，再携带持久化幂等键调用外部网关，

@@ -386,6 +386,7 @@ func (h *AIHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/ai/family-packs/me", parentOnly, h.listMyFamilyAIPacks)
 	api.POST("/ai/family-packs/purchase", parentOnly, h.purchaseFamilyAIPack)
 	api.POST("/ai/family-packs/:id/confirm-sandbox", parentOnly, h.confirmSandboxFamilyAIPack)
+	api.POST("/ai/family-packs/:id/cancel", requireAuth, h.cancelFamilyAIPack)
 	api.POST("/ai/family-packs/:id/refund", parentOnly, h.refundFamilyAIPack)
 	api.POST("/ai/family-packs/notify-parent", studentOnly, h.notifyParentFamilyPack)
 	api.GET("/ai/providers", requireAuth, h.listProviders)
@@ -836,6 +837,20 @@ func (h *AIHandler) confirmSandboxFamilyAIPack(c *gin.Context) {
 		return
 	}
 	pack, err := h.billingSvc.ConfirmSandboxFamilyAIPack(c.Request.Context(), h.currentUser(c), strings.TrimSpace(c.Param("id")))
+	h.writeJSON(c, http.StatusOK, gin.H{"pack": pack}, err)
+}
+
+func (h *AIHandler) cancelFamilyAIPack(c *gin.Context) {
+	user := h.currentUser(c)
+	if user == nil || strings.TrimSpace(user.Role) != "parent" {
+		h.writeError(c, apierror.Forbidden("MINOR_PAYMENT_FORBIDDEN", "依据 K-12 未成年人支付保护规范，仅限家长账号取消家庭 AI 加量包订单"))
+		return
+	}
+	if h == nil || h.billingSvc == nil {
+		h.writeError(c, apierror.ServiceUnavailable("BILLING_UNAVAILABLE", "家庭 AI 加量包服务暂未启用"))
+		return
+	}
+	pack, err := h.billingSvc.CancelFamilyAIPack(c.Request.Context(), user, strings.TrimSpace(c.Param("id")))
 	h.writeJSON(c, http.StatusOK, gin.H{"pack": pack}, err)
 }
 

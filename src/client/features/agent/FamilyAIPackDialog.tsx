@@ -1,5 +1,14 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CreditCard, Lock, Receipt, RotateCcw, ShoppingBag, Sparkles } from "lucide-react";
+import {
+  CreditCard,
+  Lock,
+  Receipt,
+  RefreshCw,
+  RotateCcw,
+  ShoppingBag,
+  Sparkles,
+  XCircle,
+} from "lucide-react";
 import type { WorkspaceRole } from "@shared/types";
 import {
   confirmSandboxFamilyAIPack,
@@ -11,6 +20,7 @@ import {
   type FamilyAIPackRecord,
   type PaymentGatewayMeta,
 } from "@/api";
+import { cancelFamilyAIPack } from "./family-ai-pack-api";
 import { useIsSandbox } from "@/core";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -91,7 +101,7 @@ function formatPriceYuan(priceCents: number): string {
   return `¥${(priceCents / 100).toFixed(priceCents % 100 === 0 ? 0 : 2)}`;
 }
 
-function familyPackStatusLabel(status: FamilyAIPackRecord["status"]): string {
+export function familyPackStatusLabel(status: FamilyAIPackRecord["status"]): string {
   switch (status) {
     case "pending":
       return "待支付确认";
@@ -101,8 +111,12 @@ function familyPackStatusLabel(status: FamilyAIPackRecord["status"]): string {
       return "已用尽";
     case "expired":
       return "已过期";
+    case "refund_pending":
+      return "退款处理中";
     case "refunded":
       return "已退款";
+    case "cancelled":
+      return "已取消";
     default:
       return status;
   }
@@ -124,7 +138,10 @@ export function FamilyAIPackPanel({
   const [myPacks, setMyPacks] = useState<FamilyAIPackRecord[]>([]);
   const [purchasingPackCode, setPurchasingPackCode] = useState<string | null>(null);
   const [busyPackId, setBusyPackId] = useState<string | null>(null);
+  const [refreshingPacks, setRefreshingPacks] = useState(false);
+  const [pollTimedOut, setPollTimedOut] = useState(false);
   const [pendingRefundPack, setPendingRefundPack] = useState<FamilyAIPackRecord | null>(null);
+  const [pendingCancelPack, setPendingCancelPack] = useState<FamilyAIPackRecord | null>(null);
   const [checkoutPreviewOpen, setCheckoutPreviewOpen] = useState(false);
   const [pendingCheckout, setPendingCheckout] = useState<{
     pack: FamilyAIPackRecord;
@@ -171,7 +188,9 @@ export function FamilyAIPackPanel({
   useEffect(() => {
     if (!active || role !== "parent") {
       stopPolling();
+      setPollTimedOut(false);
       setPendingRefundPack(null);
+      setPendingCancelPack(null);
       setCheckoutPreviewOpen(false);
       return;
     }
@@ -187,12 +206,14 @@ export function FamilyAIPackPanel({
   const startPollingForPack = useCallback(
     (pack: FamilyAIPackRecord, checkoutUrl?: string) => {
       stopPolling();
+      setPollTimedOut(false);
       setPendingCheckout({ pack, checkoutUrl, isSandboxGateway: false });
       let attempts = 0;
       pollRef.current = setInterval(() => {
         attempts += 1;
         if (attempts > 40) {
           stopPolling();
+          setPollTimedOut(true);
           return;
         }
         void fetchMyFamilyAIPacks()
@@ -202,12 +223,18 @@ export function FamilyAIPackPanel({
             const matched = list.find((p) => p.id === pack.id);
             if (matched && matched.status === "active") {
               stopPolling();
+              setPollTimedOut(false);
               setPendingCheckout(null);
               setCheckoutPreviewOpen(false);
               toast.success(
                 `「${matched.packName}」（订单 ${matched.orderNo}）已支付激活，+${matched.totalTokens.toLocaleString()} Tokens 已生效！`,
               );
               onPurchased?.(matched);
+            } else if (matched && matched.status === "cancelled") {
+              stopPolling();
+              setPollTimedOut(false);
+              setPendingCheckout(null);
+              setCheckoutPreviewOpen(false);
             }
           })
           .catch(() => {
@@ -216,6 +243,58 @@ export function FamilyAIPackPanel({
       }, 3000);
     },
     [onPurchased, stopPolling],
+  );
+
+  const handleResumeCheckout = useCallback(
+    (pack: FamilyAIPackRecord) => {
+      if (role !== "parent" || !pack.checkoutUrl) return;
+      startPollingForPack(pack, pack.checkoutUrl);
+      setCheckoutPreviewOpen(true);
+    },
+    [role, startPollingForPack],
+  );
+
+  const handleRefreshFamilyPacks = useCallback(
+    async (targetPack?: FamilyAIPackRecord) => {
+      if (role !== "parent") return;
+      setRefreshingPacks(true);
+      try {
+        const res = await fetchMyFamilyAIPacks();
+        const list = res.packs ?? [];
+        setMyPacks(list);
+        const watchedId = targetPack?.id ?? pendingCheckout?.pack.id;
+        if (watchedId) {
+          const matched = list.find((p) => p.id === watchedId);
+          if (matched && matched.status === "active") {
+            stopPolling();
+            setPollTimedOut(false);
+            setPendingCheckout(null);
+            setCheckoutPreviewOpen(false);
+            toast.success(
+              `「${matched.packName}」（订单 ${matched.orderNo}）已支付激活，+${matched.totalTokens.toLocaleString()} Tokens 已生效！`,
+            );
+            onPurchased?.(matched);
+            return;
+          }
+          if (matched && matched.status === "cancelled") {
+            stopPolling();
+            setPollTimedOut(false);
+            setPendingCheckout(null);
+            setCheckoutPreviewOpen(false);
+            toast.info(`订单 ${matched.orderNo} 已取消。`);
+            return;
+          }
+          toast.info("暂未收到支付到账确认，如已完成付款请稍候片刻再次刷新状态。");
+        } else {
+          toast.success("已刷新家庭 AI 加量包订单状态");
+        }
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "刷新家庭 AI 加量包状态失败");
+      } finally {
+        setRefreshingPacks(false);
+      }
+    },
+    [onPurchased, pendingCheckout?.pack.id, role, stopPolling],
   );
 
   const handlePurchase = useCallback(
@@ -311,6 +390,61 @@ export function FamilyAIPackPanel({
     void handleRefundPack(targetPack);
   }, [handleRefundPack, pendingRefundPack]);
 
+  const handleCancelPack = useCallback(
+    async (pack: FamilyAIPackRecord) => {
+      if (role !== "parent") return;
+      if (isSandbox) {
+        toast.warning(
+          "当前处于 30 秒只读体验模式，已拦截「取消待支付订单」。请登录正式家长账号后继续。",
+        );
+        return;
+      }
+      setBusyPackId(pack.id);
+      try {
+        const res = await cancelFamilyAIPack(pack.id);
+        setMyPacks((prev) => prev.map((p) => (p.id === pack.id ? res.pack : p)));
+        if (pendingCheckout?.pack.id === pack.id) {
+          stopPolling();
+          setPollTimedOut(false);
+          setPendingCheckout(null);
+          setCheckoutPreviewOpen(false);
+        }
+        toast.success(`待支付订单 ${pack.orderNo} 已取消`);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "取消待支付订单失败");
+        // 若与异步 Webhook 激活竞态导致拒绝取消，立即刷新列表同步最新生效状态
+        void fetchMyFamilyAIPacks()
+          .then((latest) => {
+            const list = latest.packs ?? [];
+            setMyPacks(list);
+            const matched = list.find((p) => p.id === pack.id);
+            if (matched && matched.status === "active") {
+              if (pendingCheckout?.pack.id === pack.id) {
+                stopPolling();
+                setPollTimedOut(false);
+                setPendingCheckout(null);
+                setCheckoutPreviewOpen(false);
+              }
+              onPurchased?.(matched);
+            }
+          })
+          .catch(() => {
+            // 忽略同步失败
+          });
+      } finally {
+        setBusyPackId(null);
+      }
+    },
+    [isSandbox, onPurchased, pendingCheckout?.pack.id, role, stopPolling],
+  );
+
+  const handleConfirmCancelPack = useCallback(() => {
+    if (!pendingCancelPack) return;
+    const targetPack = pendingCancelPack;
+    setPendingCancelPack(null);
+    void handleCancelPack(targetPack);
+  }, [handleCancelPack, pendingCancelPack]);
+
   // K-12 支付合规红线：绝对禁止在非家长角色界面渲染任何加量包支付面板
   if (role !== "parent") {
     return null;
@@ -360,21 +494,47 @@ export function FamilyAIPackPanel({
         >
           <span>
             待支付订单 <span className="font-mono font-semibold">{pendingCheckout.pack.orderNo}</span>
-            {pendingCheckout.isSandboxGateway
-              ? "（沙盒通道）"
-              : " · 等待收银台支付与 Webhook 回调..."}
+            {pendingCheckout.isSandboxGateway ? (
+              "（沙盒通道）"
+            ) : pollTimedOut ? (
+              <span data-testid="family-pack-poll-timeout-hint">
+                {" "}
+                · 支付结果确认较慢，如已完成付款请点击刷新状态
+              </span>
+            ) : (
+              " · 等待收银台支付与 Webhook 回调..."
+            )}
           </span>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             {pendingCheckout.checkoutUrl && !pendingCheckout.isSandboxGateway ? (
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
                 data-testid="open-family-pack-checkout-btn"
-                onClick={() => setCheckoutPreviewOpen(true)}
+                onClick={() => {
+                  if (pollTimedOut) {
+                    handleResumeCheckout(pendingCheckout.pack);
+                  } else {
+                    setCheckoutPreviewOpen(true);
+                  }
+                }}
               >
                 <CreditCard className="size-3.5" />
                 <span>前往收银台</span>
+              </Button>
+            ) : null}
+            {!pendingCheckout.isSandboxGateway ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={refreshingPacks}
+                data-testid="refresh-pending-family-pack-btn"
+                onClick={() => void handleRefreshFamilyPacks(pendingCheckout.pack)}
+              >
+                <RefreshCw className="size-3.5" />
+                <span>{refreshingPacks ? "刷新中..." : "刷新状态"}</span>
               </Button>
             ) : null}
             {pendingCheckout.isSandboxGateway ? (
@@ -441,9 +601,22 @@ export function FamilyAIPackPanel({
 
       {myPacks.length > 0 ? (
         <div className="space-y-2 border-t border-line-soft pt-3">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-ink">
-            <Receipt className="size-3.5 text-ink-you" />
-            <span>已购家庭加量包与电子收据</span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-ink">
+              <Receipt className="size-3.5 text-ink-you" />
+              <span>已购家庭加量包与电子收据</span>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={refreshingPacks}
+              data-testid="refresh-family-packs-list-btn"
+              onClick={() => void handleRefreshFamilyPacks()}
+            >
+              <RefreshCw className="size-3.5" />
+              <span>{refreshingPacks ? "刷新中..." : "刷新状态"}</span>
+            </Button>
           </div>
           <ScrollCueContainer
             direction="vertical"
@@ -453,6 +626,7 @@ export function FamilyAIPackPanel({
             {myPacks.map((pack) => {
               const packBusy = busyPackId === pack.id;
               const { canRefund, expiredWindow } = evaluateFamilyPackRefundEligibility(pack);
+              const isLivePending = pack.status === "pending" && !gatewayMeta?.isSandbox;
               return (
                 <div
                   key={pack.id}
@@ -469,7 +643,7 @@ export function FamilyAIPackPanel({
                       {formatPriceYuan(pack.priceCents)}
                     </p>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     {pack.status === "pending" && gatewayMeta?.isSandbox ? (
                       <Button
                         type="button"
@@ -479,6 +653,44 @@ export function FamilyAIPackPanel({
                         onClick={() => void handleConfirmSandboxPack(pack.id)}
                       >
                         沙盒确认
+                      </Button>
+                    ) : null}
+                    {isLivePending && pack.checkoutUrl ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={packBusy}
+                        data-testid={`resume-family-pack-checkout-btn-${pack.id}`}
+                        onClick={() => handleResumeCheckout(pack)}
+                      >
+                        <CreditCard className="size-3.5" />
+                        <span>前往收银台</span>
+                      </Button>
+                    ) : null}
+                    {isLivePending ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={packBusy || refreshingPacks}
+                        data-testid={`refresh-family-pack-btn-${pack.id}`}
+                        onClick={() => void handleRefreshFamilyPacks(pack)}
+                      >
+                        <RefreshCw className="size-3.5" />
+                        <span>刷新状态</span>
+                      </Button>
+                    ) : null}
+                    {pack.status === "pending" ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={packBusy}
+                        data-testid={`cancel-family-pack-btn-${pack.id}`}
+                        onClick={() => setPendingCancelPack(pack)}
+                      >
+                        <XCircle className="size-3.5" />
+                        <span>取消订单</span>
                       </Button>
                     ) : null}
                     {canRefund ? (
@@ -572,6 +784,59 @@ export function FamilyAIPackPanel({
                 onClick={handleConfirmRefundPack}
               >
                 确认退款
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        ) : null}
+      </AlertDialog>
+
+      <AlertDialog
+        open={Boolean(pendingCancelPack)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) {
+            setPendingCancelPack(null);
+          }
+        }}
+      >
+        {pendingCancelPack ? (
+          <AlertDialogContent
+            tone="danger"
+            data-testid="family-pack-cancel-confirm-dialog"
+          >
+            <AlertDialogHeader>
+              <AlertDialogTitle>确认取消待支付家庭 AI 加量包订单？</AlertDialogTitle>
+              <AlertDialogDescription asChild>
+                <div className="space-y-2 text-xs leading-relaxed text-ink-muted">
+                  <p>取消后该笔待支付订单将作废，若需加量请重新选择档位下单：</p>
+                  <div className="space-y-1 rounded-sm border border-line-soft bg-paper-shade/40 px-3 py-2 text-ink">
+                    <p>
+                      加量包名称：<span className="font-semibold">{pendingCancelPack.packName}</span>
+                    </p>
+                    <p>
+                      订单号：
+                      <span className="font-mono font-semibold">{pendingCancelPack.orderNo}</span>
+                    </p>
+                    <p>
+                      待付金额：
+                      <span className="font-mono font-semibold tabular-nums">
+                        {formatPriceYuan(pendingCancelPack.priceCents)}
+                      </span>
+                    </p>
+                  </div>
+                  <p>若您已在收银台完成付款，系统将自动保留已激活订单并拒绝作废。</p>
+                </div>
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel data-testid="family-pack-cancel-dismiss-btn">
+                暂不取消
+              </AlertDialogCancel>
+              <AlertDialogAction
+                variant="destructive"
+                data-testid="family-pack-cancel-confirm-btn"
+                onClick={handleConfirmCancelPack}
+              >
+                确认取消
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>
