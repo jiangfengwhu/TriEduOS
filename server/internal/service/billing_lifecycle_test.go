@@ -524,12 +524,163 @@ func (s *stubBillingStore) CancelBillingOrder(_ context.Context, schoolID, order
 	return &cp, nil
 }
 
+func (s *stubBillingStore) BeginBillingOrderRefund(_ context.Context, in repository.BeginBillingOrderRefundInput) (*repository.SchoolBillingOrder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o, ok := s.orders[in.OrderID]
+	if !ok || o.SchoolID != in.SchoolID {
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "not found")
+	}
+	switch o.Status {
+	case "refunded":
+		return nil, apierror.Conflict("ORDER_ALREADY_REFUNDED", "already refunded")
+	case "refund_pending":
+		return nil, apierror.Conflict("ORDER_REFUND_IN_PROGRESS", "refund in progress")
+	case "paid":
+	default:
+		return nil, apierror.Conflict("ORDER_REFUND_NOT_ALLOWED", "not allowed")
+	}
+	now := in.RequestedAt.UTC()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if in.RefundWindow > 0 && o.PaidAt != nil {
+		if paidAt, err := time.Parse(time.RFC3339, *o.PaidAt); err == nil && now.Sub(paidAt) > in.RefundWindow {
+			return nil, apierror.Conflict("REFUND_WINDOW_EXPIRED", "该订单已超过退款窗口")
+		}
+	}
+	idemKey := strings.TrimSpace(o.RefundIdempotencyKey)
+	if idemKey == "" {
+		idemKey = strings.TrimSpace(in.RefundIdempotencyKey)
+	}
+	if idemKey == "" {
+		idemKey = "rfnd_ord_" + strings.TrimSpace(o.OrderNo)
+	}
+	reqAt := now.Format(time.RFC3339)
+	rb := in.RefundedBy
+	o.Status = "refund_pending"
+	o.RefundedBy = &rb
+	if in.RefundAmountCents > 0 {
+		o.RefundAmountCents = in.RefundAmountCents
+	} else {
+		o.RefundAmountCents = o.TotalCents
+	}
+	o.RefundReason = in.RefundReason
+	o.RefundIdempotencyKey = idemKey
+	o.RefundRequestedAt = &reqAt
+	s.orders[in.OrderID] = o
+	cp := o
+	return &cp, nil
+}
+
+func (s *stubBillingStore) CompleteBillingOrderRefund(_ context.Context, in repository.RefundBillingOrderInput) (*repository.RefundBillingOrderResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o, ok := s.orders[in.OrderID]
+	if !ok || o.SchoolID != in.SchoolID {
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "not found")
+	}
+	if o.Status == "refunded" {
+		p := s.plans[in.SchoolID]
+		cpo := o
+		return &repository.RefundBillingOrderResult{Order: &cpo, Plan: &p}, nil
+	}
+	if o.Status != "refund_pending" {
+		return nil, apierror.Conflict("ORDER_REFUND_NOT_ALLOWED", "not refund_pending")
+	}
+	refAt := in.RefundedAt.UTC().Format(time.RFC3339)
+	if in.RefundedBy != "" {
+		rb := in.RefundedBy
+		o.RefundedBy = &rb
+	}
+	o.Status = "refunded"
+	o.RefundedAt = &refAt
+	if in.RefundAmountCents > 0 {
+		o.RefundAmountCents = in.RefundAmountCents
+	}
+	if in.RefundReason != "" {
+		o.RefundReason = in.RefundReason
+	}
+	if in.GatewayRefundID != "" {
+		o.GatewayRefundID = in.GatewayRefundID
+	}
+	s.orders[in.OrderID] = o
+
+	for i := range s.vouchers[in.OrderID] {
+		s.vouchers[in.OrderID][i].Status = "void"
+	}
+	var plan *repository.SchoolPlan
+	if in.RollbackToFree {
+		p := repository.SchoolPlan{
+			SchoolID: in.SchoolID,
+			PlanCode: "free",
+			PlanName: "校园免费版",
+			MaxSeats: 60,
+			Status:   "active",
+		}
+		s.plans[in.SchoolID] = p
+		plan = &p
+	}
+	cpo := o
+	return &repository.RefundBillingOrderResult{Order: &cpo, Plan: plan}, nil
+}
+
+func (s *stubBillingStore) RollbackBillingOrderRefundPending(_ context.Context, schoolID, orderID string) (*repository.SchoolBillingOrder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o, ok := s.orders[orderID]
+	if !ok || o.SchoolID != schoolID || o.Status != "refund_pending" {
+		return nil, nil
+	}
+	o.Status = "paid"
+	o.RefundedBy = nil
+	o.RefundAmountCents = 0
+	o.RefundReason = ""
+	o.RefundIdempotencyKey = ""
+	o.RefundRequestedAt = nil
+	s.orders[orderID] = o
+	cp := o
+	return &cp, nil
+}
+
+func (s *stubBillingStore) ListStaleRefundPendingOrders(_ context.Context, olderThan time.Time, limit int) ([]repository.SchoolBillingOrder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]repository.SchoolBillingOrder, 0)
+	for _, o := range s.orders {
+		if o.Status != "refund_pending" {
+			continue
+		}
+		if o.RefundRequestedAt != nil {
+			if ts, err := time.Parse(time.RFC3339, *o.RefundRequestedAt); err == nil && ts.After(olderThan.UTC()) {
+				continue
+			}
+		}
+		out = append(out, o)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
 func (s *stubBillingStore) RefundBillingOrderAndRollbackPlan(_ context.Context, in repository.RefundBillingOrderInput) (*repository.RefundBillingOrderResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	o, ok := s.orders[in.OrderID]
 	if !ok || o.SchoolID != in.SchoolID {
 		return nil, apierror.NotFound("ORDER_NOT_FOUND", "not found")
+	}
+	if o.Status == "refunded" {
+		return nil, apierror.Conflict("ORDER_ALREADY_REFUNDED", "already refunded")
+	}
+	if o.Status != "paid" {
+		return nil, apierror.Conflict("ORDER_REFUND_NOT_ALLOWED", "not paid")
+	}
+	if in.RefundWindow > 0 && o.PaidAt != nil {
+		if paidAt, err := time.Parse(time.RFC3339, *o.PaidAt); err == nil && in.RefundedAt.UTC().Sub(paidAt) > in.RefundWindow {
+			return nil, apierror.Conflict("REFUND_WINDOW_EXPIRED", "该订单已超过退款窗口")
+		}
 	}
 	refAt := in.RefundedAt.UTC().Format(time.RFC3339)
 	rb := in.RefundedBy
@@ -673,6 +824,117 @@ func (s *stubBillingStore) ActivateFamilyAIPack(_ context.Context, in repository
 		}
 	}
 	return nil, apierror.NotFound("ORDER_NOT_FOUND", "not found")
+}
+
+func (s *stubBillingStore) BeginFamilyAIPackRefund(_ context.Context, in repository.BeginFamilyAIPackRefundInput) (*repository.FamilyAIPack, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.familyPacks[in.PackID]
+	if !ok || p.SchoolID != in.SchoolID || p.ParentUserID != in.ParentUserID {
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "not found")
+	}
+	switch p.Status {
+	case "refunded":
+		return nil, apierror.Conflict("ORDER_ALREADY_REFUNDED", "already refunded")
+	case "refund_pending":
+		return nil, apierror.Conflict("FAMILY_PACK_REFUND_IN_PROGRESS", "refund in progress")
+	case "active":
+	default:
+		return nil, apierror.Conflict("FAMILY_PACK_REFUND_NOT_ALLOWED", "not active")
+	}
+	if p.UsedTokens > 0 {
+		return nil, apierror.Conflict("FAMILY_PACK_ALREADY_USED", "该家庭 AI 加量包已开始消耗额度，不支持原路退款")
+	}
+	now := in.RequestedAt.UTC()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if in.RefundWindow > 0 && p.PaidAt != nil {
+		if paidAt, err := time.Parse(time.RFC3339, *p.PaidAt); err == nil && now.Sub(paidAt) > in.RefundWindow {
+			return nil, apierror.Conflict("REFUND_WINDOW_EXPIRED", "已超过退款窗口，无法自助退款")
+		}
+	}
+	idemKey := strings.TrimSpace(p.RefundIdempotencyKey)
+	if idemKey == "" {
+		idemKey = strings.TrimSpace(in.RefundIdempotencyKey)
+	}
+	if idemKey == "" {
+		idemKey = "rfnd_fpk_" + strings.TrimSpace(p.OrderNo)
+	}
+	reqAt := now.Format(time.RFC3339)
+	p.Status = "refund_pending"
+	p.RefundReason = in.RefundReason
+	p.RefundIdempotencyKey = idemKey
+	p.RefundRequestedAt = &reqAt
+	s.familyPacks[in.PackID] = p
+	cp := p
+	return &cp, nil
+}
+
+func (s *stubBillingStore) CompleteFamilyAIPackRefund(_ context.Context, in repository.RefundFamilyAIPackInput) (*repository.FamilyAIPack, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.familyPacks[in.PackID]
+	if !ok || p.SchoolID != in.SchoolID || p.ParentUserID != in.ParentUserID {
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "not found")
+	}
+	if p.Status == "refunded" {
+		cp := p
+		return &cp, nil
+	}
+	if p.Status != "refund_pending" {
+		return nil, apierror.Conflict("FAMILY_PACK_REFUND_NOT_ALLOWED", "not refund_pending")
+	}
+	refAt := in.RefundedAt.UTC().Format(time.RFC3339)
+	p.Status = "refunded"
+	p.RefundedAt = &refAt
+	if in.RefundReason != "" {
+		p.RefundReason = in.RefundReason
+	}
+	if in.GatewayRefundID != "" {
+		p.GatewayRefundID = in.GatewayRefundID
+	}
+	p.RemainingTokens = 0
+	s.familyPacks[in.PackID] = p
+	cp := p
+	return &cp, nil
+}
+
+func (s *stubBillingStore) RollbackFamilyAIPackRefundPending(_ context.Context, schoolID, parentUserID, packID string) (*repository.FamilyAIPack, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.familyPacks[packID]
+	if !ok || p.SchoolID != schoolID || p.ParentUserID != parentUserID || p.Status != "refund_pending" {
+		return nil, nil
+	}
+	p.Status = "active"
+	p.RefundReason = ""
+	p.RefundIdempotencyKey = ""
+	p.RefundRequestedAt = nil
+	s.familyPacks[packID] = p
+	cp := p
+	return &cp, nil
+}
+
+func (s *stubBillingStore) ListStaleRefundPendingFamilyAIPacks(_ context.Context, olderThan time.Time, limit int) ([]repository.FamilyAIPack, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]repository.FamilyAIPack, 0)
+	for _, p := range s.familyPacks {
+		if p.Status != "refund_pending" {
+			continue
+		}
+		if p.RefundRequestedAt != nil {
+			if ts, err := time.Parse(time.RFC3339, *p.RefundRequestedAt); err == nil && ts.After(olderThan.UTC()) {
+				continue
+			}
+		}
+		out = append(out, p)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
 }
 
 func (s *stubBillingStore) RefundFamilyAIPack(_ context.Context, in repository.RefundFamilyAIPackInput) (*repository.FamilyAIPack, error) {
@@ -951,7 +1213,7 @@ func TestStripeAndAlipayAdaptersWithHTTPTest(t *testing.T) {
 	if err != nil || status.Status != "paid" {
 		t.Fatalf("Stripe QueryOrderStatus failed: err=%v status=%+v", err, status)
 	}
-	refundRes, err := stripeGW.RefundPayment(context.Background(), "ORD-STRIPE-1", "cs_test_123", 9900, "test")
+	refundRes, err := stripeGW.RefundPayment(context.Background(), "ORD-STRIPE-1", "cs_test_123", 9900, "test", "rfnd_ord_ORD-STRIPE-1")
 	if err != nil || refundRes.GatewayRefundID != "re_test_456" {
 		t.Fatalf("Stripe RefundPayment failed: err=%v res=%+v", err, refundRes)
 	}
@@ -1010,7 +1272,7 @@ func TestStripeAndAlipayAdaptersWithHTTPTest(t *testing.T) {
 	if err != nil || aliStatus.Status != "paid" {
 		t.Fatalf("Alipay QueryOrderStatus failed: err=%v status=%+v", err, aliStatus)
 	}
-	aliRefund, err := alipayGW.RefundPayment(context.Background(), "ORD-ALI-1", "2026061600001", 12800, "test")
+	aliRefund, err := alipayGW.RefundPayment(context.Background(), "ORD-ALI-1", "2026061600001", 12800, "test", "rfnd_ord_ORD-ALI-1")
 	if err != nil || aliRefund.Status != "succeeded" {
 		t.Fatalf("Alipay RefundPayment failed: err=%v res=%+v", err, aliRefund)
 	}
