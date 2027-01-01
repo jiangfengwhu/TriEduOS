@@ -10,7 +10,10 @@ export type BuiltinSubjectToolId =
   | "circuit-lab"
   | "physics-mechanics-lab"
   | "physics-optics-lab"
-  | "chemistry-solution-lab";
+  | "chemistry-solution-lab"
+  | "physics-em-thermo-lab"
+  | "biology-lab"
+  | "geography-astronomy-lab";
 
 export type SubjectToolId = BuiltinSubjectToolId | (string & {});
 
@@ -348,6 +351,137 @@ export interface ChemistrySolutionLabState {
   };
 }
 
+export type EmThermoExperimentTab = "fields" | "faraday" | "lorentz" | "gas";
+export type EmFieldSubMode = "electric" | "magnet";
+export type MagnetSourceType = "bar" | "solenoid";
+export type LorentzFieldMode = "magnetic" | "electric" | "velocity-selector";
+export type LorentzParticlePreset = "electron" | "proton" | "alpha" | "custom";
+export type GasProcessType = "isochoric" | "isobaric" | "isothermal" | "adiabatic";
+
+export interface PointChargeItem {
+  id: string;
+  x: number;
+  y: number;
+  /** 电荷量（微库 μC，可正可负） */
+  qUc: number;
+}
+
+export interface PhysicsEmThermoLabState {
+  activeTab: EmThermoExperimentTab;
+  fields: {
+    subMode: EmFieldSubMode;
+    magnetSource: MagnetSourceType;
+    magnetFlipped: boolean;
+    charges: PointChargeItem[];
+    probeX: number;
+    probeY: number;
+    compassX: number;
+    compassY: number;
+    showFieldLines: boolean;
+    showEquipotentials: boolean;
+    showVectors: boolean;
+  };
+  faraday: {
+    coilTurns: number;
+    fieldStrengthT: number;
+    magnetX: number;
+    magnetFlipped: boolean;
+    autoOscillate: boolean;
+  };
+  lorentz: {
+    fieldMode: LorentzFieldMode;
+    particlePreset: LorentzParticlePreset;
+    chargeE: number;
+    massU: number;
+    v0Kms: number;
+    magneticB_mT: number;
+    electricE_kVm: number;
+  };
+  gas: {
+    processType: GasProcessType;
+    moles: number;
+    temperatureK: number;
+    volumeL: number;
+  };
+}
+
+export type BiologyExperimentTab = "microscope" | "genetics" | "dna" | "enzyme-photo";
+export type MicroscopeSpecimenId = "animal" | "plant" | "bacteria" | "onion-plasmolysis";
+export type MicroscopeObjectiveMag = 4 | 10 | 40 | 100;
+export type SolutionTonicity = "hypertonic" | "isotonic" | "hypotonic";
+export type GeneticsCrossMode = "monohybrid" | "abo" | "dihybrid";
+export type DnaMutationKind = "none" | "substitution" | "insertion" | "deletion";
+export type DnaBase = "A" | "T" | "C" | "G";
+export type EnzymePhotoSubMode = "enzyme" | "photosynthesis";
+export type EnzymeInhibitorType = "none" | "competitive" | "noncompetitive";
+
+export interface BiologyLabState {
+  activeTab: BiologyExperimentTab;
+  microscope: {
+    specimenId: MicroscopeSpecimenId;
+    objectiveMag: MicroscopeObjectiveMag;
+    coarseFocus: number;
+    fineFocus: number;
+    apertureBrightness: number;
+    solutionTonicity: SolutionTonicity;
+    selectedOrganelleId: string | null;
+  };
+  genetics: {
+    mode: GeneticsCrossMode;
+    parent1Genotype: string;
+    parent2Genotype: string;
+  };
+  dna: {
+    templateStrand: string;
+    mutationKind: DnaMutationKind;
+    mutationIndex: number;
+    mutationBase: DnaBase;
+  };
+  enzymePhoto: {
+    subMode: EnzymePhotoSubMode;
+    temperatureC: number;
+    pH: number;
+    substrateConc: number;
+    inhibitor: EnzymeInhibitorType;
+    lightIntensity: number;
+    co2ConcPpm: number;
+    photoTempC: number;
+  };
+}
+
+export type GeoAstronomyExperimentTab = "earth-orbit" | "contour" | "circulation" | "timezone";
+export type ContourTerrainId = "peak" | "basin" | "ridge" | "valley" | "saddle" | "cliff";
+export type CirculationLayerMode = "wind-belts" | "ocean-currents" | "plate-tectonics";
+
+export interface GeographyAstronomyLabState {
+  activeTab: GeoAstronomyExperimentTab;
+  earthOrbit: {
+    dayOfYear: number;
+    obliquityDeg: number;
+    observerLatDeg: number;
+  };
+  contour: {
+    terrainId: ContourTerrainId;
+    pointAX: number;
+    pointAY: number;
+    pointBX: number;
+    pointBY: number;
+  };
+  circulation: {
+    layerMode: CirculationLayerMode;
+    seasonMonth: number;
+    selectedFeatureId: string | null;
+  };
+  timezone: {
+    baseCityId: string;
+    baseHour: number;
+    baseMinute: number;
+    baseDateStr: string;
+    destCityId: string;
+    flightHours: number;
+  };
+}
+
 export interface SubjectToolStateMap {
   "periodic-table": PeriodicTableToolState;
   "math-function-grapher": FunctionGrapherToolState;
@@ -356,4 +490,7 @@ export interface SubjectToolStateMap {
   "physics-mechanics-lab": PhysicsMechanicsLabState;
   "physics-optics-lab": PhysicsOpticsLabState;
   "chemistry-solution-lab": ChemistrySolutionLabState;
+  "physics-em-thermo-lab": PhysicsEmThermoLabState;
+  "biology-lab": BiologyLabState;
+  "geography-astronomy-lab": GeographyAstronomyLabState;
 }
