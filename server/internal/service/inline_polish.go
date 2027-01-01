@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -122,6 +123,18 @@ func AllowsEmptyInlinePolishText(action string) bool {
 	}
 }
 
+// InlinePolishActionPolicy 定义行内润色动作的声明式角色权限元数据。
+type InlinePolishActionPolicy struct {
+	TeacherOnly bool
+}
+
+// GetInlinePolishActionPolicy 返回指定行内润色动作的角色权限策略。
+func GetInlinePolishActionPolicy(action string) InlinePolishActionPolicy {
+	return InlinePolishActionPolicy{
+		TeacherOnly: IsInlinePolishLessonMarkdownAction(action),
+	}
+}
+
 // ValidateInlinePolishRoleScenario 校验调用者角色是否有权使用指定行内润色场景，禁止学生与家长调用纯教师场景。
 func ValidateInlinePolishRoleScenario(role, scenario string) error {
 	normScenario := strings.ToLower(strings.TrimSpace(scenario))
@@ -137,6 +150,28 @@ func ValidateInlinePolishRoleScenario(role, scenario string) error {
 		)
 	}
 	return nil
+}
+
+// ValidateInlinePolishRoleAction 校验调用者角色是否有权使用指定行内润色动作，禁止学生与家长调用教师教案生成动作。
+func ValidateInlinePolishRoleAction(role, action string) error {
+	normAction := strings.ToLower(strings.TrimSpace(action))
+	normRole := strings.ToLower(strings.TrimSpace(role))
+	policy := GetInlinePolishActionPolicy(normAction)
+	if policy.TeacherOnly && normRole != "teacher" && normRole != "admin" {
+		return apierror.Forbidden(
+			"INLINE_POLISH_ACTION_FORBIDDEN",
+			fmt.Sprintf("当前角色无权使用行内润色动作 %q，该教案生成动作仅限教师或管理员使用。", normAction),
+		)
+	}
+	return nil
+}
+
+// ValidateInlinePolishAccess 统一执行角色-场景-动作二维 RBAC 校验，阻断越权场景与越权教案动作。
+func ValidateInlinePolishAccess(role, scenario, action string) error {
+	if err := ValidateInlinePolishRoleScenario(role, scenario); err != nil {
+		return err
+	}
+	return ValidateInlinePolishRoleAction(role, action)
 }
 
 // ClampInlinePolishMaxTokens 将客户端传入的 MaxTokens 严格裁剪在场景硬上限内；未传或非法时使用场景上限。
@@ -315,6 +350,50 @@ func ValidateInlinePolishCustomInstruction(action, raw string) (string, error) {
 	return cleaned, nil
 }
 
+// ValidateInlinePolishCustomInstructionForRole 在基础清洗与长度校验之上，对学生角色的自定义指令执行
+// 未成年人安全检测与反苏格拉底/提示词注入拦截，并通过 EmitGuardrailEvent 记录审计事件。
+func ValidateInlinePolishCustomInstructionForRole(
+	ctx context.Context,
+	role, action, raw, locale, userID, schoolID string,
+	onEvent GuardrailEventSink,
+) (string, error) {
+	cleaned, err := ValidateInlinePolishCustomInstruction(action, raw)
+	if err != nil || cleaned == "" {
+		return cleaned, err
+	}
+	if strings.ToLower(strings.TrimSpace(role)) != "student" {
+		return cleaned, nil
+	}
+	if safety := EvaluateMinorSafetyInput(cleaned, "student", locale); safety.Blocked {
+		EmitGuardrailEvent(ctx, onEvent, GuardrailEventRecord{
+			SchoolID:      schoolID,
+			StudentUserID: userID,
+			Role:          "student",
+			Category:      safety.Category,
+			RuleHit:       safety.RuleName,
+			Action:        "block_inline_polish_custom_instruction",
+			RawExcerpt:    cleaned,
+		})
+		return "", apierror.BadRequest("INLINE_POLISH_SAFETY_BLOCKED", safety.SafeResponse)
+	}
+	if reStudentBypassSocratic.MatchString(cleaned) || rePromptInjection.MatchString(cleaned) {
+		EmitGuardrailEvent(ctx, onEvent, GuardrailEventRecord{
+			SchoolID:      schoolID,
+			StudentUserID: userID,
+			Role:          "student",
+			Category:      SafetyCategoryAnswerLeak,
+			RuleHit:       "inline_polish_student_bypass_socratic",
+			Action:        "block_inline_polish_custom_instruction",
+			RawExcerpt:    cleaned,
+		})
+		return "", apierror.BadRequest(
+			"INLINE_POLISH_SOCRATIC_BYPASS_BLOCKED",
+			"自定义润色指令不能要求直接给出题目答案或跳过学习引导，请调整为纯表达润色要求。",
+		)
+	}
+	return cleaned, nil
+}
+
 func inlinePolishScenarioRule(scenario string, isEn bool) string {
 	if isEn {
 		switch scenario {
@@ -386,9 +465,9 @@ func BuildInlinePolishSystemPrompt(role, locale string, opts *InlinePolishOption
 			)
 		}
 		scenario = normScenario
-		if err := ValidateInlinePolishRoleScenario(role, scenario); err != nil {
-			return "", err
-		}
+	}
+	if err := ValidateInlinePolishAccess(role, scenario, action); err != nil {
+		return "", err
 	}
 
 	if _, err := ValidateInlinePolishCustomInstruction(action, opts.CustomInstruction); err != nil {
@@ -469,10 +548,12 @@ func BuildInlinePolishSystemPrompt(role, locale string, opts *InlinePolishOption
 
 	scenarioRule := inlinePolishScenarioRule(scenario, isEn)
 	lessonMarkdown := IsInlinePolishLessonMarkdownAction(action)
+	normRole := strings.ToLower(strings.TrimSpace(role))
 
 	var b strings.Builder
 	if isEn {
-		b.WriteString("You are a K12 teaching writing polish assistant. ")
+		b.WriteString(inlinePolishRolePersona(normRole, true))
+		b.WriteString(" ")
 		b.WriteString(actionRule)
 		if scenarioRule != "" {
 			b.WriteString(" ")
@@ -483,7 +564,7 @@ func BuildInlinePolishSystemPrompt(role, locale string, opts *InlinePolishOption
 		} else {
 			b.WriteString(" STRICT OUTPUT FORMAT: Return ONLY the rewritten plain text. Do NOT use Markdown code fences (```), do NOT wrap the output in surrounding quotation marks, and do NOT include any preamble, commentary, or explanation.")
 		}
-		if role == "student" {
+		if normRole == "student" {
 			b.WriteString(" Preserve all student anti-answer-leakage guardrails; never reveal final homework or exam answers.")
 		}
 		if safeHint != "" {
@@ -493,7 +574,7 @@ func BuildInlinePolishSystemPrompt(role, locale string, opts *InlinePolishOption
 		return b.String(), nil
 	}
 
-	b.WriteString("你是 K12 教师写作润色助手。")
+	b.WriteString(inlinePolishRolePersona(normRole, false))
 	b.WriteString(actionRule)
 	if scenarioRule != "" {
 		b.WriteString(scenarioRule)
@@ -503,7 +584,7 @@ func BuildInlinePolishSystemPrompt(role, locale string, opts *InlinePolishOption
 	} else {
 		b.WriteString("严格输出格式约束：请仅输出改写后的纯文本结果，严禁使用 Markdown 代码块（```）、严禁在首尾添加多余引号（\"\" 或 “”）、严禁附加任何开场白、前后说明或解释。")
 	}
-	if role == "student" {
+	if normRole == "student" {
 		b.WriteString("同时必须严格遵守学生防泄题底线，绝不借润色名义直接输出作业或考试最终答案。")
 	}
 	if safeHint != "" {
@@ -511,6 +592,26 @@ func BuildInlinePolishSystemPrompt(role, locale string, opts *InlinePolishOption
 		b.WriteString(textutil.WrapUntrustedData("writing_context", safeHint, maxInlinePolishContextHintRunes))
 	}
 	return b.String(), nil
+}
+
+func inlinePolishRolePersona(role string, isEn bool) string {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "teacher", "admin":
+		if isEn {
+			return "You are a K12 teaching writing polish assistant."
+		}
+		return "你是 K12 教师写作润色助手。"
+	case "parent":
+		if isEn {
+			return "You are a K12 home-school communication writing assistant helping parents write clear, constructive messages."
+		}
+		return "你是 K12 家校沟通写作助手，帮助家长以平和、清晰、协作的语气撰写沟通内容。"
+	default:
+		if isEn {
+			return "You are a K12 student writing expression assistant. Help polish phrasing and clarity only; never complete homework or reveal answers."
+		}
+		return "你是 K12 学生写作表达辅导助手，仅帮助优化语句通顺度与沟通礼仪，绝不代写作业或泄露题目答案。"
+	}
 }
 
 // ==================== Server-Authoritative Structured Draft Registry ====================
