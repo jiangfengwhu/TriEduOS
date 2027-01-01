@@ -2054,6 +2054,15 @@ export interface AwardBehaviorRequest {
   notifyParents?: boolean;
 }
 
+export interface CreateBehaviorRuleRequest {
+  labelZh: string;
+  labelEn?: string;
+  category: BehaviorCategory;
+  defaultDelta: number;
+  icon?: string;
+  scope?: "class" | "school";
+}
+
 export type EncouragementTargetType = "behavior_log" | "assignment";
 export type EncouragementReactionType = "flower" | "heart" | "clap";
 

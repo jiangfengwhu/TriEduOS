@@ -244,6 +244,187 @@ function buildAttendanceDraftFromEntries(
   return draft;
 }
 
+export const ALL_DAY_ATTENDANCE_SLOT = "__all_day__";
+
+export interface AttendanceSlotOption {
+  slot: TimetableSlot;
+  slotId: string;
+  periodLabel: string;
+  startTime: string;
+  endTime: string;
+  subject: string;
+  overrideType: TimetableDateOverride["overrideType"] | null;
+  overrideLabel: string | null;
+  isCancelled: boolean;
+  displayLabel: string;
+}
+
+const JS_DAY_TO_TIMETABLE_DAY: ReadonlyArray<DayOfWeek> = [
+  "Sun",
+  "Mon",
+  "Tue",
+  "Wed",
+  "Thu",
+  "Fri",
+  "Sat",
+];
+
+/**
+ * 将 YYYY-MM-DD 解析为本地日期对应的星期枚举，避免 UTC 偏移导致跨天错位。
+ */
+export function getDayOfWeekFromDateString(dateStr: string): DayOfWeek | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const dt = new Date(year, month - 1, day);
+  if (
+    Number.isNaN(dt.getTime()) ||
+    dt.getFullYear() !== year ||
+    dt.getMonth() !== month - 1 ||
+    dt.getDate() !== day
+  ) {
+    return null;
+  }
+  return JS_DAY_TO_TIMETABLE_DAY[dt.getDay()] ?? null;
+}
+
+function parseHHMMToMinutes(timeStr: string): number | null {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(timeStr.trim());
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const mins = Number(match[2]);
+  if (hours < 0 || hours > 23 || mins < 0 || mins > 59) return null;
+  return hours * 60 + mins;
+}
+
+function formatLocalDateYYYYMMDD(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * 根据所选日期对应星期过滤当日课节，结合当日调/代/停课记录标记状态，并按 startTime 升序排列。
+ */
+export function buildAttendanceDateSlots(
+  slots: ReadonlyArray<TimetableSlot>,
+  overrides: ReadonlyArray<TimetableDateOverride>,
+  dateStr: string,
+): AttendanceSlotOption[] {
+  const dayOfWeek = getDayOfWeekFromDateString(dateStr);
+  if (!dayOfWeek) return [];
+
+  const dateOverrides = overrides.filter((ov) => ov.overrideDate?.slice(0, 10) === dateStr);
+  const daySlots = slots.filter((slot) => slot.dayOfWeek === dayOfWeek);
+
+  const options: AttendanceSlotOption[] = daySlots.map((slot) => {
+    const slotPeriodKey = normalizeTimetablePeriod(slot.periodLabel).key;
+    const matchedOverride =
+      dateOverrides.find((ov) => ov.baseSlotId && ov.baseSlotId === slot.id) ??
+      dateOverrides.find(
+        (ov) =>
+          ov.periodLabel &&
+          slotPeriodKey &&
+          normalizeTimetablePeriod(ov.periodLabel).key === slotPeriodKey,
+      ) ??
+      null;
+
+    const normalizedPeriod = normalizeTimetablePeriod(slot.periodLabel).label || slot.periodLabel;
+    const effectiveStart =
+      matchedOverride?.overrideType === "reschedule" && matchedOverride.startTime?.trim()
+        ? matchedOverride.startTime.trim()
+        : slot.startTime;
+    const effectiveEnd =
+      matchedOverride?.overrideType === "reschedule" && matchedOverride.endTime?.trim()
+        ? matchedOverride.endTime.trim()
+        : slot.endTime;
+    const effectiveSubject = matchedOverride?.subject?.trim() || slot.subject;
+
+    let overrideLabel: string | null = null;
+    if (matchedOverride?.overrideType === "cancelled") {
+      overrideLabel = "停课";
+    } else if (matchedOverride?.overrideType === "reschedule") {
+      overrideLabel = "调课";
+    } else if (matchedOverride?.overrideType === "substitute") {
+      overrideLabel = "代课";
+    }
+
+    const timeRange =
+      effectiveStart && effectiveEnd ? `${effectiveStart}-${effectiveEnd}` : effectiveStart || "";
+    const labelParts = [normalizedPeriod, timeRange, effectiveSubject].filter(Boolean);
+    const displayLabel = `${labelParts.join(" ")}${overrideLabel ? `（${overrideLabel}）` : ""}`;
+
+    return {
+      slot,
+      slotId: slot.id,
+      periodLabel: normalizedPeriod,
+      startTime: effectiveStart,
+      endTime: effectiveEnd,
+      subject: effectiveSubject,
+      overrideType: matchedOverride?.overrideType ?? null,
+      overrideLabel,
+      isCancelled: matchedOverride?.overrideType === "cancelled",
+      displayLabel,
+    };
+  });
+
+  options.sort((a, b) => {
+    const minA = parseHHMMToMinutes(a.startTime);
+    const minB = parseHHMMToMinutes(b.startTime);
+    if (minA !== null && minB !== null && minA !== minB) {
+      return minA - minB;
+    }
+    const timeCmp = a.startTime.localeCompare(b.startTime);
+    if (timeCmp !== 0) return timeCmp;
+    const periodCmp = a.periodLabel.localeCompare(b.periodLabel, "zh-CN");
+    if (periodCmp !== 0) return periodCmp;
+    return a.slotId.localeCompare(b.slotId);
+  });
+
+  return options;
+}
+
+/**
+ * 若所选日期为今日且存在非停课课节，自动默认选中当前进行中或下一节最近课节；
+ * 当日课节均已结束时回落最近一节非停课课节；非今日或无排课日期回落空字符串（全天汇总）。
+ */
+export function pickDefaultAttendanceSlotId(
+  daySlots: ReadonlyArray<AttendanceSlotOption>,
+  dateStr: string,
+  now: Date = new Date(),
+): string {
+  if (daySlots.length === 0) return "";
+  if (dateStr.trim() !== formatLocalDateYYYYMMDD(now)) return "";
+
+  const activeSlots = daySlots.filter((opt) => !opt.isCancelled);
+  if (activeSlots.length === 0) return "";
+
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+
+  // 1. 优先匹配当前正在进行的课节
+  for (const opt of activeSlots) {
+    const startMin = parseHHMMToMinutes(opt.startTime);
+    const endMin = parseHHMMToMinutes(opt.endTime);
+    if (startMin !== null && endMin !== null && startMin <= nowMinutes && nowMinutes <= endMin) {
+      return opt.slotId;
+    }
+  }
+
+  // 2. 其次匹配下一节最近的课节
+  for (const opt of activeSlots) {
+    const startMin = parseHHMMToMinutes(opt.startTime);
+    if (startMin !== null && startMin > nowMinutes) {
+      return opt.slotId;
+    }
+  }
+
+  // 3. 若当日所有非停课课节均已结束，选中最近一节
+  return activeSlots[activeSlots.length - 1]?.slotId ?? "";
+}
+
 export interface DisplayTimetablePeriod {
   key: string;
   label: string;
@@ -482,6 +663,7 @@ export async function refreshAfterLeaveBatchCommit(params: {
   decision: "approved" | "rejected";
   approvedItems: ReadonlyArray<Pick<LeaveRequest, "startDate" | "endDate">>;
   attendanceDate: string;
+  timetableSlotId?: string;
   fetchLeaves: typeof fetchClassLeaveRequests;
   fetchAttendance: typeof fetchClassAttendance;
 }): Promise<{
@@ -496,7 +678,12 @@ export async function refreshAfterLeaveBatchCommit(params: {
   if (needAttendance) {
     const [leaveRes, attRes] = await Promise.allSettled([
       params.fetchLeaves(params.classId),
-      params.fetchAttendance(params.classId, params.attendanceDate),
+      params.fetchAttendance(
+        params.classId,
+        params.timetableSlotId
+          ? { date: params.attendanceDate, timetableSlotId: params.timetableSlotId }
+          : params.attendanceDate,
+      ),
     ]);
     return {
       leaveRequests:
@@ -1318,11 +1505,15 @@ export function TeacherAttendanceTimetableView({
   const [slots, setSlots] = useState<TimetableSlot[]>([]);
   const [overrides, setOverrides] = useState<TimetableDateOverride[]>([]);
   const [attendanceDate, setAttendanceDate] = useState(() => formatDateOnly());
+  const [selectedAttendanceSlotId, setSelectedAttendanceSlotId] = useState<string>("");
+  const selectedAttendanceSlotIdRef = useRef<string>("");
+  selectedAttendanceSlotIdRef.current = selectedAttendanceSlotId;
   const [attendanceData, setAttendanceData] = useState<ClassAttendanceResponse | null>(null);
   const [attendanceDraft, setAttendanceDraft] = useState<Record<string, AttendanceStatus>>({});
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
   const [savingAttendance, setSavingAttendance] = useState(false);
   const [lessonPlans, setLessonPlans] = useState<LessonPlanItem[]>([]);
+  const attendanceFetchSeqRef = useRef(0);
 
   // Substitute Handover Pack Secondary View
   const [handoverOverrideId, setHandoverOverrideId] = useState<string | null>(null);
@@ -1401,22 +1592,10 @@ export function TeacherAttendanceTimetableView({
 
   const [pendingAutoOpenTodayHandover, setPendingAutoOpenTodayHandover] = useState(false);
 
-  const loadAll = useCallback(async (classId: string, date: string, skipLeaves = false) => {
-    if (!classId) return;
-    const [slotRes, ovRes, attRes, leaveRes] = await Promise.allSettled([
-      listClassTimetable(classId),
-      listClassTimetableOverrides(classId),
-      fetchClassAttendance(classId, date),
-      skipLeaves ? Promise.resolve({ leaveRequests: [] }) : fetchClassLeaveRequests(classId),
-    ]);
-    if (!mountedRef.current) return;
-    if (slotRes.status === "fulfilled") setSlots(slotRes.value.slots ?? []);
-    if (ovRes.status === "fulfilled") setOverrides(ovRes.value.overrides ?? []);
-    if (attRes.status === "fulfilled") {
-      setAttendanceData(attRes.value);
-      const baseDraft = buildAttendanceDraftFromEntries(
-        buildAttendanceRollCallEntries(attRes.value),
-      );
+  const applyAttendanceResponse = useCallback(
+    (attValue: ClassAttendanceResponse, date: string) => {
+      setAttendanceData(attValue);
+      const baseDraft = buildAttendanceDraftFromEntries(buildAttendanceRollCallEntries(attValue));
       const pendingDraft = pendingAttendanceDraftRef.current;
       if (pendingDraft && (!pendingDraft.date || pendingDraft.date === date)) {
         setAttendanceDraft({ ...baseDraft, ...pendingDraft.records });
@@ -1424,9 +1603,67 @@ export function TeacherAttendanceTimetableView({
       } else {
         setAttendanceDraft(baseDraft);
       }
-    }
-    if (leaveRes.status === "fulfilled") setLeaveRequests(leaveRes.value.leaveRequests ?? []);
-  }, []);
+    },
+    [],
+  );
+
+  const loadAll = useCallback(
+    async (classId: string, date: string, skipLeaves = false, explicitSlotId?: string) => {
+      if (!classId) return;
+      const seq = ++attendanceFetchSeqRef.current;
+      const [slotRes, ovRes, leaveRes] = await Promise.allSettled([
+        listClassTimetable(classId),
+        listClassTimetableOverrides(classId),
+        skipLeaves ? Promise.resolve({ leaveRequests: [] }) : fetchClassLeaveRequests(classId),
+      ]);
+      if (!mountedRef.current || seq !== attendanceFetchSeqRef.current) return;
+
+      const loadedSlots = slotRes.status === "fulfilled" ? (slotRes.value.slots ?? []) : [];
+      const loadedOverrides = ovRes.status === "fulfilled" ? (ovRes.value.overrides ?? []) : [];
+      if (slotRes.status === "fulfilled") setSlots(loadedSlots);
+      if (ovRes.status === "fulfilled") setOverrides(loadedOverrides);
+      if (leaveRes.status === "fulfilled") setLeaveRequests(leaveRes.value.leaveRequests ?? []);
+
+      const daySlots = buildAttendanceDateSlots(loadedSlots, loadedOverrides, date);
+      const resolvedSlotId =
+        explicitSlotId !== undefined &&
+        (explicitSlotId === "" || daySlots.some((opt) => opt.slotId === explicitSlotId))
+          ? explicitSlotId
+          : pickDefaultAttendanceSlotId(daySlots, date);
+      setSelectedAttendanceSlotId(resolvedSlotId);
+
+      try {
+        const attValue = await fetchClassAttendance(
+          classId,
+          resolvedSlotId ? { date, timetableSlotId: resolvedSlotId } : date,
+        );
+        if (!mountedRef.current || seq !== attendanceFetchSeqRef.current) return;
+        applyAttendanceResponse(attValue, date);
+      } catch {
+        // 保留当前考勤状态，避免静默异常覆盖页面
+      }
+    },
+    [applyAttendanceResponse],
+  );
+
+  const handleSelectAttendanceSlot = useCallback(
+    async (nextSlotId: string) => {
+      setSelectedAttendanceSlotId(nextSlotId);
+      if (!activeClass?.id) return;
+      const seq = ++attendanceFetchSeqRef.current;
+      try {
+        const attValue = await fetchClassAttendance(
+          activeClass.id,
+          nextSlotId ? { date: attendanceDate, timetableSlotId: nextSlotId } : attendanceDate,
+        );
+        if (!mountedRef.current || seq !== attendanceFetchSeqRef.current) return;
+        applyAttendanceResponse(attValue, attendanceDate);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "切换课节加载考勤失败");
+      }
+    },
+    [activeClass?.id, applyAttendanceResponse, attendanceDate],
+  );
 
   const commitLeaveBatch = useCallback(
     async (batchKey: string) => {
@@ -1483,6 +1720,7 @@ export function TeacherAttendanceTimetableView({
             decision: batch.decision,
             approvedItems: succeededItems,
             attendanceDate,
+            timetableSlotId: selectedAttendanceSlotIdRef.current || undefined,
             fetchLeaves: fetchClassLeaveRequests,
             fetchAttendance: fetchClassAttendance,
           });
@@ -1531,6 +1769,7 @@ export function TeacherAttendanceTimetableView({
     flushAllPendingLeaveBatches();
     setSelectedLeaveIds([]);
     setActivePopover(null);
+    setSelectedAttendanceSlotId("");
   }, [activeClass?.id, flushAllPendingLeaveBatches]);
 
   useEffect(() => {
@@ -1625,7 +1864,7 @@ export function TeacherAttendanceTimetableView({
     ["attendance", "leaves"],
     () => {
       if (activeClass?.id) {
-        void loadAll(activeClass.id, attendanceDate, isSubstituteClass);
+        void loadAll(activeClass.id, attendanceDate, isSubstituteClass, selectedAttendanceSlotId);
       }
     },
     { enabled: Boolean(activeClass?.id) },
@@ -1701,6 +1940,16 @@ export function TeacherAttendanceTimetableView({
   const displayPeriods = useMemo(() => mergeDisplayPeriods(slots), [slots]);
 
   const slotByCellKey = useMemo(() => buildSlotByCellKeyMap(slots), [slots]);
+
+  const dayAttendanceSlots = useMemo(
+    () => buildAttendanceDateSlots(slots, overrides, attendanceDate),
+    [slots, overrides, attendanceDate],
+  );
+
+  const selectedAttendanceSlot = useMemo(
+    () => dayAttendanceSlots.find((opt) => opt.slotId === selectedAttendanceSlotId) ?? null,
+    [dayAttendanceSlots, selectedAttendanceSlotId],
+  );
 
   const rollCallEntries = useMemo(
     () => buildAttendanceRollCallEntries(attendanceData),
@@ -1972,10 +2221,24 @@ export function TeacherAttendanceTimetableView({
     try {
       await bulkMarkAttendance(activeClass.id, {
         recordDate: attendanceDate,
+        ...(selectedAttendanceSlot
+          ? {
+              timetableSlotId: selectedAttendanceSlot.slotId,
+              periodLabel: selectedAttendanceSlot.periodLabel,
+            }
+          : {}),
         records,
       });
-      toast.success(`已完成 ${attendanceDate} 课堂点名（${records.length} 人）`);
-      await loadAll(activeClass.id, attendanceDate);
+      const slotToastText = selectedAttendanceSlot
+        ? ` ${selectedAttendanceSlot.periodLabel}（${selectedAttendanceSlot.subject}）`
+        : " 全天汇总";
+      toast.success(`已完成 ${attendanceDate}${slotToastText} 课堂点名（${records.length} 人）`);
+      await loadAll(
+        activeClass.id,
+        attendanceDate,
+        isSubstituteClass,
+        selectedAttendanceSlot?.slotId ?? "",
+      );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "提交考勤失败");
     } finally {
@@ -2740,19 +3003,58 @@ export function TeacherAttendanceTimetableView({
 
         {/* 进班点名考勤区 */}
         <TabsContent value="attendance" className="mt-4">
-          <Paper stock="paper" rules="ruled" seed="attendance-rollcall-paper" className="p-5">
+          <Paper stock="paper" rules="none" seed="attendance-rollcall-paper" className="p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="font-hand text-xl font-bold text-ink">进班点名考勤台账</h3>
-                <p className="text-xs text-ink-muted">一键全勤或逐位切换出勤/迟到/请假/缺勤印章</p>
+                <p className="text-xs text-ink-muted">
+                  一键全勤或逐位切换出勤/迟到/请假/缺勤印章
+                  {dayAttendanceSlots.length === 0 ? (
+                    <span className="ml-2 text-ink-soft">（当日暂无排课，已自动回落为全天汇总）</span>
+                  ) : selectedAttendanceSlot?.isCancelled ? (
+                    <span className="ml-2 text-red">（该节已标记停课）</span>
+                  ) : null}
+                </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <Input
                   type="date"
                   value={attendanceDate}
                   onChange={(e) => setAttendanceDate(e.target.value)}
-                  className="w-40"
+                  className="w-40 tabular-nums"
                 />
+                <Select
+                  value={selectedAttendanceSlotId || ALL_DAY_ATTENDANCE_SLOT}
+                  onValueChange={(val) =>
+                    void handleSelectAttendanceSlot(val === ALL_DAY_ATTENDANCE_SLOT ? "" : val)
+                  }
+                >
+                  <SelectTrigger
+                    data-testid="attendance-slot-select"
+                    className="w-64 max-w-full tabular-nums"
+                    aria-label="选择点名课节"
+                  >
+                    <SelectValue placeholder="全天汇总" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem
+                      value={ALL_DAY_ATTENDANCE_SLOT}
+                      data-testid="attendance-slot-option-all-day"
+                    >
+                      全天汇总
+                    </SelectItem>
+                    {dayAttendanceSlots.map((opt) => (
+                      <SelectItem
+                        key={opt.slotId}
+                        value={opt.slotId}
+                        data-testid={`attendance-slot-option-${opt.slotId}`}
+                        className="tabular-nums"
+                      >
+                        {opt.displayLabel}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
                 <Button
                   type="button"
                   size="sm"
@@ -2761,8 +3063,19 @@ export function TeacherAttendanceTimetableView({
                   disabled={!activeClass?.id}
                   onClick={() => {
                     if (!activeClass?.id) return;
-                    void exportClassAttendanceCsv(activeClass.id, { date: attendanceDate })
-                      .then(() => toast.success("已导出考勤明细（Excel UTF-8 CSV）"))
+                    void exportClassAttendanceCsv(activeClass.id, {
+                      date: attendanceDate,
+                      ...(selectedAttendanceSlotId
+                        ? { timetableSlotId: selectedAttendanceSlotId }
+                        : {}),
+                    })
+                      .then(() =>
+                        toast.success(
+                          selectedAttendanceSlot
+                            ? `已导出 ${selectedAttendanceSlot.periodLabel} 考勤明细（Excel UTF-8 CSV）`
+                            : "已导出考勤明细（Excel UTF-8 CSV）",
+                        ),
+                      )
                       .catch((err) =>
                         toast.error(err instanceof Error ? err.message : "导出考勤失败"),
                       );
