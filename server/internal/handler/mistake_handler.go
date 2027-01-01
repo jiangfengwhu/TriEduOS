@@ -13,8 +13,9 @@ import (
 
 type MistakeHandler struct {
 	baseHandler
-	svc      *service.MistakeService
-	governor *middleware.AIGovernor
+	svc           *service.MistakeService
+	governor      *middleware.AIGovernor
+	idempotencyMW gin.HandlerFunc
 }
 
 func NewMistakeHandler(svc *service.MistakeService, authenticator *auth.Authenticator, isProd bool) *MistakeHandler {
@@ -30,6 +31,21 @@ func (h *MistakeHandler) SetGovernor(gov *middleware.AIGovernor) {
 		return
 	}
 	h.governor = gov
+}
+
+// SetIdempotencyMiddleware attaches the shared Idempotency-Key deduplication middleware.
+func (h *MistakeHandler) SetIdempotencyMiddleware(mw gin.HandlerFunc) {
+	if h == nil {
+		return
+	}
+	h.idempotencyMW = mw
+}
+
+func (h *MistakeHandler) withIdempotency(authMW gin.HandlerFunc, target gin.HandlerFunc) []gin.HandlerFunc {
+	if h.idempotencyMW != nil {
+		return []gin.HandlerFunc{authMW, h.idempotencyMW, target}
+	}
+	return []gin.HandlerFunc{authMW, target}
 }
 
 func (h *MistakeHandler) governMiddleware(endpoint string) gin.HandlerFunc {
@@ -48,9 +64,9 @@ func (h *MistakeHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/student/mistakes", studentOnly, h.listMistakes)
 	api.GET("/student/mistakes/due", studentOnly, h.getDueMistakes)
 	api.GET("/student/mistakes/review-stats", studentOnly, h.getReviewStats)
-	api.POST("/student/mistakes", studentOnly, h.createMistake)
+	api.POST("/student/mistakes", h.withIdempotency(studentOnly, h.createMistake)...)
 	api.POST("/student/mistakes/import-from-submission", studentOnly, h.importFromSubmission)
-	api.POST("/student/mistakes/:id/review", studentOnly, h.reviewMistake)
+	api.POST("/student/mistakes/:id/review", h.withIdempotency(studentOnly, h.reviewMistake)...)
 	api.POST("/student/mistakes/:id/review/undo", studentOnly, h.undoReviewMistake)
 	api.PUT("/student/mistakes/:id", studentOnly, h.updateMistake)
 	api.DELETE("/student/mistakes/:id", studentOnly, h.deleteMistake)

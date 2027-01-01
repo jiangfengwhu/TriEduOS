@@ -628,8 +628,8 @@ export function MistakePhotoCropper({
         {statusNote
           ? statusNote
           : lastCompressedKb !== null
-            ? `已完成去阴影压缩（约 ${lastCompressedKb} KB），识别结果已填入右侧表单`
-            : "已自动去阴影并压缩，识别结果将填入右侧表单（图片仅用于本次识别，不落盘缓存）"}
+            ? `已完成去阴影压缩（约 ${lastCompressedKb} KB），识别结果已填入下方表单`
+            : "已自动去阴影并压缩，识别结果将填入下方表单（图片仅用于本次识别，不落盘缓存）"}
       </div>
     </div>
   );

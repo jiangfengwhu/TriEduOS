@@ -445,6 +445,7 @@ func New(deps Dependencies) *gin.Engine {
 	asgHandler.SetIdempotencyMiddleware(idempotencyMW)
 	mistakeHandler := handler.NewMistakeHandler(mistakeSvc, deps.Authenticator, isProd)
 	mistakeHandler.SetGovernor(aiGovernor)
+	mistakeHandler.SetIdempotencyMiddleware(idempotencyMW)
 	paperScanWorksheetHandler := handler.NewPaperScanWorksheetHandler(paperScanSvc, printWorksheetSvc, deps.Authenticator, isProd)
 	paperScanWorksheetHandler.SetGovernor(aiGovernor)
 

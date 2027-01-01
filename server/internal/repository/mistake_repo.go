@@ -365,6 +365,41 @@ func (r *MistakeRepository) GetMistakeByID(ctx context.Context, id string) (*Mis
 	return m, nil
 }
 
+// GetMistakeByIDForUpdateTx loads and row-locks a single student_mistakes record inside an active transaction.
+func (r *MistakeRepository) GetMistakeByIDForUpdateTx(ctx context.Context, tx pgx.Tx, id string) (*MistakeRow, error) {
+	var m MistakeRow
+	err := tx.QueryRow(
+		ctx,
+		`SELECT
+		   id, school_id, student_user_id, class_id, course_id, assignment_id, submission_id,
+		   subject, knowledge_point, question_text, student_answer, correct_answer, error_reason,
+		   difficulty, mastery_status, notes, source_type, practice_count, last_practiced_at,
+		   textbook_id, chapter_id, source_page, image_key, due_at,
+		   fsrs_state, fsrs_stability, fsrs_difficulty, fsrs_reps, fsrs_lapses,
+		   fsrs_scheduled_days, fsrs_learning_steps, fsrs_last_review_at,
+		   created_at, updated_at
+		 FROM student_mistakes
+		 WHERE id = $1
+		 FOR UPDATE`,
+		id,
+	).Scan(
+		&m.ID, &m.SchoolID, &m.StudentUserID, &m.ClassID, &m.CourseID, &m.AssignmentID, &m.SubmissionID,
+		&m.Subject, &m.KnowledgePoint, &m.QuestionText, &m.StudentAnswer, &m.CorrectAnswer, &m.ErrorReason,
+		&m.Difficulty, &m.MasteryStatus, &m.Notes, &m.SourceType, &m.PracticeCount, &m.LastPracticedAt,
+		&m.TextbookID, &m.ChapterID, &m.SourcePage, &m.ImageKey, &m.DueAt,
+		&m.FSRSState, &m.FSRSStability, &m.FSRSDifficulty, &m.FSRSReps, &m.FSRSLapses,
+		&m.FSRSScheduledDays, &m.FSRSLearningSteps, &m.FSRSLastReviewAt,
+		&m.CreatedAt, &m.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apierror.NotFound("NOT_FOUND", "Mistake entry not found")
+		}
+		return nil, apierror.Internal("Failed to lock mistake entry for update")
+	}
+	return &m, nil
+}
+
 // GetMistakesByIDs batch-loads mistake entries by IDs in a single query.
 func (r *MistakeRepository) GetMistakesByIDs(ctx context.Context, ids []string) (map[string]MistakeRow, error) {
 	if err := RequirePool(r.pool); err != nil {

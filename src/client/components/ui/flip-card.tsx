@@ -60,13 +60,13 @@ function FlipCard({ className, children, ref, flipped: flippedProp, defaultFlipp
         data-state={state}
         data-touched={touched ? "" : undefined}
         ref={ref}
-        className={cn("relative isolate block h-48 w-72 [perspective:1200px]", className)}
+        className={cn("relative isolate flex h-48 w-72 flex-col [perspective:1200px]", className)}
         {...props}
       >
         <div
           data-slot="flip-card-inner"
           className={cn(
-            "grid size-full [transform-style:preserve-3d] transition-transform duration-[calc(var(--ll-dur-sheet)*2)] ease-(--ll-ease-settle)",
+            "grid min-h-0 w-full flex-1 grid-rows-[minmax(0,1fr)] [transform-style:preserve-3d] transition-transform duration-[calc(var(--ll-dur-sheet)*2)] ease-(--ll-ease-settle)",
             flipped && (axis === "x" ? "[transform:rotateX(180deg)]" : "[transform:rotateY(180deg)]"),
           )}
         >
@@ -94,7 +94,7 @@ function Face({ side, stock, className, children, ref, ...props }: FaceProps & {
       aria-hidden={hidden || undefined}
       ref={ref}
       className={cn(
-        "col-start-1 row-start-1 size-full [backface-visibility:hidden] flex flex-col items-center justify-center gap-1 px-6 py-5 text-center font-script text-2xl leading-tight",
+        "col-start-1 row-start-1 min-h-0 size-full overflow-y-auto overscroll-contain [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden [backface-visibility:hidden] flex flex-col items-center justify-center gap-1 px-6 py-5 text-center font-script text-2xl leading-tight",
         "[transition:visibility_0s_linear_calc(var(--ll-dur-sheet)*.24)]",
         hidden ? "invisible" : "visible",
         side === "back" && (axis === "x" ? "[transform:rotateX(180deg)]" : "[transform:rotateY(180deg)]"),
