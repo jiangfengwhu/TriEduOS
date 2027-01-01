@@ -272,6 +272,18 @@ type ObservabilityAlertPayload struct {
 	WindowSeconds  int    `json:"windowSeconds,omitempty"`
 	Guidance       string `json:"guidance"`
 	Timestamp      string `json:"timestamp"`
+
+	cooldownKey     string
+	isClientChannel bool
+}
+
+// ObservabilityAlertStats exposes delivery, failure, and drop counters for active webhook alerting.
+type ObservabilityAlertStats struct {
+	SentAlerts          int64      `json:"sentAlerts"`
+	FailedAlerts        int64      `json:"failedAlerts"`
+	DroppedAlerts       int64      `json:"droppedAlerts"`
+	DroppedClientAlerts int64      `json:"droppedClientAlerts"`
+	LastFailureAt       *time.Time `json:"lastFailureAt,omitempty"`
 }
 
 func isProductionAlertEnv(env string) bool {
@@ -563,6 +575,10 @@ type observabilityAlerter struct {
 	lastDropWarnUnix       atomic.Int64
 	droppedClientAlerts    atomic.Int64
 	lastClientDropWarnUnix atomic.Int64
+	sentAlerts             atomic.Int64
+	failedAlerts           atomic.Int64
+	lastFailureAtUnix      atomic.Int64
+	retryBackoffs          []time.Duration
 
 	mu                   sync.Mutex
 	backendCooldowns     *boundedLRU[time.Time]
@@ -608,7 +624,47 @@ func newObservabilityAlerter(cfg ObservabilityAlertConfig, client *http.Client, 
 		serverErrTimes:   newBoundedLRU[[]time.Time](defaultObsAlertMaxKeys),
 		clientCooldowns:  newBoundedLRU[time.Time](defaultObsAlertMaxKeys),
 		clientErrWindows: newBoundedLRU[[]time.Time](defaultObsAlertMaxKeys),
+		retryBackoffs:    []time.Duration{500 * time.Millisecond, 1500 * time.Millisecond},
 	}
+}
+
+func (a *observabilityAlerter) rollbackCooldown(isClient bool, key string) {
+	if a == nil || key == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if isClient {
+		a.clientCooldowns.delete(key)
+		return
+	}
+	a.backendCooldowns.delete(key)
+}
+
+func (a *observabilityAlerter) recordFailure(now time.Time) {
+	if a == nil {
+		return
+	}
+	a.failedAlerts.Add(1)
+	a.lastFailureAtUnix.Store(now.UTC().UnixNano())
+}
+
+// AlertStats returns a point-in-time snapshot of webhook alerting delivery and drop metrics.
+func (a *observabilityAlerter) AlertStats() ObservabilityAlertStats {
+	if a == nil {
+		return ObservabilityAlertStats{}
+	}
+	stats := ObservabilityAlertStats{
+		SentAlerts:          a.sentAlerts.Load(),
+		FailedAlerts:        a.failedAlerts.Load(),
+		DroppedAlerts:       a.droppedAlerts.Load(),
+		DroppedClientAlerts: a.droppedClientAlerts.Load(),
+	}
+	if lastNano := a.lastFailureAtUnix.Load(); lastNano > 0 {
+		t := time.Unix(0, lastNano).UTC()
+		stats.LastFailureAt = &t
+	}
+	return stats
 }
 
 func (a *observabilityAlerter) enabled() bool {
@@ -736,8 +792,10 @@ func (a *observabilityAlerter) observeClientError(in repository.RecordErrorInput
 				HTTPStatus:     status,
 				Count:          int64(len(times)),
 				WindowSeconds:  int(a.cfg.ClientErrorWindow.Seconds()),
-				Guidance:       "请前往管理后台「AI 配额与系统诊断」排查高频前端异常分组与受影响路由。",
-				Timestamp:      now.Format(time.RFC3339),
+				Guidance:        "请前往平台内部运维台（/ops/observability）排查高频前端异常分组与受影响路由。",
+				Timestamp:       now.Format(time.RFC3339),
+				cooldownKey:     cdKey,
+				isClientChannel: true,
 			}
 		}
 	}
@@ -781,8 +839,9 @@ func (a *observabilityAlerter) observeError(in repository.RecordErrorInput, dbRe
 				Route:          in.Route,
 				ReleaseVersion: in.ReleaseVersion,
 				HTTPStatus:     status,
-				Guidance:       "请前往管理后台「AI 配额与系统诊断」排查已重开的错误分组并核对发布版本。",
-				Timestamp:      now.Format(time.RFC3339),
+				Guidance:    "请前往平台内部运维台（/ops/observability）排查已重开的错误分组并核对发布版本。",
+				Timestamp:   now.Format(time.RFC3339),
+				cooldownKey: cdKey,
 			})
 		}
 	} else if dbResult.IsNew {
@@ -805,8 +864,9 @@ func (a *observabilityAlerter) observeError(in repository.RecordErrorInput, dbRe
 				Route:          in.Route,
 				ReleaseVersion: in.ReleaseVersion,
 				HTTPStatus:     status,
-				Guidance:       "请前往管理后台「AI 配额与系统诊断」查看堆栈与受影响角色，必要时使用 scripts/symbolicate-stack.mjs 还原源码。",
-				Timestamp:      now.Format(time.RFC3339),
+				Guidance:    "请前往平台内部运维台（/ops/observability）查看堆栈与受影响角色，必要时使用 scripts/symbolicate-stack.mjs 还原源码。",
+				Timestamp:   now.Format(time.RFC3339),
+				cooldownKey: cdKey,
 			})
 		}
 	}
@@ -845,8 +905,9 @@ func (a *observabilityAlerter) observeError(in repository.RecordErrorInput, dbRe
 					HTTPStatus:     status,
 					Count:          int64(len(times)),
 					WindowSeconds:  int(a.cfg.ServerErrorWindow.Seconds()),
-					Guidance:       "请立即检查后端服务健康状态、数据库连接池及管理后台「AI 配额与系统诊断」中的高频错误分组。",
-					Timestamp:      now.Format(time.RFC3339),
+					Guidance:    "请立即检查后端服务健康状态、数据库连接池及平台内部运维台（/ops/observability）中的高频错误分组。",
+					Timestamp:   now.Format(time.RFC3339),
+					cooldownKey: cdKey,
 				})
 			}
 		}
@@ -882,6 +943,7 @@ func (a *observabilityAlerter) observeQueueDrop(droppedTotal int64, queueCap int
 				Count:       droppedTotal,
 				Guidance:    "请检查 PostgreSQL 写入延迟或是否出现高频异常风暴导致后端异步遥测队列饱和。",
 				Timestamp:   now.Format(time.RFC3339),
+				cooldownKey: cdKey,
 			}
 		}
 	}
@@ -998,11 +1060,20 @@ func (a *observabilityAlerter) worker(wg *sync.WaitGroup) {
 	}
 }
 
+func isRetryableAlertStatus(statusCode int) bool {
+	return statusCode == http.StatusTooManyRequests || statusCode >= http.StatusInternalServerError
+}
+
 func (a *observabilityAlerter) send(ctx context.Context, payload ObservabilityAlertPayload) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	failAndRollback := func() {
+		a.recordFailure(a.now())
+		a.rollbackCooldown(payload.isClientChannel, payload.cooldownKey)
+	}
 	if ctx.Err() != nil {
+		failAndRollback()
 		return
 	}
 	if _, err := validateAlertWebhookURL(a.cfg); err != nil {
@@ -1010,55 +1081,104 @@ func (a *observabilityAlerter) send(ctx context.Context, payload ObservabilityAl
 			slog.String("alert_type", payload.AlertType),
 			slog.String("error", observability.RedactString(err.Error(), 256)),
 		)
+		failAndRollback()
 		return
 	}
 
 	body, err := json.Marshal(payload)
 	if err != nil {
+		failAndRollback()
 		return
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, a.cfg.HTTPTimeout)
-	defer cancel()
 
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, a.cfg.WebhookURL, bytes.NewReader(body))
-	if err != nil {
-		slog.Default().LogAttrs(reqCtx, slog.LevelWarn, "observability_alert_request_build_failed",
-			slog.String("alert_type", payload.AlertType),
-			slog.String("error", observability.RedactString(err.Error(), 256)),
-		)
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "TriEduOS-Observability/1.0")
+	var signature string
 	if a.cfg.WebhookSecret != "" {
 		mac := hmac.New(sha256.New, []byte(a.cfg.WebhookSecret))
 		mac.Write(body)
-		req.Header.Set("X-TriEduOS-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+		signature = "sha256=" + hex.EncodeToString(mac.Sum(nil))
 	}
 
-	resp, err := a.client.Do(req)
-	if err != nil {
-		slog.Default().LogAttrs(reqCtx, slog.LevelWarn, "observability_alert_webhook_failed",
-			slog.String("alert_type", payload.AlertType),
-			slog.String("error", observability.RedactString(err.Error(), 256)),
-		)
-		return
+	backoffs := a.retryBackoffs
+	if backoffs == nil {
+		backoffs = []time.Duration{500 * time.Millisecond, 1500 * time.Millisecond}
 	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	if resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest {
-		slog.Default().LogAttrs(reqCtx, slog.LevelWarn, "observability_alert_webhook_redirect_blocked",
-			slog.String("alert_type", payload.AlertType),
-			slog.Int("status_code", resp.StatusCode),
-		)
-		return
+	maxAttempts := 1 + len(backoffs)
+
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if ctx.Err() != nil {
+			failAndRollback()
+			return
+		}
+		reqCtx, cancel := context.WithTimeout(ctx, a.cfg.HTTPTimeout)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, a.cfg.WebhookURL, bytes.NewReader(body))
+		if err != nil {
+			cancel()
+			slog.Default().LogAttrs(ctx, slog.LevelWarn, "observability_alert_request_build_failed",
+				slog.String("alert_type", payload.AlertType),
+				slog.String("error", observability.RedactString(err.Error(), 256)),
+			)
+			failAndRollback()
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("User-Agent", "TriEduOS-Observability/1.0")
+		if signature != "" {
+			req.Header.Set("X-TriEduOS-Signature", signature)
+		}
+
+		resp, err := a.client.Do(req)
+		if err != nil {
+			cancel()
+			slog.Default().LogAttrs(ctx, slog.LevelWarn, "observability_alert_webhook_failed",
+				slog.String("alert_type", payload.AlertType),
+				slog.Int("attempt", attempt+1),
+				slog.String("error", observability.RedactString(err.Error(), 256)),
+			)
+			if ctx.Err() != nil || attempt >= len(backoffs) {
+				failAndRollback()
+				return
+			}
+		} else {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			cancel()
+
+			if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
+				a.sentAlerts.Add(1)
+				return
+			}
+			if resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest {
+				slog.Default().LogAttrs(ctx, slog.LevelWarn, "observability_alert_webhook_redirect_blocked",
+					slog.String("alert_type", payload.AlertType),
+					slog.Int("status_code", resp.StatusCode),
+				)
+				failAndRollback()
+				return
+			}
+			slog.Default().LogAttrs(ctx, slog.LevelWarn, "observability_alert_webhook_http_error",
+				slog.String("alert_type", payload.AlertType),
+				slog.Int("attempt", attempt+1),
+				slog.Int("status_code", resp.StatusCode),
+			)
+			if !isRetryableAlertStatus(resp.StatusCode) || attempt >= len(backoffs) {
+				failAndRollback()
+				return
+			}
+		}
+
+		wait := backoffs[attempt]
+		if wait > 0 {
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				failAndRollback()
+				return
+			case <-timer.C:
+			}
+		}
 	}
-	if resp.StatusCode >= http.StatusBadRequest {
-		slog.Default().LogAttrs(reqCtx, slog.LevelWarn, "observability_alert_webhook_http_error",
-			slog.String("alert_type", payload.AlertType),
-			slog.Int("status_code", resp.StatusCode),
-		)
-	}
+	failAndRollback()
 }
 
 // ObservabilityService coordinates error redaction, fingerprinting, rate limiting,
@@ -2008,7 +2128,11 @@ func (s *ObservabilityService) GetErrorGroupDetailScoped(
 		if !allowSystemScope {
 			return nil, apierror.Forbidden("SYSTEM_OBSERVABILITY_FORBIDDEN", "当前管理员未获得系统与认证前异常诊断授权")
 		}
-	} else if trimmedSchool == "" || group.SchoolID != trimmedSchool {
+	} else if trimmedSchool == "" {
+		if !allowSystemScope {
+			return nil, apierror.NotFound("ERROR_GROUP_NOT_FOUND", "Error group not found")
+		}
+	} else if group.SchoolID != trimmedSchool {
 		return nil, apierror.NotFound("ERROR_GROUP_NOT_FOUND", "Error group not found")
 	}
 	if eventLimit <= 0 || eventLimit > 100 {
@@ -2071,7 +2195,11 @@ func (s *ObservabilityService) UpdateErrorGroupStatus(
 		if !allowSystemScope {
 			return nil, nil, apierror.Forbidden("SYSTEM_OBSERVABILITY_FORBIDDEN", "当前管理员未获得系统与认证前异常诊断授权")
 		}
-	} else if trimmedSchool == "" || group.SchoolID != trimmedSchool {
+	} else if trimmedSchool == "" {
+		if !allowSystemScope {
+			return nil, nil, apierror.NotFound("ERROR_GROUP_NOT_FOUND", "Error group not found")
+		}
+	} else if group.SchoolID != trimmedSchool {
 		return nil, nil, apierror.NotFound("ERROR_GROUP_NOT_FOUND", "Error group not found")
 	}
 
@@ -2109,6 +2237,14 @@ func (s *ObservabilityService) UpdateErrorGroupStatus(
 		return nil, nil, apierror.NotFound("ERROR_GROUP_NOT_FOUND", "Error group not found")
 	}
 	return group, updated, nil
+}
+
+// AlertStats returns webhook alerting delivery, failure, and drop counters.
+func (s *ObservabilityService) AlertStats() ObservabilityAlertStats {
+	if s == nil || s.alerter == nil {
+		return ObservabilityAlertStats{}
+	}
+	return s.alerter.AlertStats()
 }
 
 // ListErrorEvents returns paginated error events filtered by requestId, groupId, source, release, route, role, or time window.

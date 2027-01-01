@@ -369,7 +369,7 @@ func Load() Config {
 		ClientErrorWindow:    parsePositiveDurationWithWarn("OBS_ALERT_CLIENT_WINDOW", os.Getenv("OBS_ALERT_CLIENT_WINDOW"), DefaultObsAlertClientWindow),
 		ClientErrorThreshold: parsePositiveIntWithWarn("OBS_ALERT_CLIENT_THRESHOLD", os.Getenv("OBS_ALERT_CLIENT_THRESHOLD"), DefaultObsAlertClientThreshold),
 		DropThreshold:        parsePositiveInt64WithWarn("OBS_ALERT_DROP_THRESHOLD", os.Getenv("OBS_ALERT_DROP_THRESHOLD"), DefaultObsAlertDropThreshold),
-		HTTPTimeout:          DefaultObsAlertHTTPTimeout,
+		HTTPTimeout:          parsePositiveDurationWithWarn("OBS_ALERT_HTTP_TIMEOUT", os.Getenv("OBS_ALERT_HTTP_TIMEOUT"), DefaultObsAlertHTTPTimeout),
 	}
 	assignmentAutoRemindInterval := parsePositiveDuration(os.Getenv("ASSIGNMENT_AUTO_REMIND_INTERVAL"), DefaultAssignmentAutoRemindInterval)
 	agentWorkflowScanInterval := parsePositiveDuration(os.Getenv("AGENT_WORKFLOW_SCAN_INTERVAL"), DefaultAgentWorkflowScanInterval)

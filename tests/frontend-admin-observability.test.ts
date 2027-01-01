@@ -1,10 +1,11 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path, { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   buildObservabilityGroupsQuery,
+  buildObservabilityTroubleshootingContext,
   extractComponentStackFromEvents,
   formatObservabilitySourceLabel,
   formatObservabilityStatusLabel,
@@ -124,6 +125,69 @@ describe("平台运维可观测性工作台（AdminObservabilityWorkbench）", (
 
     // 全局隐藏滚动条规范
     expect(src).not.toMatch(/scrollbar-width:\s*(?:thin|auto)/i);
+
+    // 严守无错位横线纸规范、清除恒为 0 条的 quotasCount 与旧「抽屉」称呼
+    expect(src).not.toContain('rules="ledger"');
+    expect(src).toContain('stock="paper" rules="none"');
+    expect(src).not.toContain("quotasCount");
+    expect(src).not.toContain("堆栈抽屉");
+
+    // 范围选择器收敛、obs-feedback 深链接自动切子视图与一键复制排障上下文
+    expect(src).toContain("hasBoundSchool");
+    expect(src).toContain('setSubView("feedback")');
+    expect(src).toContain("buildObservabilityTroubleshootingContext");
+    expect(src).toContain("一键复制排障上下文");
+    expect(src).toContain("handleTraceRequestId");
+  });
+
+  it("buildObservabilityTroubleshootingContext 生成包含关键诊断字段与还原命令的排障上下文", () => {
+    const ctx = buildObservabilityTroubleshootingContext({
+      group: {
+        id: "grp_123",
+        fingerprint: "fp_abc987",
+        source: "frontend",
+        errorType: "TypeError",
+        normalizedMessage: "Cannot read properties of undefined",
+        sampleMessage: "Cannot read properties of undefined (reading 'id')",
+        sampleStack: "TypeError: boom\n    at e (https://edu.example.com/assets/index-1.js:1:10)",
+        route: "/teacher/classes",
+        releaseVersion: "rel_2026_99",
+        affectedRoles: ["teacher", "admin"],
+        status: "open",
+        occurrenceCount: 14,
+        firstSeenAt: "2026-12-30T08:00:00Z",
+        lastSeenAt: "2026-12-31T09:00:00Z",
+      },
+      events: [
+        {
+          id: "ev_row_1",
+          groupId: "grp_123",
+          eventId: "evt_001",
+          requestId: "req_xyz_789",
+          source: "frontend",
+          errorType: "TypeError",
+          message: "Cannot read properties of undefined (reading 'id')",
+          route: "/teacher/classes",
+          releaseVersion: "rel_2026_99",
+          role: "teacher",
+          metadata: { componentStack: "at ClassList\n    at Workspace" },
+          createdAt: "2026-12-31T09:00:00Z",
+        },
+      ],
+      eventsTotal: 1,
+    });
+
+    expect(ctx).toContain("Group ID: grp_123");
+    expect(ctx).toContain("Fingerprint: fp_abc987");
+    expect(ctx).toContain("发布版本: rel_2026_99");
+    expect(ctx).toContain("路由: /teacher/classes");
+    expect(ctx).toContain("最新 Request ID: req_xyz_789");
+    expect(ctx).toContain("最新 Event ID: evt_001");
+    expect(ctx).toContain(
+      "node scripts/symbolicate-stack.mjs --maps dist/sourcemaps --release rel_2026_99 --repo-root . < stack.txt",
+    );
+    expect(ctx).toContain("TypeError: boom");
+    expect(ctx).toContain("at ClassList");
   });
 
   it("纯平台超管首屏默认展示 system 视图，且可准确识别 403 SCHOOL_SCOPE_REQUIRED", () => {
@@ -509,6 +573,74 @@ describe("离线 SourceMap 堆栈还原脚本（scripts/symbolicate-stack.mjs）
         column: 1,
         name: "ok",
       });
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("拒绝 --release 路径穿越、绝对路径、驱动器前缀、空字节及越界符号链接，并安全跳过符号链接逃逸与环路", async () => {
+    const mod = (await import(
+      pathToFileURL(resolve(ROOT, "scripts/symbolicate-stack.mjs")).href
+    )) as SymbolicateModule & {
+      indexSourceMaps: (rootDir: string) => {
+        byRelPath: Map<string, string>;
+        byBaseName: Map<string, string>;
+      };
+    };
+    const { indexSourceMaps, symbolicateStack } = mod;
+
+    const tmpRoot = mkdtempSync(path.join(tmpdir(), "trieduos-sym-boundary-"));
+    try {
+      const mapsDir = path.join(tmpRoot, "dist", "sourcemaps");
+      const releaseDir = path.join(mapsDir, "v1.0.0");
+      const assetsDir = path.join(releaseDir, "assets");
+      const outsideDir = path.join(tmpRoot, "outside");
+      mkdirSync(assetsDir, { recursive: true });
+      mkdirSync(outsideDir, { recursive: true });
+
+      writeFileSync(
+        path.join(outsideDir, "secret.js.map"),
+        JSON.stringify({ version: 3, file: "secret.js", sources: ["secret.ts"], names: [], mappings: "AAAA" }),
+        "utf8",
+      );
+      writeFileSync(
+        path.join(assetsDir, "safe.js.map"),
+        JSON.stringify({ version: 3, file: "safe.js", sources: ["safe.ts"], names: [], mappings: "AAAA" }),
+        "utf8",
+      );
+
+      // 1. 拒绝 --release 目录穿越、绝对路径、Windows 驱动器前缀与空字节
+      for (const badRelease of ["../../etc", "../outside", "/tmp/x", "C:\\Windows", "v1.0.0\0evil"]) {
+        expect(() =>
+          symbolicateStack({
+            stack: "Error: probe\n    at a (https://edu.example.com/assets/safe.js:1:1)",
+            mapsDir,
+            release: badRelease,
+          }),
+        ).toThrow(/Invalid --release/);
+      }
+
+      // 2. 拒绝指向 mapsDir 外部的符号链接 release 目录
+      const escapedReleaseLink = path.join(mapsDir, "rel_escaped");
+      symlinkSync(outsideDir, escapedReleaseLink);
+      expect(() =>
+        symbolicateStack({
+          stack: "Error: probe\n    at a (https://edu.example.com/assets/secret.js:1:1)",
+          mapsDir,
+          release: "rel_escaped",
+        }),
+      ).toThrow(/escapes mapsDir/);
+
+      // 3. indexSourceMaps 安全跳过指向 rootDir 外部的符号链接文件/目录与目录符号链接环路
+      symlinkSync(path.join(outsideDir, "secret.js.map"), path.join(assetsDir, "escape-file.js.map"));
+      symlinkSync(outsideDir, path.join(assetsDir, "escape-dir"));
+      symlinkSync(releaseDir, path.join(assetsDir, "loop-back"));
+
+      const indexed = indexSourceMaps(releaseDir);
+      expect(indexed.byBaseName.has("safe.js.map")).toBe(true);
+      expect(indexed.byBaseName.has("escape-file.js.map")).toBe(false);
+      expect(indexed.byBaseName.has("secret.js.map")).toBe(false);
+      expect(indexed.byRelPath.size).toBe(1);
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }

@@ -10,7 +10,7 @@
  *   node scripts/symbolicate-stack.mjs --maps dist/sourcemaps --release v1.0.0 --repo-root . < stack.txt
  */
 
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -278,32 +278,146 @@ export function parseStackLine(rawLine) {
   return null;
 }
 
+function isPathWithinDir(baseDir, candidatePath, allowSame = true) {
+  const rel = path.relative(baseDir, candidatePath);
+  if (rel === "") {
+    return allowSame;
+  }
+  return (
+    rel !== ".." &&
+    !rel.startsWith(`..${path.sep}`) &&
+    !rel.startsWith("../") &&
+    !path.isAbsolute(rel)
+  );
+}
+
 /**
- * Recursively index all `.map` files in a directory.
+ * Validate and resolve an optional `--release` subdirectory strictly inside `mapsDir`.
+ * Rejects null bytes, absolute paths, Windows drive prefixes, `..` traversal, and symlinks escaping `mapsDir`.
+ * @param {string} mapsDir
+ * @param {string} [release]
+ * @returns {string}
+ */
+export function resolveSafeMapsDir(mapsDir, release = "") {
+  const resolvedMapsDir = path.resolve(mapsDir);
+  if (!existsSync(resolvedMapsDir)) {
+    throw new Error(`SourceMap directory not found: ${resolvedMapsDir}`);
+  }
+  const realMapsDir = realpathSync(resolvedMapsDir);
+
+  if (!release) {
+    return realMapsDir;
+  }
+
+  const rawRelease = String(release);
+  if (rawRelease.includes("\0")) {
+    throw new Error("Invalid --release: null byte is not allowed");
+  }
+  const normalizedRelease = rawRelease.replace(/\\/g, "/");
+  if (
+    path.isAbsolute(rawRelease) ||
+    path.posix.isAbsolute(normalizedRelease) ||
+    /^[a-zA-Z]:/.test(normalizedRelease)
+  ) {
+    throw new Error(`Invalid --release: absolute or drive-prefixed path is not allowed (${rawRelease})`);
+  }
+  const segments = normalizedRelease.split("/");
+  if (segments.some((seg) => seg === "..")) {
+    throw new Error(`Invalid --release: path traversal ("..") is not allowed (${rawRelease})`);
+  }
+
+  const candidateDir = path.resolve(resolvedMapsDir, rawRelease);
+  if (!isPathWithinDir(resolvedMapsDir, candidateDir, true)) {
+    throw new Error(`Invalid --release: path escapes mapsDir (${rawRelease})`);
+  }
+  if (!existsSync(candidateDir)) {
+    throw new Error(`SourceMap directory not found: ${candidateDir}`);
+  }
+
+  const realEffectiveDir = realpathSync(candidateDir);
+  if (!isPathWithinDir(realMapsDir, realEffectiveDir, true)) {
+    throw new Error(`Invalid --release: resolved real path escapes mapsDir (${rawRelease})`);
+  }
+  if (!statSync(realEffectiveDir).isDirectory()) {
+    throw new Error(`SourceMap path is not a directory: ${candidateDir}`);
+  }
+  return realEffectiveDir;
+}
+
+/**
+ * Recursively index all `.map` files in a directory while preventing symlink escapes and directory cycles.
  * @param {string} rootDir
  */
 export function indexSourceMaps(rootDir) {
   const byRelPath = new Map();
   const byBaseName = new Map();
 
+  if (!existsSync(rootDir)) {
+    return { byRelPath, byBaseName };
+  }
+  let realRoot;
+  try {
+    realRoot = realpathSync(rootDir);
+  } catch {
+    return { byRelPath, byBaseName };
+  }
+  const visitedDirs = new Set([realRoot]);
+
   function walk(dir) {
-    if (!existsSync(dir)) return;
-    for (const entry of readdirSync(dir)) {
+    let entries;
+    try {
+      entries = readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
       const full = path.join(dir, entry);
-      const st = statSync(full);
-      if (st.isDirectory()) {
-        walk(full);
-      } else if (entry.endsWith(".map")) {
-        const rel = path.relative(rootDir, full).replace(/\\/g, "/");
-        byRelPath.set(rel, full);
+      let lst;
+      try {
+        lst = lstatSync(full);
+      } catch {
+        continue;
+      }
+
+      let realFull;
+      try {
+        realFull = realpathSync(full);
+      } catch {
+        // Broken symlink or inaccessible target — safely skip.
+        continue;
+      }
+      if (!isPathWithinDir(realRoot, realFull, true)) {
+        // Symlink escapes rootDir — safely skip.
+        continue;
+      }
+
+      let targetStat = lst;
+      if (lst.isSymbolicLink()) {
+        try {
+          targetStat = statSync(realFull);
+        } catch {
+          continue;
+        }
+      }
+
+      if (targetStat.isDirectory()) {
+        if (visitedDirs.has(realFull)) {
+          // Symlink cycle or already-indexed directory — safely skip.
+          continue;
+        }
+        visitedDirs.add(realFull);
+        walk(realFull);
+      } else if (targetStat.isFile() && entry.endsWith(".map")) {
+        const rel = path.relative(realRoot, realFull).replace(/\\/g, "/");
+        byRelPath.set(rel, realFull);
         if (!byBaseName.has(entry)) {
-          byBaseName.set(entry, full);
+          byBaseName.set(entry, realFull);
         }
       }
     }
   }
 
-  walk(rootDir);
+  walk(realRoot);
   return { byRelPath, byBaseName };
 }
 
@@ -368,10 +482,7 @@ export function symbolicateStack({
   repoRoot = "",
   contextLines = 3,
 }) {
-  const effectiveMapsDir = release ? path.resolve(mapsDir, release) : path.resolve(mapsDir);
-  if (!existsSync(effectiveMapsDir)) {
-    throw new Error(`SourceMap directory not found: ${effectiveMapsDir}`);
-  }
+  const effectiveMapsDir = resolveSafeMapsDir(mapsDir, release);
 
   const index = indexSourceMaps(effectiveMapsDir);
   const cache = new Map();
