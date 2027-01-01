@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Locale } from "../../shared/types";
+import { isAbortLikeError } from "../lib/abort";
 import { reportClientError } from "../lib/errorReporter";
 import {
   getTinyAsrSupportInfo,
@@ -524,7 +525,7 @@ export function useSpeechRecognition(
           },
         });
       } catch (err) {
-        if (runToken !== sessionTokenRef.current) return;
+        if (runToken !== sessionTokenRef.current || isAbortLikeError(err)) return;
         const code = isTinyAsrErrorLike(err) ? err.code : "worker-init-failed";
         const recoverable = isTinyAsrErrorLike(err)
           ? err.recoverableWithBrowserFallback
