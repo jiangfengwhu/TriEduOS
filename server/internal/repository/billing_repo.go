@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -145,10 +146,207 @@ type RefundBillingOrderResult struct {
 }
 
 type AppliedScheduledPlanChange struct {
-	SchoolID     string
-	FromPlanCode string
-	ToPlanCode   string
-	MaxSeats     int
+	SchoolID            string `json:"schoolId"`
+	FromPlanCode        string `json:"fromPlanCode"`
+	ToPlanCode          string `json:"toPlanCode"`
+	MaxSeats            int    `json:"maxSeats"`
+	Outcome             string `json:"outcome"` // "downgraded_to_free" | "pending_renewal_order_created" | "invalid_schedule_rejected"
+	RenewalOrderID      string `json:"renewalOrderId,omitempty"`
+	RenewalOrderNo      string `json:"renewalOrderNo,omitempty"`
+	RenewalPlanCode     string `json:"renewalPlanCode,omitempty"`
+	RenewalSeatCount    int    `json:"renewalSeatCount,omitempty"`
+	RenewalBillingCycle string `json:"renewalBillingCycle,omitempty"`
+	RenewalTotalCents   int    `json:"renewalTotalCents,omitempty"`
+	RejectionReason     string `json:"rejectionReason,omitempty"`
+}
+
+type SanitizedScheduledPlanChange struct {
+	SchoolID              string  `json:"schoolId"`
+	CurrentPlanCode       string  `json:"currentPlanCode"`
+	CurrentMaxSeats       int     `json:"currentMaxSeats"`
+	CurrentBillingCycle   string  `json:"currentBillingCycle"`
+	InvalidTargetPlanCode string  `json:"invalidTargetPlanCode"`
+	InvalidTargetSeats    *int    `json:"invalidTargetSeats,omitempty"`
+	InvalidTargetCycle    *string `json:"invalidTargetCycle,omitempty"`
+	Reason                string  `json:"reason"`
+}
+
+type ScheduledPlanValidationError struct {
+	Code    string
+	Message string
+}
+
+func (e *ScheduledPlanValidationError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.Message
+}
+
+type ScheduledRenewalPricing struct {
+	PlanCode        string
+	PlanName        string
+	BillingCycle    string
+	SeatCount       int
+	DailyTokenLimit int64
+	UnitPriceCents  int
+	SubtotalCents   int
+	DiscountCents   int
+	TotalCents      int
+	Currency        string
+}
+
+func scheduledPlanTierRank(code string) int {
+	switch strings.TrimSpace(code) {
+	case "free":
+		return 0
+	case "trial":
+		return 1
+	case "campus_standard":
+		return 2
+	case "campus_pro":
+		return 3
+	default:
+		return -1
+	}
+}
+
+func scheduledPaidTierSpec(code string) (planName string, minSeats, maxSeats int, monthlyUnitCents, annualUnitCents int, baseDailyLimit, perSeatDailyTokens int64, ok bool) {
+	switch strings.TrimSpace(code) {
+	case "campus_standard":
+		return "智慧校园标准版", 100, 5000, 1200, 960, 1500000, 2500, true
+	case "campus_pro":
+		return "智慧校园旗舰版", 300, 50000, 2400, 1920, 5000000, 3000, true
+	default:
+		return "", 0, 0, 0, 0, 0, 0, false
+	}
+}
+
+// ValidateScheduledPaidDowngrade 校验预约付费档位变更为严格期末降级（供入口校验、到期结算二次断言与存量清理共用）。
+func ValidateScheduledPaidDowngrade(
+	currentPlanCode string,
+	currentMaxSeats int,
+	currentCycle string,
+	targetPlanCode string,
+	targetSeats *int,
+	targetCycle *string,
+) (effectiveSeats int, effectiveCycle string, verr *ScheduledPlanValidationError) {
+	curCode := strings.TrimSpace(currentPlanCode)
+	tgtCode := strings.TrimSpace(targetPlanCode)
+	if curCode != "campus_standard" && curCode != "campus_pro" {
+		return 0, "", &ScheduledPlanValidationError{
+			Code:    "PLAN_NOT_ACTIVE",
+			Message: "仅生效中的付费订阅支持预约期末降级或取消续费",
+		}
+	}
+	if tgtCode == "trial" {
+		return 0, "", &ScheduledPlanValidationError{
+			Code:    "INVALID_PLAN_CODE",
+			Message: "不支持预约切换至试用版",
+		}
+	}
+	planName, minSeats, maxAllowedSeats, _, _, _, _, ok := scheduledPaidTierSpec(tgtCode)
+	if !ok {
+		return 0, "", &ScheduledPlanValidationError{
+			Code:    "INVALID_PLAN_CODE",
+			Message: "不支持的目标套餐档位",
+		}
+	}
+	curRank := scheduledPlanTierRank(curCode)
+	tgtRank := scheduledPlanTierRank(tgtCode)
+	if tgtRank > curRank {
+		return 0, "", &ScheduledPlanValidationError{
+			Code:    "PLAN_UPGRADE_REQUIRES_CHECKOUT",
+			Message: "升级至更高档位请通过在线结账或对公采购流程付款生效",
+		}
+	}
+
+	seats := currentMaxSeats
+	if targetSeats != nil {
+		seats = *targetSeats
+	}
+	if seats < minSeats || seats > maxAllowedSeats {
+		return 0, "", &ScheduledPlanValidationError{
+			Code:    "INVALID_SEAT_COUNT",
+			Message: fmt.Sprintf("%s 席位数需在 %d 至 %d 之间", planName, minSeats, maxAllowedSeats),
+		}
+	}
+	if seats > currentMaxSeats {
+		return 0, "", &ScheduledPlanValidationError{
+			Code:    "SCHEDULED_SEAT_EXPANSION_FORBIDDEN",
+			Message: "期末预约变更不支持扩容席位，增购席位请通过在线结账或对公采购流程付款生效",
+		}
+	}
+
+	normCurCycle := strings.TrimSpace(currentCycle)
+	if normCurCycle != "annual" {
+		normCurCycle = "monthly"
+	}
+	normTgtCycle := normCurCycle
+	if targetCycle != nil && strings.TrimSpace(*targetCycle) != "" {
+		raw := strings.TrimSpace(*targetCycle)
+		if raw != "monthly" && raw != "annual" {
+			return 0, "", &ScheduledPlanValidationError{
+				Code:    "INVALID_BILLING_CYCLE",
+				Message: "不支持的目标计费周期，仅支持 monthly 或 annual",
+			}
+		}
+		normTgtCycle = raw
+	}
+	if normCurCycle == "monthly" && normTgtCycle == "annual" {
+		return 0, "", &ScheduledPlanValidationError{
+			Code:    "SCHEDULED_CYCLE_EXTENSION_FORBIDDEN",
+			Message: "期末预约变更不支持月付切换年付，切换年付请通过在线结账或对公采购流程付款生效",
+		}
+	}
+
+	isSubstantiveDowngrade := tgtRank < curRank ||
+		seats < currentMaxSeats ||
+		(normCurCycle == "annual" && normTgtCycle == "monthly")
+	if !isSubstantiveDowngrade {
+		return 0, "", &ScheduledPlanValidationError{
+			Code:    "SCHEDULED_SAME_PLAN_RENEWAL_FORBIDDEN",
+			Message: "期末预约变更仅支持降级或期末停续，续订当前档位请通过在线结账或对公采购流程付款生效",
+		}
+	}
+	return seats, normTgtCycle, nil
+}
+
+// CalculateScheduledRenewalPricing 计算到期付费降级续费订单的全周期应付价格与日配额。
+func CalculateScheduledRenewalPricing(planCode, billingCycle string, seatCount int) (ScheduledRenewalPricing, bool) {
+	planName, minSeats, maxAllowedSeats, monthlyUnit, annualUnit, baseDaily, perSeatDaily, ok := scheduledPaidTierSpec(planCode)
+	if !ok || seatCount < minSeats || seatCount > maxAllowedSeats {
+		return ScheduledRenewalPricing{}, false
+	}
+	cycle := strings.TrimSpace(billingCycle)
+	if cycle != "annual" {
+		cycle = "monthly"
+	}
+	var unitPrice, subtotal, discount, total int
+	if cycle == "annual" {
+		unitPrice = annualUnit
+		subtotal = monthlyUnit * seatCount * 12
+		total = annualUnit * seatCount * 12
+		discount = max(subtotal-total, 0)
+	} else {
+		unitPrice = monthlyUnit
+		subtotal = monthlyUnit * seatCount
+		total = subtotal
+		discount = 0
+	}
+	dailyLimit := max(baseDaily, int64(seatCount)*perSeatDaily)
+	return ScheduledRenewalPricing{
+		PlanCode:        strings.TrimSpace(planCode),
+		PlanName:        planName,
+		BillingCycle:    cycle,
+		SeatCount:       seatCount,
+		DailyTokenLimit: dailyLimit,
+		UnitPriceCents:  unitPrice,
+		SubtotalCents:   subtotal,
+		DiscountCents:   discount,
+		TotalCents:      total,
+		Currency:        "CNY",
+	}, true
 }
 
 type ActivateFamilyAIPackInput struct {
@@ -314,6 +512,7 @@ type BillingStore interface {
 	ScheduleSchoolPlanChange(ctx context.Context, in SchedulePlanChangeInput) (*SchoolPlan, error)
 	RevokeSchoolPlanChange(ctx context.Context, schoolID, actorID string) (*SchoolPlan, error)
 	ApplyDueScheduledPlanChanges(ctx context.Context, now time.Time) ([]AppliedScheduledPlanChange, error)
+	SanitizeInvalidScheduledPlanChanges(ctx context.Context) ([]SanitizedScheduledPlanChange, error)
 
 	CreateBillingOrder(ctx context.Context, in CreateBillingOrderInput) (*SchoolBillingOrder, error)
 	UpdateOrderCheckoutSession(ctx context.Context, schoolID, orderID, provider, tradeNo, checkoutURL string) (*SchoolBillingOrder, error)
@@ -549,15 +748,18 @@ func (r *BillingRepository) ApplyDueScheduledPlanChanges(ctx context.Context, no
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	nowUTC := now.UTC()
 	rows, err := tx.Query(ctx,
-		`SELECT school_id, plan_code, cancel_at_period_end, scheduled_plan_tier, scheduled_seat_limit, scheduled_billing_cycle
+		`SELECT school_id, plan_code, max_seats, billing_cycle, cancel_at_period_end,
+		        scheduled_plan_tier, scheduled_seat_limit, scheduled_billing_cycle,
+		        scheduled_change_requested_by
 		 FROM school_plans
 		 WHERE status = 'active'
 		   AND current_period_end IS NOT NULL
 		   AND current_period_end <= $1
 		   AND (cancel_at_period_end = TRUE OR scheduled_plan_tier IS NOT NULL)
 		 FOR UPDATE SKIP LOCKED`,
-		now.UTC(),
+		nowUTC,
 	)
 	if err != nil {
 		return nil, apierror.Internal("扫描到期预约订阅失败")
@@ -566,15 +768,21 @@ func (r *BillingRepository) ApplyDueScheduledPlanChanges(ctx context.Context, no
 	type dueRow struct {
 		schoolID       string
 		fromPlan       string
+		fromMaxSeats   int
+		fromCycle      string
 		cancelAtEnd    bool
 		scheduledTier  *string
 		scheduledSeats *int
 		scheduledCycle *string
+		scheduledBy    *string
 	}
 	dueList := make([]dueRow, 0)
 	for rows.Next() {
 		var d dueRow
-		if err := rows.Scan(&d.schoolID, &d.fromPlan, &d.cancelAtEnd, &d.scheduledTier, &d.scheduledSeats, &d.scheduledCycle); err != nil {
+		if err := rows.Scan(
+			&d.schoolID, &d.fromPlan, &d.fromMaxSeats, &d.fromCycle, &d.cancelAtEnd,
+			&d.scheduledTier, &d.scheduledSeats, &d.scheduledCycle, &d.scheduledBy,
+		); err != nil {
 			rows.Close()
 			return nil, apierror.Internal("解析到期预约订阅失败")
 		}
@@ -588,71 +796,89 @@ func (r *BillingRepository) ApplyDueScheduledPlanChanges(ctx context.Context, no
 		if d.scheduledTier != nil && strings.TrimSpace(*d.scheduledTier) != "" {
 			targetTier = strings.TrimSpace(*d.scheduledTier)
 		}
-		planName := "校园免费版"
-		maxSeats := 60
-		dailyLimit := int64(150000)
-		unitPrice := 0
-		cycle := "monthly"
-		var newPeriodEnd *time.Time
 
-		switch targetTier {
-		case "campus_standard":
-			planName = "智慧校园标准版"
-			maxSeats = 600
-			if d.scheduledSeats != nil && *d.scheduledSeats >= 100 {
-				maxSeats = *d.scheduledSeats
-			}
-			dailyLimit = max(int64(1500000), int64(maxSeats)*2500)
-			if d.scheduledCycle != nil && *d.scheduledCycle == "annual" {
-				cycle = "annual"
-				unitPrice = 960
-				pe := now.UTC().AddDate(1, 0, 0)
-				newPeriodEnd = &pe
+		// 安全不变量：定时结算严禁在无已支付订单支撑下为任何付费档位延长 current_period_end 或激活付费席位/配额。
+		// 所有到期记录统一先回退至 60 席位校园免费版并清空预约字段；合法付费降级则同步生成待支付续费订单，待订单支付后激活。
+		outcome := "downgraded_to_free"
+		var renewalOrderID, renewalOrderNo, renewalPlanCode, renewalCycle, rejectionReason string
+		var renewalSeats, renewalTotalCents int
+
+		if targetTier != "free" {
+			effectiveSeats, effectiveCycle, verr := ValidateScheduledPaidDowngrade(
+				d.fromPlan, d.fromMaxSeats, d.fromCycle,
+				targetTier, d.scheduledSeats, d.scheduledCycle,
+			)
+			if verr != nil {
+				outcome = "invalid_schedule_rejected"
+				rejectionReason = verr.Code + ": " + verr.Message
+			} else if pricing, ok := CalculateScheduledRenewalPricing(targetTier, effectiveCycle, effectiveSeats); !ok {
+				outcome = "invalid_schedule_rejected"
+				rejectionReason = "INVALID_RENEWAL_PRICING: 无法计算目标付费档位续费价格"
 			} else {
-				cycle = "monthly"
-				unitPrice = 1200
-				pe := now.UTC().AddDate(0, 1, 0)
-				newPeriodEnd = &pe
+				orderID := "ord_" + ai.RandomHex(6)
+				dateStr := nowUTC.Format("20060102")
+				orderNo := fmt.Sprintf("REN-%s-%s", dateStr, strings.ToUpper(ai.RandomHex(4)))
+				quoteNo := fmt.Sprintf("QT-%s-%s", dateStr, strings.ToUpper(ai.RandomHex(4)))
+				estPeriodStart := nowUTC
+				estPeriodEnd := nowUTC.AddDate(0, 1, 0)
+				if pricing.BillingCycle == "annual" {
+					estPeriodEnd = nowUTC.AddDate(1, 0, 0)
+				}
+				detailBytes, _ := json.Marshal(map[string]any{
+					"prorationApplied": false,
+					"prorationMode":    "none",
+					"keepPeriodEnd":    false,
+					"source":           "scheduled_plan_downgrade_renewal",
+					"fromPlanCode":     d.fromPlan,
+					"fromMaxSeats":     d.fromMaxSeats,
+					"fromBillingCycle": d.fromCycle,
+				})
+				_, insErr := tx.Exec(ctx,
+					`INSERT INTO school_billing_orders (
+						id, school_id, order_no, plan_code, plan_name, billing_cycle, seat_count,
+						daily_token_limit, unit_price_cents, subtotal_cents, discount_cents,
+						proration_credit_cents, proration_remaining_days, proration_detail_json,
+						total_cents, currency, payment_method, payment_provider, provider_trade_no,
+						checkout_url, status, quote_no, period_start, period_end,
+						buyer_user_id, buyer_name, created_at, updated_at
+					) VALUES (
+						$1, $2, $3, $4, $5, $6, $7,
+						$8, $9, $10, $11,
+						0, 0, $12::jsonb,
+						$13, $14, 'corporate_po', 'bank_transfer', '',
+						'', 'quote_issued', $15, $16, $17,
+						$18, '系统到期续费单', NOW(), NOW()
+					)`,
+					orderID, d.schoolID, orderNo, pricing.PlanCode, pricing.PlanName, pricing.BillingCycle, pricing.SeatCount,
+					pricing.DailyTokenLimit, pricing.UnitPriceCents, pricing.SubtotalCents, pricing.DiscountCents,
+					string(detailBytes),
+					pricing.TotalCents, pricing.Currency, quoteNo, estPeriodStart, estPeriodEnd,
+					d.scheduledBy,
+				)
+				if insErr != nil {
+					return nil, apierror.Internal("生成到期付费降级待支付续费订单失败")
+				}
+				outcome = "pending_renewal_order_created"
+				renewalOrderID = orderID
+				renewalOrderNo = orderNo
+				renewalPlanCode = pricing.PlanCode
+				renewalSeats = pricing.SeatCount
+				renewalCycle = pricing.BillingCycle
+				renewalTotalCents = pricing.TotalCents
 			}
-		case "campus_pro":
-			planName = "智慧校园旗舰版"
-			maxSeats = 2000
-			if d.scheduledSeats != nil && *d.scheduledSeats >= 300 {
-				maxSeats = *d.scheduledSeats
-			}
-			dailyLimit = max(int64(5000000), int64(maxSeats)*3000)
-			if d.scheduledCycle != nil && *d.scheduledCycle == "annual" {
-				cycle = "annual"
-				unitPrice = 1920
-				pe := now.UTC().AddDate(1, 0, 0)
-				newPeriodEnd = &pe
-			} else {
-				cycle = "monthly"
-				unitPrice = 2400
-				pe := now.UTC().AddDate(0, 1, 0)
-				newPeriodEnd = &pe
-			}
-		default:
-			targetTier = "free"
-			planName = "校园免费版"
-			maxSeats = 60
-			dailyLimit = 150000
-			unitPrice = 0
-			cycle = "monthly"
-			newPeriodEnd = nil
 		}
 
 		_, err := tx.Exec(ctx,
 			`UPDATE school_plans
-			 SET plan_code = $2,
-			     plan_name = $3,
-			     max_seats = $4,
-			     default_daily_token_limit = $5,
+			 SET plan_code = 'free',
+			     plan_name = '校园免费版',
+			     max_seats = 60,
+			     default_daily_token_limit = 150000,
 			     status = 'active',
-			     billing_cycle = $6,
-			     current_period_start = CASE WHEN $7::timestamptz IS NOT NULL THEN $8 ELSE NULL END,
-			     current_period_end = $7::timestamptz,
-			     unit_price_cents = $9,
+			     billing_cycle = 'monthly',
+			     current_period_start = NULL,
+			     current_period_end = NULL,
+			     unit_price_cents = 0,
 			     cancel_at_period_end = FALSE,
 			     scheduled_plan_tier = NULL,
 			     scheduled_seat_limit = NULL,
@@ -661,17 +887,24 @@ func (r *BillingRepository) ApplyDueScheduledPlanChanges(ctx context.Context, no
 			     scheduled_change_requested_by = NULL,
 			     updated_at = NOW()
 			 WHERE school_id = $1`,
-			d.schoolID, targetTier, planName, maxSeats, dailyLimit,
-			cycle, newPeriodEnd, now.UTC(), unitPrice,
+			d.schoolID,
 		)
 		if err != nil {
 			return nil, apierror.Internal("执行到期订阅切换失败")
 		}
 		applied = append(applied, AppliedScheduledPlanChange{
-			SchoolID:     d.schoolID,
-			FromPlanCode: d.fromPlan,
-			ToPlanCode:   targetTier,
-			MaxSeats:     maxSeats,
+			SchoolID:            d.schoolID,
+			FromPlanCode:        d.fromPlan,
+			ToPlanCode:          "free",
+			MaxSeats:            60,
+			Outcome:             outcome,
+			RenewalOrderID:      renewalOrderID,
+			RenewalOrderNo:      renewalOrderNo,
+			RenewalPlanCode:     renewalPlanCode,
+			RenewalSeatCount:    renewalSeats,
+			RenewalBillingCycle: renewalCycle,
+			RenewalTotalCents:   renewalTotalCents,
+			RejectionReason:     rejectionReason,
 		})
 	}
 
@@ -679,6 +912,97 @@ func (r *BillingRepository) ApplyDueScheduledPlanChanges(ctx context.Context, no
 		return nil, apierror.Internal("提交到期订阅结算事务失败")
 	}
 	return applied, nil
+}
+
+// SanitizeInvalidScheduledPlanChanges 扫描并清理存量非法预约变更记录（席位扩容、同档位续期、月转年、升档等），
+// 同时严格保留学校当前已付费周期的档位、席位与到期日权益不被提前削减。
+func (r *BillingRepository) SanitizeInvalidScheduledPlanChanges(ctx context.Context) ([]SanitizedScheduledPlanChange, error) {
+	if r == nil || r.pool == nil {
+		return nil, nil
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, apierror.Internal("开启存量非法预约清理事务失败")
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	rows, err := tx.Query(ctx,
+		`SELECT school_id, plan_code, max_seats, billing_cycle,
+		        scheduled_plan_tier, scheduled_seat_limit, scheduled_billing_cycle
+		 FROM school_plans
+		 WHERE scheduled_plan_tier IS NOT NULL
+		 FOR UPDATE SKIP LOCKED`,
+	)
+	if err != nil {
+		return nil, apierror.Internal("扫描存量预约变更记录失败")
+	}
+
+	type candRow struct {
+		schoolID       string
+		planCode       string
+		maxSeats       int
+		billingCycle   string
+		scheduledTier  string
+		scheduledSeats *int
+		scheduledCycle *string
+	}
+	candidates := make([]candRow, 0)
+	for rows.Next() {
+		var c candRow
+		if err := rows.Scan(
+			&c.schoolID, &c.planCode, &c.maxSeats, &c.billingCycle,
+			&c.scheduledTier, &c.scheduledSeats, &c.scheduledCycle,
+		); err != nil {
+			rows.Close()
+			return nil, apierror.Internal("解析存量预约变更记录失败")
+		}
+		candidates = append(candidates, c)
+	}
+	rows.Close()
+
+	sanitized := make([]SanitizedScheduledPlanChange, 0)
+	for _, c := range candidates {
+		tgt := strings.TrimSpace(c.scheduledTier)
+		if tgt == "free" {
+			continue
+		}
+		_, _, verr := ValidateScheduledPaidDowngrade(
+			c.planCode, c.maxSeats, c.billingCycle,
+			tgt, c.scheduledSeats, c.scheduledCycle,
+		)
+		if verr == nil {
+			continue
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE school_plans
+			 SET cancel_at_period_end = FALSE,
+			     scheduled_plan_tier = NULL,
+			     scheduled_seat_limit = NULL,
+			     scheduled_billing_cycle = NULL,
+			     scheduled_change_requested_at = NULL,
+			     scheduled_change_requested_by = NULL,
+			     updated_at = NOW()
+			 WHERE school_id = $1`,
+			c.schoolID,
+		); err != nil {
+			return nil, apierror.Internal("清理存量非法预约变更记录失败")
+		}
+		sanitized = append(sanitized, SanitizedScheduledPlanChange{
+			SchoolID:              c.schoolID,
+			CurrentPlanCode:       c.planCode,
+			CurrentMaxSeats:       c.maxSeats,
+			CurrentBillingCycle:   c.billingCycle,
+			InvalidTargetPlanCode: tgt,
+			InvalidTargetSeats:    c.scheduledSeats,
+			InvalidTargetCycle:    c.scheduledCycle,
+			Reason:                verr.Code + ": " + verr.Message,
+		})
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, apierror.Internal("提交存量非法预约清理事务失败")
+	}
+	return sanitized, nil
 }
 
 func (r *BillingRepository) CreateBillingOrder(ctx context.Context, in CreateBillingOrderInput) (*SchoolBillingOrder, error) {
