@@ -92,8 +92,14 @@ func TestBuildClassAnnouncementParentNotifications(t *testing.T) {
 	if len(notifs) != 2 {
 		t.Fatalf("expected 2 deduplicated parent notifications, got %d", len(notifs))
 	}
-	if notifs[0].TargetView != "attendance" {
-		t.Fatalf("expected targetView='attendance', got %q", notifs[0].TargetView)
+	if notifs[0].TargetView != "messages" {
+		t.Fatalf("expected targetView='messages', got %q", notifs[0].TargetView)
+	}
+	if notifs[0].Category != "announcement" {
+		t.Fatalf("expected category='announcement', got %q", notifs[0].Category)
+	}
+	if notifs[0].TargetEntityID == nil || *notifs[0].TargetEntityID != "ann_1" {
+		t.Fatalf("expected targetEntityId='ann_1', got %v", notifs[0].TargetEntityID)
 	}
 	if notifs[0].TitleEn != "Class Announcement: Parent Meeting Notice" {
 		t.Fatalf("expected English title, got %q", notifs[0].TitleEn)
@@ -101,7 +107,7 @@ func TestBuildClassAnnouncementParentNotifications(t *testing.T) {
 	if notifs[0].ChildStudentID == nil || *notifs[0].ChildStudentID != "usr_s1" {
 		t.Fatalf("expected childStudentId='usr_s1', got %v", notifs[0].ChildStudentID)
 	}
-	if notifs[1].UserID != "usr_p2" || notifs[1].ChildStudentID == nil || *notifs[1].ChildStudentID != "usr_s3" {
+	if notifs[1].UserID != "usr_p2" || notifs[1].TargetView != "messages" || notifs[1].TargetEntityID == nil || *notifs[1].TargetEntityID != "ann_1" || notifs[1].ChildStudentID == nil || *notifs[1].ChildStudentID != "usr_s3" {
 		t.Fatalf("unexpected second notification: %+v", notifs[1])
 	}
 }

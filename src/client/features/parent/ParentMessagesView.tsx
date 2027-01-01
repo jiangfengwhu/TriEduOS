@@ -242,6 +242,8 @@ export interface ParentMessagesViewProps {
   notificationFocus?: {
     targetEntityId: string | null;
     category?: string | null;
+    section?: ParentMessagesSection | null;
+    childStudentId?: string | null;
     nonce: number;
   } | null;
   onClearNotificationFocus?: () => void;
@@ -337,21 +339,35 @@ export function ParentMessagesView({
   }, [pendingAttachment]);
 
   // 切换子女时清空当前选中的教师会话、子页签状态、高亮与未发送草稿，确保发信对象始终归属当前子女；
-  // 若当次切换由家长会通知深链触发，则保留家长会子页签与待消费的高亮场次 ID。
+  // 若当次切换由家长会或班级公告通知深链触发且匹配当前子女，则保留对应子页签与待消费的高亮实体 ID。
   useEffect(() => {
     threadReqSeqRef.current += 1;
     activeStudentIdRef.current = activeChild.studentId;
-    const pendingNotifCategory = (notificationFocusRef.current?.category ?? "").trim().toLowerCase();
+    const pendingNotif = notificationFocusRef.current;
+    const pendingNotifChildId = (pendingNotif?.childStudentId ?? "").trim();
+    const matchesPendingChild =
+      !pendingNotifChildId || pendingNotifChildId === activeChild.studentId;
+    const pendingNotifCategory = (pendingNotif?.category ?? "").trim().toLowerCase();
     const preserveConferenceFocus =
-      pendingNotifCategory === "conference" || pendingNotifCategory === "parent_conference";
-    setActiveSection(preserveConferenceFocus ? "conference" : "letters");
+      matchesPendingChild &&
+      (pendingNotif?.section === "conference" ||
+        pendingNotifCategory === "conference" ||
+        pendingNotifCategory === "parent_conference");
+    const preserveNoticeFocus =
+      matchesPendingChild &&
+      (pendingNotif?.section === "notices" ||
+        pendingNotifCategory === "announcement" ||
+        pendingNotifCategory === "notice");
+    setActiveSection(
+      preserveConferenceFocus ? "conference" : preserveNoticeFocus ? "notices" : "letters",
+    );
     setNoticeFilter("all");
-    setHighlightedNoticeId(null);
+    setHighlightedNoticeId(
+      preserveNoticeFocus ? pendingNotif?.targetEntityId?.trim() || null : null,
+    );
     setOpenConferenceCount(0);
     setHighlightedConferenceId(
-      preserveConferenceFocus
-        ? notificationFocusRef.current?.targetEntityId?.trim() || null
-        : null,
+      preserveConferenceFocus ? pendingNotif?.targetEntityId?.trim() || null : null,
     );
     setSelectedTeacherId(null);
     setMobileShowDetail(false);
@@ -750,10 +766,17 @@ export function ParentMessagesView({
   // 消费来自顶部通知收件箱的公告与家长会深链聚焦
   useEffect(() => {
     if (!notificationFocus) return;
+    const targetChildId = (notificationFocus.childStudentId ?? "").trim();
+    if (targetChildId && targetChildId !== activeChild.studentId) {
+      return undefined;
+    }
     const targetId = notificationFocus.targetEntityId?.trim();
     const category = (notificationFocus.category ?? "").trim().toLowerCase();
 
-    if (category === "conference" || category === "parent_conference") {
+    if (
+      notificationFocus.section === "conference" ||
+      category === "conference" || category === "parent_conference"
+    ) {
       setActiveSection("conference");
       setHighlightedConferenceId(targetId || null);
       setHighlightedNoticeId(null);
@@ -764,9 +787,22 @@ export function ParentMessagesView({
       return () => clearTimeout(timer);
     }
 
+    if (notificationFocus.section === "letters") {
+      setActiveSection("letters");
+      setHighlightedNoticeId(null);
+      setHighlightedConferenceId(null);
+      onClearNotificationFocus?.();
+      return undefined;
+    }
+
     const matchedNotice =
       targetId && scopedHub ? announcements.find((ann) => ann.id === targetId) : undefined;
-    if (category === "announcement" || matchedNotice) {
+    if (
+      notificationFocus.section === "notices" ||
+      category === "announcement" ||
+      category === "notice" ||
+      matchedNotice
+    ) {
       setActiveSection("notices");
       if (!targetId) {
         onClearNotificationFocus?.();
@@ -787,6 +823,7 @@ export function ParentMessagesView({
     }
     return undefined;
   }, [
+    activeChild.studentId,
     announcements,
     filteredAnnouncements,
     noticeFilter,

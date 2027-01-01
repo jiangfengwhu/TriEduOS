@@ -194,6 +194,7 @@ export function buildNavItems(
   }
   if (role === "parent") {
     const unreadAnnouncements = options?.unreadAnnouncements ?? 0;
+    const totalParentMailboxUnread = unreadAnnouncements + unreadMessages;
     const parentItems: RoleNavItem<"parent">[] = [
       {
         id: "overview",
@@ -212,14 +213,13 @@ export function buildNavItems(
         label: "课表与通知",
         keywords: ["timetable", "schedule", "leave", "attendance", "课表", "日程", "通知", "请假", "考勤"],
         icon: <CalendarDays className="size-4" />,
-        badge: unreadAnnouncements > 0 ? unreadAnnouncements : undefined,
       },
       {
         id: "messages",
         label: "家校信箱",
         keywords: ["message", "letter", "conference", "notice", "家校", "信箱", "消息", "书信", "家长会", "预约", "沟通", "公告"],
         icon: <Mail className="size-4" />,
-        badge: unreadMessages > 0 ? unreadMessages : undefined,
+        badge: totalParentMailboxUnread > 0 ? totalParentMailboxUnread : undefined,
       },
     ];
     return parentItems;
@@ -363,6 +363,8 @@ function AppContent() {
   const [notificationFocus, setNotificationFocus] = useState<{
     targetEntityId: string | null;
     category?: string | null;
+    section?: "notices" | "letters" | "conference" | null;
+    childStudentId?: string | null;
     nonce: number;
   } | null>(null);
   const [parentFocusedChild, setParentFocusedChild] = useState<{
@@ -1576,9 +1578,11 @@ function AppContent() {
         const isLegacyTextbooksNotification = rawView === "textbooks";
         const inferredView =
           rawView ||
-          (item.category === "attendance" || item.category === "announcement"
+          (item.category === "attendance"
             ? "timetable"
-            : item.category === "message" || item.category === "conference"
+            : item.category === "announcement" ||
+                item.category === "message" ||
+                item.category === "conference"
               ? "messages"
               : "overview");
         const navTarget = resolveNotificationNavigation(
@@ -1597,6 +1601,8 @@ function AppContent() {
         setNotificationFocus({
           targetEntityId: navTarget.targetEntityId,
           category: navTarget.category ?? (isLegacyTextbooksNotification ? "textbook" : null),
+          section: navTarget.section ?? null,
+          childStudentId: navTarget.childStudentId ?? null,
           nonce: Date.now(),
         });
         setActiveTab(navTarget.tab);
@@ -1638,6 +1644,16 @@ function AppContent() {
     },
     [activeTab, handleSelectTab, role, user?.id, user?.role],
   );
+
+  const handleNavigateParentUnread = useCallback((section: "notices" | "letters") => {
+    setNotificationFocus({
+      targetEntityId: null,
+      category: section === "notices" ? "announcement" : "message",
+      section,
+      nonce: Date.now(),
+    });
+    setActiveTab("messages");
+  }, []);
 
   const handleSelectSearchResult = useCallback(
     (item: GlobalSearchItem, options?: { isExamLocked?: boolean }) => {
@@ -1850,6 +1866,9 @@ function AppContent() {
               onUnreadNotificationsChange={setUnreadNotifications}
               onNotificationsMutated={handleNotificationsMutated}
               onSelectNotification={handleSelectNotification}
+              parentUnreadAnnouncements={role === "parent" ? unreadAnnouncements : 0}
+              parentUnreadMessages={role === "parent" ? unreadMessages : 0}
+              onNavigateParentUnread={role === "parent" ? handleNavigateParentUnread : undefined}
               onSelectSearchResult={handleSelectSearchResult}
               teacherOnboardingSignals={teacherOnboardingSignals}
             >

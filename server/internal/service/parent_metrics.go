@@ -296,7 +296,7 @@ type ParentStudentPair struct {
 }
 
 // BuildClassAnnouncementParentNotifications creates deduplicated parent notifications for a class
-// announcement, always targeting the valid "attendance" view with an explicit ChildStudentID.
+// announcement, always targeting the valid "messages" view with an explicit ChildStudentID.
 func BuildClassAnnouncementParentNotifications(
 	schoolID, annID, titleZh, titleEn, snippetZh, snippetEn, severity string,
 	pairs []ParentStudentPair,
@@ -329,7 +329,7 @@ func BuildClassAnnouncementParentNotifications(
 			TitleEn:        "Class Announcement: " + titleEn,
 			Body:           snippetZh,
 			BodyEn:         snippetEn,
-			TargetView:     "attendance",
+			TargetView:     "messages",
 			TargetEntityID: &annCopy,
 			ChildStudentID: &sidCopy,
 		})

@@ -70,7 +70,7 @@ const LEGACY_TAB_ALIASES_BY_ROLE: Record<NotificationWorkspaceRole, Readonly<Rec
     reports: "weekly-report",
     attendance: "timetable",
     schedule: "timetable",
-    notices: "timetable",
+    notices: "messages",
     communication: "messages",
     conference: "messages",
     parent_conference: "messages",
@@ -110,6 +110,7 @@ export function isTabReachableForRole(
 
 export interface NotificationNavigationTarget {
   tab: string;
+  section?: "notices" | "letters" | "conference";
   classesSubtab?: "roster" | "attendance" | "timetable";
   targetEntityId: string | null;
   childStudentId: string | null;
@@ -149,7 +150,11 @@ export function resolveNotificationNavigation(
   }
 
   if (role === "parent") {
-    const canonical = normalizeTabAliasForRole("parent", raw);
+    // 兼容 notices 别名、announcement 分类以及历史库中 targetView="attendance" 且 category="announcement" 的旧通知
+    const isParentAnnouncement = raw === "notices" || category === "announcement";
+    const canonical = isParentAnnouncement
+      ? "messages"
+      : normalizeTabAliasForRole("parent", raw);
     const resolvedTab = isTabReachableForRole("parent", canonical, options)
       ? canonical
       : category === "conference"
@@ -157,6 +162,7 @@ export function resolveNotificationNavigation(
         : "overview";
     return {
       tab: resolvedTab,
+      ...(isParentAnnouncement ? { section: "notices" as const } : {}),
       targetEntityId: entityId,
       childStudentId: resolvedChildId,
       category,
