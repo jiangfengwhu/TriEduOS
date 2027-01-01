@@ -1720,7 +1720,56 @@ func (r *CommunicationRepository) ListParentThreads(ctx context.Context, parentI
 	return ParentThreadsResponse{ChildID: studentID, Teachers: teachers, TotalUnread: totalUnread}, nil
 }
 
-func (r *CommunicationRepository) ListTeacherThreads(ctx context.Context, teacher *auth.AuthUser, classFilter string) (TeacherThreadsResponse, error) {
+// SortAndFilterTeacherContacts sorts teacher-parent contacts with unread threads pinned first
+// (by unreadCount desc, then lastMessageAt desc, then studentName asc) and optionally filters
+// to contacts with unreadCount > 0 while preserving totalUnread across all contacts.
+func SortAndFilterTeacherContacts(contacts []HomeSchoolContactParent, unreadOnly bool) ([]HomeSchoolContactParent, int) {
+	totalUnread := 0
+	for _, c := range contacts {
+		if c.UnreadCount > 0 {
+			totalUnread += c.UnreadCount
+		}
+	}
+
+	out := make([]HomeSchoolContactParent, 0, len(contacts))
+	for _, c := range contacts {
+		if unreadOnly && c.UnreadCount <= 0 {
+			continue
+		}
+		out = append(out, c)
+	}
+
+	slices.SortFunc(out, func(a, b HomeSchoolContactParent) int {
+		aUnread := a.UnreadCount > 0
+		bUnread := b.UnreadCount > 0
+		if aUnread != bUnread {
+			if aUnread {
+				return -1
+			}
+			return 1
+		}
+		if c := cmp.Compare(b.UnreadCount, a.UnreadCount); c != 0 {
+			return c
+		}
+		if a.LastMessageAt != nil && b.LastMessageAt != nil {
+			if c := cmp.Compare(*b.LastMessageAt, *a.LastMessageAt); c != 0 {
+				return c
+			}
+		} else if a.LastMessageAt != nil {
+			return -1
+		} else if b.LastMessageAt != nil {
+			return 1
+		}
+		if c := cmp.Compare(a.StudentName, b.StudentName); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ParentName, b.ParentName)
+	})
+
+	return out, totalUnread
+}
+
+func (r *CommunicationRepository) ListTeacherThreads(ctx context.Context, teacher *auth.AuthUser, classFilter string, unreadOnly ...bool) (TeacherThreadsResponse, error) {
 	if err := RequirePool(r.pool); err != nil {
 		return TeacherThreadsResponse{}, err
 	}
@@ -1856,11 +1905,9 @@ func (r *CommunicationRepository) ListTeacherThreads(ctx context.Context, teache
 
 	_ = g.Wait()
 
-	totalUnread := 0
 	for i := range contacts {
 		key := contacts[i].StudentID + ":" + contacts[i].ParentID
 		contacts[i].UnreadCount = unreadMap[key]
-		totalUnread += contacts[i].UnreadCount
 		if lm, ok := latestMap[key]; ok {
 			iso := FormatISO(lm.createdAt)
 			contacts[i].LastMessageAt = &iso
@@ -1868,23 +1915,10 @@ func (r *CommunicationRepository) ListTeacherThreads(ctx context.Context, teache
 		}
 	}
 
-	slices.SortFunc(contacts, func(a, b HomeSchoolContactParent) int {
-		if c := cmp.Compare(b.UnreadCount, a.UnreadCount); c != 0 {
-			return c
-		}
-		if a.LastMessageAt != nil && b.LastMessageAt != nil {
-			return cmp.Compare(*b.LastMessageAt, *a.LastMessageAt)
-		}
-		if a.LastMessageAt != nil {
-			return -1
-		}
-		if b.LastMessageAt != nil {
-			return 1
-		}
-		return cmp.Compare(a.StudentName, b.StudentName)
-	})
+	onlyUnread := len(unreadOnly) > 0 && unreadOnly[0]
+	sortedContacts, totalUnread := SortAndFilterTeacherContacts(contacts, onlyUnread)
 
-	return TeacherThreadsResponse{Contacts: contacts, TotalUnread: totalUnread}, nil
+	return TeacherThreadsResponse{Contacts: sortedContacts, TotalUnread: totalUnread}, nil
 }
 
 type threadMessageRows interface {

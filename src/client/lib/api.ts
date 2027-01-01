@@ -149,6 +149,10 @@ import type {
   ReviewLeaveRequestResponse,
   RubricTemplateItem,
   RubricTemplateListFilter,
+  TeacherMessageTemplateItem,
+  TeacherMessageTemplateListFilter,
+  CreateTeacherMessageTemplatePayload,
+  UpdateTeacherMessageTemplatePayload,
   UpdateCommentTemplateInput,
   UpdateRubricTemplatePayload,
   UpdateNotificationPreferencesRequest,
@@ -3014,8 +3018,16 @@ export function sendScheduledParentMessageNowApi(
 export function fetchTeacherMessageThreads(
   classId?: string,
   signal?: AbortSignal,
+  options?: { unreadOnly?: boolean },
 ): Promise<TeacherThreadsResponse> {
-  const qs = classId ? `?classId=${encodeURIComponent(classId)}` : "";
+  const params = new URLSearchParams();
+  if (classId) {
+    params.set("classId", classId);
+  }
+  if (options?.unreadOnly) {
+    params.set("unreadOnly", "1");
+  }
+  const qs = params.toString() ? `?${params.toString()}` : "";
   return requestJson<TeacherThreadsResponse>(`/teacher/messages/threads${qs}`, { signal });
 }
 
@@ -4318,6 +4330,58 @@ export function collectRubricFromAssignmentApi(
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+export function listMessageTemplatesApi(
+  filter?: TeacherMessageTemplateListFilter,
+  signal?: AbortSignal,
+): Promise<{ templates: TeacherMessageTemplateItem[] }> {
+  const qs = new URLSearchParams();
+  if (filter?.scope && filter.scope !== "all") {
+    qs.set("scope", filter.scope);
+  }
+  if (filter?.category && filter.category !== "all") {
+    qs.set("category", filter.category);
+  }
+  if (filter?.q && filter.q.trim()) {
+    qs.set("q", filter.q.trim());
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<{ templates: TeacherMessageTemplateItem[] }>(
+    `/teacher/message-templates${suffix}`,
+    { signal },
+  );
+}
+
+export function createMessageTemplateApi(
+  payload: CreateTeacherMessageTemplatePayload,
+): Promise<{ template: TeacherMessageTemplateItem }> {
+  return requestJson<{ template: TeacherMessageTemplateItem }>("/teacher/message-templates", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateMessageTemplateApi(
+  id: string,
+  payload: UpdateTeacherMessageTemplatePayload,
+): Promise<{ template: TeacherMessageTemplateItem }> {
+  return requestJson<{ template: TeacherMessageTemplateItem }>(
+    `/teacher/message-templates/${encodeURIComponent(id)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteMessageTemplateApi(id: string): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(
+    `/teacher/message-templates/${encodeURIComponent(id)}`,
+    {
+      method: "DELETE",
+    },
+  );
 }
 
 export function upsertGradebookCellApi(

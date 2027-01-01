@@ -1189,6 +1189,7 @@ export function TeacherWorkbench({
             classes={classes}
             initialAnnouncements={announcements}
             currentUserId={currentUserId}
+            isAdmin={isAdmin}
             selectedClassId={effectiveClassId}
             onSelectClassId={setSelectedClassId}
             onNavigateTab={handleNavigateTab}

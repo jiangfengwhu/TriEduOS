@@ -1166,8 +1166,8 @@ func (s *CommunicationService) StartScheduledMessageDispatchLoop(ctx context.Con
 	}()
 }
 
-func (s *CommunicationService) ListTeacherThreads(ctx context.Context, teacher *auth.AuthUser, classFilter string) (repository.TeacherThreadsResponse, error) {
-	return s.repo.ListTeacherThreads(ctx, teacher, classFilter)
+func (s *CommunicationService) ListTeacherThreads(ctx context.Context, teacher *auth.AuthUser, classFilter string, unreadOnly ...bool) (repository.TeacherThreadsResponse, error) {
+	return s.repo.ListTeacherThreads(ctx, teacher, classFilter, unreadOnly...)
 }
 
 func (s *CommunicationService) ensureTeacherCanMessageParent(ctx context.Context, teacher *auth.AuthUser, studentID, parentID string) (string, error) {

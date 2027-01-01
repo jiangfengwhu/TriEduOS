@@ -4235,6 +4235,48 @@ export interface CollectRubricFromAssignmentPayload {
   gradeLevel?: number | null;
 }
 
+export type TeacherMessageTemplateScope = "personal" | "school";
+
+export type TeacherMessageTemplateCategory =
+  | "homework"
+  | "leave"
+  | "praise"
+  | "activity"
+  | "general";
+
+export interface TeacherMessageTemplateItem {
+  id: string;
+  schoolId: string;
+  creatorUserId: string;
+  creatorName?: string;
+  scope: TeacherMessageTemplateScope;
+  category: TeacherMessageTemplateCategory;
+  title: string;
+  content: string;
+  isPinned: boolean;
+  usageCount: number;
+  createdAt: string;
+  updatedAt: string;
+  /** True only for client-side built-in K12 starter templates */
+  isDefault?: boolean;
+}
+
+export interface TeacherMessageTemplateListFilter {
+  scope?: "all" | TeacherMessageTemplateScope;
+  category?: "all" | TeacherMessageTemplateCategory;
+  q?: string;
+}
+
+export interface CreateTeacherMessageTemplatePayload {
+  scope?: TeacherMessageTemplateScope;
+  category?: TeacherMessageTemplateCategory;
+  title: string;
+  content: string;
+  isPinned?: boolean;
+}
+
+export type UpdateTeacherMessageTemplatePayload = Partial<CreateTeacherMessageTemplatePayload>;
+
 export interface QuestionAnalyticsOptionItem {
   option: string;
   count: number;

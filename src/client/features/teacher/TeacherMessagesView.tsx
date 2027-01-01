@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
+  ArrowRight,
   BarChart3,
   BellRing,
+  Building2,
   CalendarClock,
   CheckCheck,
   ClipboardList,
   Clock,
+  FileText,
   Mail,
   Megaphone,
   MessageSquare,
@@ -15,9 +18,11 @@ import {
   Plus,
   Search,
   Send,
+  Settings2,
   Share2,
   Trash2,
   Undo2,
+  User,
   Users,
   X,
 } from "lucide-react";
@@ -30,6 +35,8 @@ import type {
   HomeSchoolContactParent,
   HomeSchoolThreadMessage,
   SchoolClassSummary,
+  TeacherMessageTemplateCategory,
+  TeacherMessageTemplateItem,
 } from "@shared/types";
 import {
   createAnnouncement,
@@ -41,6 +48,7 @@ import {
   getActiveProviderRequestConfig,
   isOfflineQueuedError,
   listAnnouncements,
+  listMessageTemplatesApi,
   loadClientAISettings,
   remindAnnouncementUnread,
   restoreRecycleBinItem,
@@ -63,6 +71,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
@@ -98,6 +107,16 @@ import {
 } from "./useTeacherViewAssistantContext";
 import type { RecycleBinFilterType } from "./TeacherRecycleBinPanel";
 import { TeacherConferencePanel } from "./TeacherConferencePanel";
+import { TeacherMessageTemplateManagerDialog } from "./TeacherMessageTemplateManagerDialog";
+import {
+  applyMessageTemplatePlaceholders,
+  filterAndSortTeacherContacts,
+  findNextUnreadContact,
+  getContactKey,
+  getMessageTemplateCategoryLabel,
+  mergeMessageTemplatesWithDefaults,
+  MESSAGE_TEMPLATE_CATEGORIES,
+} from "./messageTemplateHelpers";
 import { ShareLinkDialog, type ShareLinkDialogTarget } from "@/features/share/ShareLinkDialog";
 import { exportAnnouncementReceiptsCsv } from "@/lib/wechat-share";
 
@@ -108,6 +127,7 @@ export interface TeacherMessagesViewProps {
   classes: SchoolClassSummary[];
   initialAnnouncements: AnnouncementItem[];
   currentUserId: string;
+  isAdmin?: boolean;
   selectedClassId: string;
   onSelectClassId: (classId: string) => void;
   onNavigateTab?: (tab: TeacherTabId) => void;
@@ -128,6 +148,7 @@ export function TeacherMessagesView({
   classes,
   initialAnnouncements,
   currentUserId,
+  isAdmin = false,
   selectedClassId,
   onRefreshWorkspace,
   onOpenRecycleBin,
@@ -151,7 +172,21 @@ export function TeacherMessagesView({
   // Direct Messages State
   const [contacts, setContacts] = useState<HomeSchoolContactParent[]>([]);
   const [searchContact, setSearchContact] = useState("");
+  const [unreadOnlyFilter, setUnreadOnlyFilter] = useState(false);
+  const unreadOnlyFilterRef = useRef(false);
+  unreadOnlyFilterRef.current = unreadOnlyFilter;
+  const [retainedUnreadKey, setRetainedUnreadKey] = useState<string | null>(null);
   const [activeContact, setActiveContact] = useState<HomeSchoolContactParent | null>(null);
+
+  // Quick Reply Message Templates State
+  const [messageTemplates, setMessageTemplates] = useState<TeacherMessageTemplateItem[]>([]);
+  const [templatesLoaded, setTemplatesLoaded] = useState(false);
+  const [loadingTemplates, setLoadingTemplates] = useState(false);
+  const [templatePopoverOpen, setTemplatePopoverOpen] = useState(false);
+  const [templateCategoryFilter, setTemplateCategoryFilter] = useState<
+    "all" | TeacherMessageTemplateCategory
+  >("all");
+  const [templateManagerOpen, setTemplateManagerOpen] = useState(false);
   const activeContactRef = useRef<HomeSchoolContactParent | null>(null);
   const contactSearchInputRef = useRef<HTMLInputElement | null>(null);
   const loadSeqRef = useRef(0);
@@ -351,6 +386,22 @@ export function TeacherMessagesView({
         setThreadMessages(res.messages ?? []);
         setHasMoreMessages(Boolean(res.hasMore && res.nextCursor));
         setNextCursor(res.nextCursor ?? null);
+        // 打开会话后服务端已标记已读，即时清零本地未读计数，并在仅看未读模式下保留当前会话以便继续回复
+        let clearedUnread = false;
+        setContacts((prev) =>
+          prev.map((c) => {
+            if (c.studentId === contact.studentId && c.parentId === contact.parentId) {
+              if ((c.unreadCount ?? 0) > 0) {
+                clearedUnread = true;
+                return { ...c, unreadCount: 0 };
+              }
+            }
+            return c;
+          }),
+        );
+        if (unreadOnlyFilterRef.current && (clearedUnread || (contact.unreadCount ?? 0) > 0)) {
+          setRetainedUnreadKey(key);
+        }
       } catch {
         if (seq !== threadSeqRef.current) return;
         setThreadMessages([]);
@@ -604,16 +655,68 @@ export function TeacherMessagesView({
     [currentUserId],
   );
 
-  const filteredContacts = useMemo(() => {
-    const q = searchContact.trim().toLowerCase();
-    if (!q) return contacts;
-    return contacts.filter(
-      (c) =>
-        c.parentName.toLowerCase().includes(q) ||
-        c.studentName.toLowerCase().includes(q) ||
-        c.className.toLowerCase().includes(q),
-    );
-  }, [contacts, searchContact]);
+  const unreadContactCount = useMemo(
+    () => contacts.filter((c) => (c.unreadCount ?? 0) > 0).length,
+    [contacts],
+  );
+
+  const filteredContacts = useMemo(
+    () =>
+      filterAndSortTeacherContacts(contacts, {
+        searchQuery: searchContact,
+        unreadOnly: unreadOnlyFilter,
+        retainedUnreadKey,
+      }),
+    [contacts, retainedUnreadKey, searchContact, unreadOnlyFilter],
+  );
+
+  const handleJumpNextUnread = useCallback(() => {
+    const next = findNextUnreadContact(contacts, activeContact, searchContact);
+    if (!next) {
+      toast.info(tn("msg.noUnreadToast", "当前已无未读家校私信"));
+      return;
+    }
+    setActiveContactSync(next);
+    setMobileShowDetail(true);
+  }, [activeContact, contacts, searchContact, setActiveContactSync, tn]);
+
+  const loadMessageTemplates = useCallback(async () => {
+    if (templatesLoaded || loadingTemplates) return;
+    if (typeof listMessageTemplatesApi !== "function") {
+      setTemplatesLoaded(true);
+      return;
+    }
+    setLoadingTemplates(true);
+    try {
+      const res = await listMessageTemplatesApi();
+      setMessageTemplates(res.templates ?? []);
+      setTemplatesLoaded(true);
+    } catch {
+      setTemplatesLoaded(true);
+    } finally {
+      setLoadingTemplates(false);
+    }
+  }, [loadingTemplates, templatesLoaded]);
+
+  const allQuickTemplates = useMemo(
+    () => mergeMessageTemplatesWithDefaults(messageTemplates),
+    [messageTemplates],
+  );
+
+  const visibleQuickTemplates = useMemo(() => {
+    if (templateCategoryFilter === "all") return allQuickTemplates;
+    return allQuickTemplates.filter((tpl) => tpl.category === templateCategoryFilter);
+  }, [allQuickTemplates, templateCategoryFilter]);
+
+  const handleApplyQuickTemplate = useCallback(
+    (tpl: TeacherMessageTemplateItem) => {
+      const filled = applyMessageTemplatePlaceholders(tpl.content, activeContact);
+      setMessageDraft((prev) => (prev.trim() ? `${prev.trimEnd()}\n${filled}` : filled));
+      setTemplatePopoverOpen(false);
+      toast.success(`已填入模板「${tpl.title}」`);
+    },
+    [activeContact],
+  );
 
   const handleSendDirect = async (rawText: string) => {
     const body = rawText.trim();
@@ -914,6 +1017,7 @@ export function TeacherMessagesView({
           {/* 顶部全宽联系人检索工具栏（确保左侧联系人目录纯导航零输入） */}
           <Paper
             stock="slip"
+            rules="none"
             seed="msg-contacts-toolbar"
             data-testid="teacher-messages-contact-toolbar"
             className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
@@ -930,7 +1034,51 @@ export function TeacherMessagesView({
                 className="pl-9"
               />
             </div>
-            <div className="flex items-center gap-2 text-xs text-ink-muted">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
+              <div className="flex items-center gap-1" role="group" aria-label="未读筛选">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={!unreadOnlyFilter ? "default" : "outline"}
+                  className="h-7 px-2.5 text-xs"
+                  data-testid="teacher-messages-filter-all"
+                  onClick={() => {
+                    setUnreadOnlyFilter(false);
+                    setRetainedUnreadKey(null);
+                  }}
+                >
+                  {tn("msg.filterAll", "全部")}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={unreadOnlyFilter ? "default" : "outline"}
+                  className="h-7 px-2.5 text-xs tabular-nums"
+                  data-testid="teacher-messages-filter-unread"
+                  onClick={() => {
+                    setUnreadOnlyFilter(true);
+                    if (activeContact && (activeContact.unreadCount ?? 0) > 0) {
+                      setRetainedUnreadKey(getContactKey(activeContact));
+                    } else {
+                      setRetainedUnreadKey(null);
+                    }
+                  }}
+                >
+                  {tn("msg.filterUnread", "仅看未读 ({count})", { count: unreadContactCount })}
+                </Button>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 gap-1 px-2.5 text-xs"
+                disabled={unreadContactCount === 0}
+                data-testid="teacher-messages-next-unread-btn"
+                onClick={handleJumpNextUnread}
+              >
+                <span>{tn("msg.nextUnread", "下一条未读")}</span>
+                <ArrowRight className="size-3.5" />
+              </Button>
               <Badge variant="outline" className="tabular-nums">
                 {tn("msg.matchedParents", "匹配 {matched} / {total} 位家长", {
                   matched: filteredContacts.length,
@@ -968,11 +1116,38 @@ export function TeacherMessagesView({
                     <Empty seed="contacts-empty">
                       <EmptyHeader>
                         <EmptyMedia doodle="paper-plane" size={56} />
-                        <EmptyTitle>{tn("msg.emptyContactsTitle", "暂无联系人")}</EmptyTitle>
+                        <EmptyTitle>
+                          {unreadOnlyFilter
+                            ? tn("msg.emptyUnreadTitle", "已全部处理完未读私信")
+                            : tn("msg.emptyContactsTitle", "暂无联系人")}
+                        </EmptyTitle>
                         <EmptyDescription>
-                          {tn("msg.emptyContactsDesc", "家长绑定学生后将自动出现在此活页通讯录。")}
+                          {unreadOnlyFilter
+                            ? tn(
+                                "msg.emptyUnreadDesc",
+                                "所有家长来信均已阅读，可点击下方按钮查看全部联系人。",
+                              )
+                            : tn(
+                                "msg.emptyContactsDesc",
+                                "家长绑定学生后将自动出现在此活页通讯录。",
+                              )}
                         </EmptyDescription>
                       </EmptyHeader>
+                      {unreadOnlyFilter ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="mt-2 text-xs"
+                          data-testid="teacher-messages-empty-show-all-btn"
+                          onClick={() => {
+                            setUnreadOnlyFilter(false);
+                            setRetainedUnreadKey(null);
+                          }}
+                        >
+                          {tn("msg.showAllContacts", "查看全部联系人")}
+                        </Button>
+                      ) : null}
                     </Empty>
                   ) : (
                     <div className="flex flex-col gap-2">
@@ -1120,14 +1295,155 @@ export function TeacherMessagesView({
                       promptSeed="teacher-msg-input"
                       placeholder={tn("msg.composePlaceholder", "写一封温暖简洁的家校信笺（Enter 发送）...")}
                       extraTools={
-                        <InlineTextAssistTrigger
-                          role="teacher"
-                          scenario="direct_message"
-                          value={messageDraft}
-                          onChange={setMessageDraft}
-                          contextHint={`发送给 ${activeContact.parentName}（${activeContact.studentName}家长，${activeContact.className}）的家校私信`}
-                          testIdPrefix="teacher-direct-msg-assist"
-                        />
+                        <>
+                          <Popover
+                            open={templatePopoverOpen}
+                            onOpenChange={(nextOpen) => {
+                              setTemplatePopoverOpen(nextOpen);
+                              if (nextOpen) {
+                                void loadMessageTemplates();
+                              }
+                            }}
+                          >
+                            <PopoverTrigger asChild>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="h-7 gap-1 px-2 text-xs"
+                                data-testid="teacher-msg-template-picker-btn"
+                              >
+                                <FileText className="size-3.5 text-ink-you" />
+                                <span>{tn("msg.quickTemplates", "快捷模板")}</span>
+                              </Button>
+                            </PopoverTrigger>
+                            <PopoverContent
+                              align="start"
+                              side="top"
+                              tilt={false}
+                              seed="teacher-msg-template-popover"
+                              data-testid="teacher-msg-template-popover"
+                              className="w-[340px] p-3 sm:w-[380px]"
+                            >
+                              <div className="space-y-2.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-hand text-sm font-bold text-ink">
+                                    家校快捷回复模板
+                                  </span>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-7 gap-1 px-2 text-xs text-ink-you"
+                                    data-testid="teacher-msg-manage-templates-btn"
+                                    onClick={() => {
+                                      setTemplatePopoverOpen(false);
+                                      setTemplateManagerOpen(true);
+                                      void loadMessageTemplates();
+                                    }}
+                                  >
+                                    <Settings2 className="size-3.5" />
+                                    <span>{tn("msg.manageTemplates", "管理模板")}</span>
+                                  </Button>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant={templateCategoryFilter === "all" ? "secondary" : "ghost"}
+                                    className="h-6 px-2 text-xs"
+                                    onClick={() => setTemplateCategoryFilter("all")}
+                                  >
+                                    全部
+                                  </Button>
+                                  {MESSAGE_TEMPLATE_CATEGORIES.map((cat) => (
+                                    <Button
+                                      key={cat.value}
+                                      type="button"
+                                      size="sm"
+                                      variant={
+                                        templateCategoryFilter === cat.value ? "secondary" : "ghost"
+                                      }
+                                      className="h-6 px-2 text-xs"
+                                      onClick={() => setTemplateCategoryFilter(cat.value)}
+                                    >
+                                      {cat.label}
+                                    </Button>
+                                  ))}
+                                </div>
+                                <ScrollArea className="h-[220px] pr-1">
+                                  <div className="flex flex-col gap-1.5">
+                                    {loadingTemplates ? (
+                                      <p className="py-6 text-center text-xs text-ink-muted">
+                                        正在加载模板库...
+                                      </p>
+                                    ) : (
+                                      visibleQuickTemplates.map((tpl) => (
+                                        <Button
+                                          key={tpl.id}
+                                          type="button"
+                                          variant="ghost"
+                                          data-testid={`teacher-msg-quick-tpl-${tpl.id}`}
+                                          onClick={() => handleApplyQuickTemplate(tpl)}
+                                          className="h-auto w-full flex-col items-start gap-1 rounded-sm border border-line-soft bg-paper/75 p-2.5 text-left font-normal whitespace-normal hover:bg-paper-shade/60"
+                                        >
+                                          <div className="flex w-full flex-wrap items-center justify-between gap-1">
+                                            <span className="font-hand text-xs font-bold text-ink">
+                                              {tpl.title}
+                                            </span>
+                                            <div className="flex items-center gap-1">
+                                              <Badge variant="outline" className="text-xs">
+                                                {getMessageTemplateCategoryLabel(tpl.category)}
+                                              </Badge>
+                                              <Badge
+                                                variant={
+                                                  tpl.isDefault
+                                                    ? "outline"
+                                                    : tpl.scope === "school"
+                                                      ? "secondary"
+                                                      : "outline"
+                                                }
+                                                className="gap-0.5 text-xs"
+                                              >
+                                                {tpl.isDefault ? (
+                                                  <span>预置</span>
+                                                ) : tpl.scope === "school" ? (
+                                                  <>
+                                                    <Building2 className="size-3" />
+                                                    <span>校本</span>
+                                                  </>
+                                                ) : (
+                                                  <>
+                                                    <User className="size-3" />
+                                                    <span>个人</span>
+                                                  </>
+                                                )}
+                                              </Badge>
+                                            </div>
+                                          </div>
+                                          <p className="line-clamp-2 text-xs text-ink-muted">
+                                            {applyMessageTemplatePlaceholders(
+                                              tpl.content,
+                                              activeContact,
+                                            )}
+                                          </p>
+                                        </Button>
+                                      ))
+                                    )}
+                                  </div>
+                                </ScrollArea>
+                              </div>
+                            </PopoverContent>
+                          </Popover>
+                          <InlineTextAssistTrigger
+                            role="teacher"
+                            scenario="direct_message"
+                            value={messageDraft}
+                            onChange={setMessageDraft}
+                            contextHint={`发送给 ${activeContact.parentName}（${activeContact.studentName}家长，${activeContact.className}）的家校私信`}
+                            testIdPrefix="teacher-direct-msg-assist"
+                          />
+                        </>
                       }
                       footerHint={tn("msg.footerHint", "家校加密书信 · 支持消息撤回")}
                     />
@@ -1748,6 +2064,20 @@ export function TeacherMessagesView({
           />
         </TabsContent>
       </Tabs>
+
+      {/* 宽幅居中：家校沟通模板库管理弹窗 */}
+      {templateManagerOpen ? (
+        <TeacherMessageTemplateManagerDialog
+          open={templateManagerOpen}
+          onOpenChange={setTemplateManagerOpen}
+          templates={messageTemplates}
+          currentUserId={currentUserId}
+          isAdmin={isAdmin}
+          isSandbox={isSandbox}
+          guardWrite={guardWrite}
+          onTemplatesChange={setMessageTemplates}
+        />
+      ) : null}
 
       {/* 微信群免登录分享与接龙文案弹窗 */}
       <ShareLinkDialog
