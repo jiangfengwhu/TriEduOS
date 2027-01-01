@@ -494,6 +494,7 @@ export type AgentWorkspaceRefreshDomain =
   | "leaves"
   | "announcements"
   | "assignments"
+  | "classes"
   | "mistakes"
   | "messages"
   | "lesson_plans"
@@ -502,6 +503,7 @@ export type AgentWorkspaceRefreshDomain =
   | "notifications"
   | "question_bank"
   | "comment_templates"
+  | "textbook_documents"
   | "recycle_bin";
 
 export const VALID_WORKSPACE_REFRESH_DOMAINS: ReadonlySet<AgentWorkspaceRefreshDomain> = new Set<AgentWorkspaceRefreshDomain>([
@@ -509,6 +511,7 @@ export const VALID_WORKSPACE_REFRESH_DOMAINS: ReadonlySet<AgentWorkspaceRefreshD
   "leaves",
   "announcements",
   "assignments",
+  "classes",
   "mistakes",
   "messages",
   "lesson_plans",
@@ -517,6 +520,7 @@ export const VALID_WORKSPACE_REFRESH_DOMAINS: ReadonlySet<AgentWorkspaceRefreshD
   "notifications",
   "question_bank",
   "comment_templates",
+  "textbook_documents",
   "recycle_bin",
 ]);
 

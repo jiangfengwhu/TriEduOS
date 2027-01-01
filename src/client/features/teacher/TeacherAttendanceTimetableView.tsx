@@ -1,4 +1,9 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useI18nNamespace } from "@/i18n/context";
+import {
+  normalizeTimetablePeriod,
+  type NormalizedTimetablePeriod,
+} from "@/lib/timetable-format";
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -75,6 +80,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import {
   IndexCard,
@@ -239,10 +251,185 @@ function buildAttendanceDraftFromEntries(
   return draft;
 }
 
-export interface NormalizedTimetablePeriod {
-  key: string;
-  label: string;
-  periodNumber: number | null;
+export const ALL_DAY_ATTENDANCE_SLOT = "__all_day__";
+
+export interface AttendanceSlotOption {
+  slot: TimetableSlot;
+  slotId: string;
+  periodLabel: string;
+  startTime: string;
+  endTime: string;
+  subject: string;
+  overrideType: TimetableDateOverride["overrideType"] | null;
+  overrideLabel: string | null;
+  isCancelled: boolean;
+  displayLabel: string;
+}
+
+const JS_DAY_TO_TIMETABLE_DAY: ReadonlyArray<DayOfWeek> = [
+  "Sun",
+  "Mon",
+  "Tue",
+  "Wed",
+  "Thu",
+  "Fri",
+  "Sat",
+];
+
+/**
+ * 将 YYYY-MM-DD 解析为本地日期对应的星期枚举，避免 UTC 偏移导致跨天错位。
+ */
+export function getDayOfWeekFromDateString(dateStr: string): DayOfWeek | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const dt = new Date(year, month - 1, day);
+  if (
+    Number.isNaN(dt.getTime()) ||
+    dt.getFullYear() !== year ||
+    dt.getMonth() !== month - 1 ||
+    dt.getDate() !== day
+  ) {
+    return null;
+  }
+  return JS_DAY_TO_TIMETABLE_DAY[dt.getDay()] ?? null;
+}
+
+function parseHHMMToMinutes(timeStr: string): number | null {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(timeStr.trim());
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const mins = Number(match[2]);
+  if (hours < 0 || hours > 23 || mins < 0 || mins > 59) return null;
+  return hours * 60 + mins;
+}
+
+function formatLocalDateYYYYMMDD(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * 根据所选日期对应星期过滤当日课节，结合当日调/代/停课记录标记状态，并按 startTime 升序排列。
+ */
+export function buildAttendanceDateSlots(
+  slots: ReadonlyArray<TimetableSlot>,
+  overrides: ReadonlyArray<TimetableDateOverride>,
+  dateStr: string,
+): AttendanceSlotOption[] {
+  const dayOfWeek = getDayOfWeekFromDateString(dateStr);
+  if (!dayOfWeek) return [];
+
+  const dateOverrides = overrides.filter((ov) => ov.overrideDate?.slice(0, 10) === dateStr);
+  const daySlots = slots.filter((slot) => slot.dayOfWeek === dayOfWeek);
+
+  const options: AttendanceSlotOption[] = daySlots.map((slot) => {
+    const slotPeriodKey = normalizeTimetablePeriod(slot.periodLabel).key;
+    const matchedOverride =
+      dateOverrides.find((ov) => ov.baseSlotId && ov.baseSlotId === slot.id) ??
+      dateOverrides.find(
+        (ov) =>
+          ov.periodLabel &&
+          slotPeriodKey &&
+          normalizeTimetablePeriod(ov.periodLabel).key === slotPeriodKey,
+      ) ??
+      null;
+
+    const normalizedPeriod = normalizeTimetablePeriod(slot.periodLabel).label || slot.periodLabel;
+    const effectiveStart =
+      matchedOverride?.overrideType === "reschedule" && matchedOverride.startTime?.trim()
+        ? matchedOverride.startTime.trim()
+        : slot.startTime;
+    const effectiveEnd =
+      matchedOverride?.overrideType === "reschedule" && matchedOverride.endTime?.trim()
+        ? matchedOverride.endTime.trim()
+        : slot.endTime;
+    const effectiveSubject = matchedOverride?.subject?.trim() || slot.subject;
+
+    let overrideLabel: string | null = null;
+    if (matchedOverride?.overrideType === "cancelled") {
+      overrideLabel = "停课";
+    } else if (matchedOverride?.overrideType === "reschedule") {
+      overrideLabel = "调课";
+    } else if (matchedOverride?.overrideType === "substitute") {
+      overrideLabel = "代课";
+    }
+
+    const timeRange =
+      effectiveStart && effectiveEnd ? `${effectiveStart}-${effectiveEnd}` : effectiveStart || "";
+    const labelParts = [normalizedPeriod, timeRange, effectiveSubject].filter(Boolean);
+    const displayLabel = `${labelParts.join(" ")}${overrideLabel ? `（${overrideLabel}）` : ""}`;
+
+    return {
+      slot,
+      slotId: slot.id,
+      periodLabel: normalizedPeriod,
+      startTime: effectiveStart,
+      endTime: effectiveEnd,
+      subject: effectiveSubject,
+      overrideType: matchedOverride?.overrideType ?? null,
+      overrideLabel,
+      isCancelled: matchedOverride?.overrideType === "cancelled",
+      displayLabel,
+    };
+  });
+
+  options.sort((a, b) => {
+    const minA = parseHHMMToMinutes(a.startTime);
+    const minB = parseHHMMToMinutes(b.startTime);
+    if (minA !== null && minB !== null && minA !== minB) {
+      return minA - minB;
+    }
+    const timeCmp = a.startTime.localeCompare(b.startTime);
+    if (timeCmp !== 0) return timeCmp;
+    const periodCmp = a.periodLabel.localeCompare(b.periodLabel, "zh-CN");
+    if (periodCmp !== 0) return periodCmp;
+    return a.slotId.localeCompare(b.slotId);
+  });
+
+  return options;
+}
+
+/**
+ * 若所选日期为今日且存在非停课课节，自动默认选中当前进行中或下一节最近课节；
+ * 当日课节均已结束时回落最近一节非停课课节；非今日或无排课日期回落空字符串（全天汇总）。
+ */
+export function pickDefaultAttendanceSlotId(
+  daySlots: ReadonlyArray<AttendanceSlotOption>,
+  dateStr: string,
+  now: Date = new Date(),
+): string {
+  if (daySlots.length === 0) return "";
+  if (dateStr.trim() !== formatLocalDateYYYYMMDD(now)) return "";
+
+  const activeSlots = daySlots.filter((opt) => !opt.isCancelled);
+  if (activeSlots.length === 0) return "";
+
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+
+  // 1. 优先匹配当前正在进行的课节
+  for (const opt of activeSlots) {
+    const startMin = parseHHMMToMinutes(opt.startTime);
+    const endMin = parseHHMMToMinutes(opt.endTime);
+    if (startMin !== null && endMin !== null && startMin <= nowMinutes && nowMinutes <= endMin) {
+      return opt.slotId;
+    }
+  }
+
+  // 2. 其次匹配下一节最近的课节
+  for (const opt of activeSlots) {
+    const startMin = parseHHMMToMinutes(opt.startTime);
+    if (startMin !== null && startMin > nowMinutes) {
+      return opt.slotId;
+    }
+  }
+
+  // 3. 若当日所有非停课课节均已结束，选中最近一节
+  return activeSlots[activeSlots.length - 1]?.slotId ?? "";
 }
 
 export interface DisplayTimetablePeriod {
@@ -253,39 +440,7 @@ export interface DisplayTimetablePeriod {
   periodNumber: number | null;
 }
 
-/**
- * 规范化课表节次标签：
- * - 解析 `第N节`、`PN`、`Period N`（含 `第1节 / P1` 等双语格式）为统一键 `period:N` 与纯中文展示标签 `第N节`；
- * - 非序号自定义节次（如 `早读`、`晚自习`）按去空格原文保留为独立键。
- */
-export function normalizeTimetablePeriod(rawLabel: string): NormalizedTimetablePeriod {
-  const trimmed = rawLabel.trim();
-  if (!trimmed) {
-    return { key: "", label: "", periodNumber: null };
-  }
-
-  const zhMatch = trimmed.match(/第\s*(\d+)\s*节/);
-  if (zhMatch) {
-    const num = Number(zhMatch[1]);
-    if (Number.isInteger(num) && num > 0) {
-      return { key: `period:${num}`, label: `第${num}节`, periodNumber: num };
-    }
-  }
-
-  const enMatch = trimmed.match(/(?:^|[\s/()·-])(?:period\s*|p)(\d+)(?:$|[\s/()·-])/i);
-  if (enMatch) {
-    const num = Number(enMatch[1]);
-    if (Number.isInteger(num) && num > 0) {
-      return { key: `period:${num}`, label: `第${num}节`, periodNumber: num };
-    }
-  }
-
-  return {
-    key: `custom:${trimmed}`,
-    label: trimmed,
-    periodNumber: null,
-  };
-}
+export { normalizeTimetablePeriod, type NormalizedTimetablePeriod };
 
 export function buildTimetableCellKey(dayOfWeek: DayOfWeek, periodLabel: string): string {
   const normalized = normalizeTimetablePeriod(periodLabel);
@@ -515,6 +670,7 @@ export async function refreshAfterLeaveBatchCommit(params: {
   decision: "approved" | "rejected";
   approvedItems: ReadonlyArray<Pick<LeaveRequest, "startDate" | "endDate">>;
   attendanceDate: string;
+  timetableSlotId?: string;
   fetchLeaves: typeof fetchClassLeaveRequests;
   fetchAttendance: typeof fetchClassAttendance;
 }): Promise<{
@@ -529,7 +685,12 @@ export async function refreshAfterLeaveBatchCommit(params: {
   if (needAttendance) {
     const [leaveRes, attRes] = await Promise.allSettled([
       params.fetchLeaves(params.classId),
-      params.fetchAttendance(params.classId, params.attendanceDate),
+      params.fetchAttendance(
+        params.classId,
+        params.timetableSlotId
+          ? { date: params.attendanceDate, timetableSlotId: params.timetableSlotId }
+          : params.attendanceDate,
+      ),
     ]);
     return {
       leaveRequests:
@@ -1337,6 +1498,7 @@ export function TeacherAttendanceTimetableView({
   pendingEntityFocus,
   onClearEntityFocus,
 }: TeacherAttendanceTimetableViewProps) {
+  const { tn } = useI18nNamespace("teacher");
   const { guardWrite } = useRoleSandboxWriteGuard("教师");
   const activeClass = useMemo(
     () => classes.find((c) => c.id === selectedClassId) ?? classes[0] ?? null,
@@ -1347,14 +1509,19 @@ export function TeacherAttendanceTimetableView({
   const [activeSubTab, setActiveSubTab] = useState<"timetable" | "attendance" | "leaves">(
     "timetable",
   );
+  const [mobileSelectedDay, setMobileSelectedDay] = useState<DayOfWeek>("Mon");
   const [slots, setSlots] = useState<TimetableSlot[]>([]);
   const [overrides, setOverrides] = useState<TimetableDateOverride[]>([]);
   const [attendanceDate, setAttendanceDate] = useState(() => formatDateOnly());
+  const [selectedAttendanceSlotId, setSelectedAttendanceSlotId] = useState<string>("");
+  const selectedAttendanceSlotIdRef = useRef<string>("");
+  selectedAttendanceSlotIdRef.current = selectedAttendanceSlotId;
   const [attendanceData, setAttendanceData] = useState<ClassAttendanceResponse | null>(null);
   const [attendanceDraft, setAttendanceDraft] = useState<Record<string, AttendanceStatus>>({});
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
   const [savingAttendance, setSavingAttendance] = useState(false);
   const [lessonPlans, setLessonPlans] = useState<LessonPlanItem[]>([]);
+  const attendanceFetchSeqRef = useRef(0);
 
   // Substitute Handover Pack Secondary View
   const [handoverOverrideId, setHandoverOverrideId] = useState<string | null>(null);
@@ -1433,22 +1600,10 @@ export function TeacherAttendanceTimetableView({
 
   const [pendingAutoOpenTodayHandover, setPendingAutoOpenTodayHandover] = useState(false);
 
-  const loadAll = useCallback(async (classId: string, date: string, skipLeaves = false) => {
-    if (!classId) return;
-    const [slotRes, ovRes, attRes, leaveRes] = await Promise.allSettled([
-      listClassTimetable(classId),
-      listClassTimetableOverrides(classId),
-      fetchClassAttendance(classId, date),
-      skipLeaves ? Promise.resolve({ leaveRequests: [] }) : fetchClassLeaveRequests(classId),
-    ]);
-    if (!mountedRef.current) return;
-    if (slotRes.status === "fulfilled") setSlots(slotRes.value.slots ?? []);
-    if (ovRes.status === "fulfilled") setOverrides(ovRes.value.overrides ?? []);
-    if (attRes.status === "fulfilled") {
-      setAttendanceData(attRes.value);
-      const baseDraft = buildAttendanceDraftFromEntries(
-        buildAttendanceRollCallEntries(attRes.value),
-      );
+  const applyAttendanceResponse = useCallback(
+    (attValue: ClassAttendanceResponse, date: string) => {
+      setAttendanceData(attValue);
+      const baseDraft = buildAttendanceDraftFromEntries(buildAttendanceRollCallEntries(attValue));
       const pendingDraft = pendingAttendanceDraftRef.current;
       if (pendingDraft && (!pendingDraft.date || pendingDraft.date === date)) {
         setAttendanceDraft({ ...baseDraft, ...pendingDraft.records });
@@ -1456,9 +1611,67 @@ export function TeacherAttendanceTimetableView({
       } else {
         setAttendanceDraft(baseDraft);
       }
-    }
-    if (leaveRes.status === "fulfilled") setLeaveRequests(leaveRes.value.leaveRequests ?? []);
-  }, []);
+    },
+    [],
+  );
+
+  const loadAll = useCallback(
+    async (classId: string, date: string, skipLeaves = false, explicitSlotId?: string) => {
+      if (!classId) return;
+      const seq = ++attendanceFetchSeqRef.current;
+      const [slotRes, ovRes, leaveRes] = await Promise.allSettled([
+        listClassTimetable(classId),
+        listClassTimetableOverrides(classId),
+        skipLeaves ? Promise.resolve({ leaveRequests: [] }) : fetchClassLeaveRequests(classId),
+      ]);
+      if (!mountedRef.current || seq !== attendanceFetchSeqRef.current) return;
+
+      const loadedSlots = slotRes.status === "fulfilled" ? (slotRes.value.slots ?? []) : [];
+      const loadedOverrides = ovRes.status === "fulfilled" ? (ovRes.value.overrides ?? []) : [];
+      if (slotRes.status === "fulfilled") setSlots(loadedSlots);
+      if (ovRes.status === "fulfilled") setOverrides(loadedOverrides);
+      if (leaveRes.status === "fulfilled") setLeaveRequests(leaveRes.value.leaveRequests ?? []);
+
+      const daySlots = buildAttendanceDateSlots(loadedSlots, loadedOverrides, date);
+      const resolvedSlotId =
+        explicitSlotId !== undefined &&
+        (explicitSlotId === "" || daySlots.some((opt) => opt.slotId === explicitSlotId))
+          ? explicitSlotId
+          : pickDefaultAttendanceSlotId(daySlots, date);
+      setSelectedAttendanceSlotId(resolvedSlotId);
+
+      try {
+        const attValue = await fetchClassAttendance(
+          classId,
+          resolvedSlotId ? { date, timetableSlotId: resolvedSlotId } : date,
+        );
+        if (!mountedRef.current || seq !== attendanceFetchSeqRef.current) return;
+        applyAttendanceResponse(attValue, date);
+      } catch {
+        // 保留当前考勤状态，避免静默异常覆盖页面
+      }
+    },
+    [applyAttendanceResponse],
+  );
+
+  const handleSelectAttendanceSlot = useCallback(
+    async (nextSlotId: string) => {
+      setSelectedAttendanceSlotId(nextSlotId);
+      if (!activeClass?.id) return;
+      const seq = ++attendanceFetchSeqRef.current;
+      try {
+        const attValue = await fetchClassAttendance(
+          activeClass.id,
+          nextSlotId ? { date: attendanceDate, timetableSlotId: nextSlotId } : attendanceDate,
+        );
+        if (!mountedRef.current || seq !== attendanceFetchSeqRef.current) return;
+        applyAttendanceResponse(attValue, attendanceDate);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "切换课节加载考勤失败");
+      }
+    },
+    [activeClass?.id, applyAttendanceResponse, attendanceDate],
+  );
 
   const commitLeaveBatch = useCallback(
     async (batchKey: string) => {
@@ -1515,6 +1728,7 @@ export function TeacherAttendanceTimetableView({
             decision: batch.decision,
             approvedItems: succeededItems,
             attendanceDate,
+            timetableSlotId: selectedAttendanceSlotIdRef.current || undefined,
             fetchLeaves: fetchClassLeaveRequests,
             fetchAttendance: fetchClassAttendance,
           });
@@ -1563,6 +1777,7 @@ export function TeacherAttendanceTimetableView({
     flushAllPendingLeaveBatches();
     setSelectedLeaveIds([]);
     setActivePopover(null);
+    setSelectedAttendanceSlotId("");
   }, [activeClass?.id, flushAllPendingLeaveBatches]);
 
   useEffect(() => {
@@ -1657,7 +1872,7 @@ export function TeacherAttendanceTimetableView({
     ["attendance", "leaves"],
     () => {
       if (activeClass?.id) {
-        void loadAll(activeClass.id, attendanceDate, isSubstituteClass);
+        void loadAll(activeClass.id, attendanceDate, isSubstituteClass, selectedAttendanceSlotId);
       }
     },
     { enabled: Boolean(activeClass?.id) },
@@ -1733,6 +1948,16 @@ export function TeacherAttendanceTimetableView({
   const displayPeriods = useMemo(() => mergeDisplayPeriods(slots), [slots]);
 
   const slotByCellKey = useMemo(() => buildSlotByCellKeyMap(slots), [slots]);
+
+  const dayAttendanceSlots = useMemo(
+    () => buildAttendanceDateSlots(slots, overrides, attendanceDate),
+    [slots, overrides, attendanceDate],
+  );
+
+  const selectedAttendanceSlot = useMemo(
+    () => dayAttendanceSlots.find((opt) => opt.slotId === selectedAttendanceSlotId) ?? null,
+    [dayAttendanceSlots, selectedAttendanceSlotId],
+  );
 
   const rollCallEntries = useMemo(
     () => buildAttendanceRollCallEntries(attendanceData),
@@ -2004,10 +2229,24 @@ export function TeacherAttendanceTimetableView({
     try {
       await bulkMarkAttendance(activeClass.id, {
         recordDate: attendanceDate,
+        ...(selectedAttendanceSlot
+          ? {
+              timetableSlotId: selectedAttendanceSlot.slotId,
+              periodLabel: selectedAttendanceSlot.periodLabel,
+            }
+          : {}),
         records,
       });
-      toast.success(`已完成 ${attendanceDate} 课堂点名（${records.length} 人）`);
-      await loadAll(activeClass.id, attendanceDate);
+      const slotToastText = selectedAttendanceSlot
+        ? ` ${selectedAttendanceSlot.periodLabel}（${selectedAttendanceSlot.subject}）`
+        : " 全天汇总";
+      toast.success(`已完成 ${attendanceDate}${slotToastText} 课堂点名（${records.length} 人）`);
+      await loadAll(
+        activeClass.id,
+        attendanceDate,
+        isSubstituteClass,
+        selectedAttendanceSlot?.slotId ?? "",
+      );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "提交考勤失败");
     } finally {
@@ -2321,33 +2560,161 @@ export function TeacherAttendanceTimetableView({
         className="w-full"
       >
         <TabsList layout="wrap" className="w-full sm:w-auto">
-          <TabsTrigger value="timetable" className="gap-1.5" data-testid="timetable-tab-grid">
+          <TabsTrigger value="timetable" className="min-h-9 gap-1.5 sm:min-h-0" data-testid="timetable-tab-grid">
             <CalendarDays className="size-4" />
-            <span>五日周课表</span>
+            <span>{tn("timetable.tabGrid", "五日周课表")}</span>
           </TabsTrigger>
-          <TabsTrigger value="attendance" className="gap-1.5" data-testid="timetable-tab-attendance">
+          <TabsTrigger value="attendance" className="min-h-9 gap-1.5 sm:min-h-0" data-testid="timetable-tab-attendance">
             <CalendarCheck className="size-4" />
-            <span>进班点名考勤</span>
+            <span>{tn("timetable.tabAttendance", "进班点名考勤")}</span>
           </TabsTrigger>
-          <TabsTrigger value="leaves" className="gap-1.5" data-testid="timetable-tab-leaves">
+          <TabsTrigger value="leaves" className="min-h-9 gap-1.5 sm:min-h-0" data-testid="timetable-tab-leaves">
             <Clock className="size-4" />
-            <span>请假审批 ({pendingLeaves.length})</span>
+            <span>
+              {tn("timetable.tabLeaves", "请假审批 ({count})", { count: pendingLeaves.length })}
+            </span>
           </TabsTrigger>
         </TabsList>
 
         {/* 五日素纸周课表 */}
         <TabsContent value="timetable" className="mt-4 space-y-4">
-          <Paper stock="paper" rules="none" seed="timetable-graph-paper" className="p-5">
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="font-hand text-2xl font-bold text-ink">
-                  {activeClass?.className ?? "班级"} · 五日周课表
+          <Paper stock="paper" rules="none" seed="timetable-graph-paper" className="p-3.5 sm:p-5">
+            <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+              <div className="min-w-0">
+                <h2 className="font-hand text-xl font-bold text-ink sm:text-2xl">
+                  {tn("timetable.gridHeading", "{className} · 五日周课表", {
+                    className: activeClass?.className ?? "班级",
+                  })}
                 </h2>
                 <p className="text-xs text-ink-muted">
-                  点击空白格原位快排，点击已有节次可直接编辑或发起定向调代课
+                  {tn(
+                    "timetable.gridSubtitle",
+                    "点击空白格原位快排，点击已有节次可直接编辑或发起定向调代课",
+                  )}
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2 print:hidden">
+              {/* 移动端单行紧凑工具栏（复制当天 / 互换节次 / 更多操作） */}
+              <div
+                className={`print:hidden sm:hidden ${
+                  !isSubstituteClass ? "grid grid-cols-3 gap-2" : "flex items-center justify-end gap-2"
+                }`}
+                data-testid="timetable-mobile-toolbar"
+              >
+                {!isSubstituteClass ? (
+                  <>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="min-h-10 min-w-0 px-2 text-xs"
+                      disabled={!activeClass?.id || slots.length === 0}
+                      onClick={() => {
+                        setCopyConflictMsg(null);
+                        setCopyDayDialogOpen(true);
+                      }}
+                    >
+                      <Copy className="size-3.5 shrink-0" />
+                      <span className="truncate">{tn("timetable.copyDay", "复制当天")}</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={swapMode ? "default" : "outline"}
+                      className="min-h-10 min-w-0 px-2 text-xs"
+                      disabled={!activeClass?.id || slots.length < 2 || swappingSlots}
+                      onClick={() => {
+                        setSwapMode((prev) => {
+                          const next = !prev;
+                          if (!next) setSwapFirstSlotId(null);
+                          else setActivePopover(null);
+                          return next;
+                        });
+                      }}
+                    >
+                      <ArrowLeftRight className="size-3.5 shrink-0" />
+                      <span className="truncate">
+                        {swapMode
+                          ? tn("timetable.exitSwap", "退出互换")
+                          : tn("timetable.swapSlots", "互换节次")}
+                      </span>
+                    </Button>
+                  </>
+                ) : null}
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="min-h-10 min-w-0 px-2 text-xs"
+                      data-testid="timetable-more-actions-btn"
+                    >
+                      <span className="truncate">更多操作</span>
+                      <ChevronDown className="size-3.5 shrink-0" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-40">
+                    <DropdownMenuItem
+                      disabled={!activeClass?.id}
+                      onSelect={handlePrintTimetable}
+                    >
+                      <Printer className="size-4" />
+                      <span>{tn("timetable.print", "打印课表")}</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      disabled={!activeClass?.id || slots.length === 0}
+                      onSelect={() => {
+                        const ics = generateTimetableIcs(
+                          slots.map((s) => ({
+                            id: s.id,
+                            dayOfWeek: s.dayOfWeek,
+                            periodLabel: s.periodLabel,
+                            startTime: s.startTime,
+                            endTime: s.endTime,
+                            subject: s.subject,
+                            room: s.room,
+                            className: activeClass?.className,
+                          })),
+                          {
+                            calendarName: `${activeClass?.className ?? "班级"} 周课表`,
+                            locale: "zh-CN",
+                          },
+                        );
+                        downloadIcsFile(`timetable-${activeClass?.className ?? "class"}.ics`, ics);
+                        toast.success("已导出班级周课表 (.ics)");
+                      }}
+                    >
+                      <Download className="size-4" />
+                      <span>{tn("timetable.exportIcs", "导出 .ics")}</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      disabled={!activeClass?.id}
+                      onSelect={() => {
+                        if (!activeClass?.id) return;
+                        void exportClassTimetableCsv(activeClass.id)
+                          .then(() => toast.success("已导出班级周课表（Excel UTF-8 CSV）"))
+                          .catch((err) =>
+                            toast.error(err instanceof Error ? err.message : "导出课表失败"),
+                          );
+                      }}
+                    >
+                      <Download className="size-4" />
+                      <span>{tn("timetable.exportCsv", "导出 CSV")}</span>
+                    </DropdownMenuItem>
+                    {!isSubstituteClass ? (
+                      <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem onSelect={openTimetableImportDialog}>
+                          <Upload className="size-4" />
+                          <span>批量导入</span>
+                        </DropdownMenuItem>
+                      </>
+                    ) : null}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+              {/* 桌面端完整直达工具栏 */}
+              <div className="hidden flex-wrap items-center gap-2 print:hidden sm:flex">
                 {overrides.length > 0 ? (
                   <Badge variant="secondary">本周调代课记录 {overrides.length} 条</Badge>
                 ) : null}
@@ -2365,7 +2732,7 @@ export function TeacherAttendanceTimetableView({
                       }}
                     >
                       <Copy className="size-4" />
-                      <span>复制当天</span>
+                      <span>{tn("timetable.copyDay", "复制当天")}</span>
                     </Button>
                     <Button
                       type="button"
@@ -2383,7 +2750,11 @@ export function TeacherAttendanceTimetableView({
                       }}
                     >
                       <ArrowLeftRight className="size-4" />
-                      <span>{swapMode ? "退出互换" : "互换节次"}</span>
+                      <span>
+                        {swapMode
+                          ? tn("timetable.exitSwap", "退出互换")
+                          : tn("timetable.swapSlots", "互换节次")}
+                      </span>
                     </Button>
                   </>
                 ) : null}
@@ -2396,7 +2767,7 @@ export function TeacherAttendanceTimetableView({
                   onClick={handlePrintTimetable}
                 >
                   <Printer className="size-4" />
-                  <span>打印课表</span>
+                  <span>{tn("timetable.print", "打印课表")}</span>
                 </Button>
                 <Button
                   type="button"
@@ -2426,7 +2797,7 @@ export function TeacherAttendanceTimetableView({
                   }}
                 >
                   <Download className="size-4" />
-                  <span>导出 .ics</span>
+                  <span>{tn("timetable.exportIcs", "导出 .ics")}</span>
                 </Button>
                 <Button
                   type="button"
@@ -2444,7 +2815,7 @@ export function TeacherAttendanceTimetableView({
                   }}
                 >
                   <Download className="size-4" />
-                  <span>导出 CSV</span>
+                  <span>{tn("timetable.exportCsv", "导出 CSV")}</span>
                 </Button>
                 {!isSubstituteClass ? (
                   <Button
@@ -2498,6 +2869,168 @@ export function TeacherAttendanceTimetableView({
               </Paper>
             ) : null}
 
+            {/* 移动端单日课表视图（<640px） */}
+            <div className="space-y-3 sm:hidden" data-testid="timetable-mobile-single-day">
+              <div
+                role="tablist"
+                aria-label="星期切换"
+                data-testid="timetable-mobile-day-switcher"
+                className="grid grid-cols-5 gap-1 rounded-md border border-line-soft bg-paper-shade/50 p-1"
+              >
+                {WEEKDAYS.map((d) => {
+                  const isActiveDay = mobileSelectedDay === d.key;
+                  return (
+                    <button
+                      key={d.key}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActiveDay}
+                      data-testid={`timetable-mobile-day-${d.key}`}
+                      onClick={() => setMobileSelectedDay(d.key)}
+                      className={`min-h-9 rounded-sm text-xs transition-colors ${
+                        isActiveDay
+                          ? "border border-ink/40 bg-marker/90 font-bold text-ink shadow-xs"
+                          : "font-medium text-ink-muted hover:bg-paper/70 hover:text-ink"
+                      }`}
+                    >
+                      {d.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="space-y-2.5" data-testid="timetable-mobile-day-list">
+                {(() => {
+                  const selectedDayObj =
+                    WEEKDAYS.find((d) => d.key === mobileSelectedDay) ?? WEEKDAYS[0];
+                  return displayPeriods.map((p) => {
+                    const cellKey = buildTimetableCellKey(selectedDayObj.key, p.label);
+                    const slot = slotByCellKey.get(cellKey);
+                    const ov = slot ? overrideBySlotId.get(slot.id) : undefined;
+                    const ovSummary = ov ? formatTimetableOverrideSummary(ov) : null;
+                    return (
+                      <div
+                        key={`mobile-${cellKey}`}
+                        className="grid grid-cols-[88px_1fr] items-stretch gap-2.5"
+                      >
+                        <div className="flex flex-col items-center justify-center rounded-md border border-line-soft bg-paper/75 px-2 py-2 text-center">
+                          <span className="font-hand text-xs font-bold text-ink">{p.label}</span>
+                          <span className="mt-0.5 font-mono text-xs tabular-nums text-ink-muted">
+                            {p.start}-{p.end}
+                          </span>
+                        </div>
+                        <div className="min-w-0 overflow-hidden">
+                          {slot ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              data-testid={`timetable-mobile-slot-${slot.id}`}
+                              title={ovSummary?.tooltip}
+                              aria-expanded={
+                                activePopover?.kind === "slot" && activePopover.slot.id === slot.id
+                              }
+                              onClick={(e) => {
+                                if (isSubstituteClass) {
+                                  if (ov?.overrideType === "substitute") {
+                                    handleOpenHandoverPack(ov.id);
+                                  }
+                                  return;
+                                }
+                                if (swapMode) {
+                                  void handleSwapSlotSelect(slot);
+                                  return;
+                                }
+                                popoverAnchorRef.current = e.currentTarget;
+                                setActivePopover((prev) =>
+                                  prev?.kind === "slot" && prev.slot.id === slot.id
+                                    ? null
+                                    : {
+                                        kind: "slot",
+                                        slot,
+                                        dayLabel: selectedDayObj.label,
+                                        periodLabel: p.label,
+                                      },
+                                );
+                              }}
+                              className={`relative min-h-[68px] h-auto w-full flex-col items-stretch justify-center gap-1 overflow-hidden rounded-md border border-line bg-paper p-3 text-left font-normal whitespace-normal transition-colors hover:bg-paper-shade/50 ${
+                                swapFirstSlotId === slot.id
+                                  ? "ring-2 ring-ink-you bg-ink-you/10"
+                                  : swapMode
+                                    ? "ring-1 ring-dashed ring-ink-you/50"
+                                    : ""
+                              }`}
+                            >
+                              <Pencil className="pointer-events-none absolute top-2.5 right-2.5 size-3.5 text-ink-muted" />
+                              <div className="min-w-0 pr-6">
+                                <span className="block break-words line-clamp-2 font-hand text-sm font-bold leading-snug text-ink">
+                                  {slot.subject}
+                                </span>
+                                <p className="mt-0.5 truncate text-xs text-ink-muted">
+                                  {slot.room || "本班教室"}
+                                </p>
+                              </div>
+                              {ovSummary ? (
+                                <Badge
+                                  disableInk
+                                  variant="outline"
+                                  size="sm"
+                                  title={ovSummary.tooltip}
+                                  className={`h-5 w-fit max-w-full px-1.5 font-sans text-xs font-semibold leading-none ${
+                                    ovSummary.isCancelled
+                                      ? "border-check-no/45 bg-red/10 text-check-no dark:border-red/55 dark:bg-red/15 dark:text-red"
+                                      : "border-orange-text/45 bg-orange-text/10 text-orange-text dark:border-orange-text/55 dark:bg-orange-text/15 dark:text-orange-text"
+                                  }`}
+                                >
+                                  <span className="truncate">{ovSummary.label}</span>
+                                </Badge>
+                              ) : null}
+                            </Button>
+                          ) : !isSubstituteClass ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              data-testid={`timetable-mobile-empty-${selectedDayObj.key}-${p.label}`}
+                              aria-expanded={
+                                activePopover?.kind === "quick" &&
+                                activePopover.dayKey === selectedDayObj.key &&
+                                activePopover.periodLabel === p.label
+                              }
+                              onClick={(e) => {
+                                popoverAnchorRef.current = e.currentTarget;
+                                setActivePopover((prev) =>
+                                  prev?.kind === "quick" &&
+                                  prev.dayKey === selectedDayObj.key &&
+                                  prev.periodLabel === p.label
+                                    ? null
+                                    : {
+                                        kind: "quick",
+                                        dayKey: selectedDayObj.key,
+                                        dayLabel: selectedDayObj.label,
+                                        periodLabel: p.label,
+                                        start: p.start,
+                                        end: p.end,
+                                      },
+                                );
+                              }}
+                              className="min-h-11 h-auto w-full justify-center rounded-md border border-dashed border-line bg-paper/60 px-3 py-2 font-sans text-xs font-medium text-ink-muted hover:bg-paper hover:text-ink"
+                            >
+                              + 原位排课
+                            </Button>
+                          ) : (
+                            <div className="flex min-h-11 w-full items-center justify-center rounded-md border border-dashed border-line-soft text-xs text-ink-muted">
+                              —
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  });
+                })()}
+              </div>
+            </div>
+
+            {/* 桌面端完整五日周课表网格（>=640px） */}
+            <div className="hidden sm:block">
             <ScrollCueContainer
               direction="horizontal"
               showHorizontalHint
@@ -2532,7 +3065,7 @@ export function TeacherAttendanceTimetableView({
                       return (
                         <div
                           key={cellKey}
-                          className="min-h-20 rounded-sm border border-line-soft bg-paper/85 p-2"
+                          className="min-h-20 min-w-0 overflow-hidden rounded-sm border border-line-soft bg-paper/85 p-2"
                         >
                           {slot ? (
                             <Button
@@ -2566,7 +3099,7 @@ export function TeacherAttendanceTimetableView({
                                       },
                                 );
                               }}
-                              className={`size-full h-auto flex-col items-stretch justify-between gap-1 rounded-sm p-0.5 text-left font-normal whitespace-normal transition-colors hover:bg-paper-shade/50 ${
+                              className={`size-full h-auto min-w-0 flex-col items-stretch justify-between gap-1 overflow-hidden rounded-sm p-0.5 text-left font-normal whitespace-normal transition-colors hover:bg-paper-shade/50 ${
                                 swapFirstSlotId === slot.id
                                   ? "ring-2 ring-ink-you bg-ink-you/10"
                                   : swapMode
@@ -2574,13 +3107,13 @@ export function TeacherAttendanceTimetableView({
                                     : ""
                               }`}
                             >
-                              <div className="flex w-full items-start justify-between gap-1">
-                                <span className="font-hand text-sm font-bold text-ink">
+                              <div className="flex w-full min-w-0 items-start justify-between gap-1">
+                                <span className="min-w-0 flex-1 break-words line-clamp-2 font-hand text-sm font-bold text-ink">
                                   {slot.subject}
                                 </span>
                                 <Pencil className="size-3 shrink-0 text-ink-muted" />
                               </div>
-                              <p className="text-xs text-ink-muted">
+                              <p className="w-full truncate text-xs text-ink-muted">
                                 {slot.room || "本班教室"}
                               </p>
                               {ovSummary ? (
@@ -2590,13 +3123,13 @@ export function TeacherAttendanceTimetableView({
                                   size="sm"
                                   title={ovSummary.tooltip}
                                   data-testid={`timetable-slot-override-badge-${slot.id}`}
-                                  className={`h-5 w-fit px-1.5 font-sans text-xs font-semibold leading-none ${
+                                  className={`h-5 w-fit max-w-full px-1.5 font-sans text-xs font-semibold leading-none ${
                                     ovSummary.isCancelled
-                                      ? "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-700 dark:bg-rose-950/80 dark:text-rose-200"
-                                      : "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950/80 dark:text-amber-200"
+                                      ? "border-check-no/45 bg-red/10 text-check-no dark:border-red/55 dark:bg-red/15 dark:text-red"
+                                      : "border-orange-text/45 bg-orange-text/10 text-orange-text dark:border-orange-text/55 dark:bg-orange-text/15 dark:text-orange-text"
                                   }`}
                                 >
-                                  {ovSummary.label}
+                                  <span className="truncate">{ovSummary.label}</span>
                                 </Badge>
                               ) : null}
                             </Button>
@@ -2627,12 +3160,12 @@ export function TeacherAttendanceTimetableView({
                                       },
                                 );
                               }}
-                              className="size-full h-auto justify-center p-0 font-sans text-xs font-normal text-ink-muted hover:bg-paper-shade/40 hover:text-ink"
+                              className="size-full min-h-10 h-auto justify-center px-1 py-2 font-sans text-xs font-normal text-ink-muted hover:bg-paper-shade/40 hover:text-ink"
                             >
                               + 原位排课
                             </Button>
                           ) : (
-                            <div className="flex size-full items-center justify-center text-xs text-ink-muted">
+                            <div className="flex size-full min-h-10 items-center justify-center text-xs text-ink-muted">
                               —
                             </div>
                           )}
@@ -2643,6 +3176,7 @@ export function TeacherAttendanceTimetableView({
                 ))}
               </div>
             </ScrollCueContainer>
+            </div>
 
             {/* 网格外单例受控 Popover + 虚拟锚点委托，彻底消除 50+ 单元格预挂载弹层开销 */}
             <Popover
@@ -2761,19 +3295,58 @@ export function TeacherAttendanceTimetableView({
 
         {/* 进班点名考勤区 */}
         <TabsContent value="attendance" className="mt-4">
-          <Paper stock="paper" rules="ruled" seed="attendance-rollcall-paper" className="p-5">
+          <Paper stock="paper" rules="none" seed="attendance-rollcall-paper" className="p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="font-hand text-xl font-bold text-ink">进班点名考勤台账</h3>
-                <p className="text-xs text-ink-muted">一键全勤或逐位切换出勤/迟到/请假/缺勤印章</p>
+                <p className="text-xs text-ink-muted">
+                  一键全勤或逐位切换出勤/迟到/请假/缺勤印章
+                  {dayAttendanceSlots.length === 0 ? (
+                    <span className="ml-2 text-ink-soft">（当日暂无排课，已自动回落为全天汇总）</span>
+                  ) : selectedAttendanceSlot?.isCancelled ? (
+                    <span className="ml-2 text-red">（该节已标记停课）</span>
+                  ) : null}
+                </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <Input
                   type="date"
                   value={attendanceDate}
                   onChange={(e) => setAttendanceDate(e.target.value)}
-                  className="w-40"
+                  className="w-40 tabular-nums"
                 />
+                <Select
+                  value={selectedAttendanceSlotId || ALL_DAY_ATTENDANCE_SLOT}
+                  onValueChange={(val) =>
+                    void handleSelectAttendanceSlot(val === ALL_DAY_ATTENDANCE_SLOT ? "" : val)
+                  }
+                >
+                  <SelectTrigger
+                    data-testid="attendance-slot-select"
+                    className="w-64 max-w-full tabular-nums"
+                    aria-label="选择点名课节"
+                  >
+                    <SelectValue placeholder="全天汇总" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem
+                      value={ALL_DAY_ATTENDANCE_SLOT}
+                      data-testid="attendance-slot-option-all-day"
+                    >
+                      全天汇总
+                    </SelectItem>
+                    {dayAttendanceSlots.map((opt) => (
+                      <SelectItem
+                        key={opt.slotId}
+                        value={opt.slotId}
+                        data-testid={`attendance-slot-option-${opt.slotId}`}
+                        className="tabular-nums"
+                      >
+                        {opt.displayLabel}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
                 <Button
                   type="button"
                   size="sm"
@@ -2782,8 +3355,19 @@ export function TeacherAttendanceTimetableView({
                   disabled={!activeClass?.id}
                   onClick={() => {
                     if (!activeClass?.id) return;
-                    void exportClassAttendanceCsv(activeClass.id, { date: attendanceDate })
-                      .then(() => toast.success("已导出考勤明细（Excel UTF-8 CSV）"))
+                    void exportClassAttendanceCsv(activeClass.id, {
+                      date: attendanceDate,
+                      ...(selectedAttendanceSlotId
+                        ? { timetableSlotId: selectedAttendanceSlotId }
+                        : {}),
+                    })
+                      .then(() =>
+                        toast.success(
+                          selectedAttendanceSlot
+                            ? `已导出 ${selectedAttendanceSlot.periodLabel} 考勤明细（Excel UTF-8 CSV）`
+                            : "已导出考勤明细（Excel UTF-8 CSV）",
+                        ),
+                      )
                       .catch((err) =>
                         toast.error(err instanceof Error ? err.message : "导出考勤失败"),
                       );
@@ -2930,10 +3514,10 @@ export function TeacherAttendanceTimetableView({
                             data-testid={`leave-status-badge-${req.id}`}
                             className={`h-6 shrink-0 px-2.5 font-sans text-xs font-semibold leading-none ${
                               req.status === "approved"
-                                ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/80 dark:text-emerald-200"
+                                ? "border-check-ink/45 bg-green/10 text-check-ink dark:border-green/55 dark:bg-green/15 dark:text-green"
                                 : req.status === "rejected"
-                                  ? "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-700 dark:bg-rose-950/80 dark:text-rose-200"
-                                  : "border-sky-300 bg-sky-50 text-sky-900 dark:border-sky-700 dark:bg-sky-950/80 dark:text-sky-200"
+                                  ? "border-check-no/45 bg-red/10 text-check-no dark:border-red/55 dark:bg-red/15 dark:text-red"
+                                  : "border-ink-you/45 bg-ink-you/10 text-ink-you dark:border-ink-you/55 dark:bg-ink-you/15 dark:text-ink-you"
                             }`}
                           >
                             {req.status === "approved"

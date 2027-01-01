@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   ArrowRight,
@@ -13,6 +13,7 @@ import {
   Plus,
   Sparkles,
   Target,
+  Wrench,
 } from "lucide-react";
 import { acknowledgeAnnouncement } from "@/api";
 import type {
@@ -46,6 +47,7 @@ import {
 import { Tally } from "@/components/ui/tally";
 import { toast } from "@/components/ui/sonner";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
+import { prefersReducedMotion } from "@/lib/scroll-behavior";
 import { useI18n } from "@/i18n/context";
 import type { Locale } from "@shared/types";
 import {
@@ -53,6 +55,7 @@ import {
   evaluateTimetableSchedule,
   masteryBandLabel,
   resolveEncouragementFocusTarget,
+  selectTodayTimetableWindow,
   useMinuteClock,
   type EncouragementFocusResolution,
   type StudentNotificationFocus,
@@ -144,6 +147,62 @@ export function sortPendingAssignments<T extends OverviewPendingAssignment>(
   return [...returned, ...pending];
 }
 
+export const DAILY_GOAL_CELEBRATION_STORAGE_PREFIX = "trieduos:daily-goal-celebrated";
+const memoryCelebratedGoalKeys = new Set<string>();
+
+/** 格式化本地自然日键（YYYY-MM-DD） */
+export function formatLocalDateKey(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+/** 生成按自然日 + 用户维度隔离的每日自习目标达标庆祝去重键 */
+export function getDailyGoalCelebrationStorageKey(
+  dateKeyOrDate: string | Date = new Date(),
+  userId?: string | null,
+): string {
+  const dateKey = typeof dateKeyOrDate === "string" ? dateKeyOrDate : formatLocalDateKey(dateKeyOrDate);
+  const userScope = userId?.trim() || "anonymous";
+  return `${DAILY_GOAL_CELEBRATION_STORAGE_PREFIX}:${dateKey}:${userScope}`;
+}
+
+/**
+ * 尝试认领当日达标庆祝资格：同一自然日 + 同一用户仅首次返回 true，后续刷新/切页返回 false。
+ */
+export function claimDailyGoalCelebration(
+  dateKeyOrDate: string | Date = new Date(),
+  userId?: string | null,
+  storage?: Pick<Storage, "getItem" | "setItem"> | null,
+): boolean {
+  const key = getDailyGoalCelebrationStorageKey(dateKeyOrDate, userId);
+  const resolvedStorage =
+    storage !== undefined
+      ? storage
+      : typeof window !== "undefined"
+        ? window.localStorage
+        : null;
+
+  if (resolvedStorage) {
+    try {
+      if (resolvedStorage.getItem(key) === "1") {
+        return false;
+      }
+      resolvedStorage.setItem(key, "1");
+      return true;
+    } catch {
+      // 隐私模式或存储受限时降级为会话内内存去重
+    }
+  }
+
+  if (memoryCelebratedGoalKeys.has(key)) {
+    return false;
+  }
+  memoryCelebratedGoalKeys.add(key);
+  return true;
+}
+
 export interface StudentOverviewViewProps {
   workspace: WorkspaceDashboardResponse | null;
   hub: StudentHubResponse | null;
@@ -153,6 +212,7 @@ export interface StudentOverviewViewProps {
   onEnterFocusMode?: () => void;
   onOpenJoinClass?: () => void;
   onOpenWorkflows?: () => void;
+  onOpenSubjectTools?: () => void;
   onNavigateTab: (tab: StudentTabId) => void;
   onNavigateScheduleSection?: (section: StudentScheduleSection) => void;
   onOpenAssignment: (assignmentId: string) => void;
@@ -171,6 +231,7 @@ export function StudentOverviewView({
   onEnterFocusMode,
   onOpenJoinClass,
   onOpenWorkflows,
+  onOpenSubjectTools,
   onNavigateTab,
   onNavigateScheduleSection,
   onOpenAssignment,
@@ -238,6 +299,10 @@ export function StudentOverviewView({
     () => evaluateTimetableSchedule(hub?.timetable ?? [], now),
     [hub?.timetable, now],
   );
+  const visibleTodaySlots = useMemo(
+    () => selectTodayTimetableWindow(schedule, 4),
+    [schedule],
+  );
 
   const maybeEnterFocusMode = () => {
     if (autoFocusOnNoteOpen && !focusMode) {
@@ -285,6 +350,30 @@ export function StudentOverviewView({
     dailyGoal && dailyGoal.total > 0
       ? Math.min(100, Math.round((dailyGoal.completed / dailyGoal.total) * 100))
       : 0;
+  const isDailyGoalAchieved = Boolean(dailyGoal && dailyGoal.total > 0 && dailyGoalPercent === 100);
+  const todayDateKey = formatLocalDateKey(now);
+  const currentUserId = workspace?.currentUser?.id ?? null;
+  const [isCelebratingGoal, setIsCelebratingGoal] = useState(false);
+
+  useEffect(() => {
+    if (!isDailyGoalAchieved) {
+      setIsCelebratingGoal(false);
+      return;
+    }
+    const claimed = claimDailyGoalCelebration(todayDateKey, currentUserId);
+    if (!claimed) return;
+
+    toast.success("今日自习小目标已 100% 达成，继续保持好节奏");
+    if (!prefersReducedMotion()) {
+      setIsCelebratingGoal(true);
+      const timer = window.setTimeout(() => {
+        setIsCelebratingGoal(false);
+      }, 1400);
+      return () => window.clearTimeout(timer);
+    }
+  }, [currentUserId, isDailyGoalAchieved, todayDateKey]);
+
+  const streakDays = hub?.dailyActivity?.streakDays;
 
   return (
     <div className="flex flex-col gap-6" data-student-view="overview">
@@ -331,10 +420,40 @@ export function StudentOverviewView({
                   <span>定时学习提醒</span>
                 </Button>
               ) : null}
-              {hub?.dailyActivity?.streakDays ? (
-                <Badge variant="secondary" disableInk className="ll-num tabular-nums">
-                  连续自习 {hub.dailyActivity.streakDays} 天
-                </Badge>
+              {onOpenSubjectTools && !isExamLocked ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  disableInk
+                  data-testid="student-overview-subject-tools-btn"
+                  className="h-6 gap-1 px-2 text-xs text-ink-you hover:bg-paper-shade"
+                  onClick={onOpenSubjectTools}
+                >
+                  <Wrench className="size-3" />
+                  <span>学科教具实验室</span>
+                </Button>
+              ) : null}
+              {typeof streakDays === "number" ? (
+                streakDays > 0 ? (
+                  <Badge
+                    variant="secondary"
+                    disableInk
+                    data-testid="student-streak-badge"
+                    className="ll-num tabular-nums"
+                  >
+                    连续自习 {streakDays} 天
+                  </Badge>
+                ) : (
+                  <Badge
+                    variant="outline"
+                    disableInk
+                    data-testid="student-streak-start-badge"
+                    className="border-emerald-700/35 bg-emerald-50 text-emerald-900 dark:border-green/50 dark:bg-emerald-950/80 dark:text-emerald-200"
+                  >
+                    今日开启连续自习
+                  </Badge>
+                )
               ) : null}
             </div>
             <h2 className="font-hand text-2xl font-bold text-ink sm:text-3xl">
@@ -346,13 +465,24 @@ export function StudentOverviewView({
           </div>
 
           <div className="flex items-center gap-3">
-            <Seal
-              variant="scallop"
-              text={stampLabels.study}
-              tone="marker"
-              size={58}
-              seed="student-desk-seal"
-            />
+            <div
+              data-testid="student-study-seal-wrap"
+              data-goal-achieved={isDailyGoalAchieved ? "true" : "false"}
+              data-celebrating={isCelebratingGoal ? "true" : "false"}
+              className={`rounded-full transition-shadow duration-300 ${
+                isDailyGoalAchieved
+                  ? "ring-2 ring-emerald-700/35 ring-offset-2 ring-offset-paper dark:ring-green/45"
+                  : ""
+              } ${isCelebratingGoal ? "student-goal-celebrate-pulse" : ""}`}
+            >
+              <Seal
+                variant="scallop"
+                text={stampLabels.study}
+                tone="marker"
+                size={58}
+                seed="student-desk-seal"
+              />
+            </div>
             <Stamp
               text={stampLabels.focus}
               shape="round"
@@ -371,9 +501,27 @@ export function StudentOverviewView({
               <div className="w-full min-w-0 space-y-1.5 sm:min-w-[220px] sm:flex-1">
                 <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-ink-muted">
                   <span className="whitespace-nowrap font-bold text-ink">今日自习小目标</span>
-                  <span className="ll-num whitespace-nowrap tabular-nums">
-                    已完成 {dailyGoal.completed} / {dailyGoal.total} 项（{dailyGoalPercent}%）
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`ll-num whitespace-nowrap tabular-nums ${
+                        isDailyGoalAchieved ? "font-semibold text-emerald-800 dark:text-emerald-200" : ""
+                      }`}
+                    >
+                      已完成 {dailyGoal.completed} / {dailyGoal.total} 项（{dailyGoalPercent}%）
+                    </span>
+                    {isDailyGoalAchieved ? (
+                      <Badge
+                        variant="outline"
+                        disableInk
+                        data-testid="student-daily-goal-achieved-badge"
+                        className={`border-emerald-700/40 bg-emerald-50 px-2 py-0 text-xs font-semibold text-emerald-900 dark:border-green/50 dark:bg-emerald-950/80 dark:text-emerald-200 ${
+                          isCelebratingGoal ? "student-goal-celebrate-pulse" : ""
+                        }`}
+                      >
+                        今日已达成
+                      </Badge>
+                    ) : null}
+                  </div>
                 </div>
                 <Progress value={dailyGoalPercent} disableInk />
               </div>
@@ -741,6 +889,16 @@ export function StudentOverviewView({
                 <h2 className="font-hand text-lg font-bold text-ink">
                   今日课表摘要（{schedule.todayLabel}）
                 </h2>
+                {schedule.todaySlots.length > visibleTodaySlots.length ? (
+                  <Badge
+                    variant="outline"
+                    disableInk
+                    data-testid="overview-today-schedule-window-count"
+                    className="ll-num tabular-nums text-xs text-ink-muted"
+                  >
+                    显示 {visibleTodaySlots.length} / {schedule.todaySlots.length} 节
+                  </Badge>
+                ) : null}
                 {schedule.ongoingSlot ? (
                   <Badge variant="secondary" disableInk className="border-green/40 bg-green/15 text-green">
                     正在上课：{schedule.ongoingSlot.subject}
@@ -829,7 +987,7 @@ export function StudentOverviewView({
               </div>
             ) : (
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                {schedule.todaySlots.slice(0, 4).map((slot) => {
+                {visibleTodaySlots.map((slot) => {
                   const meta = schedule.slotStatusMap.get(slot.id);
                   const isOngoing = meta?.phase === "ongoing";
                   const isNext = meta?.phase === "next";

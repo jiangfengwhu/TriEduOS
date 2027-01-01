@@ -67,6 +67,11 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { InlineTextAssistTrigger } from "@/features/agent/InlineTextAssistTrigger";
 import { downloadIcsFile, generateTimetableIcs } from "@/lib/ics-export";
+import {
+  formatTimetablePeriod,
+  formatTimetableSubject,
+  normalizeTimetablePeriod,
+} from "@/lib/timetable-format";
 import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 import { useI18n } from "@/i18n/context";
@@ -155,7 +160,25 @@ export interface ParentTimetableNoticesViewProps {
 
 const FOCUS_HIGHLIGHT_DURATION_MS = 4500;
 
-const WEEKDAYS: Array<{ key: "Mon" | "Tue" | "Wed" | "Thu" | "Fri"; label: string }> = [
+export type ParentTimetableWeekdayKey = "Mon" | "Tue" | "Wed" | "Thu" | "Fri";
+
+/**
+ * 移动端日视图默认定位工作日：周一至周五直接定位今日，周末回退至周一。
+ */
+export function resolveDefaultTimetableWeekday(todayDay: string): ParentTimetableWeekdayKey {
+  if (
+    todayDay === "Mon" ||
+    todayDay === "Tue" ||
+    todayDay === "Wed" ||
+    todayDay === "Thu" ||
+    todayDay === "Fri"
+  ) {
+    return todayDay;
+  }
+  return "Mon";
+}
+
+const WEEKDAYS: Array<{ key: ParentTimetableWeekdayKey; label: string }> = [
   { key: "Mon", label: "周一" },
   { key: "Tue", label: "周二" },
   { key: "Wed", label: "周三" },
@@ -206,6 +229,16 @@ export function ParentTimetableNoticesView({
   );
   const todayDay = useMemo(() => getDayOfWeekFromDateKey(todayDateKey), [todayDateKey]);
   const weekDateKeys = useMemo(() => getWeekDateKeys(todayDateKey), [todayDateKey]);
+  const defaultSelectedDay = useMemo(
+    () => resolveDefaultTimetableWeekday(todayDay),
+    [todayDay],
+  );
+
+  const [mobileViewMode, setMobileViewMode] = useState<"day" | "week">("day");
+  const [selectedDay, setSelectedDay] = useState<ParentTimetableWeekdayKey>(
+    () => defaultSelectedDay,
+  );
+  const [selectedDayDirty, setSelectedDayDirty] = useState(false);
 
   const [leaveFormOpen, setLeaveFormOpen] = useState(false);
   const [isMultiDay, setIsMultiDay] = useState(false);
@@ -243,7 +276,14 @@ export function ParentTimetableNoticesView({
     setReason("");
     setCancelTarget(null);
     setHighlightedLeaveId(null);
+    setSelectedDayDirty(false);
   }, [activeChild.studentId]);
+
+  useEffect(() => {
+    if (!selectedDayDirty) {
+      setSelectedDay(defaultSelectedDay);
+    }
+  }, [defaultSelectedDay, selectedDayDirty]);
 
   useEffect(() => {
     if (enrolledClasses.length === 0) {
@@ -284,32 +324,76 @@ export function ParentTimetableNoticesView({
     return byDay;
   }, [scopedHub?.timetableOverrides, timetable, weekDateKeys]);
 
-  const periodLabels = useMemo(() => {
-    const seen = new Map<string, string>();
+  const periodRows = useMemo(() => {
+    const seen = new Map<string, { key: string; label: string; startTime: string }>();
     for (const slots of effectiveSlotsByDay.values()) {
       for (const s of slots) {
-        if (!seen.has(s.periodLabel)) {
-          seen.set(s.periodLabel, s.startTime);
+        const normalized = normalizeTimetablePeriod(s.periodLabel, locale);
+        const rowKey = normalized.key || s.periodLabel.trim();
+        if (!seen.has(rowKey)) {
+          seen.set(rowKey, {
+            key: rowKey,
+            label: normalized.label || s.periodLabel.trim(),
+            startTime: s.startTime,
+          });
         }
       }
     }
     if (seen.size === 0) {
-      return ["第 1 节", "第 2 节", "第 3 节", "第 4 节", "第 5 节"];
+      return [1, 2, 3, 4, 5].map((num) => ({
+        key: `period:${num}`,
+        label: isEn ? `P${num}` : `第${num}节`,
+        startTime: "",
+      }));
     }
-    return Array.from(seen.entries())
-      .sort((a, b) => a[1].localeCompare(b[1]))
-      .map(([label]) => label);
-  }, [effectiveSlotsByDay]);
+    return Array.from(seen.values()).sort((a, b) => a.startTime.localeCompare(b.startTime));
+  }, [effectiveSlotsByDay, isEn, locale]);
 
   const slotMap = useMemo(() => {
     const map = new Map<string, EffectiveTimetableSlot>();
     for (const [dayKey, slots] of effectiveSlotsByDay.entries()) {
       for (const slot of slots) {
-        map.set(`${dayKey}-${slot.periodLabel}`, slot);
+        const normalized = normalizeTimetablePeriod(slot.periodLabel, locale);
+        const rowKey = normalized.key || slot.periodLabel.trim();
+        map.set(`${dayKey}-${rowKey}`, slot);
       }
     }
     return map;
-  }, [effectiveSlotsByDay]);
+  }, [effectiveSlotsByDay, locale]);
+
+  const selectedDaySlots = useMemo(() => {
+    const slots = effectiveSlotsByDay.get(selectedDay) ?? [];
+    return [...slots].sort((a, b) => a.startTime.localeCompare(b.startTime));
+  }, [effectiveSlotsByDay, selectedDay]);
+
+  const selectedDayMeta = useMemo(
+    () => WEEKDAYS.find((d) => d.key === selectedDay) ?? WEEKDAYS[0],
+    [selectedDay],
+  );
+
+  const resolveSlotTeacherName = useCallback(
+    (slot: EffectiveTimetableSlot) =>
+      (isEn
+        ? slot.overrideTeacherNameEn ||
+          slot.overrideTeacherName ||
+          slot.teacherNameEn ||
+          slot.teacherName
+        : slot.overrideTeacherName ||
+          slot.teacherName ||
+          slot.overrideTeacherNameEn ||
+          slot.teacherNameEn) || (isEn ? "Teacher" : "任课老师"),
+    [isEn],
+  );
+
+  const resolveSlotRoomLabel = useCallback(
+    (slot: EffectiveTimetableSlot, withPrefix = false) => {
+      const rawRoom = slot.room?.trim();
+      if (!rawRoom) return isEn ? "Homeroom" : "本班";
+      if (!withPrefix || isEn || rawRoom.startsWith("教室")) return rawRoom;
+      return `教室 ${rawRoom}`;
+    },
+    [isEn],
+  );
 
   const timetableAssistantInput = useMemo<ParentViewAssistantContextInput>(() => {
     const resolvedClass =
@@ -637,12 +721,13 @@ export function ParentTimetableNoticesView({
       {leaveFormOpen ? (
         <div ref={leaveFormRef} className="print:hidden">
           <Paper
-            stock="index-card"
+            stock="paper"
+            rules="none"
             seed={`parent-inline-leave-form-${activeChild.studentId}`}
             data-testid="parent-inline-leave-form"
             className="space-y-4 p-5 sm:p-6"
           >
-            <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="flex flex-wrap items-start justify-between gap-2 border-b border-line-soft pb-3">
               <div className="space-y-0.5">
                 <h3 className="font-hand text-lg font-bold text-ink">
                   为 {activeChild.displayName} 填写请假条
@@ -884,13 +969,13 @@ export function ParentTimetableNoticesView({
               轻点星期表头可申请当天全天请假，轻点上午/下午课程格可预填对应时段
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:justify-end">
             {timetable.length > 0 ? (
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                className="print:hidden"
+                className="min-h-9 print:hidden sm:min-h-0"
                 data-testid="parent-timetable-export-ics"
                 onClick={() => {
                   const ics = generateTimetableIcs(
@@ -918,164 +1003,361 @@ export function ParentTimetableNoticesView({
                 <span>导出 .ics</span>
               </Button>
             ) : null}
-            <Stamp
-              text={isEn ? "WEEKLY" : "周课表"}
-              shape="rect"
-              ink="ink-you"
-              w={84}
-              h={28}
-              tilt={-2}
-              seed="parent-tt-stamp"
-            />
+            <div
+              role="tablist"
+              aria-label="课表视图切换"
+              data-testid="parent-timetable-view-toggle"
+              className="inline-flex items-center rounded-lg border border-line-soft bg-paper-shade/70 p-0.5 sm:hidden print:hidden"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mobileViewMode === "day"}
+                data-testid="parent-timetable-mode-day"
+                onClick={() => setMobileViewMode("day")}
+                className={`min-h-8 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                  mobileViewMode === "day"
+                    ? "bg-marker text-primary-foreground shadow-xs"
+                    : "text-ink-soft hover:text-ink"
+                }`}
+              >
+                日视图
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mobileViewMode === "week"}
+                data-testid="parent-timetable-mode-week"
+                onClick={() => setMobileViewMode("week")}
+                className={`min-h-8 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                  mobileViewMode === "week"
+                    ? "bg-marker text-primary-foreground shadow-xs"
+                    : "text-ink-soft hover:text-ink"
+                }`}
+              >
+                周视图
+              </button>
+            </div>
+            <div className="hidden sm:inline-flex">
+              <Stamp
+                text={isEn ? "WEEKLY" : "周课表"}
+                shape="rect"
+                ink="ink-you"
+                w={84}
+                h={28}
+                tilt={-2}
+                seed="parent-tt-stamp"
+              />
+            </div>
           </div>
         </div>
 
-        <ScrollCueContainer
-          direction="horizontal"
-          showHorizontalHint
-          hintLabel="左右滑动查看完整课表"
+        {/* 移动端默认激活的今日聚焦单日视图（< sm） */}
+        <div
+          data-testid="parent-timetable-day-view"
+          data-selected-day={selectedDay}
+          className={mobileViewMode === "day" ? "space-y-3.5 sm:hidden print:hidden" : "hidden"}
         >
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="w-20">节次</TableHead>
-                {WEEKDAYS.map((day) => {
-                  const dateKey = weekDateKeys[day.key];
-                  const isToday = day.key === todayDay;
-                  return (
-                    <TableHead
-                      key={day.key}
-                      data-date-key={dateKey}
-                      data-is-today={isToday ? "true" : "false"}
+          <div
+            role="tablist"
+            aria-label="星期切换"
+            data-testid="parent-timetable-day-switcher"
+            className="grid grid-cols-5 gap-1.5"
+          >
+            {WEEKDAYS.map((day) => {
+              const dateKey = weekDateKeys[day.key];
+              const isToday = day.key === todayDay;
+              const isSelected = day.key === selectedDay;
+              return (
+                <button
+                  key={day.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  data-testid={`parent-timetable-day-tab-${day.key}`}
+                  data-date-key={dateKey}
+                  data-is-today={isToday ? "true" : "false"}
+                  onClick={() => {
+                    setSelectedDay(day.key);
+                    setSelectedDayDirty(true);
+                  }}
+                  className={`min-h-11 flex flex-col items-center justify-center rounded-lg px-1 py-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                    isSelected
+                      ? "bg-marker text-primary-foreground shadow-xs"
+                      : "border border-line-soft bg-paper text-ink-soft hover:bg-paper-shade/60 hover:text-ink"
+                  }`}
+                >
+                  <span className="text-xs font-semibold leading-tight">{day.label}</span>
+                  <span
+                    className={`ll-num mt-0.5 text-xs leading-tight tabular-nums ${
+                      isSelected ? "opacity-90" : "text-ink-muted"
+                    }`}
+                  >
+                    {dateKey.slice(5)}
+                  </span>
+                  {isToday ? (
+                    <span
+                      className={`mt-0.5 rounded-full px-1.5 py-px text-xs font-medium leading-none ${
+                        isSelected
+                          ? "bg-paper/20 text-primary-foreground"
+                          : "bg-paper-shade text-ink"
+                      }`}
                     >
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        data-testid={`timetable-day-leave-${day.key}`}
-                        data-leave-date={dateKey}
-                        data-leave-slot="full_day"
-                        aria-label={`为 ${day.label}（${dateKey}）发起全天请假`}
-                        title={`点击为 ${day.label}（${dateKey}）发起全天请假`}
-                        onClick={() => openLeaveFormForDate(dateKey, "full_day")}
-                        className="flex h-auto w-full justify-start gap-1.5 rounded-sm px-1 py-0.5 text-left font-normal text-ink transition-colors hover:bg-paper-shade/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring print:pointer-events-none"
-                      >
-                        <span>{day.label}</span>
-                        <span className="ll-num text-xs font-normal tabular-nums text-ink-muted">
-                          {dateKey.slice(5)}
-                        </span>
-                        {isToday ? (
-                          <Badge variant="secondary" className="px-1.5 py-0 text-xs">
-                            今日
-                          </Badge>
-                        ) : null}
-                      </Button>
-                    </TableHead>
-                  );
-                })}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {periodLabels.map((period) => (
-                <TableRow key={period}>
-                  <TableCell className="font-hand font-bold">{period}</TableCell>
-                  {WEEKDAYS.map((day) => {
-                    const dateKey = weekDateKeys[day.key];
-                    const slot = slotMap.get(`${day.key}-${period}`);
-                    if (!slot) {
-                      return (
-                        <TableCell key={day.key} className="text-xs text-ink-muted">
-                          —
-                        </TableCell>
-                      );
+                      今日
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+
+          {selectedDaySlots.length === 0 ? (
+            <div
+              data-testid="parent-timetable-day-empty"
+              className="flex flex-col items-center justify-center gap-2 rounded-lg border border-line-soft bg-paper-shade/30 px-4 py-6 text-center text-xs text-ink-muted"
+            >
+              <p>
+                {selectedDayMeta.label}（{weekDateKeys[selectedDay].slice(5)}）暂无安排课程
+              </p>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-h-10"
+                onClick={() => openLeaveFormForDate(weekDateKeys[selectedDay], "full_day")}
+              >
+                为 {selectedDayMeta.label} 申请全天请假
+              </Button>
+            </div>
+          ) : (
+            <div className="space-y-2.5" data-testid="parent-timetable-day-list">
+              {selectedDaySlots.map((slot) => {
+                const dateKey = weekDateKeys[selectedDay];
+                const inferredDuration = resolveTimetableSlotLeaveDuration(slot.startTime);
+                const durationLabel = inferredDuration === "afternoon" ? "下午" : "上午";
+                const subjectLabel = formatTimetableSubject(slot.subject, locale);
+                const periodLabel = formatTimetablePeriod(slot.periodLabel, locale);
+                const teacherLabel = resolveSlotTeacherName(slot);
+                const roomLabel = resolveSlotRoomLabel(slot, true);
+                return (
+                  <Button
+                    key={slot.id}
+                    type="button"
+                    variant="ghost"
+                    data-testid={`timetable-day-slot-${selectedDay}-${slot.id}`}
+                    data-leave-date={dateKey}
+                    data-leave-slot={inferredDuration}
+                    aria-label={`针对 ${selectedDayMeta.label} ${subjectLabel}（${durationLabel}）发起请假`}
+                    onClick={() =>
+                      openLeaveFormForDate(dateKey, inferredDuration, slot.classId)
                     }
-                    const inferredDuration = resolveTimetableSlotLeaveDuration(slot.startTime);
-                    const durationLabel = inferredDuration === "afternoon" ? "下午" : "上午";
-                    return (
-                      <TableCell key={day.key} className="min-w-32 align-top">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          data-testid={`timetable-slot-leave-${day.key}-${slot.id}`}
-                          data-leave-date={dateKey}
-                          data-leave-slot={inferredDuration}
-                          aria-label={`针对 ${day.label} ${slot.subject}（${durationLabel}）发起请假`}
-                          title={`点击针对 ${day.label} ${durationLabel}（${slot.subject}）发起请假`}
-                          onClick={() =>
-                            openLeaveFormForDate(dateKey, inferredDuration, slot.classId)
-                          }
-                          className="block h-auto w-full rounded-sm p-0 text-left font-normal whitespace-normal transition-transform hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring print:pointer-events-none"
-                        >
-                          <Paper
-                            stock="slip"
-                            seed={`p-tt-${slot.id}`}
-                            className="space-y-1 p-2.5 transition-colors hover:border-ink-you/60"
-                          >
-                            <div className="flex items-start justify-between gap-1">
-                              <span className="font-hand text-sm font-bold text-ink">
-                                {slot.subject}
-                              </span>
-                              {slot.overrideType ? (
-                                <Badge
-                                  disableInk
-                                  variant="outline"
-                                  size="sm"
-                                  data-testid={`parent-timetable-override-badge-${slot.id}`}
-                                  title={
-                                    slot.overrideReason?.trim()
-                                      ? `${slot.overrideType === "cancelled" ? (isEn ? "Cancelled" : "已停课") : isEn ? "Shifted" : "已调代课"} · ${slot.overrideReason.trim()}`
-                                      : slot.overrideType === "cancelled"
-                                        ? isEn
-                                          ? "Cancelled"
-                                          : "已停课"
-                                        : isEn
-                                          ? "Shifted"
-                                          : "已调代课"
-                                  }
-                                  className={`h-5 w-fit shrink-0 px-1.5 font-sans text-xs font-semibold leading-none ${
-                                    slot.overrideType === "cancelled"
-                                      ? "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-700 dark:bg-rose-950/80 dark:text-rose-200"
-                                      : "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950/80 dark:text-amber-200"
-                                  }`}
-                                >
-                                  {slot.overrideType === "cancelled"
+                    className="block h-auto w-full rounded-sm p-0 text-left font-normal whitespace-normal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <Paper
+                      stock="slip"
+                      seed={`p-tt-day-${slot.id}`}
+                      className="flex min-h-[76px] items-center gap-3.5 p-3 transition-colors hover:border-ink-you/60"
+                    >
+                      <div className="flex w-[88px] shrink-0 flex-col justify-center border-r border-line-soft pr-3">
+                        <span className="font-hand text-sm font-bold text-ink">
+                          {periodLabel}
+                        </span>
+                        <span className="ll-num mt-0.5 text-xs tabular-nums text-ink-muted">
+                          {slot.startTime}-{slot.endTime}
+                        </span>
+                      </div>
+                      <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+                        <div className="flex items-start justify-between gap-1.5">
+                          <span className="font-hand text-base font-bold leading-snug text-ink">
+                            {subjectLabel}
+                          </span>
+                          {slot.overrideType ? (
+                            <Badge
+                              disableInk
+                              variant="outline"
+                              size="sm"
+                              data-testid={`parent-timetable-day-override-badge-${slot.id}`}
+                              title={
+                                slot.overrideReason?.trim()
+                                  ? `${slot.overrideType === "cancelled" ? (isEn ? "Cancelled" : "已停课") : isEn ? "Shifted" : "已调代课"} · ${slot.overrideReason.trim()}`
+                                  : slot.overrideType === "cancelled"
                                     ? isEn
                                       ? "Cancelled"
                                       : "已停课"
                                     : isEn
                                       ? "Shifted"
-                                      : "已调代课"}
-                                </Badge>
-                              ) : null}
-                            </div>
-                            <p className="ll-num text-xs tabular-nums text-ink-muted">
-                              {slot.startTime}-{slot.endTime}
-                            </p>
-                            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-ink-soft">
-                              <span className="truncate">
-                                {(isEn
-                                  ? slot.overrideTeacherNameEn ||
-                                    slot.overrideTeacherName ||
-                                    slot.teacherNameEn ||
-                                    slot.teacherName
-                                  : slot.overrideTeacherName ||
-                                    slot.teacherName ||
-                                    slot.overrideTeacherNameEn ||
-                                    slot.teacherNameEn) || (isEn ? "Teacher" : "任课老师")}
-                              </span>
-                              <span className="whitespace-nowrap text-ink-muted">
-                                {slot.room || "本班"}
-                              </span>
-                            </div>
-                          </Paper>
+                                      : "已调代课"
+                              }
+                              className={`h-5 w-fit shrink-0 px-1.5 font-sans text-xs font-semibold leading-none ${
+                                slot.overrideType === "cancelled"
+                                  ? "border-red/45 bg-sticky-pink/45 text-red"
+                                  : "border-hi-deep/45 bg-sticky-yellow/45 text-ink"
+                              }`}
+                            >
+                              {slot.overrideType === "cancelled"
+                                ? isEn
+                                  ? "Cancelled"
+                                  : "已停课"
+                                : isEn
+                                  ? "Shifted"
+                                  : "已调代课"}
+                            </Badge>
+                          ) : null}
+                        </div>
+                        <span className="truncate text-xs leading-snug text-ink-soft">
+                          {teacherLabel}
+                        </span>
+                        <span className="truncate text-xs leading-snug text-ink-muted">
+                          {roomLabel}
+                        </span>
+                      </div>
+                    </Paper>
+                  </Button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className={mobileViewMode === "week" ? "block" : "hidden sm:block print:block"}>
+          <ScrollCueContainer
+            direction="horizontal"
+            showHorizontalHint
+            hintLabel="左右滑动查看完整课表"
+          >
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="w-20">节次</TableHead>
+                  {WEEKDAYS.map((day) => {
+                    const dateKey = weekDateKeys[day.key];
+                    const isToday = day.key === todayDay;
+                    return (
+                      <TableHead
+                        key={day.key}
+                        data-date-key={dateKey}
+                        data-is-today={isToday ? "true" : "false"}
+                      >
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          data-testid={`timetable-day-leave-${day.key}`}
+                          data-leave-date={dateKey}
+                          data-leave-slot="full_day"
+                          aria-label={`为 ${day.label}（${dateKey}）发起全天请假`}
+                          title={`点击为 ${day.label}（${dateKey}）发起全天请假`}
+                          onClick={() => openLeaveFormForDate(dateKey, "full_day")}
+                          className="flex h-auto w-full justify-start gap-1.5 rounded-sm px-1 py-0.5 text-left font-normal text-ink transition-colors hover:bg-paper-shade/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring print:pointer-events-none"
+                        >
+                          <span>{day.label}</span>
+                          <span className="ll-num text-xs font-normal tabular-nums text-ink-muted">
+                            {dateKey.slice(5)}
+                          </span>
+                          {isToday ? (
+                            <Badge variant="secondary" className="px-1.5 py-0 text-xs">
+                              今日
+                            </Badge>
+                          ) : null}
                         </Button>
-                      </TableCell>
+                      </TableHead>
                     );
                   })}
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </ScrollCueContainer>
+              </TableHeader>
+              <TableBody>
+                {periodRows.map((periodRow) => (
+                  <TableRow key={periodRow.key}>
+                    <TableCell className="font-hand font-bold">{periodRow.label}</TableCell>
+                    {WEEKDAYS.map((day) => {
+                      const dateKey = weekDateKeys[day.key];
+                      const slot = slotMap.get(`${day.key}-${periodRow.key}`);
+                      if (!slot) {
+                        return (
+                          <TableCell key={day.key} className="text-xs text-ink-muted">
+                            —
+                          </TableCell>
+                        );
+                      }
+                      const inferredDuration = resolveTimetableSlotLeaveDuration(slot.startTime);
+                      const durationLabel = inferredDuration === "afternoon" ? "下午" : "上午";
+                      const subjectLabel = formatTimetableSubject(slot.subject, locale);
+                      const teacherLabel = resolveSlotTeacherName(slot);
+                      const roomLabel = resolveSlotRoomLabel(slot);
+                      return (
+                        <TableCell key={day.key} className="min-w-32 align-top">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            data-testid={`timetable-slot-leave-${day.key}-${slot.id}`}
+                            data-leave-date={dateKey}
+                            data-leave-slot={inferredDuration}
+                            aria-label={`针对 ${day.label} ${subjectLabel}（${durationLabel}）发起请假`}
+                            title={`点击针对 ${day.label} ${durationLabel}（${subjectLabel}）发起请假`}
+                            onClick={() =>
+                              openLeaveFormForDate(dateKey, inferredDuration, slot.classId)
+                            }
+                            className="block h-auto w-full rounded-sm p-0 text-left font-normal whitespace-normal transition-transform hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring print:pointer-events-none"
+                          >
+                            <Paper
+                              stock="slip"
+                              seed={`p-tt-${slot.id}`}
+                              className="space-y-1 p-2.5 transition-colors hover:border-ink-you/60"
+                            >
+                              <div className="flex items-start justify-between gap-1">
+                                <span className="font-hand text-sm font-bold text-ink">
+                                  {subjectLabel}
+                                </span>
+                                {slot.overrideType ? (
+                                  <Badge
+                                    disableInk
+                                    variant="outline"
+                                    size="sm"
+                                    data-testid={`parent-timetable-override-badge-${slot.id}`}
+                                    title={
+                                      slot.overrideReason?.trim()
+                                        ? `${slot.overrideType === "cancelled" ? (isEn ? "Cancelled" : "已停课") : isEn ? "Shifted" : "已调代课"} · ${slot.overrideReason.trim()}`
+                                        : slot.overrideType === "cancelled"
+                                          ? isEn
+                                            ? "Cancelled"
+                                            : "已停课"
+                                          : isEn
+                                            ? "Shifted"
+                                            : "已调代课"
+                                    }
+                                    className={`h-5 w-fit shrink-0 px-1.5 font-sans text-xs font-semibold leading-none ${
+                                      slot.overrideType === "cancelled"
+                                        ? "border-red/45 bg-sticky-pink/45 text-red"
+                                        : "border-hi-deep/45 bg-sticky-yellow/45 text-ink"
+                                    }`}
+                                  >
+                                    {slot.overrideType === "cancelled"
+                                      ? isEn
+                                        ? "Cancelled"
+                                        : "已停课"
+                                      : isEn
+                                        ? "Shifted"
+                                        : "已调代课"}
+                                  </Badge>
+                                ) : null}
+                              </div>
+                              <p className="ll-num text-xs tabular-nums text-ink-muted">
+                                {slot.startTime}-{slot.endTime}
+                              </p>
+                              <div className="flex flex-col gap-0.5 text-xs">
+                                <span className="truncate text-ink-soft">{teacherLabel}</span>
+                                <span className="truncate text-ink-muted">{roomLabel}</span>
+                              </div>
+                            </Paper>
+                          </Button>
+                        </TableCell>
+                      );
+                    })}
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </ScrollCueContainer>
+        </div>
       </Paper>
 
       {/* 请假审批进度（移除重复考勤四宫格，宽幅展示审批状态） */}

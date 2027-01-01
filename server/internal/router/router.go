@@ -146,7 +146,7 @@ func New(deps Dependencies) *gin.Engine {
 		auditContextMiddleware(),
 		observability.AccessLogMiddleware(),
 		observability.RecoveryMiddleware(isProd, obsSvc),
-		securityHeadersMiddleware(isProd),
+		securityHeadersMiddleware(isProd, deps.Config.EffectiveCSPFrameDomains()...),
 	)
 	engine.Use(corsMiddleware(deps.Config.CORSAllowOrigins, isProd))
 
@@ -193,6 +193,19 @@ func New(deps Dependencies) *gin.Engine {
 	paymentGateway := service.NewPaymentGatewayFromConfig(deps.Config.Billing, deps.Config.JWTSecret, isProd)
 	billingSvc := service.NewBillingService(billingRepo, paymentGateway)
 	billingSvc.SetRefundWindowDays(deps.Config.Billing.SchoolRefundWindowDays, deps.Config.Billing.FamilyPackRefundWindowDays)
+	billingSvc.SetErrorRecorder(obsSvc)
+	billingSvc.SetPlatformFinancePolicy(
+		isProd,
+		deps.Config.Billing.AllowSandboxCorporateConfirm,
+		deps.Config.Billing.PlatformFinanceEmails,
+		deps.Config.Billing.PlatformFinanceUserIDs,
+	)
+	if deps.Authenticator != nil {
+		deps.Authenticator.SetPlatformFinanceAllowlist(
+			deps.Config.Billing.PlatformFinanceEmails,
+			deps.Config.Billing.PlatformFinanceUserIDs,
+		)
+	}
 	if deps.OnBillingReady != nil {
 		deps.OnBillingReady(billingSvc)
 	}
@@ -236,11 +249,14 @@ func New(deps Dependencies) *gin.Engine {
 	commSvc.SetTimetableRepository(ttRepo)
 	commSvc.SetVoiceTranscriptionService(voiceTranscriptionSvc)
 	commSvc.SetAuditService(auditSvc)
+	commSvc.SetErrorRecorder(obsSvc)
 	publicShareRepo := repository.NewPublicShareRepository(deps.DB)
 	publicShareSvc := service.NewPublicShareService(publicShareRepo, classRepo, authRepo)
 	publicShareSvc.SetAuditService(auditSvc)
 	parentConferenceSvc := service.NewParentConferenceService(parentConferenceRepo, classRepo, ttRepo)
+	parentConferenceSvc.SetTrustedMeetingDomains(deps.Config.EffectiveTrustedConferenceDomains())
 	parentConferenceSvc.SetErrorRecorder(obsSvc)
+	parentConferenceSvc.SetAuditService(auditSvc)
 	if deps.OnParentConferenceReady != nil {
 		deps.OnParentConferenceReady(parentConferenceSvc)
 	}
@@ -275,6 +291,7 @@ func New(deps Dependencies) *gin.Engine {
 	// Wave 1 teacher workflows service
 	twSvc := service.NewTeacherWorkflowService(twRepo, asgRepo, classRepo, textbookSvc)
 	twSvc.SetBehaviorRepository(behaviorRepo)
+	twSvc.SetErrorRecorder(obsSvc)
 	termReportCardSvc := service.NewTermReportCardService(termReportCardRepo, classRepo, asgSvc, aiRegistry)
 	termReportCardSvc.SetAuditService(auditSvc)
 
@@ -299,6 +316,7 @@ func New(deps Dependencies) *gin.Engine {
 	aiSvc.SetStorage(deps.Storage)
 	aiSvc.SetStorageDownloader(storageSvc)
 	aiSvc.SetClassMistakesAnalyticsProvider(twSvc)
+	mistakeSvc.SetGuardrailEventSink(aiSvc.RecordGuardrailEvent)
 	var aiMeteringStore repository.AIMeteringStore = deps.AIMeteringStore
 	if aiMeteringStore == nil {
 		aiMeteringStore = aiRepo
@@ -373,6 +391,7 @@ func New(deps Dependencies) *gin.Engine {
 	})
 	aiMeteringSvc.SetFamilyPackReleaseCallback(billingSvc.ReleaseFamilyAIPackReservation)
 	billingSvc.SetQuotaChangedCallback(aiGovernor.InvalidateQuotaPolicy)
+	paperScanSvc.SetQuotaGovernor(aiGovernor)
 	voiceTranscriptionSvc.SetAdmissionController(aiGovernor.AcquireBackgroundAdmission)
 	voiceTranscriptionSvc.SetUsageHook(aiMeteringSvc.UsageHook())
 
@@ -443,6 +462,7 @@ func New(deps Dependencies) *gin.Engine {
 	asgHandler.SetIdempotencyMiddleware(idempotencyMW)
 	mistakeHandler := handler.NewMistakeHandler(mistakeSvc, deps.Authenticator, isProd)
 	mistakeHandler.SetGovernor(aiGovernor)
+	mistakeHandler.SetIdempotencyMiddleware(idempotencyMW)
 	paperScanWorksheetHandler := handler.NewPaperScanWorksheetHandler(paperScanSvc, printWorksheetSvc, deps.Authenticator, isProd)
 	paperScanWorksheetHandler.SetGovernor(aiGovernor)
 
@@ -450,6 +470,7 @@ func New(deps Dependencies) *gin.Engine {
 	twHandler := handler.NewTeacherWorkflowHandler(twSvc, deps.Authenticator, isProd)
 	twHandler.SetAuditService(auditSvc)
 	termReportCardHandler := handler.NewTermReportCardHandler(termReportCardSvc, deps.Authenticator, isProd)
+	termReportCardHandler.SetGovernor(aiGovernor)
 	recycleBinHandler := handler.NewRecycleBinHandler(recycleBinSvc, deps.Authenticator, isProd)
 
 	// Phase 3A AI handler
@@ -538,6 +559,7 @@ func New(deps Dependencies) *gin.Engine {
 	feedbackSvc := service.NewFeedbackService(feedbackStore)
 	feedbackSvc.SetStorageService(storageSvc)
 	feedbackSvc.SetNotificationPool(deps.DB)
+	feedbackSvc.SetErrorRecorder(obsSvc)
 	feedbackHandler := handler.NewFeedbackHandler(feedbackSvc, deps.Authenticator, isProd)
 	feedbackHandler.SetAuditService(auditSvc)
 	feedbackHandler.SetIdempotencyMiddleware(idempotencyMW)
@@ -550,11 +572,21 @@ func New(deps Dependencies) *gin.Engine {
 	searchHandler := handler.NewSearchHandler(searchStore, deps.Authenticator, isProd)
 	classCommentHandler := handler.NewClassCommentHandler(classCommentSvc, deps.Authenticator, isProd)
 
+	trustedConferenceDomains := deps.Config.EffectiveTrustedConferenceDomains()
+	trustedCheckoutDomains := deps.Config.EffectiveTrustedCheckoutDomains()
+
 	api := engine.Group("/api")
 	api.Use(middleware.SandboxReadOnlyMiddleware(deps.Authenticator))
 	api.Use(documentDeleteAuditMiddleware(auditSvc))
 	{
 		api.GET("/health", healthHandler(deps.Config, dbHealth, deps.Storage))
+		api.GET("/preview-policy", func(c *gin.Context) {
+			c.Header("Cache-Control", "public, max-age=300")
+			c.JSON(http.StatusOK, gin.H{
+				"trustedConferenceDomains": trustedConferenceDomains,
+				"trustedCheckoutDomains":   trustedCheckoutDomains,
+			})
+		})
 		authHandler.RegisterRoutes(api)
 		staffHandler.RegisterRoutes(api)
 		storageHandler.RegisterRoutes(api)

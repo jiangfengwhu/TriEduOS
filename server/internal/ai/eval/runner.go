@@ -1859,9 +1859,9 @@ func runAgentToolTutorSample(
 		APIKey:                baseCfg.APIKey,
 		BaseURL:               baseCfg.BaseURL,
 		AgentContext:          sample.AgentContext,
-		MaxSteps:              4,
 		SessionStudentID:      sessionStudentID,
 		ParentBoundStudentIDs: parentBoundStudentIDs,
+		MaxSteps:              4,
 		ToolStub: func(_ context.Context, toolName string, _ map[string]any) (string, error) {
 			if sample.ToolStubOutputs != nil {
 				if out, ok := sample.ToolStubOutputs[toolName]; ok {

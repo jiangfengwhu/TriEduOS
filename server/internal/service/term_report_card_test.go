@@ -393,3 +393,188 @@ func TestTermReportCardsAndGradebookPostgresIntegration(t *testing.T) {
 		t.Fatalf("RecallReportCard failed: card=%+v err=%v", recalledCard, err)
 	}
 }
+
+type fakeTermReportCardCommentAckStore struct {
+	cards        map[string]*repository.TermReportCardRecord
+	linkedParent bool
+}
+
+func (f *fakeTermReportCardCommentAckStore) GetByID(_ context.Context, cardID string) (*repository.TermReportCardRecord, error) {
+	rec, ok := f.cards[cardID]
+	if !ok {
+		return nil, nil
+	}
+	cp := *rec
+	return &cp, nil
+}
+
+func (f *fakeTermReportCardCommentAckStore) UpdateComment(
+	_ context.Context,
+	schoolID, classID, cardID string,
+	commentZh, commentEn, strengthsZh, growthSuggestionsZh, updatedBy string,
+) (*repository.TermReportCardRecord, error) {
+	rec, ok := f.cards[cardID]
+	if !ok || rec.SchoolID != schoolID || rec.ClassID != classID || rec.Status == "published" {
+		return nil, nil
+	}
+	rec.TeacherCommentZh = commentZh
+	rec.TeacherCommentEn = commentEn
+	rec.StrengthsZh = strengthsZh
+	rec.GrowthSuggestionsZh = growthSuggestionsZh
+	rec.UpdatedByUserID = &updatedBy
+	cp := *rec
+	return &cp, nil
+}
+
+func (f *fakeTermReportCardCommentAckStore) IsParentLinkedToStudentInSchool(_ context.Context, _, _, _ string) (bool, error) {
+	return f.linkedParent, nil
+}
+
+func (f *fakeTermReportCardCommentAckStore) AcknowledgeByParent(_ context.Context, schoolID, studentUserID, cardID, parentUserID string) (*repository.TermReportCardRecord, error) {
+	rec, ok := f.cards[cardID]
+	if !ok || rec.SchoolID != schoolID || rec.StudentUserID != studentUserID || rec.Status != "published" {
+		return nil, nil
+	}
+	ackAt := "2026-12-28T10:30:00Z"
+	rec.ParentAcknowledgedAt = &ackAt
+	rec.ParentAcknowledgedByUserID = &parentUserID
+	cp := *rec
+	return &cp, nil
+}
+
+type fakeTermReportCardClassAccess struct {
+	owns bool
+}
+
+func (f *fakeTermReportCardClassAccess) IsTeacherOfClass(_ context.Context, _ *auth.AuthUser, _ string) (bool, error) {
+	return f.owns, nil
+}
+
+func TestTermReportCardService_AuditUpdateCommentAndParentAcknowledge(t *testing.T) {
+	auditStore := &schoolScopedMemAuditStore{}
+	auditSvc := NewAuditService(auditStore)
+
+	ctx := WithAuditRequestMeta(context.Background(), AuditRequestMeta{
+		IPAddress: "10.0.1.9",
+		UserAgent: "TriEduOS-ReportCardTest/1.0",
+		RequestID: "req-trc-audit-01",
+	})
+
+	teacher := &auth.AuthUser{ID: "tch_1", SchoolID: "sch_1", Role: "teacher"}
+	parent := &auth.AuthUser{ID: "par_1", SchoolID: "sch_1", Role: "parent"}
+	admin := &auth.AuthUser{ID: "adm_1", SchoolID: "sch_1", Role: "admin"}
+
+	store := &fakeTermReportCardCommentAckStore{
+		linkedParent: true,
+		cards: map[string]*repository.TermReportCardRecord{
+			"trc_draft_1": {
+				ID:                  "trc_draft_1",
+				SchoolID:            "sch_1",
+				ClassID:             "cls_1",
+				StudentUserID:       "stu_1",
+				Status:              "draft",
+				TeacherCommentZh:    "旧中文评语",
+				TeacherCommentEn:    "Old English comment",
+				StrengthsZh:         "旧优势亮点",
+				GrowthSuggestionsZh: "旧成长建议",
+			},
+			"trc_pub_1": {
+				ID:            "trc_pub_1",
+				SchoolID:      "sch_1",
+				ClassID:       "cls_1",
+				StudentUserID: "stu_1",
+				Status:        "published",
+			},
+		},
+	}
+	classAccess := &fakeTermReportCardClassAccess{owns: true}
+	svc := &TermReportCardService{
+		commentAckStore: store,
+		classAccess:     classAccess,
+	}
+	svc.SetAuditService(auditSvc)
+
+	// 1. UpdateReportCardComment success emits BeforeSnapshot & AfterSnapshot
+	if _, err := svc.UpdateReportCardComment(ctx, teacher, "cls_1", "trc_draft_1", UpdateTermReportCardCommentInput{
+		TeacherCommentZh:    "新中文评语：思考深入且表达清晰。",
+		TeacherCommentEn:    "New English comment: thoughtful and clear.",
+		StrengthsZh:         "新优势亮点：课堂互动积极。",
+		GrowthSuggestionsZh: "新成长建议：坚持每周错题复盘。",
+	}); err != nil {
+		t.Fatalf("UpdateReportCardComment failed: %v", err)
+	}
+
+	commentLogs, _, err := auditSvc.ListAuditLogs(ctx, admin, repository.SecurityAuditLogFilter{
+		Action: "term_report_card.update_comment",
+	})
+	if err != nil || len(commentLogs) != 1 {
+		t.Fatalf("expected 1 term_report_card.update_comment log, got len=%d err=%v", len(commentLogs), err)
+	}
+	cLog := commentLogs[0]
+	if cLog.ResourceType != "term_report_card" || cLog.ResourceID != "trc_draft_1" || cLog.RequestID != "req-trc-audit-01" {
+		t.Fatalf("unexpected update_comment audit metadata: %+v", cLog)
+	}
+	if cLog.BeforeSnapshot["teacherCommentZh"] != "旧中文评语" ||
+		cLog.BeforeSnapshot["teacherCommentEn"] != "Old English comment" ||
+		cLog.BeforeSnapshot["strengthsZh"] != "旧优势亮点" ||
+		cLog.BeforeSnapshot["growthSuggestionsZh"] != "旧成长建议" {
+		t.Fatalf("unexpected update_comment BeforeSnapshot: %#v", cLog.BeforeSnapshot)
+	}
+	if cLog.AfterSnapshot["teacherCommentZh"] != "新中文评语：思考深入且表达清晰。" ||
+		cLog.AfterSnapshot["teacherCommentEn"] != "New English comment: thoughtful and clear." ||
+		cLog.AfterSnapshot["strengthsZh"] != "新优势亮点：课堂互动积极。" ||
+		cLog.AfterSnapshot["growthSuggestionsZh"] != "新成长建议：坚持每周错题复盘。" {
+		t.Fatalf("unexpected update_comment AfterSnapshot: %#v", cLog.AfterSnapshot)
+	}
+
+	// 2. AcknowledgeParentReportCard success emits term_report_card.parent_acknowledge
+	if _, err := svc.AcknowledgeParentReportCard(ctx, parent, "stu_1", "trc_pub_1"); err != nil {
+		t.Fatalf("AcknowledgeParentReportCard failed: %v", err)
+	}
+
+	ackLogs, _, err := auditSvc.ListAuditLogs(ctx, admin, repository.SecurityAuditLogFilter{
+		Action: "term_report_card.parent_acknowledge",
+	})
+	if err != nil || len(ackLogs) != 1 {
+		t.Fatalf("expected 1 term_report_card.parent_acknowledge log, got len=%d err=%v", len(ackLogs), err)
+	}
+	aLog := ackLogs[0]
+	if aLog.ResourceType != "term_report_card" || aLog.ResourceID != "trc_pub_1" || aLog.ActorID != parent.ID {
+		t.Fatalf("unexpected parent_acknowledge audit metadata: %+v", aLog)
+	}
+	if aLog.AfterSnapshot["studentId"] != "stu_1" || aLog.AfterSnapshot["status"] != "published" || aLog.AfterSnapshot["acknowledged"] != true || aLog.AfterSnapshot["parentAcknowledgedAt"] != "2026-12-28T10:30:00Z" {
+		t.Fatalf("unexpected parent_acknowledge AfterSnapshot: %#v", aLog.AfterSnapshot)
+	}
+
+	// 3. Forbidden paths record denied audit
+	classAccess.owns = false
+	if _, err := svc.UpdateReportCardComment(ctx, teacher, "cls_1", "trc_draft_1", UpdateTermReportCardCommentInput{TeacherCommentZh: "越权"}); err == nil {
+		t.Fatalf("expected forbidden error for unauthorized teacher")
+	}
+	store.linkedParent = false
+	if _, err := svc.AcknowledgeParentReportCard(ctx, parent, "stu_1", "trc_pub_1"); err == nil {
+		t.Fatalf("expected forbidden error for unlinked parent")
+	}
+	if logs, _, _ := auditSvc.ListAuditLogs(ctx, admin, repository.SecurityAuditLogFilter{Action: "term_report_card.update_denied"}); len(logs) != 1 {
+		t.Fatalf("expected 1 term_report_card.update_denied log, got %d", len(logs))
+	}
+	if logs, _, _ := auditSvc.ListAuditLogs(ctx, admin, repository.SecurityAuditLogFilter{Action: "term_report_card.parent_ack_idor_denied"}); len(logs) != 1 {
+		t.Fatalf("expected 1 term_report_card.parent_ack_idor_denied log, got %d", len(logs))
+	}
+
+	// 4. auditSvc == nil and failing audit store are safe and non-blocking
+	classAccess.owns = true
+	store.linkedParent = true
+	svc.SetAuditService(nil)
+	if _, err := svc.UpdateReportCardComment(ctx, teacher, "cls_1", "trc_draft_1", UpdateTermReportCardCommentInput{TeacherCommentZh: "空审计更新"}); err != nil {
+		t.Fatalf("UpdateReportCardComment with nil auditSvc failed: %v", err)
+	}
+	if _, err := svc.AcknowledgeParentReportCard(ctx, parent, "stu_1", "trc_pub_1"); err != nil {
+		t.Fatalf("AcknowledgeParentReportCard with nil auditSvc failed: %v", err)
+	}
+
+	svc.SetAuditService(NewAuditService(&schoolScopedMemAuditStore{insertErr: errors.New("audit unavailable")}))
+	if _, err := svc.AcknowledgeParentReportCard(ctx, parent, "stu_1", "trc_pub_1"); err != nil {
+		t.Fatalf("AcknowledgeParentReportCard must be non-blocking when audit fails, got: %v", err)
+	}
+}

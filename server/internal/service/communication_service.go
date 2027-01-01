@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -86,6 +87,41 @@ type CommunicationService struct {
 	voiceTranscriptionSvc *VoiceTranscriptionService
 	batchStore            teacherBatchStore
 	attachmentFinder      attachmentBindingFinder
+
+	errorRecorderMu sync.RWMutex
+	errorRecorder   observability.ErrorRecorder
+
+	loopMu    sync.Mutex
+	msgCancel context.CancelFunc
+	msgDone   chan struct{}
+	annCancel context.CancelFunc
+	annDone   chan struct{}
+
+	// Optional test hooks for deterministic loop panic & shutdown testing without a live DB pool.
+	scheduledMsgSweepFn func(ctx context.Context) (int, error)
+	scheduledAnnSweepFn func(ctx context.Context) (int, error)
+}
+
+// SetErrorRecorder attaches an optional observability.ErrorRecorder for background loops.
+func (s *CommunicationService) SetErrorRecorder(r observability.ErrorRecorder) {
+	if s == nil {
+		return
+	}
+	s.errorRecorderMu.Lock()
+	s.errorRecorder = r
+	s.errorRecorderMu.Unlock()
+}
+
+func (s *CommunicationService) getErrorRecorder() observability.ErrorRecorder {
+	if s != nil {
+		s.errorRecorderMu.RLock()
+		rec := s.errorRecorder
+		s.errorRecorderMu.RUnlock()
+		if rec != nil {
+			return rec
+		}
+	}
+	return observability.DefaultErrorRecorder()
 }
 
 // SetVoiceTranscriptionService attaches an optional asynchronous voice transcription service.
@@ -953,6 +989,36 @@ func (s *CommunicationService) validateMessageAttachment(
 	return &validated, nil
 }
 
+func resolveParentMessageClassID(
+	eligible []repository.HomeSchoolContactTeacher,
+	teacherID string,
+	requestedClassID *string,
+) (string, error) {
+	var matched *repository.HomeSchoolContactTeacher
+	for i := range eligible {
+		if eligible[i].TeacherID == teacherID {
+			matched = &eligible[i]
+			break
+		}
+	}
+	if matched == nil || (strings.TrimSpace(matched.ClassID) == "" && len(matched.EligibleClassIDs) == 0) {
+		return "", apierror.Forbidden("FORBIDDEN", "You can only message teachers of classes your bound child is enrolled in")
+	}
+
+	if requestedClassID == nil || strings.TrimSpace(*requestedClassID) == "" {
+		if cid := strings.TrimSpace(matched.ClassID); cid != "" {
+			return cid, nil
+		}
+		return strings.TrimSpace(matched.EligibleClassIDs[0]), nil
+	}
+
+	reqClassID := strings.TrimSpace(*requestedClassID)
+	if reqClassID == strings.TrimSpace(matched.ClassID) || slices.Contains(matched.EligibleClassIDs, reqClassID) {
+		return reqClassID, nil
+	}
+	return "", apierror.Forbidden("FORBIDDEN", "Specified classId does not belong to a class this teacher teaches for your bound child")
+}
+
 func (s *CommunicationService) SendParentThreadMessage(
 	ctx context.Context,
 	parent *auth.AuthUser,
@@ -966,15 +1032,9 @@ func (s *CommunicationService) SendParentThreadMessage(
 	if err != nil {
 		return repository.HomeSchoolThreadMessage{}, err
 	}
-	var matchedClassID string
-	for _, t := range eligible {
-		if t.TeacherID == teacherID {
-			matchedClassID = t.ClassID
-			break
-		}
-	}
-	if matchedClassID == "" {
-		return repository.HomeSchoolThreadMessage{}, apierror.Forbidden("FORBIDDEN", "You can only message teachers of classes your bound child is enrolled in")
+	cid, err := resolveParentMessageClassID(eligible, teacherID, in.ClassID)
+	if err != nil {
+		return repository.HomeSchoolThreadMessage{}, err
 	}
 
 	attachKey, err := s.validateMessageAttachment(ctx, parent, in.AttachmentKey, false)
@@ -990,10 +1050,6 @@ func (s *CommunicationService) SendParentThreadMessage(
 		return repository.HomeSchoolThreadMessage{}, err
 	}
 	subject := strings.TrimSpace(in.Subject)
-	cid := matchedClassID
-	if in.ClassID != nil && strings.TrimSpace(*in.ClassID) != "" {
-		cid = strings.TrimSpace(*in.ClassID)
-	}
 	sid := studentID
 	msg, err := s.repo.InsertMessageWithSchedule(ctx, parent, &cid, &sid, teacherID, subject, body, attachKey, in.AttachmentName, in.AttachmentMime, in.AttachmentSize, scheduledAt)
 	if err != nil {
@@ -1124,30 +1180,96 @@ func (s *CommunicationService) DispatchDueScheduledMessagesAt(ctx context.Contex
 
 // StartScheduledMessageDispatchLoop runs a background loop to deliver due scheduled home-school messages.
 func (s *CommunicationService) StartScheduledMessageDispatchLoop(ctx context.Context, interval time.Duration) {
-	if s == nil || s.repo == nil || s.repo.Pool() == nil {
+	if s == nil {
 		return
+	}
+	sweepFn := s.scheduledMsgSweepFn
+	if sweepFn == nil {
+		if s.repo == nil || s.repo.Pool() == nil {
+			return
+		}
+		sweepFn = s.DispatchDueScheduledMessagesOnce
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	if interval <= 0 {
 		interval = 30 * time.Second
 	}
-	go func() {
+
+	s.loopMu.Lock()
+	if s.msgCancel != nil {
+		s.loopMu.Unlock()
+		return
+	}
+	loopCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	s.msgCancel = cancel
+	s.msgDone = done
+	s.loopMu.Unlock()
+
+	observability.SafeGo(loopCtx, "communication_scheduled_message_dispatch_loop", observability.ErrorRecorderFunc(func(errCtx context.Context, rec observability.ServerErrorRecord) {
+		if r := s.getErrorRecorder(); r != nil {
+			r.RecordBackendError(errCtx, rec)
+		}
+	}), func() {
+		defer close(done)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {
-			case <-ctx.Done():
+			case <-loopCtx.Done():
 				return
 			case <-ticker.C:
-				if _, err := s.DispatchDueScheduledMessagesOnce(ctx); err != nil {
-					slog.Warn("scheduled home-school message dispatch sweep failed", slog.String("error", err.Error()))
+				if _, err := sweepFn(loopCtx); err != nil {
+					slog.WarnContext(loopCtx, "scheduled home-school message dispatch sweep failed", slog.String("error", err.Error()))
 				}
 			}
 		}
-	}()
+	})
 }
 
-func (s *CommunicationService) ListTeacherThreads(ctx context.Context, teacher *auth.AuthUser, classFilter string) (repository.TeacherThreadsResponse, error) {
-	return s.repo.ListTeacherThreads(ctx, teacher, classFilter)
+// Shutdown gracefully stops both scheduled home-school message and scheduled announcement loops.
+func (s *CommunicationService) Shutdown(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.loopMu.Lock()
+	msgCancel := s.msgCancel
+	msgDone := s.msgDone
+	annCancel := s.annCancel
+	annDone := s.annDone
+	s.msgCancel = nil
+	s.msgDone = nil
+	s.annCancel = nil
+	s.annDone = nil
+	s.loopMu.Unlock()
+
+	if msgCancel != nil {
+		msgCancel()
+	}
+	if annCancel != nil {
+		annCancel()
+	}
+
+	for _, done := range []chan struct{}{msgDone, annDone} {
+		if done == nil {
+			continue
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func (s *CommunicationService) ListTeacherThreads(ctx context.Context, teacher *auth.AuthUser, classFilter string, unreadOnly ...bool) (repository.TeacherThreadsResponse, error) {
+	return s.repo.ListTeacherThreads(ctx, teacher, classFilter, unreadOnly...)
 }
 
 func (s *CommunicationService) ensureTeacherCanMessageParent(ctx context.Context, teacher *auth.AuthUser, studentID, parentID string) (string, error) {
@@ -1837,7 +1959,12 @@ func (s *CommunicationService) ListWeeklyReports(ctx context.Context, parent *au
 	if err := s.ensureParentLinked(ctx, parent, studentID); err != nil {
 		return nil, err
 	}
-	return s.repo.ListWeeklyReports(ctx, parent.ID, studentID)
+	reports, err := s.repo.ListWeeklyReports(ctx, parent.ID, studentID)
+	if err != nil {
+		return nil, err
+	}
+	s.repo.BackfillWeeklyReportsSubjectBreakdown(ctx, reports)
+	return reports, nil
 }
 
 const (
@@ -1877,7 +2004,12 @@ func (s *CommunicationService) GetWeeklyReport(ctx context.Context, parent *auth
 	if err := s.ensureParentLinked(ctx, parent, studentID); err != nil {
 		return nil, err
 	}
-	return s.repo.GetWeeklyReport(ctx, parent.ID, studentID, reportID)
+	rep, err := s.repo.GetWeeklyReport(ctx, parent.ID, studentID, reportID)
+	if err != nil {
+		return nil, err
+	}
+	s.repo.BackfillWeeklyReportSubjectBreakdown(ctx, rep)
+	return rep, nil
 }
 
 func (s *CommunicationService) UpdateWeeklyReportChecklist(

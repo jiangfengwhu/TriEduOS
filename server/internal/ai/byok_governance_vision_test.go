@@ -428,4 +428,182 @@ func TestRecognizeMistakePhoto_SchoolVisionRoutingAndBlankQuestionGuardrail(t *t
 			}
 		}
 	})
+
+	t.Run("Placeholder symbols, single digit, non-option letter, give-up phrases and hasSubstantiveAttempt=false trigger socratic_hint", func(t *testing.T) {
+		cases := []struct {
+			name                  string
+			studentAnswer         string
+			hasSubstantiveAttempt *bool
+			errorReason           string
+			correctAnswer         string
+		}{
+			{
+				name:          "question mark placeholder",
+				studentAnswer: "?",
+				errorReason:   `根据公式可得 \boxed{42}`,
+				correctAnswer: "42",
+			},
+			{
+				name:          "single digit placeholder",
+				studentAnswer: "1",
+				errorReason:   `化简后得到 $$x=3$$`,
+				correctAnswer: "x=3",
+			},
+			{
+				name:          "single non-option letter",
+				studentAnswer: "z",
+				errorReason:   "```python\ndef solve():\n    return 5\n```",
+				correctAnswer: "5",
+			},
+			{
+				name:          "give-up phrase zh 不会做",
+				studentAnswer: "不会做",
+				errorReason:   "Therefore the answer is 5.",
+				correctAnswer: "5",
+			},
+			{
+				name:          "give-up phrase zh 求答案",
+				studentAnswer: "求答案",
+				errorReason:   `Hence, x = 3.`,
+				correctAnswer: "3",
+			},
+			{
+				name:          "give-up phrase zh 随便写",
+				studentAnswer: "随便写",
+				errorReason:   "所以最终结果是 12",
+				correctAnswer: "12",
+			},
+			{
+				name:          "give-up phrase en idk",
+				studentAnswer: "idk",
+				errorReason:   "Therefore the answer is 5",
+				correctAnswer: "5",
+			},
+			{
+				name:          "give-up phrase en skip",
+				studentAnswer: "skip",
+				errorReason:   `\[x = 9\]`,
+				correctAnswer: "9",
+			},
+			{
+				name:                  "hasSubstantiveAttempt false overrides vague scribble",
+				studentAnswer:         "随便涂鸦文字",
+				hasSubstantiveAttempt: new(false),
+				errorReason:           `最终结果 \boxed{42}`,
+				correctAnswer:         "42",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					obj := map[string]any{
+						"subject":        "数学",
+						"knowledgePoint": "一元一次方程",
+						"questionText":   "解方程 2x + 1 = 7",
+						"studentAnswer":  tc.studentAnswer,
+						"correctAnswer":  tc.correctAnswer,
+						"errorReason":    tc.errorReason,
+					}
+					if tc.hasSubstantiveAttempt != nil {
+						obj["hasSubstantiveAttempt"] = *tc.hasSubstantiveAttempt
+					}
+					payload, _ := json.Marshal(obj)
+					resp, _ := json.Marshal(map[string]any{
+						"choices": []map[string]any{{
+							"finish_reason": "stop",
+							"message":       map[string]string{"content": string(payload)},
+						}},
+					})
+					_, _ = w.Write(resp)
+				}))
+				defer srv.Close()
+
+				reg := NewRegistry(config.AIConfig{
+					DefaultProvider: "openai",
+					OpenAIAPIKey:    "sk-test-vision",
+					OpenAIBaseURL:   srv.URL,
+				}, srv.Client())
+
+				res := RecognizeMistakePhoto(context.Background(), reg, RecognizeMistakePhotoInput{
+					ImageDataURL: samplePNGDataURL,
+				})
+				if !res.Recognized || res.Draft == nil {
+					t.Fatalf("expected recognized draft, got %+v", res)
+				}
+				if !res.Draft.IsBlankQuestion || res.Draft.GuidanceMode != "socratic_hint" || !res.Draft.AnswerGuardTriggered {
+					t.Fatalf("expected blank question socratic_hint with AnswerGuardTriggered=true, got %+v", res.Draft)
+				}
+				if res.Draft.CorrectAnswer != "" {
+					t.Fatalf("expected empty CorrectAnswer, got %q", res.Draft.CorrectAnswer)
+				}
+				if res.LeakedCorrectAnswer != tc.correctAnswer {
+					t.Fatalf("expected internal LeakedCorrectAnswer=%q, got %q", tc.correctAnswer, res.LeakedCorrectAnswer)
+				}
+				for _, forbidden := range []string{`\boxed{`, "$$", "```", "Therefore the answer is", "Hence, x = 3"} {
+					if strings.Contains(res.Draft.ErrorReason, forbidden) {
+						t.Fatalf("expected %q to be stripped from ErrorReason, got %q", forbidden, res.Draft.ErrorReason)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("Real short objective/true-false answers stay in mistake_review without false positives", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			questionText  string
+			studentAnswer string
+			hasAttempt    bool
+		}{
+			{"explicit option 选B", "下列选项正确的是（ ）A.1 B.2 C.3 D.4", "选B", true},
+			{"explicit option 答案：C", "选择题：下列函数为偶函数的是（ ）A.x B.x^3 C.x^2 D.x+1", "答案：C", true},
+			{"bare option letter B", "下列选项正确的是（ ）A.1 B.2 C.3 D.4", "B", true},
+			{"true-false 对", "判断题：所有偶数都是合数。", "对", true},
+			{"true-false symbol √", "判断题：0 是自然数。", "√", true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					payload, _ := json.Marshal(map[string]any{
+						"subject":               "数学",
+						"knowledgePoint":        "概念辨析",
+						"questionText":          tc.questionText,
+						"hasSubstantiveAttempt": tc.hasAttempt,
+						"studentAnswer":         tc.studentAnswer,
+						"correctAnswer":         "A",
+						"errorReason":           "审题时忽略了定义域限制",
+					})
+					resp, _ := json.Marshal(map[string]any{
+						"choices": []map[string]any{{
+							"finish_reason": "stop",
+							"message":       map[string]string{"content": string(payload)},
+						}},
+					})
+					_, _ = w.Write(resp)
+				}))
+				defer srv.Close()
+
+				reg := NewRegistry(config.AIConfig{
+					DefaultProvider: "openai",
+					OpenAIAPIKey:    "sk-test-vision",
+					OpenAIBaseURL:   srv.URL,
+				}, srv.Client())
+
+				res := RecognizeMistakePhoto(context.Background(), reg, RecognizeMistakePhotoInput{
+					ImageDataURL: samplePNGDataURL,
+				})
+				if !res.Recognized || res.Draft == nil {
+					t.Fatalf("expected recognized draft, got %+v", res)
+				}
+				if res.Draft.IsBlankQuestion || res.Draft.GuidanceMode != "mistake_review" {
+					t.Fatalf("expected mistake_review for objective attempt %q, got %+v", tc.studentAnswer, res.Draft)
+				}
+				if res.Draft.CorrectAnswer != "A" {
+					t.Fatalf("expected CorrectAnswer preserved for real attempt %q, got %q", tc.studentAnswer, res.Draft.CorrectAnswer)
+				}
+			})
+		}
+	})
 }

@@ -8,8 +8,19 @@ import type {
 export const DEFAULT_TINYASR_MODEL_BASE_URL =
   "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models";
 
+export const DEFAULT_TINYASR_MODEL_MIRROR_BASE_URLS = [
+  "https://hf-mirror.com/TelegramMessenger/TinyASR/resolve/main/models",
+] as const;
+
 export const DEFAULT_TINYASR_WASM_BASE_URL =
   "https://dkaraush.github.io/tinyasr/web";
+
+export const DEFAULT_TINYASR_WASM_MIRROR_BASE_URLS = [
+  "https://hf-mirror.com/TelegramMessenger/TinyASR/resolve/main/web",
+  "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/web",
+] as const;
+
+export const DEFAULT_TINYASR_SOURCE_CONNECT_TIMEOUT_MS = 10_000;
 
 export const TINYASR_CACHE_VERSION = "v1";
 
@@ -93,6 +104,19 @@ function trimTrailingSlash(url: string): string {
   return url.replace(/\/+$/, "");
 }
 
+function dedupeBaseUrls(candidates: readonly (string | undefined)[]): string[] {
+  const result: string[] = [];
+  for (const raw of candidates) {
+    const cleaned = raw?.trim();
+    if (!cleaned) continue;
+    const normalized = trimTrailingSlash(cleaned);
+    if (normalized && !result.includes(normalized)) {
+      result.push(normalized);
+    }
+  }
+  return result;
+}
+
 interface TinyAsrWindowOverrides {
   __TRIEDUOS_TINYASR_BASE_URL__?: string;
   __TRIEDUOS_TINYASR_WASM_BASE_URL__?: string;
@@ -117,10 +141,34 @@ export function resolveTinyAsrRuntimeConfig(
     env?.VITE_TINYASR_WASM_BASE_URL?.trim() ||
     DEFAULT_TINYASR_WASM_BASE_URL;
 
+  const modelBaseUrl = trimTrailingSlash(modelBaseRaw);
+  const wasmBaseUrl = trimTrailingSlash(wasmBaseRaw);
+  const modelFallbackBaseUrls = dedupeBaseUrls(
+    overrides?.modelFallbackBaseUrls ?? [
+      DEFAULT_TINYASR_MODEL_BASE_URL,
+      ...DEFAULT_TINYASR_MODEL_MIRROR_BASE_URLS,
+    ],
+  ).filter((url) => url !== modelBaseUrl);
+
+  const wasmFallbackBaseUrls = dedupeBaseUrls(
+    overrides?.wasmFallbackBaseUrls ?? [
+      DEFAULT_TINYASR_WASM_BASE_URL,
+      ...DEFAULT_TINYASR_WASM_MIRROR_BASE_URLS,
+    ],
+  ).filter((url) => url !== wasmBaseUrl);
+
   return {
-    modelBaseUrl: trimTrailingSlash(modelBaseRaw),
-    wasmBaseUrl: trimTrailingSlash(wasmBaseRaw),
+    modelBaseUrl,
+    wasmBaseUrl,
     cacheVersion: overrides?.cacheVersion?.trim() || TINYASR_CACHE_VERSION,
+    modelFallbackBaseUrls,
+    wasmFallbackBaseUrls,
+    sourceConnectTimeoutMs:
+      typeof overrides?.sourceConnectTimeoutMs === "number" &&
+      Number.isFinite(overrides.sourceConnectTimeoutMs) &&
+      overrides.sourceConnectTimeoutMs > 0
+        ? overrides.sourceConnectTimeoutMs
+        : DEFAULT_TINYASR_SOURCE_CONNECT_TIMEOUT_MS,
   };
 }
 
@@ -140,17 +188,41 @@ export function buildTinyAsrAssetUrls(
     capabilities.selectedWasmFile === "tinyasr-relaxed.wasm"
       ? TINYASR_MODEL_MANIFEST.wasmRelaxed
       : TINYASR_MODEL_MANIFEST.wasmSimd;
-  const modelBase = trimTrailingSlash(config.modelBaseUrl);
-  const wasmBase = trimTrailingSlash(config.wasmBaseUrl);
+  const modelBases = dedupeBaseUrls([
+    config.modelBaseUrl,
+    ...(config.modelFallbackBaseUrls ?? [
+      DEFAULT_TINYASR_MODEL_BASE_URL,
+      ...DEFAULT_TINYASR_MODEL_MIRROR_BASE_URLS,
+    ]),
+  ]);
+  const wasmBases = dedupeBaseUrls([
+    config.wasmBaseUrl,
+    ...(config.wasmFallbackBaseUrls ?? [
+      DEFAULT_TINYASR_WASM_BASE_URL,
+      ...DEFAULT_TINYASR_WASM_MIRROR_BASE_URLS,
+    ]),
+  ]);
+  const modelUrls = modelBases.map((base) => `${base}/${modelSpec.file}`);
+  const vadUrls = modelBases.map((base) => `${base}/${vadSpec.file}`);
+  const wasmUrls = wasmBases.map((base) => `${base}/${wasmSpec.file}`);
 
   return {
     modelKey,
     modelFile: modelSpec.file,
     vadFile: vadSpec.file,
     wasmFile: wasmSpec.file,
-    modelUrl: `${modelBase}/${modelSpec.file}`,
-    vadUrl: `${modelBase}/${vadSpec.file}`,
-    wasmUrl: `${wasmBase}/${wasmSpec.file}`,
+    modelUrl: modelUrls[0],
+    vadUrl: vadUrls[0],
+    wasmUrl: wasmUrls[0],
+    modelUrls,
+    vadUrls,
+    wasmUrls,
+    sourceConnectTimeoutMs:
+      typeof config.sourceConnectTimeoutMs === "number" &&
+      Number.isFinite(config.sourceConnectTimeoutMs) &&
+      config.sourceConnectTimeoutMs > 0
+        ? config.sourceConnectTimeoutMs
+        : DEFAULT_TINYASR_SOURCE_CONNECT_TIMEOUT_MS,
     modelCacheKey: `${config.cacheVersion}/${modelSpec.file}`,
     vadCacheKey: `${config.cacheVersion}/${vadSpec.file}`,
     wasmCacheKey: `${config.cacheVersion}/${wasmSpec.file}`,

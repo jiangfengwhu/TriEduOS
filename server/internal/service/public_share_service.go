@@ -266,15 +266,26 @@ func (s *PublicShareService) authorizeResourceAccess(
 	}
 }
 
+// IsValidShareResourceType reports whether resType is one of the supported
+// public share resource types.
+func IsValidShareResourceType(resType string) bool {
+	switch strings.TrimSpace(resType) {
+	case repository.ShareResourceAnnouncement,
+		repository.ShareResourceAssignment,
+		repository.ShareResourceWeeklyReport:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *PublicShareService) CreateShareLink(ctx context.Context, user *auth.AuthUser, input CreateShareLinkInput) (*ShareLinkDTO, error) {
 	if s.store == nil {
 		return nil, apierror.Internal("Public share store unavailable")
 	}
 	resType := strings.TrimSpace(input.ResourceType)
 	resID := strings.TrimSpace(input.ResourceID)
-	if resType != repository.ShareResourceAnnouncement &&
-		resType != repository.ShareResourceAssignment &&
-		resType != repository.ShareResourceWeeklyReport {
+	if !IsValidShareResourceType(resType) {
 		return nil, apierror.BadRequest("INVALID_RESOURCE_TYPE", "resourceType must be announcement, assignment, or weekly_report")
 	}
 	if resID == "" {
@@ -365,8 +376,23 @@ func (s *PublicShareService) ListShareLinks(
 	if user == nil {
 		return nil, apierror.Unauthorized("UNAUTHORIZED", "Authentication required")
 	}
+	if user.Role != "admin" && user.Role != "teacher" && user.Role != "parent" {
+		return nil, apierror.Forbidden("FORBIDDEN", "Permission denied")
+	}
 	resType := strings.TrimSpace(resourceType)
 	resID := strings.TrimSpace(resourceID)
+	if resType != "" && !IsValidShareResourceType(resType) {
+		return nil, apierror.BadRequest("INVALID_RESOURCE_TYPE", "resourceType must be announcement, assignment, or weekly_report")
+	}
+	if resID != "" && resType == "" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "resourceType is required when resourceId is provided")
+	}
+
+	creatorFilter := ""
+	if user.Role != "admin" {
+		creatorFilter = user.ID
+	}
+
 	if resType != "" && resID != "" {
 		meta, err := s.store.LoadResourceMeta(ctx, resType, resID)
 		if err != nil {
@@ -375,11 +401,7 @@ func (s *PublicShareService) ListShareLinks(
 		if err := s.authorizeResourceAccess(ctx, user, meta); err != nil {
 			return nil, err
 		}
-	}
-
-	creatorFilter := ""
-	if user.Role != "admin" && resID == "" {
-		creatorFilter = user.ID
+		creatorFilter = ""
 	}
 
 	links, err := s.store.ListShareLinks(ctx, user.SchoolID, resType, resID, creatorFilter, includeRevoked)

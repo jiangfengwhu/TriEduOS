@@ -10,6 +10,7 @@ import {
 } from "@/components/ui/dialog";
 import { Paper } from "@/components/ui/paper";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
+import { resolveCanonicalSubjectToolId } from "@/features/subject-tools/registry";
 import type { SubjectToolId } from "@/features/subject-tools/types";
 import { asRecord, strVal } from "./agentCardHelpers";
 import {
@@ -172,7 +173,8 @@ function SubjectToolGenUICard(props: AgentCardRendererProps) {
   const { card, cardId, title, summary, sources, actions, followUps, invokingActionId, onCardAction, onFollowUp } =
     props;
   const payload = asRecord(card.uiPayload);
-  const toolId = (strVal(payload, "toolId") || strVal(payload, "tool_id")) as SubjectToolId;
+  const rawToolId = strVal(payload, "toolId") || strVal(payload, "tool_id");
+  const toolId = (rawToolId ? resolveCanonicalSubjectToolId(rawToolId) : "") as SubjectToolId;
   const resolvedTitle = strVal(payload, "title", title);
   const subject = strVal(payload, "subject") || undefined;
   const caption = strVal(payload, "caption") || summary || "";

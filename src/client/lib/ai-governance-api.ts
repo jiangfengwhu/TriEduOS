@@ -72,6 +72,7 @@ export type BillingOrderStatus =
   | "pending_payment"
   | "quote_issued"
   | "proof_submitted"
+  | "proof_rejected"
   | "paid"
   | "cancelled"
   | "refunded";
@@ -92,6 +93,14 @@ export interface SchoolPlanPricingTier {
   requiresCheckout: boolean;
   recommended?: boolean;
   features: string[];
+}
+
+export interface CorporateProofRejectionRecord {
+  rejectedAt: string;
+  rejectedBy: string;
+  rejectedByName?: string;
+  reason: string;
+  rejectedProofRef?: string;
 }
 
 export interface SchoolBillingOrder {
@@ -119,9 +128,18 @@ export interface SchoolBillingOrder {
   quoteNo?: string;
   paymentProofRef?: string;
   paymentProofNote?: string;
+  proofSubmittedBy?: string | null;
+  proofSubmittedAt?: string | null;
   buyerUserId?: string | null;
   buyerName?: string;
   confirmedBy?: string | null;
+  financeReviewedBy?: string | null;
+  financeReviewedAt?: string | null;
+  bankTransactionNo?: string;
+  proofRejectedAt?: string | null;
+  proofRejectedBy?: string | null;
+  proofRejectionReason?: string;
+  proofRejectionHistory?: CorporateProofRejectionRecord[];
   paidAt?: string | null;
   periodStart?: string | null;
   periodEnd?: string | null;
@@ -680,18 +698,54 @@ export function submitAdminCorporateProof(
   );
 }
 
-/** 管理员/财务确认对公采购单到账并原子激活学校套餐。 */
-export function confirmAdminCorporateOrder(
+/** 平台财务审核员跨校查询待审核对公采购单队列。 */
+export function listPlatformFinanceCorporateOrders(params?: {
+  schoolId?: string;
+  status?: BillingOrderStatus;
+  limit?: number;
+  signal?: AbortSignal;
+}): Promise<{ orders: SchoolBillingOrder[] }> {
+  const qs = new URLSearchParams();
+  if (params?.schoolId) qs.set("schoolId", params.schoolId);
+  if (params?.status) qs.set("status", params.status);
+  if (params?.limit) qs.set("limit", String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<{ orders: SchoolBillingOrder[] }>(
+    `/platform/finance/billing/corporate-orders${suffix}`,
+    {
+      method: "GET",
+      signal: params?.signal,
+    },
+  );
+}
+
+/** 独立平台财务审核员核验银行入账流水后确认对公采购单到账并原子激活学校套餐。 */
+export function confirmPlatformFinanceCorporateOrder(
   orderId: string,
+  input: { bankTransactionNo: string; reviewNote?: string; schoolId?: string },
 ): Promise<{ order: SchoolBillingOrder; plan: SchoolPlanRecord; voucher: SchoolBillingVoucher }> {
   return requestJson<{
     order: SchoolBillingOrder;
     plan: SchoolPlanRecord;
     voucher: SchoolBillingVoucher;
-  }>(`/admin/ai/billing/orders/${encodeURIComponent(orderId)}/confirm`, {
+  }>(`/platform/finance/billing/corporate-orders/${encodeURIComponent(orderId)}/confirm`, {
     method: "POST",
-    body: JSON.stringify({}),
+    body: JSON.stringify(input),
   });
+}
+
+/** 平台财务审核员驳回无效对公付款回单并记录原因，退回学校管理员重新上传。 */
+export function rejectPlatformFinanceCorporateProof(
+  orderId: string,
+  input: { reason: string; schoolId?: string },
+): Promise<{ order: SchoolBillingOrder }> {
+  return requestJson<{ order: SchoolBillingOrder }>(
+    `/platform/finance/billing/corporate-orders/${encodeURIComponent(orderId)}/reject-proof`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
 }
 
 /** 获取指定账单订单的电子收据/报价单/发票凭证详情。 */

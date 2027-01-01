@@ -213,6 +213,12 @@ export function sanitizeErrorText(raw: string, maxLen = MAX_MESSAGE_LEN): string
   return out;
 }
 
+const RE_SHARE_PATH_TOKEN = /(\/(?:api\/public\/)?share\/)([^/?#]+)/gi;
+
+function sanitizeSharePathTokens(path: string): string {
+  return path.replace(RE_SHARE_PATH_TOKEN, "$1[REDACTED]");
+}
+
 export function sanitizeUrl(rawUrl: string): string {
   if (!rawUrl) return "/";
   try {
@@ -230,10 +236,10 @@ export function sanitizeUrl(rawUrl: string): string {
       }
     }
     const qs = params.toString();
-    const pathPart = sanitizeErrorText(parsed.pathname || "/", 256);
+    const pathPart = sanitizeErrorText(sanitizeSharePathTokens(parsed.pathname || "/"), 256);
     return qs ? `${pathPart}?${qs}` : pathPart;
   } catch {
-    return sanitizeErrorText(rawUrl, 256);
+    return sanitizeErrorText(sanitizeSharePathTokens(rawUrl), 256);
   }
 }
 

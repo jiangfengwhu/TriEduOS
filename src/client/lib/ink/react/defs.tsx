@@ -99,7 +99,7 @@ function defsMarkup(kinds: readonly GrainMaskKind[], tiles: string): string {
 export const KEVIN_SANS_CSS = "https://kevintngo.github.io/looseleaf/fonts/kevin-sans.css"
 
 export function ensureInkFonts(): void {
-  if (typeof document === "undefined" || document.querySelector("[data-ll-fonts]")) return
+  if (typeof document === "undefined" || typeof document.querySelector !== "function" || document.querySelector("[data-ll-fonts]")) return
   let present = false
   document.fonts?.forEach((face) => {
     if (face.family.replace(/["']/g, "").startsWith("Kevin Sans")) present = true
@@ -112,17 +112,24 @@ export function ensureInkFonts(): void {
   link.rel = "stylesheet"
   link.href = KEVIN_SANS_CSS
   link.setAttribute("data-ll-fonts", "")
-  document.head.appendChild(link)
+  document.head?.appendChild(link)
 }
 
 export function ensureInkDefs(): void {
   ensureInkFonts()
-  if (typeof document === "undefined" || instances.size > 0) return
+  if (
+    typeof document === "undefined" ||
+    instances.size > 0 ||
+    typeof document.querySelector !== "function" ||
+    typeof document.getElementById !== "function"
+  ) {
+    return
+  }
   if (document.querySelector("[data-ll-defs]") || document.getElementById("ll-felt-0")) return
   const holder = document.createElement("div")
   holder.innerHTML = inkDefsSvg({ kinds: GRAINS })
   const svg = holder.firstElementChild
   if (!svg) return
   svg.setAttribute("data-ll-defs", "injected")
-  document.body.appendChild(svg)
+  document.body?.appendChild(svg)
 }

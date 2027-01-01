@@ -1,11 +1,16 @@
 package repository
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
 )
 
 func TestTextbookBinding_JSONContractIncludesNestedTextbookAndStage(t *testing.T) {
@@ -323,5 +328,178 @@ func TestTextbookSQLConstants_UseLeftJoinAndCoalesce(t *testing.T) {
 		if !strings.Contains(cols, "COALESCE(cr.name_zh, '')") || !strings.Contains(cols, "COALESCE(cr.name_en, '')") {
 			t.Fatalf("%s must COALESCE curriculum_regions names, got:\n%s", name, cols)
 		}
+	}
+}
+
+func TestKnowledgeNodeRow_JSONContractIncludesMistakeCount(t *testing.T) {
+	node := KnowledgeNodeRow{
+		ID:           "kn_math_linear_func",
+		SubjectCode:  "math",
+		SubjectZh:    "数学",
+		SubjectEn:    "Mathematics",
+		NameZh:       "一次函数斜率与象限判断",
+		NameEn:       "Linear Function Slope & Quadrants",
+		Stage:        "middle",
+		GradeLevel:   8,
+		Difficulty:   "medium",
+		PKnow:        0.38,
+		MasteryBand:  "weak",
+		Attempts:     3,
+		CorrectCnt:   1,
+		MistakeCount: 2,
+	}
+	raw, err := json.Marshal(node)
+	if err != nil {
+		t.Fatalf("marshal KnowledgeNodeRow: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal KnowledgeNodeRow: %v", err)
+	}
+	if got, ok := decoded["mistakeCount"].(float64); !ok || int(got) != 2 {
+		t.Fatalf("expected mistakeCount=2, got %v (raw=%s)", decoded["mistakeCount"], string(raw))
+	}
+}
+
+func TestBuildKnowledgeNodesQuery_AggregatesActiveMistakesWithScopeAndBilingualMatch(t *testing.T) {
+	t.Run("with schoolID and subject", func(t *testing.T) {
+		q, args := buildKnowledgeNodesQuery("sch_01", "stu_01", "math")
+		if len(args) != 3 || args[0] != "stu_01" || args[1] != "math" || args[2] != "sch_01" {
+			t.Fatalf("unexpected args: %#v", args)
+		}
+		for _, mustContain := range []string{
+			"COALESCE(mc.mistake_count, 0)",
+			"LEFT JOIN (",
+			"sm.student_user_id = $1",
+			"sm.mastery_status != 'mastered'",
+			"AND sm.school_id = $3",
+			"SPLIT_PART(sm.subject, '/', 1)",
+			"SPLIT_PART(sm.subject, '/', 2)",
+			"LOWER(BTRIM(kn_m.name_zh))",
+			"LOWER(BTRIM(kn_m.name_en))",
+			"GROUP BY kn_m.id",
+			"(kn.subject_code = $2 OR kn.subject_zh = $2)",
+			"(tb.school_id IS NULL OR tb.school_id = $3)",
+		} {
+			if !strings.Contains(q, mustContain) {
+				t.Fatalf("expected query to contain %q, got:\n%s", mustContain, q)
+			}
+		}
+	})
+
+	t.Run("with schoolID and empty subject", func(t *testing.T) {
+		q, args := buildKnowledgeNodesQuery("sch_01", "stu_01", "")
+		if len(args) != 2 || args[0] != "stu_01" || args[1] != "sch_01" {
+			t.Fatalf("unexpected args: %#v", args)
+		}
+		if !strings.Contains(q, "AND sm.school_id = $2") {
+			t.Fatalf("expected mistake school_id=$2 scope, got:\n%s", q)
+		}
+		if !strings.Contains(q, "(tb.school_id IS NULL OR tb.school_id = $2)") {
+			t.Fatalf("expected textbook school_id=$2 scope, got:\n%s", q)
+		}
+	})
+
+	t.Run("without schoolID", func(t *testing.T) {
+		q, args := buildKnowledgeNodesQuery("", "stu_01", "")
+		if len(args) != 1 || args[0] != "stu_01" {
+			t.Fatalf("unexpected args: %#v", args)
+		}
+		if strings.Contains(q, "sm.school_id =") {
+			t.Fatalf("expected no sm.school_id filter when schoolID is empty, got:\n%s", q)
+		}
+		if !strings.Contains(q, "WHERE tb.school_id IS NULL") {
+			t.Fatalf("expected global textbook filter when schoolID is empty, got:\n%s", q)
+		}
+	})
+}
+
+func TestListKnowledgeNodesAndEdgesForSchool_AggregatesActiveMistakeCount_PG(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL 未设置，跳过 PostgreSQL 16 知识图谱错题数聚合集成测试")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	pool, err := db.OpenPostgres(ctx, db.PoolConfig{URL: dsn})
+	if err != nil {
+		t.Fatalf("failed to open postgres: %v", err)
+	}
+	defer pool.Close()
+
+	if _, _, err := db.RunMigrationsWithEmbeddedFallback(ctx, pool, ""); err != nil {
+		t.Fatalf("failed to run migrations: %v", err)
+	}
+
+	suffix := auth.NewID("kgmc", 6)
+	schoolA := "sch_a_" + suffix
+	schoolB := "sch_b_" + suffix
+	student1 := "stu_1_" + suffix
+	student2 := "stu_2_" + suffix
+	nodeLinear := "kn_linear_" + suffix
+	nodeArchimedes := "kn_arch_" + suffix
+	nodeZero := "kn_zero_" + suffix
+
+	defer func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM knowledge_nodes WHERE id IN ($1, $2, $3)`, nodeLinear, nodeArchimedes, nodeZero)
+		_, _ = pool.Exec(context.Background(), `DELETE FROM schools WHERE id IN ($1, $2)`, schoolA, schoolB)
+	}()
+
+	stmts := []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO schools (id, name, name_en, code) VALUES ($1, '测试学校A', 'Test School A', $2)`, []any{schoolA, "KGMA_" + suffix}},
+		{`INSERT INTO schools (id, name, name_en, code) VALUES ($1, '测试学校B', 'Test School B', $2)`, []any{schoolB, "KGMB_" + suffix}},
+		{`INSERT INTO users (id, school_id, email, role, display_name, display_name_en, status) VALUES ($1, $2, $3, 'student', '学生甲', 'Student One', 'active')`, []any{student1, schoolA, student1 + "@test.local"}},
+		{`INSERT INTO users (id, school_id, email, role, display_name, display_name_en, status) VALUES ($1, $2, $3, 'student', '学生乙', 'Student Two', 'active')`, []any{student2, schoolB, student2 + "@test.local"}},
+		{`INSERT INTO knowledge_nodes (id, subject_code, subject_zh, subject_en, name_zh, name_en, stage, grade_level, difficulty, description) VALUES ($1, 'math', '数学', 'Mathematics', $2, $3, 'middle', 8, 'medium', '测试节点1')`, []any{nodeLinear, "一次函数斜率测试_" + suffix, "Linear Slope Test " + suffix}},
+		{`INSERT INTO knowledge_nodes (id, subject_code, subject_zh, subject_en, name_zh, name_en, stage, grade_level, difficulty, description) VALUES ($1, 'physics', '物理', 'Physics', $2, $3, 'middle', 8, 'medium', '测试节点2')`, []any{nodeArchimedes, "阿基米德测试_" + suffix, "Archimedes Test " + suffix}},
+		{`INSERT INTO knowledge_nodes (id, subject_code, subject_zh, subject_en, name_zh, name_en, stage, grade_level, difficulty, description) VALUES ($1, 'math', '数学', 'Mathematics', $2, $3, 'middle', 8, 'easy', '零错题节点')`, []any{nodeZero, "零错题节点_" + suffix, "Zero Mistake Node " + suffix}},
+		// 双语学科 + 中文知识点（active: reviewing） -> 应计入 nodeLinear
+		{`INSERT INTO student_mistakes (id, school_id, student_user_id, subject, knowledge_point, question_text, mastery_status) VALUES ($1, $2, $3, '数学 / Mathematics', $4, 'Q1', 'reviewing')`, []any{"mst_1_" + suffix, schoolA, student1, " 一次函数斜率测试_" + suffix + " "}},
+		// 英文学科代码 + 英文知识点大小写变化（active: unmastered） -> 应计入 nodeLinear（共 2 道，且节点行不重复）
+		{`INSERT INTO student_mistakes (id, school_id, student_user_id, subject, knowledge_point, question_text, mastery_status) VALUES ($1, $2, $3, 'MATH', $4, 'Q2', 'unmastered')`, []any{"mst_2_" + suffix, schoolA, student1, "linear slope test " + strings.ToUpper(suffix)}},
+		// 已掌握错题（mastered） -> 必须排除
+		{`INSERT INTO student_mistakes (id, school_id, student_user_id, subject, knowledge_point, question_text, mastery_status) VALUES ($1, $2, $3, '数学', $4, 'Q3', 'mastered')`, []any{"mst_3_" + suffix, schoolA, student1, "一次函数斜率测试_" + suffix}},
+		// 其他学生/其他学校错题 -> 必须隔离
+		{`INSERT INTO student_mistakes (id, school_id, student_user_id, subject, knowledge_point, question_text, mastery_status) VALUES ($1, $2, $3, '数学 / Mathematics', $4, 'Q4', 'unmastered')`, []any{"mst_4_" + suffix, schoolB, student2, "一次函数斜率测试_" + suffix}},
+		// 物理双语错题（active） -> 应计入 nodeArchimedes
+		{`INSERT INTO student_mistakes (id, school_id, student_user_id, subject, knowledge_point, question_text, mastery_status) VALUES ($1, $2, $3, '物理 / Physics', $4, 'Q5', 'unmastered')`, []any{"mst_5_" + suffix, schoolA, student1, "阿基米德测试_" + suffix}},
+	}
+	for _, st := range stmts {
+		if _, err := pool.Exec(ctx, st.sql, st.args...); err != nil {
+			t.Fatalf("seed failed (%s): %v", st.sql, err)
+		}
+	}
+
+	repo := NewTextbookRepository(pool)
+	nodes, _, err := repo.ListKnowledgeNodesAndEdgesForSchool(ctx, schoolA, student1, "")
+	if err != nil {
+		t.Fatalf("ListKnowledgeNodesAndEdgesForSchool failed: %v", err)
+	}
+
+	counts := make(map[string]int)
+	occurrences := make(map[string]int)
+	for _, n := range nodes {
+		if n.ID == nodeLinear || n.ID == nodeArchimedes || n.ID == nodeZero {
+			counts[n.ID] = n.MistakeCount
+			occurrences[n.ID]++
+		}
+	}
+
+	if occurrences[nodeLinear] != 1 {
+		t.Fatalf("expected nodeLinear to appear once (no duplicate join rows), got %d", occurrences[nodeLinear])
+	}
+	if counts[nodeLinear] != 2 {
+		t.Fatalf("expected nodeLinear mistakeCount=2 (bilingual + en active, excluding mastered & other student), got %d", counts[nodeLinear])
+	}
+	if counts[nodeArchimedes] != 1 {
+		t.Fatalf("expected nodeArchimedes mistakeCount=1, got %d", counts[nodeArchimedes])
+	}
+	if counts[nodeZero] != 0 {
+		t.Fatalf("expected nodeZero mistakeCount=0, got %d", counts[nodeZero])
 	}
 }

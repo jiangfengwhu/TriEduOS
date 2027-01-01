@@ -1004,3 +1004,204 @@ func TestAIGovernor_ExhaustedQuotaFallbackScanEdgeCases(t *testing.T) {
 		}
 	})
 }
+
+func TestAIGovernor_ReserveBatchDailyTokens_AllowsAndReleases(t *testing.T) {
+	now := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
+	store := NewMemoryGovernanceStore()
+	provider := &stubQuotaProvider{
+		policy: &repository.AIQuotaPolicy{
+			SchoolID:        "sch_batch_ok",
+			Role:            "teacher",
+			DailyTokenLimit: 20000,
+			RPMLimit:        30,
+			MaxConcurrent:   4,
+			Enabled:         true,
+		},
+		dailyUsed: 2000,
+	}
+	gov := NewAIGovernor(AIGovernanceConfig{
+		QuotaProvider: provider,
+		Store:         store,
+		Now:           func() time.Time { return now },
+	})
+
+	release, err := gov.ReserveBatchDailyTokens(context.Background(), "sch_batch_ok", "teacher", false, 12000)
+	if err != nil {
+		t.Fatalf("expected batch reservation to succeed, got err=%v", err)
+	}
+
+	active, err := store.GetActiveDailyReservedTokens(context.Background(), "sch_batch_ok", "teacher", now, now)
+	if err != nil {
+		t.Fatalf("GetActiveDailyReservedTokens failed: %v", err)
+	}
+	if active != 12000 {
+		t.Fatalf("expected 12000 active reserved tokens, got %d", active)
+	}
+
+	// Idempotent release clears the reservation.
+	release()
+	release()
+
+	activeAfter, err := store.GetActiveDailyReservedTokens(context.Background(), "sch_batch_ok", "teacher", now, now)
+	if err != nil {
+		t.Fatalf("GetActiveDailyReservedTokens after release failed: %v", err)
+	}
+	if activeAfter != 0 {
+		t.Fatalf("expected 0 active reserved tokens after release, got %d", activeAfter)
+	}
+
+	// School BYOK & demoForceMock exemptions bypass reservation.
+	byokGov := NewAIGovernor(AIGovernanceConfig{
+		QuotaProvider: &stubQuotaProvider{
+			policy: &repository.AIQuotaPolicy{
+				SchoolID:        "sch_byok",
+				Role:            "teacher",
+				DailyTokenLimit: 100,
+				Enabled:         true,
+			},
+			dailyUsed: 100,
+		},
+		Store: store,
+		SchoolBYOKChecker: func(context.Context, string) (bool, error) {
+			return true, nil
+		},
+		DemoForceMock: true,
+		Now:           func() time.Time { return now },
+	})
+	relBYOK, err := byokGov.ReserveBatchDailyTokens(context.Background(), "sch_byok", "teacher", false, 120000)
+	if err != nil {
+		t.Fatalf("expected School BYOK batch reservation to be exempted, got err=%v", err)
+	}
+	relBYOK()
+
+	demoGov := NewAIGovernor(AIGovernanceConfig{
+		QuotaProvider: &stubQuotaProvider{
+			policy: &repository.AIQuotaPolicy{
+				SchoolID:        "sch_demo",
+				Role:            "teacher",
+				DailyTokenLimit: 100,
+				Enabled:         true,
+			},
+			dailyUsed: 100,
+		},
+		Store:         store,
+		DemoForceMock: true,
+		Now:           func() time.Time { return now },
+	})
+	relDemo, err := demoGov.ReserveBatchDailyTokens(context.Background(), "sch_demo", "teacher", true, 120000)
+	if err != nil {
+		t.Fatalf("expected demoForceMock batch reservation to be exempted, got err=%v", err)
+	}
+	relDemo()
+}
+
+func TestAIGovernor_ReserveBatchDailyTokens_RejectsWhenInsufficient(t *testing.T) {
+	now := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
+	store := NewMemoryGovernanceStore()
+	// Remaining daily quota is 6000 tokens (enough for 5 pages at 1200/page, NOT 100 pages = 120000).
+	provider := &stubQuotaProvider{
+		policy: &repository.AIQuotaPolicy{
+			SchoolID:        "sch_batch_low",
+			Role:            "teacher",
+			DailyTokenLimit: 10000,
+			RPMLimit:        30,
+			MaxConcurrent:   4,
+			Enabled:         true,
+		},
+		dailyUsed: 4000,
+	}
+	gov := NewAIGovernor(AIGovernanceConfig{
+		QuotaProvider: provider,
+		Store:         store,
+		Now:           func() time.Time { return now },
+	})
+
+	_, err := gov.ReserveBatchDailyTokens(context.Background(), "sch_batch_low", "teacher", false, 100*1200)
+	if err == nil {
+		t.Fatalf("expected 100-page reservation to be rejected when only 6000 tokens remain")
+	}
+	var appErr *apierror.AppError
+	if !errors.As(err, &appErr) || appErr.Status != http.StatusTooManyRequests || appErr.Code != "AI_DAILY_QUOTA_EXCEEDED" {
+		t.Fatalf("expected 429 AI_DAILY_QUOTA_EXCEEDED, got %v", err)
+	}
+
+	// Ensure no partial reservation was leaked on rejection.
+	active, err := store.GetActiveDailyReservedTokens(context.Background(), "sch_batch_low", "teacher", now, now)
+	if err != nil {
+		t.Fatalf("GetActiveDailyReservedTokens failed: %v", err)
+	}
+	if active != 0 {
+		t.Fatalf("expected 0 active reserved tokens after rejected reservation, got %d", active)
+	}
+
+	// A 4-page batch (4800 <= 6000) succeeds, then a concurrent 2-page batch (2400 > remaining 1200) is rejected.
+	rel1, err := gov.ReserveBatchDailyTokens(context.Background(), "sch_batch_low", "teacher", false, 4*1200)
+	if err != nil {
+		t.Fatalf("expected 4-page batch to succeed, got err=%v", err)
+	}
+	defer rel1()
+
+	if _, err := gov.ReserveBatchDailyTokens(context.Background(), "sch_batch_low", "teacher", false, 2*1200); err == nil {
+		t.Fatalf("expected second batch exceeding remaining quota to be rejected")
+	}
+}
+
+func TestAIGovernor_CheckPageQuotaAndTPM_BlocksOnTPMLimit(t *testing.T) {
+	now := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
+	store := NewMemoryGovernanceStore()
+	provider := &stubQuotaProvider{
+		policy: &repository.AIQuotaPolicy{
+			SchoolID:        "sch_tpm",
+			Role:            "teacher",
+			DailyTokenLimit: 50000,
+			RPMLimit:        2,
+			MaxConcurrent:   4,
+			Enabled:         true,
+		},
+		dailyUsed: 1000,
+	}
+	gov := NewAIGovernor(AIGovernanceConfig{
+		QuotaProvider:    provider,
+		Store:            store,
+		DefaultUserRPM:   2,
+		DefaultUserTPM:   5000,
+		DefaultSchoolTPM: 10000,
+		RPMWindow:        time.Minute,
+		Now:              func() time.Time { return now },
+	})
+
+	// Multiple read-only checks must succeed and NOT consume RPM.
+	for i := range 5 {
+		if err := gov.CheckPageQuotaAndTPM(context.Background(), "sch_tpm", "u_teacher", "teacher", false); err != nil {
+			t.Fatalf("expected check %d to pass without consuming RPM, got err=%v", i, err)
+		}
+	}
+
+	// Exhaust user minute-level TPM window.
+	if err := store.AddRateUsage(context.Background(), "tpm:user:u_teacher", 5000, time.Minute, now); err != nil {
+		t.Fatalf("AddRateUsage user TPM failed: %v", err)
+	}
+	err := gov.CheckPageQuotaAndTPM(context.Background(), "sch_tpm", "u_teacher", "teacher", false)
+	var appErr *apierror.AppError
+	if !errors.As(err, &appErr) || appErr.Status != http.StatusTooManyRequests || appErr.Code != "AI_TPM_LIMITED" {
+		t.Fatalf("expected 429 AI_TPM_LIMITED on user TPM exhaustion, got %v", err)
+	}
+
+	// Another user in the same school hits school-level TPM limit.
+	if err := store.AddRateUsage(context.Background(), "tpm:school:sch_tpm", 10000, time.Minute, now); err != nil {
+		t.Fatalf("AddRateUsage school TPM failed: %v", err)
+	}
+	err = gov.CheckPageQuotaAndTPM(context.Background(), "sch_tpm", "u_other_teacher", "teacher", false)
+	if !errors.As(err, &appErr) || appErr.Status != http.StatusTooManyRequests || appErr.Code != "AI_SCHOOL_TPM_LIMITED" {
+		t.Fatalf("expected 429 AI_SCHOOL_TPM_LIMITED on school TPM exhaustion, got %v", err)
+	}
+
+	// Daily quota exhaustion blocks before TPM check.
+	provider.dailyUsed = 50000
+	gov.InvalidateDailyPlatformTokens("sch_tpm")
+	err = gov.CheckPageQuotaAndTPM(context.Background(), "sch_tpm", "u_fresh", "teacher", false)
+	if !errors.As(err, &appErr) || appErr.Status != http.StatusTooManyRequests || appErr.Code != "AI_DAILY_QUOTA_EXCEEDED" {
+		t.Fatalf("expected 429 AI_DAILY_QUOTA_EXCEEDED when daily usage hits limit, got %v", err)
+	}
+}
+

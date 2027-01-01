@@ -105,13 +105,30 @@ type DraftTermReportCardCommentResult struct {
 	Source              string `json:"source"`
 }
 
+type termReportCardCommentAckStore interface {
+	GetByID(ctx context.Context, cardID string) (*repository.TermReportCardRecord, error)
+	UpdateComment(
+		ctx context.Context,
+		schoolID, classID, cardID string,
+		commentZh, commentEn, strengthsZh, growthSuggestionsZh, updatedBy string,
+	) (*repository.TermReportCardRecord, error)
+	IsParentLinkedToStudentInSchool(ctx context.Context, schoolID, parentUserID, studentUserID string) (bool, error)
+	AcknowledgeByParent(ctx context.Context, schoolID, studentUserID, cardID, parentUserID string) (*repository.TermReportCardRecord, error)
+}
+
+type termReportCardClassAccess interface {
+	IsTeacherOfClass(ctx context.Context, user *auth.AuthUser, classID string) (bool, error)
+}
+
 // TermReportCardService orchestrates generation, editing, AI drafting, publishing, recall, and parent/student access.
 type TermReportCardService struct {
-	repo       *repository.TermReportCardRepository
-	classRepo  *repository.ClassRepository
-	asgSvc     *AssignmentService
-	aiRegistry *ai.Registry
-	auditSvc   *AuditService
+	repo            *repository.TermReportCardRepository
+	commentAckStore termReportCardCommentAckStore
+	classRepo       *repository.ClassRepository
+	classAccess     termReportCardClassAccess
+	asgSvc          *AssignmentService
+	aiRegistry      *ai.Registry
+	auditSvc        *AuditService
 }
 
 // NewTermReportCardService constructs a TermReportCardService.
@@ -121,12 +138,45 @@ func NewTermReportCardService(
 	asgSvc *AssignmentService,
 	aiRegistry *ai.Registry,
 ) *TermReportCardService {
-	return &TermReportCardService{
+	s := &TermReportCardService{
 		repo:       repo,
 		classRepo:  classRepo,
 		asgSvc:     asgSvc,
 		aiRegistry: aiRegistry,
 	}
+	if repo != nil {
+		s.commentAckStore = repo
+	}
+	if classRepo != nil {
+		s.classAccess = classRepo
+	}
+	return s
+}
+
+func (s *TermReportCardService) getCommentAckStore() termReportCardCommentAckStore {
+	if s == nil {
+		return nil
+	}
+	if s.commentAckStore != nil {
+		return s.commentAckStore
+	}
+	if s.repo != nil {
+		return s.repo
+	}
+	return nil
+}
+
+func (s *TermReportCardService) getClassAccess() termReportCardClassAccess {
+	if s == nil {
+		return nil
+	}
+	if s.classAccess != nil {
+		return s.classAccess
+	}
+	if s.classRepo != nil {
+		return s.classRepo
+	}
+	return nil
 }
 
 // SetAuditService attaches optional security audit logging.
@@ -483,12 +533,13 @@ func (s *TermReportCardService) UpdateReportCardComment(
 	if user == nil || (user.Role != "teacher" && user.Role != "admin") {
 		return nil, apierror.Forbidden("FORBIDDEN", "Only teachers and admins can edit term report cards")
 	}
-	owns, err := s.classRepo.IsTeacherOfClass(ctx, user, classID)
+	owns, err := s.getClassAccess().IsTeacherOfClass(ctx, user, classID)
 	if err != nil || !owns {
 		s.recordForbiddenAudit(ctx, user, "term_report_card.update_denied", "term_report_card", cardID)
 		return nil, apierror.Forbidden("FORBIDDEN", "You do not manage this class")
 	}
-	existing, err := s.repo.GetByID(ctx, cardID)
+	store := s.getCommentAckStore()
+	existing, err := store.GetByID(ctx, cardID)
 	if err != nil {
 		return nil, apierror.Internal("Failed to load term report card")
 	}
@@ -499,7 +550,17 @@ func (s *TermReportCardService) UpdateReportCardComment(
 		return nil, apierror.Conflict("REPORT_CARD_PUBLISHED", "Published report cards are immutable; recall first to edit")
 	}
 
-	updated, err := s.repo.UpdateComment(
+	beforeSnapshot := map[string]any{
+		"classId":             existing.ClassID,
+		"studentId":           existing.StudentUserID,
+		"status":              existing.Status,
+		"teacherCommentZh":    existing.TeacherCommentZh,
+		"teacherCommentEn":    existing.TeacherCommentEn,
+		"strengthsZh":         existing.StrengthsZh,
+		"growthSuggestionsZh": existing.GrowthSuggestionsZh,
+	}
+
+	updated, err := store.UpdateComment(
 		ctx,
 		user.SchoolID,
 		classID,
@@ -515,6 +576,26 @@ func (s *TermReportCardService) UpdateReportCardComment(
 	}
 	if updated == nil {
 		return nil, apierror.Conflict("REPORT_CARD_PUBLISHED", "Report card could not be updated")
+	}
+	if s.auditSvc != nil {
+		_ = s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:       user.SchoolID,
+			ActorID:        user.ID,
+			ActorRole:      user.Role,
+			Action:         "term_report_card.update_comment",
+			ResourceType:   "term_report_card",
+			ResourceID:     cardID,
+			BeforeSnapshot: beforeSnapshot,
+			AfterSnapshot: map[string]any{
+				"classId":             updated.ClassID,
+				"studentId":           updated.StudentUserID,
+				"status":              updated.Status,
+				"teacherCommentZh":    updated.TeacherCommentZh,
+				"teacherCommentEn":    updated.TeacherCommentEn,
+				"strengthsZh":         updated.StrengthsZh,
+				"growthSuggestionsZh": updated.GrowthSuggestionsZh,
+			},
+		})
 	}
 	return updated, nil
 }
@@ -541,7 +622,14 @@ func (s *TermReportCardService) DraftReportCardCommentAI(
 	if card == nil || card.SchoolID != user.SchoolID || card.ClassID != classID {
 		return nil, apierror.NotFound("REPORT_CARD_NOT_FOUND", "Term report card not found")
 	}
+	return s.draftReportCardCommentAIWithCard(ctx, user, card)
+}
 
+func (s *TermReportCardService) draftReportCardCommentAIWithCard(
+	ctx context.Context,
+	user *auth.AuthUser,
+	card *repository.TermReportCardRecord,
+) (*DraftTermReportCardCommentResult, error) {
 	var snap TermReportCardSnapshot
 	_ = json.Unmarshal(card.Snapshot, &snap)
 	fallback := buildDeterministicTermComment(card, snap)
@@ -573,6 +661,7 @@ func (s *TermReportCardService) DraftReportCardCommentAI(
 	)
 
 	maskedPrompt := pii.Mask(rawPrompt)
+	ctx = withUserCallMeta(ctx, user, "teacher.report_card.ai_draft")
 	aiCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
@@ -881,17 +970,34 @@ func (s *TermReportCardService) AcknowledgeParentReportCard(
 	if parent == nil || parent.Role != "parent" {
 		return nil, apierror.Forbidden("FORBIDDEN", "Only parents can acknowledge child report cards")
 	}
-	linked, err := s.repo.IsParentLinkedToStudentInSchool(ctx, parent.SchoolID, parent.ID, studentID)
+	store := s.getCommentAckStore()
+	linked, err := store.IsParentLinkedToStudentInSchool(ctx, parent.SchoolID, parent.ID, studentID)
 	if err != nil || !linked {
 		s.recordForbiddenAudit(ctx, parent, "term_report_card.parent_ack_idor_denied", "term_report_card", cardID)
 		return nil, apierror.Forbidden("FORBIDDEN", "You are not linked to this student")
 	}
-	updated, err := s.repo.AcknowledgeByParent(ctx, parent.SchoolID, studentID, cardID, parent.ID)
+	updated, err := store.AcknowledgeByParent(ctx, parent.SchoolID, studentID, cardID, parent.ID)
 	if err != nil {
 		return nil, apierror.Internal("Failed to acknowledge term report card")
 	}
 	if updated == nil {
 		return nil, apierror.NotFound("REPORT_CARD_NOT_FOUND", "Published report card not found")
+	}
+	if s.auditSvc != nil {
+		_ = s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     parent.SchoolID,
+			ActorID:      parent.ID,
+			ActorRole:    parent.Role,
+			Action:       "term_report_card.parent_acknowledge",
+			ResourceType: "term_report_card",
+			ResourceID:   cardID,
+			AfterSnapshot: map[string]any{
+				"studentId":            studentID,
+				"status":               updated.Status,
+				"acknowledged":         true,
+				"parentAcknowledgedAt": updated.ParentAcknowledgedAt,
+			},
+		})
 	}
 	return updated, nil
 }

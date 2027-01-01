@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -37,11 +38,22 @@ const (
 	defaultPaperScanStaleTimeout           = 10 * time.Minute
 	defaultPaperScanProgressFlushSize      = 5
 
-	paperScanBatchEndpoint     = "teacher.paper_scan.batch"
-	paperScanVisionMaxTokens   = 256
-	maxPaperScanImageDimension = 16384
-	maxPaperScanImagePixels    = 40_000_000
+	paperScanBatchEndpoint                 = "teacher.paper_scan.batch"
+	paperScanVisionMaxTokens               = 256
+	defaultPaperScanEstimatedTokensPerPage = int64(1200)
+	maxPaperScanImageDimension             = 16384
+	maxPaperScanImagePixels                = 40_000_000
+
+	paperScanHeaderCropRatio     = 0.30
+	paperScanHeaderMinCropHeight = 320
+	paperScanHeaderMaxEdge       = 1280
+	paperScanHeaderJPEGQuality   = 78
 )
+
+type paperScanQuotaGovernor interface {
+	ReserveBatchDailyTokens(ctx context.Context, schoolID, role string, isDemo bool, estimatedTokens int64) (release func(), err error)
+	CheckPageQuotaAndTPM(ctx context.Context, schoolID, userID, role string, isDemo bool) error
+}
 
 type paperScanBatchStore interface {
 	CreatePaperScanBatchWithPages(ctx context.Context, batch repository.PaperScanBatchRecord, pages []repository.PaperScanPageRecord) error
@@ -96,6 +108,7 @@ type PaperScanService struct {
 	auditSvc         *AuditService
 	aiRegistry       *ai.Registry
 	store            storage.Store
+	quotaGov         paperScanQuotaGovernor
 
 	cfgMu                  sync.RWMutex
 	ocrConcurrency         int
@@ -186,6 +199,14 @@ func (s *PaperScanService) SetAuditService(auditSvc *AuditService) {
 		return
 	}
 	s.auditSvc = auditSvc
+}
+
+// SetQuotaGovernor attaches the AI governance quota controller for batch reservation and per-page checks.
+func (s *PaperScanService) SetQuotaGovernor(gov paperScanQuotaGovernor) {
+	if s == nil {
+		return
+	}
+	s.quotaGov = gov
 }
 
 func (s *PaperScanService) getErrorRecorder() observability.ErrorRecorder {
@@ -344,10 +365,16 @@ func (s *PaperScanService) CreatePaperScanBatchWithGovRelease(
 	releaseGovSlot func(),
 ) (*PaperScanBatchDetail, error) {
 	var releaseOnce sync.Once
+	var releaseQuota func()
 	releaseSlot := func() {
-		if releaseGovSlot != nil {
-			releaseOnce.Do(releaseGovSlot)
-		}
+		releaseOnce.Do(func() {
+			if releaseQuota != nil {
+				releaseQuota()
+			}
+			if releaseGovSlot != nil {
+				releaseGovSlot()
+			}
+		})
 	}
 	handedOff := false
 	defer func() {
@@ -459,6 +486,19 @@ func (s *PaperScanService) CreatePaperScanBatchWithGovRelease(
 			initialStatus = "processing"
 			shouldRunAsyncOCR = true
 		}
+	}
+
+	if shouldRunAsyncOCR && s.quotaGov != nil && len(ocrTargets) > 0 {
+		estimatedTokens := int64(len(ocrTargets)) * defaultPaperScanEstimatedTokensPerPage
+		role := strings.TrimSpace(user.Role)
+		if role == "" {
+			role = "teacher"
+		}
+		rel, err := s.quotaGov.ReserveBatchDailyTokens(ctx, user.SchoolID, role, user.IsDemo, estimatedTokens)
+		if err != nil {
+			return nil, err
+		}
+		releaseQuota = rel
 	}
 
 	batch := repository.PaperScanBatchRecord{
@@ -989,7 +1029,36 @@ func (s *PaperScanService) runAsyncBatchOCR(
 		consecutiveFailures int
 		tripped             bool
 		pendingUpdates      []repository.PaperScanOCRPageUpdate
+		quotaStopped        atomic.Bool
 	)
+
+	meta := ai.CallMetaFromContext(parentCtx)
+	userID := strings.TrimSpace(batch.TeacherUserID)
+	if userID == "" {
+		userID = strings.TrimSpace(meta.UserID)
+	}
+	role := strings.TrimSpace(meta.Role)
+	if role == "" {
+		role = "teacher"
+	}
+	isDemo := meta.IsDemo
+
+	markQuotaStopped := func(qErr error) {
+		if quotaStopped.CompareAndSwap(false, true) {
+			batchCancel()
+			errMsg := ""
+			if qErr != nil {
+				errMsg = observability.RedactString(qErr.Error(), observability.DefaultMaxMsgBytes)
+			}
+			slog.WarnContext(parentCtx, "paper_scan_async_ocr_quota_stopped",
+				slog.String("batch_id", batch.ID),
+				slog.String("school_id", batch.SchoolID),
+				slog.String("user_id", userID),
+				slog.String("role", role),
+				slog.String("error", errMsg),
+			)
+		}
+	}
 
 	isTripped := func() bool {
 		mu.Lock()
@@ -1043,12 +1112,12 @@ func (s *PaperScanService) runAsyncBatchOCR(
 	eg.SetLimit(cfg.Concurrency)
 
 	for _, page := range targets {
-		if isTripped() || batchCtx.Err() != nil {
+		if isTripped() || quotaStopped.Load() || batchCtx.Err() != nil {
 			break
 		}
 		pg := page
 		eg.Go(func() error {
-			if isTripped() || batchCtx.Err() != nil {
+			if isTripped() || quotaStopped.Load() || batchCtx.Err() != nil {
 				return nil
 			}
 			// Defense-in-depth multi-tenant & category isolation check inside background worker.
@@ -1059,6 +1128,13 @@ func (s *PaperScanService) runAsyncBatchOCR(
 
 			pageCtx, pageCancel := context.WithTimeout(batchCtx, cfg.PageTimeout)
 			defer pageCancel()
+
+			if s.quotaGov != nil {
+				if qErr := s.quotaGov.CheckPageQuotaAndTPM(pageCtx, batch.SchoolID, userID, role, isDemo); qErr != nil {
+					markQuotaStopped(qErr)
+					return nil
+				}
+			}
 
 			var (
 				rawText, detNo, detName string
@@ -1075,7 +1151,9 @@ func (s *PaperScanService) runAsyncBatchOCR(
 			}()
 
 			if !ok {
-				recordFailure()
+				if !quotaStopped.Load() {
+					recordFailure()
+				}
 				return nil
 			}
 
@@ -1124,7 +1202,7 @@ func (s *PaperScanService) runAsyncBatchOCR(
 	mu.Unlock()
 
 	finalOCRMode := "vision"
-	if breakerTripped || parentCtx.Err() != nil {
+	if breakerTripped || quotaStopped.Load() || parentCtx.Err() != nil {
 		finalOCRMode = "fallback_manual"
 	}
 
@@ -1449,6 +1527,40 @@ func compressImageForVisionOCR(raw []byte) ([]byte, bool) {
 	return nil, false
 }
 
+// cropHeaderForVisionOCR extracts the top 30% header strip of a scanned worksheet image
+// (preserving at least 320px or the full height for short images), proportionally bounds
+// its long edge to 1280px, and JPEG-encodes at quality 78 to cut multimodal token overhead.
+func cropHeaderForVisionOCR(raw []byte) ([]byte, bool) {
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || (format != "jpeg" && format != "png") {
+		return nil, false
+	}
+	if !validatePaperScanImageDimensions(cfg.Width, cfg.Height) {
+		return nil, false
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil || img == nil {
+		return nil, false
+	}
+	b := img.Bounds()
+	if b.Dx() <= 0 || b.Dy() <= 0 {
+		return nil, false
+	}
+	cropH := int(float64(b.Dy()) * paperScanHeaderCropRatio)
+	if cropH < paperScanHeaderMinCropHeight {
+		cropH = min(b.Dy(), paperScanHeaderMinCropHeight)
+	}
+	cropRect := image.Rect(0, 0, b.Dx(), cropH)
+	cropped := image.NewRGBA(cropRect)
+	draw.Draw(cropped, cropRect, img, b.Min, draw.Src)
+	resized := resizeImageProportional(cropped, paperScanHeaderMaxEdge)
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, resized, &jpeg.Options{Quality: paperScanHeaderJPEGQuality}); err != nil {
+		return nil, false
+	}
+	return buf.Bytes(), true
+}
+
 func encodeSanitizedImageDataURL(raw []byte, contentType string) (string, bool) {
 	cleaned, cleanMIME, err := ai.SanitizeImageBytes(raw, contentType)
 	if err != nil || len(cleaned) == 0 {
@@ -1526,7 +1638,16 @@ func (s *PaperScanService) extractHeaderWithVisionOCR(ctx context.Context, fileK
 		)
 		return "", "", "", false
 	}
-	sanitized, valid := encodeSanitizedImageDataURL(obj.Body, ct)
+	var (
+		sanitized string
+		valid     bool
+	)
+	if cropped, croppedOK := cropHeaderForVisionOCR(obj.Body); croppedOK {
+		sanitized, valid = encodeSanitizedImageDataURL(cropped, "image/jpeg")
+	}
+	if !valid {
+		sanitized, valid = encodeSanitizedImageDataURL(obj.Body, ct)
+	}
 	if !valid {
 		slog.WarnContext(ctx, "paper_scan_vision_ocr_image_invalid",
 			slog.String("file_key", fileKey),

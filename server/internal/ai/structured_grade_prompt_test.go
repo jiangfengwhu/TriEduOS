@@ -381,3 +381,57 @@ func TestGradePracticeSubjectiveAnswer_ProportionalScoring(t *testing.T) {
 		})
 	}
 }
+
+func TestGenerateSubmissionAIGrade_TextAndDocWhitelistedWrongQuestionIDs(t *testing.T) {
+	t.Run("extracts whitelisted question IDs and filters invalid or duplicate IDs", func(t *testing.T) {
+		reg := newTestGradeRegistry(t, func(w http.ResponseWriter, r *http.Request) {
+			writeOpenAIMessageReply(w, `{"suggestedScore":75,"strengths":["步骤清晰"],"weaknesses":["第2题计算错误"],"knowledgeGaps":["二次方程求根"],"feedback":"整体较好，注意第2题符号。","suggestedWrongQuestionIds":["q_2","q_fake","q_2","q_3",""]}`)
+		})
+
+		got, err := GenerateSubmissionAIGrade(context.Background(), reg, SubmissionGradeInput{
+			RequestProviderConfig: RequestProviderConfig{Provider: "openai", Locale: "zh-CN"},
+			AssignmentTitle:       "一元二次方程练习",
+			AssignmentDescription: "完成全部三道题",
+			MaxScore:              100,
+			QuestionIDs:           []string{"q_1", "q_2", "q_3"},
+			QuestionsSummary:      "1. [questionId=q_1] (30分) 配方\n2. [questionId=q_2] (35分) 求根公式\n3. [questionId=q_3] (35分) 应用题",
+			StudentName:           "学生A",
+			SubmissionContent:     "[附件 1: solution.pdf]\n第1题正确，第2题算错符号，第3题未作答。",
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got.SuggestedScore != 75 {
+			t.Fatalf("expected suggestedScore=75, got %d", got.SuggestedScore)
+		}
+		wantIDs := []string{"q_2", "q_3"}
+		if len(got.SuggestedWrongQuestionIDs) != len(wantIDs) {
+			t.Fatalf("expected SuggestedWrongQuestionIDs=%v, got %v", wantIDs, got.SuggestedWrongQuestionIDs)
+		}
+		for i, want := range wantIDs {
+			if got.SuggestedWrongQuestionIDs[i] != want {
+				t.Fatalf("SuggestedWrongQuestionIDs[%d] = %q, want %q (full: %v)", i, got.SuggestedWrongQuestionIDs[i], want, got.SuggestedWrongQuestionIDs)
+			}
+		}
+	})
+
+	t.Run("does not populate SuggestedWrongQuestionIDs when QuestionIDs is empty", func(t *testing.T) {
+		reg := newTestGradeRegistry(t, func(w http.ResponseWriter, r *http.Request) {
+			writeOpenAIMessageReply(w, `{"suggestedScore":85,"strengths":["思路正确"],"weaknesses":[],"knowledgeGaps":[],"feedback":"完成良好。","suggestedWrongQuestionIds":["q_fabricated"]}`)
+		})
+
+		got, err := GenerateSubmissionAIGrade(context.Background(), reg, SubmissionGradeInput{
+			RequestProviderConfig: RequestProviderConfig{Provider: "openai", Locale: "zh-CN"},
+			AssignmentTitle:       "自由作文",
+			MaxScore:              100,
+			StudentName:           "学生B",
+			SubmissionContent:     "这是一篇自由作答的文本提交。",
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(got.SuggestedWrongQuestionIDs) != 0 {
+			t.Fatalf("expected empty SuggestedWrongQuestionIDs when QuestionIDs is empty, got %v", got.SuggestedWrongQuestionIDs)
+		}
+	})
+}

@@ -13,7 +13,10 @@ import {
 import {
   buildTinyAsrAssetUrls,
   DEFAULT_TINYASR_MODEL_BASE_URL,
+  DEFAULT_TINYASR_MODEL_MIRROR_BASE_URLS,
+  DEFAULT_TINYASR_SOURCE_CONNECT_TIMEOUT_MS,
   DEFAULT_TINYASR_WASM_BASE_URL,
+  DEFAULT_TINYASR_WASM_MIRROR_BASE_URLS,
   detectTinyAsrWasmCapabilities,
   resolveTinyAsrModelKey,
   resolveTinyAsrRuntimeConfig,
@@ -37,7 +40,9 @@ import {
 import {
   mapGetUserMediaError,
   resampleTo16kHz,
+  startPcmMicrophoneCapture,
   TINYASR_TARGET_SAMPLE_RATE,
+  TINYASR_WORKLET_MODULE_URL,
 } from "../src/client/lib/tinyasr/audio-capture";
 import {
   createTinyAsrClient,
@@ -221,6 +226,27 @@ describe("TinyASR 浏览器端本地语音转文字（STT）服务层与 UI 接�
       });
       expect(enAssets.modelKey).toBe("en");
       expect(enAssets.modelUrl).toBe("https://cdn.example.com/tinyasr/en-ru-uk.tzf.gz");
+
+      // 多镜像回退列表校验：默认包含 hf-mirror.com，且自定义源优先级最高
+      expect(DEFAULT_TINYASR_SOURCE_CONNECT_TIMEOUT_MS).toBeGreaterThanOrEqual(8_000);
+      expect(DEFAULT_TINYASR_MODEL_MIRROR_BASE_URLS[0]).toContain("hf-mirror.com");
+      expect(DEFAULT_TINYASR_WASM_MIRROR_BASE_URLS.some((u) => u.includes("hf-mirror.com"))).toBe(
+        true,
+      );
+      expect(defaultZhAssets.modelUrls).toEqual([
+        "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/zh.tzf.gz",
+        "https://hf-mirror.com/TelegramMessenger/TinyASR/resolve/main/models/zh.tzf.gz",
+      ]);
+      expect(defaultZhAssets.vadUrls).toEqual([
+        "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/silero_vad.onnx.gz",
+        "https://hf-mirror.com/TelegramMessenger/TinyASR/resolve/main/models/silero_vad.onnx.gz",
+      ]);
+      expect(defaultZhAssets.wasmUrls[0]).toMatch(/^https:\/\/dkaraush\.github\.io\/tinyasr\/web\//);
+      expect(defaultZhAssets.wasmUrls.some((u) => u.includes("hf-mirror.com"))).toBe(true);
+      expect(zhAssets.modelUrls[0]).toBe("https://cdn.example.com/tinyasr/zh.tzf.gz");
+      expect(zhAssets.modelUrls).toContain(
+        "https://hf-mirror.com/TelegramMessenger/TinyASR/resolve/main/models/zh.tzf.gz",
+      );
     });
 
     it("正确读写 localStorage 语音引擎偏好并派发同步事件", () => {
@@ -705,6 +731,458 @@ describe("TinyASR 浏览器端本地语音转文字（STT）服务层与 UI 接�
         code: "worker-init-failed",
         message: "invalid tzf header",
       });
+    });
+
+    it("worker.onerror 触发后销毁旧 Worker、清空 loadedModelKey，后续 ensureLoaded 与 start 自动重建 Worker 并恢复识别", async () => {
+      const createdWorkers: FakeTinyAsrWorker[] = [];
+      const stopMic1 = vi.fn(async () => {});
+      const stopMic2 = vi.fn(async () => {});
+      let micCall = 0;
+
+      const client = createTinyAsrClient({
+        createWorker: () => {
+          const w = new FakeTinyAsrWorker();
+          createdWorkers.push(w);
+          return w;
+        },
+        startMicCapture: async () => {
+          micCall += 1;
+          return { stop: micCall === 1 ? stopMic1 : stopMic2 };
+        },
+      });
+
+      const errors: TinyAsrError[] = [];
+      await client.start("zh-CN", {
+        onError: (err) => errors.push(err),
+      });
+      expect(createdWorkers).toHaveLength(1);
+      expect(createdWorkers[0].terminated).toBe(false);
+
+      // 模拟 Worker 运行时崩溃
+      createdWorkers[0].onerror?.({
+        message: "WASM memory access out of bounds",
+      } as ErrorEvent);
+
+      expect(createdWorkers[0].terminated).toBe(true);
+      expect(errors).toHaveLength(1);
+      expect(errors[0].code).toBe("worker-init-failed");
+      expect(stopMic1).toHaveBeenCalledTimes(1);
+
+      // 紧接着调用 ensureLoaded 和 start，应创建全新的 Worker 并完成初始化与识别
+      await client.ensureLoaded("zh-CN");
+      expect(createdWorkers).toHaveLength(2);
+      expect(createdWorkers[1].posted.some((m) => m.type === "init")).toBe(true);
+
+      await client.start("zh-CN", {});
+      const result = await client.stop();
+      expect(result).toBe("二次函数顶点坐标怎么求？");
+      expect(stopMic2).toHaveBeenCalledTimes(1);
+
+      await client.dispose();
+      expect(createdWorkers[1].terminated).toBe(true);
+    });
+
+    it("sendRequest 超时时自动 teardownWorker 销毁卡死 Worker，下一次 start 可自动重建恢复", async () => {
+      const createdWorkers: FakeTinyAsrWorker[] = [];
+      class HangingFirstWorker extends FakeTinyAsrWorker {
+        override postMessage(message: TinyAsrWorkerInMessage): void {
+          this.posted.push(message);
+          // 故意不回复 init，模拟永久挂起
+        }
+      }
+
+      const client = createTinyAsrClient({
+        createWorker: () => {
+          const w = createdWorkers.length === 0 ? new HangingFirstWorker() : new FakeTinyAsrWorker();
+          createdWorkers.push(w);
+          return w;
+        },
+        startMicCapture: async () => ({ stop: async () => {} }),
+        timeouts: { init: 30, start: 30, finish: 30 },
+      });
+
+      await expect(client.ensureLoaded("zh-CN")).rejects.toMatchObject({
+        name: "TinyAsrError",
+        code: "worker-init-failed",
+        recoverableWithBrowserFallback: true,
+      });
+
+      expect(createdWorkers).toHaveLength(1);
+      expect(createdWorkers[0].terminated).toBe(true);
+
+      // 第二次调用应自动重建 Worker 并成功完成识别
+      await client.start("zh-CN", {});
+      expect(createdWorkers).toHaveLength(2);
+      const text = await client.stop();
+      expect(text).toBe("二次函数顶点坐标怎么求？");
+      await client.dispose();
+    });
+
+    it("重复调用 start() 时先释放上一次残留的 captureSession，防止麦克风轨道泄漏", async () => {
+      const stopFirst = vi.fn(async () => {});
+      const stopSecond = vi.fn(async () => {});
+      let count = 0;
+
+      const client = createTinyAsrClient({
+        createWorker: () => new FakeTinyAsrWorker(),
+        startMicCapture: async () => {
+          count += 1;
+          return { stop: count === 1 ? stopFirst : stopSecond };
+        },
+      });
+
+      await client.start("zh-CN", {});
+      expect(stopFirst).not.toHaveBeenCalled();
+
+      // 未调用 stop/cancel 直接再次 start()
+      await client.start("zh-CN", {});
+      expect(stopFirst).toHaveBeenCalledTimes(1);
+      expect(stopSecond).not.toHaveBeenCalled();
+
+      await client.dispose();
+      expect(stopSecond).toHaveBeenCalledTimes(1);
+    });
+
+    it("TinyASR Worker 主源连接超时自动切换 hf-mirror.com 镜像源并完成初始化", async () => {
+      const memory = new WebAssembly.Memory({ initial: 1 });
+      let bumpOffset = 512;
+      const mockExports: TinyAsrWasmExports = {
+        memory,
+        tinyasr_alloc: (size: number) => {
+          const ptr = bumpOffset;
+          bumpOffset += Math.max(8, Math.ceil(size / 8) * 8);
+          return ptr;
+        },
+        tinyasr_dealloc: vi.fn(),
+        tinyasr_clock: () => 0,
+        tinyasr_load: () => 7,
+        tinyasr_session_new: () => 0,
+        tinyasr_session_push: () => 0,
+        tinyasr_session_finish: () => 0,
+        tinyasr_session_free: () => {},
+      };
+
+      vi.spyOn(WebAssembly, "instantiate").mockImplementation((async () => ({
+        module: {} as WebAssembly.Module,
+        instance: { exports: mockExports as unknown as WebAssembly.Exports } as WebAssembly.Instance,
+      })) as unknown as typeof WebAssembly.instantiate);
+
+      const attemptedUrls: string[] = [];
+      const primaryAbortedSignals: boolean[] = [];
+
+      vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+        const url = String(input);
+        attemptedUrls.push(url);
+        const signal = init?.signal;
+
+        // 模拟境外主源（dkaraush.github.io / huggingface.co）永久挂起直到单源超时 abort
+        if (url.includes("dkaraush.github.io") || url.includes("huggingface.co")) {
+          return new Promise<Response>((_resolve, reject) => {
+            signal?.addEventListener("abort", () => {
+              primaryAbortedSignals.push(Boolean(signal.aborted));
+              reject(new DOMException("Aborted", "AbortError"));
+            });
+          });
+        }
+
+        // 国内镜像 hf-mirror.com 立即成功返回
+        if (url.endsWith(".wasm")) {
+          return Promise.resolve(new Response(new Uint8Array([0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0])));
+        }
+        return Promise.resolve(new Response(gzipSync(Buffer.from(`mirror:${url}`, "utf8"))));
+      });
+
+      const outMessages: TinyAsrWorkerOutMessage[] = [];
+      const runtime = createTinyAsrWorkerRuntime((msg) => outMessages.push(msg));
+      const assets = buildTinyAsrAssetUrls("zh-CN", {
+        ...resolveTinyAsrRuntimeConfig(),
+        sourceConnectTimeoutMs: 25,
+      });
+
+      await runtime.handleMessage({
+        type: "init",
+        requestId: 21,
+        locale: "zh-CN",
+        modelKey: assets.modelKey,
+        modelUrl: assets.modelUrl,
+        vadUrl: assets.vadUrl,
+        wasmUrl: assets.wasmUrl,
+        modelUrls: assets.modelUrls,
+        vadUrls: assets.vadUrls,
+        wasmUrls: assets.wasmUrls,
+        sourceConnectTimeoutMs: 25,
+        modelCacheKey: assets.modelCacheKey,
+        vadCacheKey: assets.vadCacheKey,
+        wasmCacheKey: assets.wasmCacheKey,
+        expectedModelBytes: assets.expectedModelBytes,
+        expectedVadBytes: assets.expectedVadBytes,
+        expectedWasmBytes: assets.expectedWasmBytes,
+      });
+
+      expect(primaryAbortedSignals).toEqual([true, true, true]);
+      expect(attemptedUrls.some((u) => u.includes("huggingface.co"))).toBe(true);
+      expect(attemptedUrls.some((u) => u.includes("hf-mirror.com"))).toBe(true);
+      expect(outMessages.some((m) => m.type === "ready" && m.requestId === 21)).toBe(true);
+      expect(outMessages.some((m) => m.type === "error")).toBe(false);
+    });
+
+    it("TinyASR Worker 下载中途收到 cancel 时立即中止在途 fetch、不写损坏缓存且不发送错误消息", async () => {
+      const cachePutSpy = vi.fn();
+      const mockCache = {
+        match: async () => undefined,
+        put: cachePutSpy,
+        keys: async () => [],
+      };
+      Object.defineProperty(globalThis, "caches", {
+        value: {
+          open: async () => mockCache,
+          delete: async () => true,
+        },
+        configurable: true,
+        writable: true,
+      });
+
+      let capturedSignal: AbortSignal | undefined;
+      let fetchStartedResolve!: () => void;
+      const fetchStarted = new Promise<void>((r) => {
+        fetchStartedResolve = r;
+      });
+
+      vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
+        capturedSignal = init?.signal ?? undefined;
+        fetchStartedResolve();
+        return new Promise<Response>((_resolve, reject) => {
+          capturedSignal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        });
+      });
+
+      const outMessages: TinyAsrWorkerOutMessage[] = [];
+      const runtime = createTinyAsrWorkerRuntime((msg) => outMessages.push(msg));
+      const assets = buildTinyAsrAssetUrls("zh-CN");
+
+      const initPromise = runtime.handleMessage({
+        type: "init",
+        requestId: 31,
+        locale: "zh-CN",
+        modelKey: assets.modelKey,
+        modelUrl: assets.modelUrl,
+        vadUrl: assets.vadUrl,
+        wasmUrl: assets.wasmUrl,
+        modelUrls: assets.modelUrls,
+        vadUrls: assets.vadUrls,
+        wasmUrls: assets.wasmUrls,
+        sourceConnectTimeoutMs: 5_000,
+        modelCacheKey: assets.modelCacheKey,
+        vadCacheKey: assets.vadCacheKey,
+        wasmCacheKey: assets.wasmCacheKey,
+        expectedModelBytes: assets.expectedModelBytes,
+        expectedVadBytes: assets.expectedVadBytes,
+        expectedWasmBytes: assets.expectedWasmBytes,
+      });
+
+      await fetchStarted;
+      expect(capturedSignal).toBeDefined();
+      expect(capturedSignal?.aborted).toBe(false);
+
+      await runtime.handleMessage({ type: "cancel" });
+      await initPromise;
+
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(cachePutSpy).not.toHaveBeenCalled();
+      expect(outMessages.some((m) => m.type === "error")).toBe(false);
+    });
+  });
+
+  describe("4b. 麦克风采集安全清理与同源静态 AudioWorklet 加固", () => {
+    const originalAudioWorkletNode = (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode;
+
+    afterEach(() => {
+      if (originalAudioWorkletNode === undefined) {
+        delete (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode;
+      } else {
+        (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode = originalAudioWorkletNode;
+      }
+    });
+
+    it("通过同源静态路径 /tinyasr-pcm-processor.js 加载 AudioWorklet，绝不使用 blob: URL", async () => {
+      const staticProcessorSrc = readRepoFile("public/tinyasr-pcm-processor.js");
+      expect(staticProcessorSrc).toContain("AudioWorkletProcessor");
+      expect(staticProcessorSrc).toContain('registerProcessor("trieduos-tinyasr-pcm-processor"');
+
+      const audioCaptureSrc = readRepoFile("src/client/lib/tinyasr/audio-capture.ts");
+      expect(audioCaptureSrc).not.toContain("URL.createObjectURL");
+      expect(audioCaptureSrc).not.toContain("new Blob(");
+      expect(TINYASR_WORKLET_MODULE_URL).toBe("/tinyasr-pcm-processor.js");
+
+      const addModuleMock = vi.fn(async () => {});
+      const trackStopMock = vi.fn();
+      const closeMock = vi.fn(async () => {});
+      const receivedChunks: Float32Array[] = [];
+      const workletPortHolder: { fn: ((ev: MessageEvent<Float32Array>) => void) | null } = {
+        fn: null,
+      };
+
+      class MockAudioWorkletNode {
+        port = {
+          set onmessage(fn: ((ev: MessageEvent<Float32Array>) => void) | null) {
+            workletPortHolder.fn = fn;
+          },
+          get onmessage() {
+            return workletPortHolder.fn;
+          },
+        };
+        connect = vi.fn();
+        disconnect = vi.fn();
+      }
+
+      class MockAudioContext {
+        sampleRate = 16_000;
+        state = "running";
+        destination = {};
+        audioWorklet = { addModule: addModuleMock };
+        createMediaStreamSource = vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() }));
+        createGain = vi.fn(() => ({ gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() }));
+        close = closeMock;
+        resume = vi.fn(async () => {});
+      }
+
+      Object.defineProperty(globalThis, "navigator", {
+        value: {
+          mediaDevices: {
+            getUserMedia: vi.fn(async () => ({
+              getTracks: () => [{ stop: trackStopMock }],
+            })),
+          },
+        },
+        configurable: true,
+        writable: true,
+      });
+      globalThis.window = {
+        AudioContext: MockAudioContext,
+      } as unknown as Window & typeof globalThis;
+      (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode = MockAudioWorkletNode;
+
+      const session = await startPcmMicrophoneCapture({
+        onPcmChunk: (chunk) => receivedChunks.push(chunk),
+      });
+
+      expect(addModuleMock).toHaveBeenCalledWith("/tinyasr-pcm-processor.js");
+      workletPortHolder.fn?.({ data: new Float32Array([0.25, -0.25]) } as MessageEvent<Float32Array>);
+      expect(receivedChunks).toHaveLength(1);
+      expect(receivedChunks[0].length).toBe(2);
+
+      await session.stop();
+      expect(trackStopMock).toHaveBeenCalledTimes(1);
+      expect(closeMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("new AudioContext({ sampleRate: 16000 }) 抛错时回退默认采样率并重采样，不可恢复异常时确保停止所有麦克风轨道并关闭 AudioContext", async () => {
+      // 场景 A: sampleRate: 16000 构造抛错 -> 回退默认 48kHz AudioContext 并重采样至 16kHz
+      const trackStopA = vi.fn();
+      const closeA = vi.fn(async () => {});
+      const receivedA: Float32Array[] = [];
+      const workletPortHolderA: { fn: ((ev: MessageEvent<Float32Array>) => void) | null } = {
+        fn: null,
+      };
+
+      class MockWorkletNodeA {
+        port = {
+          set onmessage(fn: ((ev: MessageEvent<Float32Array>) => void) | null) {
+            workletPortHolderA.fn = fn;
+          },
+          get onmessage() {
+            return workletPortHolderA.fn;
+          },
+        };
+        connect = vi.fn();
+        disconnect = vi.fn();
+      }
+
+      class FallbackSampleRateAudioContext {
+        sampleRate = 48_000;
+        state = "running";
+        destination = {};
+        audioWorklet = { addModule: vi.fn(async () => {}) };
+        createMediaStreamSource = vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() }));
+        createGain = vi.fn(() => ({ gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() }));
+        close = closeA;
+        resume = vi.fn(async () => {});
+
+        constructor(options?: AudioContextOptions) {
+          if (options?.sampleRate === 16_000) {
+            throw new DOMException("Unsupported sampleRate 16000", "NotSupportedError");
+          }
+        }
+      }
+
+      Object.defineProperty(globalThis, "navigator", {
+        value: {
+          mediaDevices: {
+            getUserMedia: vi.fn(async () => ({
+              getTracks: () => [{ stop: trackStopA }],
+            })),
+          },
+        },
+        configurable: true,
+        writable: true,
+      });
+      globalThis.window = {
+        AudioContext: FallbackSampleRateAudioContext,
+      } as unknown as Window & typeof globalThis;
+      (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode = MockWorkletNodeA;
+
+      const sessionA = await startPcmMicrophoneCapture({
+        onPcmChunk: (chunk) => receivedA.push(chunk),
+      });
+      workletPortHolderA.fn?.({ data: new Float32Array(480) } as MessageEvent<Float32Array>);
+      expect(receivedA).toHaveLength(1);
+      expect(receivedA[0].length).toBe(160); // 48 kHz -> 16 kHz 重采样
+      await sessionA.stop();
+      expect(trackStopA).toHaveBeenCalledTimes(1);
+      expect(closeA).toHaveBeenCalledTimes(1);
+
+      // 场景 B: createMediaStreamSource 抛出不可恢复异常 -> 必须停止所有 MediaStreamTrack 并关闭 AudioContext
+      const trackStopB1 = vi.fn();
+      const trackStopB2 = vi.fn();
+      const closeB = vi.fn(async () => {});
+
+      class BrokenAudioContext {
+        sampleRate = 48_000;
+        state = "running";
+        destination = {};
+        createMediaStreamSource = vi.fn(() => {
+          throw new Error("Hardware audio graph failed");
+        });
+        close = closeB;
+      }
+
+      Object.defineProperty(globalThis, "navigator", {
+        value: {
+          mediaDevices: {
+            getUserMedia: vi.fn(async () => ({
+              getTracks: () => [{ stop: trackStopB1 }, { stop: trackStopB2 }],
+            })),
+          },
+        },
+        configurable: true,
+        writable: true,
+      });
+      globalThis.window = {
+        AudioContext: BrokenAudioContext,
+      } as unknown as Window & typeof globalThis;
+
+      await expect(
+        startPcmMicrophoneCapture({ onPcmChunk: () => {} }),
+      ).rejects.toMatchObject({
+        name: "TinyAsrError",
+        code: "audio-capture",
+      });
+
+      expect(trackStopB1).toHaveBeenCalledTimes(1);
+      expect(trackStopB2).toHaveBeenCalledTimes(1);
+      expect(closeB).toHaveBeenCalledTimes(1);
     });
   });
 

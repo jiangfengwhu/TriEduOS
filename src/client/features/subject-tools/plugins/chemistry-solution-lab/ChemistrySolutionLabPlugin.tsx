@@ -7,6 +7,7 @@ import {
   createDefaultChemistrySolutionLabState,
   deserializeChemistrySolutionLabState,
 } from "../../state";
+import { SubjectToolWorkspaceLayout } from "../../SubjectToolWorkspaceLayout";
 import type {
   ChemistrySolutionLabState,
   ChemistrySolutionTab,
@@ -25,6 +26,15 @@ import {
   SOLUTE_PRESETS,
   solveSolutionConcentration,
 } from "./solution-engine";
+import { BalancingStoichiometryTab } from "./BalancingStoichiometryTab";
+import { EquilibriumElectrochemTab } from "./EquilibriumElectrochemTab";
+import { VseprPolarityTab } from "./VseprPolarityTab";
+
+type ExtendedChemistryTab =
+  | ChemistrySolutionTab
+  | "balancing"
+  | "vsepr"
+  | "equilibrium";
 
 function fmt(n: number, digits = 2): string {
   if (!Number.isFinite(n)) return "0.00";
@@ -52,6 +62,21 @@ export function ChemistrySolutionLabPlugin({
   const [state, setState] = useState<ChemistrySolutionLabState>(() =>
     deserializeChemistrySolutionLabState(initialState),
   );
+  // 扩展实验 Tab 保存在插件内部 React state，完全向后兼容原有 ChemistrySolutionLabState
+  const [extendedTab, setExtendedTab] = useState<ExtendedChemistryTab>(() => {
+    if (
+      initialState &&
+      typeof initialState === "object" &&
+      "activeTab" in initialState &&
+      typeof initialState.activeTab === "string"
+    ) {
+      const rawTab = initialState.activeTab;
+      if (rawTab === "balancing" || rawTab === "vsepr" || rawTab === "equilibrium") {
+        return rawTab;
+      }
+    }
+    return deserializeChemistrySolutionLabState(initialState).activeTab;
+  });
 
   const updateState = useCallback(
     (updater: (prev: ChemistrySolutionLabState) => ChemistrySolutionLabState) => {
@@ -130,14 +155,17 @@ export function ChemistrySolutionLabPlugin({
     <div className="space-y-4" data-testid="chemistry-solution-lab-plugin">
       {/* 顶部实验切换条 */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="化学溶液交互实验">
+        <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="化学交互实验全集">
           {(
             [
-              { id: "titration", label: "酸碱中和滴定与 pH 实时仿真" },
-              { id: "solubility", label: "溶液浓度配比与溶解度仿真" },
+              { id: "titration", label: "1. 酸碱滴定与 pH" },
+              { id: "solubility", label: "2. 溶液浓度与溶解度" },
+              { id: "balancing", label: "3. 方程式配平与化学计量" },
+              { id: "vsepr", label: "4. VSEPR 3D 构型与极性" },
+              { id: "equilibrium", label: "5. 化学平衡与电化学" },
             ] as const
           ).map((tab) => {
-            const active = state.activeTab === tab.id;
+            const active = extendedTab === tab.id;
             return (
               <Button
                 key={tab.id}
@@ -147,9 +175,15 @@ export function ChemistrySolutionLabPlugin({
                 size="sm"
                 variant={active ? "secondary" : "outline"}
                 data-testid={`chem-tab-${tab.id}`}
-                onClick={() =>
-                  updateState((prev) => ({ ...prev, activeTab: tab.id as ChemistrySolutionTab }))
-                }
+                onClick={() => {
+                  setExtendedTab(tab.id);
+                  if (tab.id === "titration" || tab.id === "solubility") {
+                    updateState((prev) => ({
+                      ...prev,
+                      activeTab: tab.id as ChemistrySolutionTab,
+                    }));
+                  }
+                }}
                 className={`h-7 px-2.5 text-xs ${active ? "border-ink-you font-bold" : ""}`}
               >
                 {tab.label}
@@ -173,12 +207,15 @@ export function ChemistrySolutionLabPlugin({
       </div>
 
       {/* ================= 实验 A：酸碱中和滴定与 pH ================= */}
-      {state.activeTab === "titration" ? (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12" data-testid="chem-titration-view">
-          <div className="space-y-3 lg:col-span-7">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+      {extendedTab === "titration" ? (
+        <SubjectToolWorkspaceLayout
+          testId="chem-titration-view"
+          controlsTestId="chem-titration-controls"
+          stage={
+            <>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-[5fr_7fr]">
               {/* 左侧 SVG 滴定管与烧杯 */}
-              <div className="overflow-hidden rounded-sm border border-line-soft bg-paper-shade/25 p-2 sm:col-span-5">
+              <div className="overflow-hidden rounded-sm border border-line-soft bg-paper-shade/25 p-2">
                 <svg
                   viewBox="0 0 210 240"
                   role="img"
@@ -277,7 +314,7 @@ export function ChemistrySolutionLabPlugin({
               </div>
 
               {/* 右侧 SVG pH 滴定曲线与等当点标定 */}
-              <div className="overflow-hidden rounded-sm border border-line-soft bg-paper-shade/25 p-2 sm:col-span-7">
+              <div className="overflow-hidden rounded-sm border border-line-soft bg-paper-shade/25 p-2">
                 <svg
                   viewBox={`0 0 ${CURVE_W} ${CURVE_H}`}
                   role="img"
@@ -429,11 +466,12 @@ export function ChemistrySolutionLabPlugin({
                 </div>
               </Paper>
             </div>
-          </div>
-
-          {/* 右侧：待测液、滴定剂、指示剂与体积滑块 */}
-          <div className="space-y-3 lg:col-span-5">
-            <Paper stock="paper" rules="none" seed="tit-ctrl" className="space-y-3 p-3.5">
+            </>
+          }
+          controls={
+            <>
+            {/* 左卡：待测液、滴定剂与酸碱指示剂选择 */}
+            <Paper stock="paper" rules="none" seed="tit-ctrl-left" className="space-y-3 p-3.5">
               <div className="flex items-center justify-between">
                 <span className="flex items-center gap-1.5 text-xs font-bold text-ink">
                   <FlaskConical className="size-3.5 text-ink-you" />
@@ -490,7 +528,37 @@ export function ChemistrySolutionLabPlugin({
                 </div>
               </div>
 
-              <div className="space-y-1 border-t border-line-soft pt-2">
+              <div className="space-y-1.5 border-t border-line-soft pt-2">
+                <div className="text-xs font-medium text-ink">酸碱指示剂</div>
+                <div className="flex flex-wrap gap-1">
+                  {INDICATOR_PRESETS.map((ind) => (
+                    <Button
+                      key={ind.id}
+                      type="button"
+                      size="sm"
+                      disabled={isReadonly}
+                      variant={state.titration.indicatorId === ind.id ? "secondary" : "outline"}
+                      onClick={() =>
+                        updateState((prev) => ({
+                          ...prev,
+                          titration: { ...prev.titration, indicatorId: ind.id as IndicatorId },
+                        }))
+                      }
+                      className="h-6 px-2 text-xs"
+                    >
+                      {ind.labelZh}
+                    </Button>
+                  ))}
+                </div>
+                <p className="text-xs text-ink-muted">{indicatorMeta.rangeNoteZh}</p>
+              </div>
+            </Paper>
+
+            {/* 右卡：滴定剂体积与稀释水量滑块 */}
+            <Paper stock="paper" rules="none" seed="tit-ctrl-right" className="space-y-3 p-3.5">
+              <div className="text-xs font-bold text-ink">滴定体积与稀释调节</div>
+
+              <div className="space-y-1">
                 <div className="flex justify-between text-xs">
                   <span>滴定剂滴加体积 V</span>
                   <span className="font-mono font-bold text-ink-you tabular-nums">
@@ -539,7 +607,7 @@ export function ChemistrySolutionLabPlugin({
                 ) : null}
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-1 border-t border-line-soft pt-2">
                 <div className="flex justify-between text-xs">
                   <span>加水稀释体积</span>
                   <span className="font-mono font-bold tabular-nums">+{state.titration.addedWaterMl} mL</span>
@@ -562,40 +630,19 @@ export function ChemistrySolutionLabPlugin({
                   className="h-2 w-full cursor-pointer accent-ink-you"
                 />
               </div>
-
-              <div className="space-y-1.5 border-t border-line-soft pt-2">
-                <div className="text-xs font-medium text-ink">酸碱指示剂</div>
-                <div className="flex flex-wrap gap-1">
-                  {INDICATOR_PRESETS.map((ind) => (
-                    <Button
-                      key={ind.id}
-                      type="button"
-                      size="sm"
-                      disabled={isReadonly}
-                      variant={state.titration.indicatorId === ind.id ? "secondary" : "outline"}
-                      onClick={() =>
-                        updateState((prev) => ({
-                          ...prev,
-                          titration: { ...prev.titration, indicatorId: ind.id as IndicatorId },
-                        }))
-                      }
-                      className="h-6 px-2 text-xs"
-                    >
-                      {ind.labelZh}
-                    </Button>
-                  ))}
-                </div>
-                <p className="text-xs text-ink-muted">{indicatorMeta.rangeNoteZh}</p>
-              </div>
             </Paper>
-          </div>
-        </div>
+            </>
+          }
+        />
       ) : null}
 
       {/* ================= 实验 B：溶液浓度配比与溶解度 ================= */}
-      {state.activeTab === "solubility" ? (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12" data-testid="chem-solubility-view">
-          <div className="space-y-3 lg:col-span-7">
+      {extendedTab === "solubility" ? (
+        <SubjectToolWorkspaceLayout
+          testId="chem-solubility-view"
+          controlsTestId="chem-solubility-controls"
+          stage={
+            <>
             {solResult.isSaturated ? (
               <div
                 role="alert"
@@ -738,11 +785,12 @@ export function ChemistrySolutionLabPlugin({
                 </div>
               </Paper>
             </div>
-          </div>
-
-          {/* 右侧：溶质选择与配比滑块 */}
-          <div className="space-y-3 lg:col-span-5">
-            <Paper stock="paper" rules="none" seed="sol-ctrl" className="space-y-3 p-3.5">
+            </>
+          }
+          controls={
+            <>
+            {/* 左卡：溶质选择与配比滑块 */}
+            <Paper stock="paper" rules="none" seed="sol-ctrl-left" className="space-y-3 p-3.5">
               <div className="flex items-center justify-between">
                 <span className="flex items-center gap-1.5 text-xs font-bold text-ink">
                   <Droplets className="size-3.5 text-ink-you" />
@@ -825,8 +873,12 @@ export function ChemistrySolutionLabPlugin({
                   className="h-2 w-full cursor-pointer accent-ink-you"
                 />
               </div>
+            </Paper>
 
-              <div className="space-y-1 border-t border-line-soft pt-2 text-xs text-ink-muted tabular-nums">
+            {/* 右卡：溶解度物性参考参数 */}
+            <Paper stock="paper" rules="none" seed="sol-ctrl-right" className="space-y-3 p-3.5">
+              <div className="text-xs font-bold text-ink">20°C 溶解度与饱和态参考</div>
+              <div className="space-y-1.5 text-xs text-ink-muted tabular-nums">
                 <div className="flex justify-between">
                   <span>摩尔质量 M</span>
                   <span className="font-mono text-ink">{fmt(solResult.solute.molarMassGPerMol)} g/mol</span>
@@ -841,9 +893,19 @@ export function ChemistrySolutionLabPlugin({
                 </div>
               </div>
             </Paper>
-          </div>
-        </div>
+            </>
+          }
+        />
       ) : null}
+
+      {/* ================= 实验 C：化学方程式配平与化学计量 ================= */}
+      {extendedTab === "balancing" ? <BalancingStoichiometryTab isReadonly={isReadonly} /> : null}
+
+      {/* ================= 实验 D：分子空间构型（VSEPR）与键极性 ================= */}
+      {extendedTab === "vsepr" ? <VseprPolarityTab isReadonly={isReadonly} /> : null}
+
+      {/* ================= 实验 E：化学平衡（勒夏特列）与原电池/电解池 ================= */}
+      {extendedTab === "equilibrium" ? <EquilibriumElectrochemTab isReadonly={isReadonly} /> : null}
     </div>
   );
 }

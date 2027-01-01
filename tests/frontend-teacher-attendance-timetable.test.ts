@@ -1,11 +1,21 @@
-import { describe, expect, it } from "vitest";
-import type { ClassAttendanceResponse, TimetableSlot } from "../src/shared/types";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import type {
+  ClassAttendanceResponse,
+  TimetableDateOverride,
+  TimetableSlot,
+} from "../src/shared/types";
 import {
+  buildAttendanceDateSlots,
   buildAttendanceRollCallEntries,
   buildSlotByCellKeyMap,
   buildTimetableCellKey,
+  getDayOfWeekFromDateString,
   mergeDisplayPeriods,
   normalizeTimetablePeriod,
+  pickDefaultAttendanceSlotId,
+  refreshAfterLeaveBatchCommit,
 } from "../src/client/features/teacher/TeacherAttendanceTimetableView";
 
 function makeSlot(overrides: Partial<TimetableSlot>): TimetableSlot {
@@ -300,5 +310,216 @@ describe("TeacherAttendanceTimetableView — 周课表节次规范化去重与�
     expect(slotMap.get(buildTimetableCellKey("Mon", "P1"))?.id).toBe("slot_p1_bilingual");
     expect(slotMap.get(buildTimetableCellKey("Mon", "早读"))?.id).toBe("slot_morning");
     expect(slotMap.get(buildTimetableCellKey("Thu", "晚自习"))?.id).toBe("slot_evening");
+  });
+});
+
+function makeOverride(overrides: Partial<TimetableDateOverride>): TimetableDateOverride {
+  return {
+    id: overrides.id ?? "ov_1",
+    schoolId: overrides.schoolId ?? "sch_1",
+    classId: overrides.classId ?? "cls_mid_8a",
+    baseSlotId: overrides.baseSlotId ?? null,
+    overrideDate: overrides.overrideDate ?? "2026-12-30",
+    overrideType: overrides.overrideType ?? "substitute",
+    teacherUserId: overrides.teacherUserId ?? "usr_teacher_2",
+    periodLabel: overrides.periodLabel ?? "第1节",
+    startTime: overrides.startTime ?? "08:00",
+    endTime: overrides.endTime ?? "08:45",
+    subject: overrides.subject ?? "数学",
+    room: overrides.room ?? "302",
+    reason: overrides.reason ?? "",
+    createdBy: overrides.createdBy ?? "usr_teacher_1",
+    createdAt: overrides.createdAt ?? "2026-12-28T00:00:00Z",
+    updatedAt: overrides.updatedAt ?? "2026-12-28T00:00:00Z",
+  };
+}
+
+describe("TeacherAttendanceTimetableView — 按节次点名课表联动与自动默认", () => {
+  it("getDayOfWeekFromDateString 本地解析 YYYY-MM-DD 为对应星期", () => {
+    expect(getDayOfWeekFromDateString("2026-12-28")).toBe("Mon");
+    expect(getDayOfWeekFromDateString("2026-12-30")).toBe("Wed");
+    expect(getDayOfWeekFromDateString("2027-01-03")).toBe("Sun");
+    expect(getDayOfWeekFromDateString("invalid")).toBeNull();
+  });
+
+  it("buildAttendanceDateSlots 按所选日期星期过滤课节、叠加调/代/停课标记并按 startTime 升序排列", () => {
+    const slots: TimetableSlot[] = [
+      makeSlot({
+        id: "slot_wed_p4",
+        dayOfWeek: "Wed",
+        periodLabel: "第4节",
+        startTime: "10:55",
+        endTime: "11:40",
+        subject: "物理",
+      }),
+      makeSlot({
+        id: "slot_wed_p1",
+        dayOfWeek: "Wed",
+        periodLabel: "第1节",
+        startTime: "08:00",
+        endTime: "08:45",
+        subject: "语文",
+      }),
+      makeSlot({
+        id: "slot_wed_p2",
+        dayOfWeek: "Wed",
+        periodLabel: "第2节 / P2",
+        startTime: "08:55",
+        endTime: "09:40",
+        subject: "数学",
+      }),
+      makeSlot({
+        id: "slot_thu_p1",
+        dayOfWeek: "Thu",
+        periodLabel: "第1节",
+        startTime: "08:00",
+        endTime: "08:45",
+        subject: "英语",
+      }),
+    ];
+
+    const overrides: TimetableDateOverride[] = [
+      makeOverride({
+        id: "ov_cancel_p1",
+        baseSlotId: "slot_wed_p1",
+        overrideDate: "2026-12-30",
+        overrideType: "cancelled",
+        periodLabel: "第1节",
+      }),
+      makeOverride({
+        id: "ov_reschedule_p4",
+        baseSlotId: "slot_wed_p4",
+        overrideDate: "2026-12-30",
+        overrideType: "reschedule",
+        periodLabel: "第4节",
+        startTime: "10:15",
+        endTime: "11:00",
+        subject: "物理实验",
+      }),
+    ];
+
+    const result = buildAttendanceDateSlots(slots, overrides, "2026-12-30");
+    expect(result.map((r) => r.slotId)).toEqual(["slot_wed_p1", "slot_wed_p2", "slot_wed_p4"]);
+    expect(result[0]).toMatchObject({
+      slotId: "slot_wed_p1",
+      isCancelled: true,
+      overrideLabel: "停课",
+    });
+    expect(result[0]?.displayLabel).toContain("（停课）");
+    expect(result[1]).toMatchObject({
+      slotId: "slot_wed_p2",
+      periodLabel: "第2节",
+      isCancelled: false,
+      overrideLabel: null,
+    });
+    expect(result[2]).toMatchObject({
+      slotId: "slot_wed_p4",
+      startTime: "10:15",
+      endTime: "11:00",
+      subject: "物理实验",
+      overrideLabel: "调课",
+    });
+    expect(result[2]?.displayLabel).toContain("（调课）");
+
+    // 无排课日期（周日）返回空数组
+    expect(buildAttendanceDateSlots(slots, overrides, "2027-01-03")).toEqual([]);
+  });
+
+  it("pickDefaultAttendanceSlotId 今日自动匹配当前或下一节非停课课节，非今日或无排课回落全天汇总", () => {
+    const slots: TimetableSlot[] = [
+      makeSlot({
+        id: "slot_p1",
+        dayOfWeek: "Wed",
+        periodLabel: "第1节",
+        startTime: "08:00",
+        endTime: "08:45",
+        subject: "语文",
+      }),
+      makeSlot({
+        id: "slot_p2",
+        dayOfWeek: "Wed",
+        periodLabel: "第2节",
+        startTime: "08:55",
+        endTime: "09:40",
+        subject: "数学",
+      }),
+      makeSlot({
+        id: "slot_p4",
+        dayOfWeek: "Wed",
+        periodLabel: "第4节",
+        startTime: "10:55",
+        endTime: "11:40",
+        subject: "物理",
+      }),
+    ];
+    const overrides: TimetableDateOverride[] = [
+      makeOverride({
+        id: "ov_cancel_p1",
+        baseSlotId: "slot_p1",
+        overrideDate: "2026-12-30",
+        overrideType: "cancelled",
+      }),
+    ];
+    const daySlots = buildAttendanceDateSlots(slots, overrides, "2026-12-30");
+
+    // 今日 08:10：第1节已停课，自动跳过并选中下一节第2节
+    expect(pickDefaultAttendanceSlotId(daySlots, "2026-12-30", new Date(2026, 11, 30, 8, 10))).toBe(
+      "slot_p2",
+    );
+    // 今日 09:10：正处于第2节时间段
+    expect(pickDefaultAttendanceSlotId(daySlots, "2026-12-30", new Date(2026, 11, 30, 9, 10))).toBe(
+      "slot_p2",
+    );
+    // 今日 10:00：课间自动选中下一节第4节
+    expect(
+      pickDefaultAttendanceSlotId(daySlots, "2026-12-30", new Date(2026, 11, 30, 10, 0)),
+    ).toBe("slot_p4");
+    // 今日 16:00：课节已全部结束，回落当日最近一节
+    expect(
+      pickDefaultAttendanceSlotId(daySlots, "2026-12-30", new Date(2026, 11, 30, 16, 0)),
+    ).toBe("slot_p4");
+    // 非今日日期回落全天汇总
+    expect(pickDefaultAttendanceSlotId(daySlots, "2026-12-30", new Date(2026, 11, 31, 9, 10))).toBe(
+      "",
+    );
+    // 无排课日期回落全天汇总
+    expect(pickDefaultAttendanceSlotId([], "2027-01-03", new Date(2027, 0, 3, 9, 10))).toBe("");
+  });
+
+  it("refreshAfterLeaveBatchCommit 在选中课节时透传 timetableSlotId", async () => {
+    const fetchLeaves = vi.fn().mockResolvedValue({ leaveRequests: [] });
+    const fetchAttendance = vi.fn().mockResolvedValue({
+      classId: "cls_mid_8a",
+      date: "2026-12-30",
+      students: [],
+      records: [],
+    });
+
+    await refreshAfterLeaveBatchCommit({
+      classId: "cls_mid_8a",
+      decision: "approved",
+      approvedItems: [{ startDate: "2026-12-30", endDate: "2026-12-30" }],
+      attendanceDate: "2026-12-30",
+      timetableSlotId: "slot_wed_p2",
+      fetchLeaves,
+      fetchAttendance,
+    });
+
+    expect(fetchAttendance).toHaveBeenCalledWith("cls_mid_8a", {
+      date: "2026-12-30",
+      timetableSlotId: "slot_wed_p2",
+    });
+  });
+
+  it("源码护栏：考勤工具栏具备课节选择器、透传 timetableSlotId/periodLabel 且使用 rules=\"none\"", () => {
+    const src = readFileSync(
+      resolve(__dirname, "../src/client/features/teacher/TeacherAttendanceTimetableView.tsx"),
+      "utf8",
+    );
+    expect(src).toContain('data-testid="attendance-slot-select"');
+    expect(src).toContain("timetableSlotId: selectedAttendanceSlot.slotId");
+    expect(src).toContain("periodLabel: selectedAttendanceSlot.periodLabel");
+    expect(src).toContain("exportClassAttendanceCsv");
+    expect(src).toContain('rules="none" seed="attendance-rollcall-paper"');
   });
 });

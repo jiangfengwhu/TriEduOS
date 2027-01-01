@@ -194,6 +194,11 @@ export const en: TranslationDictionary = {
     REFUND_WINDOW_EXPIRED: "The self-service refund window has expired.",
     FAMILY_PACK_ALREADY_USED: "Used family AI packs are not eligible for refund.",
     PLAN_NOT_ACTIVE: "Only active paid subscriptions can schedule plan changes.",
+    PLATFORM_FINANCE_FORBIDDEN: "Only platform finance reviewers can access corporate PO review endpoints.",
+    CORPORATE_PO_FINANCE_REVIEW_REQUIRED: "Corporate PO orders must be verified by platform finance reviewers; school admins cannot self-confirm.",
+    SEPARATION_OF_DUTIES_VIOLATION: "Separation of duties conflict: the finance reviewer cannot be the order creator or proof submitter.",
+    BANK_TRANSACTION_NO_REQUIRED: "A verified bank transaction number is required to confirm a corporate PO order.",
+    INVALID_REJECTION_REASON: "A clear rejection reason is required when rejecting a corporate payment proof.",
   },
   staffOnboarding: {
     bootstrapBannerTitle: "No formal school initialized yet",

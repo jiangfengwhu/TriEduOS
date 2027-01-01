@@ -2054,6 +2054,15 @@ export interface AwardBehaviorRequest {
   notifyParents?: boolean;
 }
 
+export interface CreateBehaviorRuleRequest {
+  labelZh: string;
+  labelEn?: string;
+  category: BehaviorCategory;
+  defaultDelta: number;
+  icon?: string;
+  scope?: "class" | "school";
+}
+
 export type EncouragementTargetType = "behavior_log" | "assignment";
 export type EncouragementReactionType = "flower" | "heart" | "clap";
 
@@ -3388,6 +3397,30 @@ export interface KnowledgeGraphResponse {
   };
 }
 
+export interface OerQuestionItem {
+  id: string;
+  sourceId: string;
+  sourceName: string;
+  contentLicense: string;
+  externalId: string;
+  subjectCode: string;
+  difficulty: string;
+  questionText: string;
+  options: string[];
+  answerKey: string;
+  explanation: string;
+  knowledgePointRoutes: string[];
+  knowledgeNodeId?: string | null;
+  locale: string;
+  createdAt: string;
+}
+
+export interface OerQuestionsQuery {
+  subjectCode?: string;
+  difficulty?: string;
+  knowledgeNodeId?: string;
+}
+
 // -------------------- Loop 9: Leave Requests, Rich Messaging, Profile/Sessions & Notifications --------------------
 
 export type LeaveType = "sick" | "personal";
@@ -3502,7 +3535,8 @@ export type NotificationCategory =
   | "announcement"
   | "attendance"
   | "message"
-  | "agent";
+  | "agent"
+  | "conference";
 
 export type NotificationSeverity = "info" | "warning" | "urgent";
 
@@ -3667,6 +3701,8 @@ export interface RegisterParseDocumentRequest {
   textbookId?: string | null;
   chapterId?: string | null;
   preparsedChunks?: PreparsedChunkInput[];
+  outline?: DocumentOutlineItem[];
+  summaryText?: string;
   preparsedOutline?: DocumentOutlineItem[];
   preparsedSummary?: string;
   pageCount?: number;
@@ -4224,6 +4260,48 @@ export interface CollectRubricFromAssignmentPayload {
   subjectCode?: string;
   gradeLevel?: number | null;
 }
+
+export type TeacherMessageTemplateScope = "personal" | "school";
+
+export type TeacherMessageTemplateCategory =
+  | "homework"
+  | "leave"
+  | "praise"
+  | "activity"
+  | "general";
+
+export interface TeacherMessageTemplateItem {
+  id: string;
+  schoolId: string;
+  creatorUserId: string;
+  creatorName?: string;
+  scope: TeacherMessageTemplateScope;
+  category: TeacherMessageTemplateCategory;
+  title: string;
+  content: string;
+  isPinned: boolean;
+  usageCount: number;
+  createdAt: string;
+  updatedAt: string;
+  /** True only for client-side built-in K12 starter templates */
+  isDefault?: boolean;
+}
+
+export interface TeacherMessageTemplateListFilter {
+  scope?: "all" | TeacherMessageTemplateScope;
+  category?: "all" | TeacherMessageTemplateCategory;
+  q?: string;
+}
+
+export interface CreateTeacherMessageTemplatePayload {
+  scope?: TeacherMessageTemplateScope;
+  category?: TeacherMessageTemplateCategory;
+  title: string;
+  content: string;
+  isPinned?: boolean;
+}
+
+export type UpdateTeacherMessageTemplatePayload = Partial<CreateTeacherMessageTemplatePayload>;
 
 export interface QuestionAnalyticsOptionItem {
   option: string;

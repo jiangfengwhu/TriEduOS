@@ -212,6 +212,11 @@ function subViewEquals(
   );
 }
 
+function getCurrentFullUrl(): string {
+  if (typeof window === "undefined") return "";
+  return `${window.location.pathname}${window.location.search}${window.location.hash}`;
+}
+
 export function WorkspaceRouteProvider({
   mode = "app-shell",
   role,
@@ -244,6 +249,8 @@ export function WorkspaceRouteProvider({
   const invalidNotifiedRef = useRef<string | null>(null);
   const lastRoleRef = useRef<WorkspaceRole>(role);
   const lastUserRoleRef = useRef<AuthUser["role"] | undefined>(userRole);
+  const lastCommittedUrlRef = useRef<string>(getCurrentFullUrl());
+  const isRestoringUrlRef = useRef(false);
 
   // 初始化时若发现未授权或失效的 subview，优雅回退并提示
   useEffect(() => {
@@ -258,6 +265,7 @@ export function WorkspaceRouteProvider({
           window.location.search,
         );
         window.history.replaceState(null, "", cleanUrl);
+        lastCommittedUrlRef.current = cleanUrl;
       }
       onInvalidSubView?.(check.invalidSubview);
     }
@@ -272,6 +280,7 @@ export function WorkspaceRouteProvider({
     setUrlSubView(null);
     setEntries([]);
     setPendingLeaveConfirm(null);
+    lastCommittedUrlRef.current = getCurrentFullUrl();
   }, [role, userRole]);
 
   const syncSubViewUrl = useCallback(
@@ -320,8 +329,11 @@ export function WorkspaceRouteProvider({
         );
       }
 
-      const currentFull = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-      if (currentFull === nextUrl) return;
+      const currentFull = getCurrentFullUrl();
+      if (currentFull === nextUrl) {
+        lastCommittedUrlRef.current = nextUrl;
+        return;
+      }
 
       try {
         if (options?.replace) {
@@ -329,6 +341,7 @@ export function WorkspaceRouteProvider({
         } else {
           window.history.pushState(null, "", nextUrl);
         }
+        lastCommittedUrlRef.current = nextUrl;
       } catch {
         // 忽略受限环境（如 about:blank）下的 history API 异常
       }
@@ -340,27 +353,87 @@ export function WorkspaceRouteProvider({
   useEffect(() => {
     if (typeof window === "undefined") return;
 
+    const restoreUrlSafely = (restoreUrl: string, currentUrl: string) => {
+      if (!restoreUrl || restoreUrl === currentUrl) return;
+      isRestoringUrlRef.current = true;
+      try {
+        window.history.pushState(null, "", restoreUrl);
+      } catch {
+        // ignore
+      } finally {
+        isRestoringUrlRef.current = false;
+      }
+    };
+
+    const replaceUrlSafely = (nextUrl: string) => {
+      if (!nextUrl || nextUrl === getCurrentFullUrl()) return;
+      isRestoringUrlRef.current = true;
+      try {
+        window.history.replaceState(null, "", nextUrl);
+      } catch {
+        // ignore
+      } finally {
+        isRestoringUrlRef.current = false;
+      }
+    };
+
     const handleLocationChange = () => {
+      if (isRestoringUrlRef.current) return;
+      const targetUrl = getCurrentFullUrl();
+
       if (mode === "standalone") {
         const parsed = parseStandaloneHashSubView(window.location.hash);
         const nextSubView: WorkspaceSubViewState | null = parsed?.subview
           ? { subview: parsed.subview, entityId: parsed.entityId, subtab: parsed.subtab }
           : null;
-        urlSubViewRef.current = nextSubView;
-        setUrlSubView((prev) => (subViewEquals(prev, nextSubView) ? prev : nextSubView));
+        const allowedSet = new Set<string>();
+        if (nextSubView?.subview) allowedSet.add(nextSubView.subview);
 
-        // 通知已挂载但不再匹配新 URL 的栈顶二级视图关闭
-        const currentEntries = entriesRef.current;
-        if (currentEntries.length > 0) {
-          const allowedSet = new Set<string>();
-          if (nextSubView?.subview) allowedSet.add(nextSubView.subview);
-          for (let i = currentEntries.length - 1; i >= 0; i -= 1) {
-            const item = currentEntries[i];
-            if (!allowedSet.has(item.subview)) {
-              item.onRequestClose();
+        const applyStandaloneNavigation = (shouldApplyTargetUrl: boolean) => {
+          if (shouldApplyTargetUrl) {
+            replaceUrlSafely(targetUrl);
+          }
+          urlSubViewRef.current = nextSubView;
+          setUrlSubView((prev) => (subViewEquals(prev, nextSubView) ? prev : nextSubView));
+
+          // 通知已挂载但不再匹配新 URL 的栈顶二级视图关闭
+          const latestEntries = entriesRef.current;
+          if (latestEntries.length > 0) {
+            for (let i = latestEntries.length - 1; i >= 0; i -= 1) {
+              const item = latestEntries[i];
+              if (!allowedSet.has(item.subview)) {
+                item.onRequestClose();
+              }
             }
           }
+          lastCommittedUrlRef.current = getCurrentFullUrl();
+        };
+
+        const currentEntries = entriesRef.current;
+        const dirtyEntry = [...currentEntries]
+          .reverse()
+          .find((item) => !allowedSet.has(item.subview) && item.isDirty);
+
+        if (dirtyEntry) {
+          restoreUrlSafely(lastCommittedUrlRef.current, targetUrl);
+          prefetchWorkspaceDirtyLeaveDialog();
+          let confirmed = false;
+          setPendingLeaveConfirm({
+            title: dirtyEntry.dirtyConfirmTitle ?? "有未保存的更改，确认离开当前工作区？",
+            description:
+              dirtyEntry.dirtyConfirmDescription ??
+              "当前表单或编辑内容尚未保存，离开后未保存的修改可能会丢失。",
+            onConfirm: () => {
+              if (confirmed) return;
+              confirmed = true;
+              setPendingLeaveConfirm(null);
+              applyStandaloneNavigation(true);
+            },
+          });
+          return;
         }
+
+        applyStandaloneNavigation(false);
         return;
       }
 
@@ -380,17 +453,8 @@ export function WorkspaceRouteProvider({
       );
       const hasTabChange = Boolean(parsed.tab && parsed.tab !== activeTab);
 
-      if (
-        hasRoleMismatch ||
-        hasInvalidRole ||
-        hasPathEntityId ||
-        hasNonCanonicalTab ||
-        hasTabChange
-      ) {
-        onUrlTabChange?.(parsed.tab ?? "overview", parsed);
-      }
-
       let nextSubView: WorkspaceSubViewState | null = null;
+      let invalidSubViewToNotify: string | null = null;
       if (parsed.subview && !hasRoleMismatch && !hasInvalidRole) {
         if (isSubViewAllowedForRole(role, parsed.subview, userRole)) {
           nextSubView = {
@@ -400,36 +464,81 @@ export function WorkspaceRouteProvider({
             parentSubview: parsed.parentSubview,
           };
         } else {
+          invalidSubViewToNotify = parsed.subview;
+        }
+      }
+
+      const keepSubViews = new Set<string>();
+      if (nextSubView?.subview) keepSubViews.add(nextSubView.subview);
+      if (nextSubView?.parentSubview) keepSubViews.add(nextSubView.parentSubview);
+
+      const applyAppShellNavigation = (shouldApplyTargetUrl: boolean) => {
+        if (shouldApplyTargetUrl) {
+          replaceUrlSafely(targetUrl);
+        }
+
+        if (
+          hasRoleMismatch ||
+          hasInvalidRole ||
+          hasPathEntityId ||
+          hasNonCanonicalTab ||
+          hasTabChange
+        ) {
+          onUrlTabChange?.(parsed.tab ?? "overview", parsed);
+        }
+
+        if (invalidSubViewToNotify) {
           const cleanUrl = buildWorkspaceHashUrl(
             { role, tab: activeTab },
             window.location.pathname,
             window.location.search,
           );
-          try {
-            window.history.replaceState(null, "", cleanUrl);
-          } catch {
-            // ignore
-          }
-          onInvalidSubView?.(parsed.subview);
+          replaceUrlSafely(cleanUrl);
+          onInvalidSubView?.(invalidSubViewToNotify);
         }
-      }
 
-      urlSubViewRef.current = nextSubView;
-      setUrlSubView((prev) => (subViewEquals(prev, nextSubView) ? prev : nextSubView));
+        urlSubViewRef.current = nextSubView;
+        setUrlSubView((prev) => (subViewEquals(prev, nextSubView) ? prev : nextSubView));
 
-      // 若浏览器后退导致当前栈顶二级视图已不在新 URL 中，通知其关闭
+        // 若浏览器后退导致当前栈顶二级视图已不在新 URL 中，通知其关闭
+        const latestEntries = entriesRef.current;
+        if (latestEntries.length > 0) {
+          for (let i = latestEntries.length - 1; i >= 0; i -= 1) {
+            const item = latestEntries[i];
+            if (!keepSubViews.has(item.subview)) {
+              item.onRequestClose();
+            }
+          }
+        }
+
+        lastCommittedUrlRef.current = getCurrentFullUrl();
+      };
+
       const currentEntries = entriesRef.current;
-      if (currentEntries.length > 0) {
-        const keepSubViews = new Set<string>();
-        if (nextSubView?.subview) keepSubViews.add(nextSubView.subview);
-        if (nextSubView?.parentSubview) keepSubViews.add(nextSubView.parentSubview);
-        for (let i = currentEntries.length - 1; i >= 0; i -= 1) {
-          const item = currentEntries[i];
-          if (!keepSubViews.has(item.subview)) {
-            item.onRequestClose();
-          }
-        }
+      const dirtyEntry = [...currentEntries]
+        .reverse()
+        .find((item) => !keepSubViews.has(item.subview) && item.isDirty);
+
+      if (dirtyEntry) {
+        restoreUrlSafely(lastCommittedUrlRef.current, targetUrl);
+        prefetchWorkspaceDirtyLeaveDialog();
+        let confirmed = false;
+        setPendingLeaveConfirm({
+          title: dirtyEntry.dirtyConfirmTitle ?? "有未保存的更改，确认离开当前工作区？",
+          description:
+            dirtyEntry.dirtyConfirmDescription ??
+            "当前表单或编辑内容尚未保存，离开后未保存的修改可能会丢失。",
+          onConfirm: () => {
+            if (confirmed) return;
+            confirmed = true;
+            setPendingLeaveConfirm(null);
+            applyAppShellNavigation(true);
+          },
+        });
+        return;
       }
+
+      applyAppShellNavigation(false);
     };
 
     window.addEventListener("popstate", handleLocationChange);

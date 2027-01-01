@@ -252,16 +252,13 @@ func (h *ObservabilityHandler) requireAdminScopedAccess(c *gin.Context, rawScope
 			return user, "", repository.ErrorScopeSystem, canSystem, true
 		}
 		if trimmedRaw == repository.ErrorScopeSchool {
-			h.writeError(c, apierror.Forbidden("SCHOOL_SCOPE_REQUIRED", "当前平台超管未绑定所属学校，仅支持查看 system 范围异常"))
+			h.writeError(c, apierror.Forbidden("SCHOOL_SCOPE_REQUIRED", "当前平台超管未绑定所属学校，仅支持查看 system 或 all 范围异常"))
 			return nil, "", "", false, false
 		}
 		parsedScope, err := parseObservabilityScope(rawScope)
 		if err != nil {
 			h.writeError(c, err)
 			return nil, "", "", false, false
-		}
-		if parsedScope == repository.ErrorScopeAll {
-			parsedScope = repository.ErrorScopeSystem
 		}
 		return user, "", parsedScope, canSystem, true
 	}
@@ -332,6 +329,7 @@ func (h *ObservabilityHandler) listErrorGroups(c *gin.Context) {
 		"summary":              summary,
 		"canAccessSystemScope": canSystem,
 		"scope":                scope,
+		"hasBoundSchool":       schoolID != "",
 	}, nil)
 }
 
@@ -449,11 +447,12 @@ func (h *ObservabilityHandler) listErrorEvents(c *gin.Context) {
 
 	events, total, err := h.svc.ListErrorEvents(c.Request.Context(), filter)
 	h.writeJSON(c, http.StatusOK, gin.H{
-		"events": events,
-		"total":  total,
-		"limit":  filter.Limit,
-		"offset": filter.Offset,
-		"scope":  scope,
+		"events":         events,
+		"total":          total,
+		"limit":          filter.Limit,
+		"offset":         filter.Offset,
+		"scope":          scope,
+		"hasBoundSchool": schoolID != "",
 	}, err)
 }
 

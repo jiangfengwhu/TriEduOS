@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -125,7 +126,37 @@ func (s *stubBillingStore) ListSchoolBillingOrders(_ context.Context, schoolID s
 	return out, nil
 }
 
-func (s *stubBillingStore) SubmitOrderPaymentProof(_ context.Context, schoolID, orderID, proofRef, proofNote string) (*repository.SchoolBillingOrder, error) {
+func (s *stubBillingStore) GetBillingOrderByID(_ context.Context, orderID string) (*repository.SchoolBillingOrder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o, ok := s.orders[orderID]
+	if !ok {
+		return nil, nil
+	}
+	cp := o
+	return &cp, nil
+}
+
+func (s *stubBillingStore) ListCorporatePOOrdersForReview(_ context.Context, filter repository.CorporatePOReviewFilter) ([]repository.SchoolBillingOrder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]repository.SchoolBillingOrder, 0)
+	for _, o := range s.orders {
+		if o.PaymentMethod != "corporate_po" {
+			continue
+		}
+		if filter.SchoolID != "" && o.SchoolID != filter.SchoolID {
+			continue
+		}
+		if filter.Status != "" && o.Status != filter.Status {
+			continue
+		}
+		out = append(out, o)
+	}
+	return out, nil
+}
+
+func (s *stubBillingStore) SubmitOrderPaymentProof(_ context.Context, schoolID, orderID, proofRef, proofNote, submittedBy string) (*repository.SchoolBillingOrder, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	o, ok := s.orders[orderID]
@@ -134,8 +165,42 @@ func (s *stubBillingStore) SubmitOrderPaymentProof(_ context.Context, schoolID, 
 	}
 	o.PaymentProofRef = proofRef
 	o.PaymentProofNote = proofNote
+	if submittedBy != "" {
+		sb := submittedBy
+		o.ProofSubmittedBy = &sb
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	o.ProofSubmittedAt = &now
+	o.ProofRejectionReason = ""
 	o.Status = "proof_submitted"
 	s.orders[orderID] = o
+	cp := o
+	return &cp, nil
+}
+
+func (s *stubBillingStore) RejectOrderPaymentProof(_ context.Context, in repository.RejectOrderPaymentProofInput) (*repository.SchoolBillingOrder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o, ok := s.orders[in.OrderID]
+	if !ok || o.SchoolID != in.SchoolID || o.Status != "proof_submitted" {
+		return nil, apierror.Conflict("ORDER_STATE_INVALID", "invalid state")
+	}
+	ts := in.RejectedAt.UTC().Format(time.RFC3339)
+	rb := in.RejectedBy
+	o.Status = "proof_rejected"
+	o.ProofRejectedAt = &ts
+	o.ProofRejectedBy = &rb
+	o.ProofRejectionReason = in.Reason
+	o.FinanceReviewedBy = &rb
+	o.FinanceReviewedAt = &ts
+	o.ProofRejectionHistory = append(o.ProofRejectionHistory, repository.CorporateProofRejectionRecord{
+		RejectedAt:       ts,
+		RejectedBy:       in.RejectedBy,
+		RejectedByName:   in.RejectedByName,
+		Reason:           in.Reason,
+		RejectedProofRef: o.PaymentProofRef,
+	})
+	s.orders[in.OrderID] = o
 	cp := o
 	return &cp, nil
 }
@@ -165,6 +230,21 @@ func (s *stubBillingStore) CompleteBillingOrderAndApplyPlan(_ context.Context, i
 	pEnd := in.PeriodEnd.UTC().Format(time.RFC3339)
 	o.Status = "paid"
 	o.ProviderTradeNo = in.ProviderTradeNo
+	if in.ConfirmedBy != "" {
+		cb := in.ConfirmedBy
+		o.ConfirmedBy = &cb
+	}
+	if in.FinanceReviewedBy != "" {
+		frb := in.FinanceReviewedBy
+		o.FinanceReviewedBy = &frb
+	}
+	if in.FinanceReviewedAt != nil && !in.FinanceReviewedAt.IsZero() {
+		fra := in.FinanceReviewedAt.UTC().Format(time.RFC3339)
+		o.FinanceReviewedAt = &fra
+	}
+	if in.BankTransactionNo != "" {
+		o.BankTransactionNo = in.BankTransactionNo
+	}
 	o.PaidAt = &paidAt
 	o.PeriodStart = &pStart
 	o.PeriodEnd = &pEnd
@@ -256,36 +336,156 @@ func (s *stubBillingStore) RevokeSchoolPlanChange(_ context.Context, schoolID, _
 func (s *stubBillingStore) ApplyDueScheduledPlanChanges(_ context.Context, now time.Time) ([]repository.AppliedScheduledPlanChange, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	nowUTC := now.UTC()
 	var out []repository.AppliedScheduledPlanChange
 	for sid, p := range s.plans {
-		if (!p.CancelAtPeriodEnd && p.ScheduledPlanTier == nil) || p.CurrentPeriodEnd == nil {
+		if p.Status != "active" || (!p.CancelAtPeriodEnd && p.ScheduledPlanTier == nil) || p.CurrentPeriodEnd == nil {
 			continue
 		}
 		endT, err := time.Parse(time.RFC3339, *p.CurrentPeriodEnd)
-		if err != nil || endT.After(now) {
+		if err != nil || endT.After(nowUTC) {
 			continue
 		}
 		fromCode := p.PlanCode
-		toCode := "free"
-		toSeats := 100
-		if p.ScheduledPlanTier != nil && *p.ScheduledPlanTier != "" {
-			toCode = *p.ScheduledPlanTier
+		targetTier := "free"
+		if p.ScheduledPlanTier != nil && strings.TrimSpace(*p.ScheduledPlanTier) != "" {
+			targetTier = strings.TrimSpace(*p.ScheduledPlanTier)
 		}
-		if p.ScheduledSeatLimit != nil && *p.ScheduledSeatLimit > 0 {
-			toSeats = *p.ScheduledSeatLimit
+
+		outcome := "downgraded_to_free"
+		var renewalOrderID, renewalOrderNo, renewalPlanCode, renewalCycle, rejectionReason string
+		var renewalSeats, renewalTotalCents int
+
+		if targetTier != "free" {
+			effectiveSeats, effectiveCycle, verr := repository.ValidateScheduledPaidDowngrade(
+				p.PlanCode, p.MaxSeats, p.BillingCycle,
+				targetTier, p.ScheduledSeatLimit, p.ScheduledBillingCycle,
+			)
+			if verr != nil {
+				outcome = "invalid_schedule_rejected"
+				rejectionReason = verr.Code + ": " + verr.Message
+			} else if pricing, ok := repository.CalculateScheduledRenewalPricing(targetTier, effectiveCycle, effectiveSeats); !ok {
+				outcome = "invalid_schedule_rejected"
+				rejectionReason = "INVALID_RENEWAL_PRICING"
+			} else {
+				s.seq++
+				orderID := fmt.Sprintf("ord_ren_%d", s.seq)
+				orderNo := fmt.Sprintf("REN-%s-%04d", nowUTC.Format("20060102"), s.seq)
+				quoteNo := fmt.Sprintf("QT-%s-%04d", nowUTC.Format("20060102"), s.seq)
+				pStartStr := nowUTC.Format(time.RFC3339)
+				pEndT := nowUTC.AddDate(0, 1, 0)
+				if pricing.BillingCycle == "annual" {
+					pEndT = nowUTC.AddDate(1, 0, 0)
+				}
+				pEndStr := pEndT.Format(time.RFC3339)
+				nowStr := nowUTC.Format(time.RFC3339)
+				s.orders[orderID] = repository.SchoolBillingOrder{
+					ID:              orderID,
+					SchoolID:        sid,
+					OrderNo:         orderNo,
+					PlanCode:        pricing.PlanCode,
+					PlanName:        pricing.PlanName,
+					BillingCycle:    pricing.BillingCycle,
+					SeatCount:       pricing.SeatCount,
+					DailyTokenLimit: pricing.DailyTokenLimit,
+					UnitPriceCents:  pricing.UnitPriceCents,
+					SubtotalCents:   pricing.SubtotalCents,
+					DiscountCents:   pricing.DiscountCents,
+					TotalCents:      pricing.TotalCents,
+					Currency:        pricing.Currency,
+					PaymentMethod:   "corporate_po",
+					PaymentProvider: "bank_transfer",
+					Status:          "quote_issued",
+					QuoteNo:         quoteNo,
+					BuyerUserID:     p.ScheduledChangeRequestedBy,
+					BuyerName:       "系统到期续费单",
+					PeriodStart:     &pStartStr,
+					PeriodEnd:       &pEndStr,
+					CreatedAt:       nowStr,
+					UpdatedAt:       nowStr,
+				}
+				outcome = "pending_renewal_order_created"
+				renewalOrderID = orderID
+				renewalOrderNo = orderNo
+				renewalPlanCode = pricing.PlanCode
+				renewalSeats = pricing.SeatCount
+				renewalCycle = pricing.BillingCycle
+				renewalTotalCents = pricing.TotalCents
+			}
 		}
-		p.PlanCode = toCode
-		p.MaxSeats = toSeats
+
+		p.PlanCode = "free"
+		p.PlanName = "校园免费版"
+		p.MaxSeats = 60
+		p.DefaultDailyTokenLimit = 150000
+		p.Status = "active"
+		p.BillingCycle = "monthly"
+		p.CurrentPeriodStart = nil
+		p.CurrentPeriodEnd = nil
+		p.UnitPriceCents = 0
 		p.CancelAtPeriodEnd = false
 		p.ScheduledPlanTier = nil
 		p.ScheduledSeatLimit = nil
 		p.ScheduledBillingCycle = nil
+		p.ScheduledChangeRequestedAt = nil
+		p.ScheduledChangeRequestedBy = nil
 		s.plans[sid] = p
+
 		out = append(out, repository.AppliedScheduledPlanChange{
-			SchoolID:     sid,
-			FromPlanCode: fromCode,
-			ToPlanCode:   toCode,
-			MaxSeats:     toSeats,
+			SchoolID:            sid,
+			FromPlanCode:        fromCode,
+			ToPlanCode:          "free",
+			MaxSeats:            60,
+			Outcome:             outcome,
+			RenewalOrderID:      renewalOrderID,
+			RenewalOrderNo:      renewalOrderNo,
+			RenewalPlanCode:     renewalPlanCode,
+			RenewalSeatCount:    renewalSeats,
+			RenewalBillingCycle: renewalCycle,
+			RenewalTotalCents:   renewalTotalCents,
+			RejectionReason:     rejectionReason,
+		})
+	}
+	return out, nil
+}
+
+func (s *stubBillingStore) SanitizeInvalidScheduledPlanChanges(_ context.Context) ([]repository.SanitizedScheduledPlanChange, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []repository.SanitizedScheduledPlanChange
+	for sid, p := range s.plans {
+		if p.ScheduledPlanTier == nil {
+			continue
+		}
+		tgt := strings.TrimSpace(*p.ScheduledPlanTier)
+		if tgt == "free" {
+			continue
+		}
+		_, _, verr := repository.ValidateScheduledPaidDowngrade(
+			p.PlanCode, p.MaxSeats, p.BillingCycle,
+			tgt, p.ScheduledSeatLimit, p.ScheduledBillingCycle,
+		)
+		if verr == nil {
+			continue
+		}
+		invalidSeats := p.ScheduledSeatLimit
+		invalidCycle := p.ScheduledBillingCycle
+		p.CancelAtPeriodEnd = false
+		p.ScheduledPlanTier = nil
+		p.ScheduledSeatLimit = nil
+		p.ScheduledBillingCycle = nil
+		p.ScheduledChangeRequestedAt = nil
+		p.ScheduledChangeRequestedBy = nil
+		s.plans[sid] = p
+		out = append(out, repository.SanitizedScheduledPlanChange{
+			SchoolID:              sid,
+			CurrentPlanCode:       p.PlanCode,
+			CurrentMaxSeats:       p.MaxSeats,
+			CurrentBillingCycle:   p.BillingCycle,
+			InvalidTargetPlanCode: tgt,
+			InvalidTargetSeats:    invalidSeats,
+			InvalidTargetCycle:    invalidCycle,
+			Reason:                verr.Code + ": " + verr.Message,
 		})
 	}
 	return out, nil
@@ -324,12 +524,163 @@ func (s *stubBillingStore) CancelBillingOrder(_ context.Context, schoolID, order
 	return &cp, nil
 }
 
+func (s *stubBillingStore) BeginBillingOrderRefund(_ context.Context, in repository.BeginBillingOrderRefundInput) (*repository.SchoolBillingOrder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o, ok := s.orders[in.OrderID]
+	if !ok || o.SchoolID != in.SchoolID {
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "not found")
+	}
+	switch o.Status {
+	case "refunded":
+		return nil, apierror.Conflict("ORDER_ALREADY_REFUNDED", "already refunded")
+	case "refund_pending":
+		return nil, apierror.Conflict("ORDER_REFUND_IN_PROGRESS", "refund in progress")
+	case "paid":
+	default:
+		return nil, apierror.Conflict("ORDER_REFUND_NOT_ALLOWED", "not allowed")
+	}
+	now := in.RequestedAt.UTC()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if in.RefundWindow > 0 && o.PaidAt != nil {
+		if paidAt, err := time.Parse(time.RFC3339, *o.PaidAt); err == nil && now.Sub(paidAt) > in.RefundWindow {
+			return nil, apierror.Conflict("REFUND_WINDOW_EXPIRED", "该订单已超过退款窗口")
+		}
+	}
+	idemKey := strings.TrimSpace(o.RefundIdempotencyKey)
+	if idemKey == "" {
+		idemKey = strings.TrimSpace(in.RefundIdempotencyKey)
+	}
+	if idemKey == "" {
+		idemKey = "rfnd_ord_" + strings.TrimSpace(o.OrderNo)
+	}
+	reqAt := now.Format(time.RFC3339)
+	rb := in.RefundedBy
+	o.Status = "refund_pending"
+	o.RefundedBy = &rb
+	if in.RefundAmountCents > 0 {
+		o.RefundAmountCents = in.RefundAmountCents
+	} else {
+		o.RefundAmountCents = o.TotalCents
+	}
+	o.RefundReason = in.RefundReason
+	o.RefundIdempotencyKey = idemKey
+	o.RefundRequestedAt = &reqAt
+	s.orders[in.OrderID] = o
+	cp := o
+	return &cp, nil
+}
+
+func (s *stubBillingStore) CompleteBillingOrderRefund(_ context.Context, in repository.RefundBillingOrderInput) (*repository.RefundBillingOrderResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o, ok := s.orders[in.OrderID]
+	if !ok || o.SchoolID != in.SchoolID {
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "not found")
+	}
+	if o.Status == "refunded" {
+		p := s.plans[in.SchoolID]
+		cpo := o
+		return &repository.RefundBillingOrderResult{Order: &cpo, Plan: &p}, nil
+	}
+	if o.Status != "refund_pending" {
+		return nil, apierror.Conflict("ORDER_REFUND_NOT_ALLOWED", "not refund_pending")
+	}
+	refAt := in.RefundedAt.UTC().Format(time.RFC3339)
+	if in.RefundedBy != "" {
+		rb := in.RefundedBy
+		o.RefundedBy = &rb
+	}
+	o.Status = "refunded"
+	o.RefundedAt = &refAt
+	if in.RefundAmountCents > 0 {
+		o.RefundAmountCents = in.RefundAmountCents
+	}
+	if in.RefundReason != "" {
+		o.RefundReason = in.RefundReason
+	}
+	if in.GatewayRefundID != "" {
+		o.GatewayRefundID = in.GatewayRefundID
+	}
+	s.orders[in.OrderID] = o
+
+	for i := range s.vouchers[in.OrderID] {
+		s.vouchers[in.OrderID][i].Status = "void"
+	}
+	var plan *repository.SchoolPlan
+	if in.RollbackToFree {
+		p := repository.SchoolPlan{
+			SchoolID: in.SchoolID,
+			PlanCode: "free",
+			PlanName: "校园免费版",
+			MaxSeats: 60,
+			Status:   "active",
+		}
+		s.plans[in.SchoolID] = p
+		plan = &p
+	}
+	cpo := o
+	return &repository.RefundBillingOrderResult{Order: &cpo, Plan: plan}, nil
+}
+
+func (s *stubBillingStore) RollbackBillingOrderRefundPending(_ context.Context, schoolID, orderID string) (*repository.SchoolBillingOrder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o, ok := s.orders[orderID]
+	if !ok || o.SchoolID != schoolID || o.Status != "refund_pending" {
+		return nil, nil
+	}
+	o.Status = "paid"
+	o.RefundedBy = nil
+	o.RefundAmountCents = 0
+	o.RefundReason = ""
+	o.RefundIdempotencyKey = ""
+	o.RefundRequestedAt = nil
+	s.orders[orderID] = o
+	cp := o
+	return &cp, nil
+}
+
+func (s *stubBillingStore) ListStaleRefundPendingOrders(_ context.Context, olderThan time.Time, limit int) ([]repository.SchoolBillingOrder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]repository.SchoolBillingOrder, 0)
+	for _, o := range s.orders {
+		if o.Status != "refund_pending" {
+			continue
+		}
+		if o.RefundRequestedAt != nil {
+			if ts, err := time.Parse(time.RFC3339, *o.RefundRequestedAt); err == nil && ts.After(olderThan.UTC()) {
+				continue
+			}
+		}
+		out = append(out, o)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
 func (s *stubBillingStore) RefundBillingOrderAndRollbackPlan(_ context.Context, in repository.RefundBillingOrderInput) (*repository.RefundBillingOrderResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	o, ok := s.orders[in.OrderID]
 	if !ok || o.SchoolID != in.SchoolID {
 		return nil, apierror.NotFound("ORDER_NOT_FOUND", "not found")
+	}
+	if o.Status == "refunded" {
+		return nil, apierror.Conflict("ORDER_ALREADY_REFUNDED", "already refunded")
+	}
+	if o.Status != "paid" {
+		return nil, apierror.Conflict("ORDER_REFUND_NOT_ALLOWED", "not paid")
+	}
+	if in.RefundWindow > 0 && o.PaidAt != nil {
+		if paidAt, err := time.Parse(time.RFC3339, *o.PaidAt); err == nil && in.RefundedAt.UTC().Sub(paidAt) > in.RefundWindow {
+			return nil, apierror.Conflict("REFUND_WINDOW_EXPIRED", "该订单已超过退款窗口")
+		}
 	}
 	refAt := in.RefundedAt.UTC().Format(time.RFC3339)
 	rb := in.RefundedBy
@@ -473,6 +824,117 @@ func (s *stubBillingStore) ActivateFamilyAIPack(_ context.Context, in repository
 		}
 	}
 	return nil, apierror.NotFound("ORDER_NOT_FOUND", "not found")
+}
+
+func (s *stubBillingStore) BeginFamilyAIPackRefund(_ context.Context, in repository.BeginFamilyAIPackRefundInput) (*repository.FamilyAIPack, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.familyPacks[in.PackID]
+	if !ok || p.SchoolID != in.SchoolID || p.ParentUserID != in.ParentUserID {
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "not found")
+	}
+	switch p.Status {
+	case "refunded":
+		return nil, apierror.Conflict("ORDER_ALREADY_REFUNDED", "already refunded")
+	case "refund_pending":
+		return nil, apierror.Conflict("FAMILY_PACK_REFUND_IN_PROGRESS", "refund in progress")
+	case "active":
+	default:
+		return nil, apierror.Conflict("FAMILY_PACK_REFUND_NOT_ALLOWED", "not active")
+	}
+	if p.UsedTokens > 0 {
+		return nil, apierror.Conflict("FAMILY_PACK_ALREADY_USED", "该家庭 AI 加量包已开始消耗额度，不支持原路退款")
+	}
+	now := in.RequestedAt.UTC()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if in.RefundWindow > 0 && p.PaidAt != nil {
+		if paidAt, err := time.Parse(time.RFC3339, *p.PaidAt); err == nil && now.Sub(paidAt) > in.RefundWindow {
+			return nil, apierror.Conflict("REFUND_WINDOW_EXPIRED", "已超过退款窗口，无法自助退款")
+		}
+	}
+	idemKey := strings.TrimSpace(p.RefundIdempotencyKey)
+	if idemKey == "" {
+		idemKey = strings.TrimSpace(in.RefundIdempotencyKey)
+	}
+	if idemKey == "" {
+		idemKey = "rfnd_fpk_" + strings.TrimSpace(p.OrderNo)
+	}
+	reqAt := now.Format(time.RFC3339)
+	p.Status = "refund_pending"
+	p.RefundReason = in.RefundReason
+	p.RefundIdempotencyKey = idemKey
+	p.RefundRequestedAt = &reqAt
+	s.familyPacks[in.PackID] = p
+	cp := p
+	return &cp, nil
+}
+
+func (s *stubBillingStore) CompleteFamilyAIPackRefund(_ context.Context, in repository.RefundFamilyAIPackInput) (*repository.FamilyAIPack, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.familyPacks[in.PackID]
+	if !ok || p.SchoolID != in.SchoolID || p.ParentUserID != in.ParentUserID {
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "not found")
+	}
+	if p.Status == "refunded" {
+		cp := p
+		return &cp, nil
+	}
+	if p.Status != "refund_pending" {
+		return nil, apierror.Conflict("FAMILY_PACK_REFUND_NOT_ALLOWED", "not refund_pending")
+	}
+	refAt := in.RefundedAt.UTC().Format(time.RFC3339)
+	p.Status = "refunded"
+	p.RefundedAt = &refAt
+	if in.RefundReason != "" {
+		p.RefundReason = in.RefundReason
+	}
+	if in.GatewayRefundID != "" {
+		p.GatewayRefundID = in.GatewayRefundID
+	}
+	p.RemainingTokens = 0
+	s.familyPacks[in.PackID] = p
+	cp := p
+	return &cp, nil
+}
+
+func (s *stubBillingStore) RollbackFamilyAIPackRefundPending(_ context.Context, schoolID, parentUserID, packID string) (*repository.FamilyAIPack, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.familyPacks[packID]
+	if !ok || p.SchoolID != schoolID || p.ParentUserID != parentUserID || p.Status != "refund_pending" {
+		return nil, nil
+	}
+	p.Status = "active"
+	p.RefundReason = ""
+	p.RefundIdempotencyKey = ""
+	p.RefundRequestedAt = nil
+	s.familyPacks[packID] = p
+	cp := p
+	return &cp, nil
+}
+
+func (s *stubBillingStore) ListStaleRefundPendingFamilyAIPacks(_ context.Context, olderThan time.Time, limit int) ([]repository.FamilyAIPack, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]repository.FamilyAIPack, 0)
+	for _, p := range s.familyPacks {
+		if p.Status != "refund_pending" {
+			continue
+		}
+		if p.RefundRequestedAt != nil {
+			if ts, err := time.Parse(time.RFC3339, *p.RefundRequestedAt); err == nil && ts.After(olderThan.UTC()) {
+				continue
+			}
+		}
+		out = append(out, p)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
 }
 
 func (s *stubBillingStore) RefundFamilyAIPack(_ context.Context, in repository.RefundFamilyAIPackInput) (*repository.FamilyAIPack, error) {
@@ -620,11 +1082,25 @@ func TestScheduledDowngradeSettlementAndRefundWindows(t *testing.T) {
 		t.Fatalf("expected 0 early applied changes, got %d err=%v", len(appliedEarly), err)
 	}
 
-	// 推进时钟至周期到期后：自动结算降级
+	// 推进时钟至周期到期后：严禁免费延长付费周期，应回退免费版并生成待支付续费订单
 	svc.now = func() time.Time { return now.Add(48 * time.Hour) }
 	appliedDue, err := svc.ProcessDueScheduledPlanChanges(context.Background())
-	if err != nil || len(appliedDue) != 1 || appliedDue[0].ToPlanCode != "campus_standard" || appliedDue[0].MaxSeats != 500 {
-		t.Fatalf("expected 1 due scheduled downgrade applied, got %+v err=%v", appliedDue, err)
+	if err != nil || len(appliedDue) != 1 ||
+		appliedDue[0].Outcome != "pending_renewal_order_created" ||
+		appliedDue[0].ToPlanCode != "free" ||
+		appliedDue[0].MaxSeats != 60 ||
+		appliedDue[0].RenewalPlanCode != "campus_standard" ||
+		appliedDue[0].RenewalSeatCount != 500 ||
+		appliedDue[0].RenewalOrderID == "" {
+		t.Fatalf("expected 1 due scheduled paid downgrade to create pending renewal order and fallback to free, got %+v err=%v", appliedDue, err)
+	}
+	planAfterDue, _ := store.GetSchoolPlanForBilling(context.Background(), "sch_1")
+	if planAfterDue == nil || planAfterDue.PlanCode != "free" || planAfterDue.MaxSeats != 60 || planAfterDue.CurrentPeriodEnd != nil {
+		t.Fatalf("expected unpaid school to fallback to free without extending current_period_end, got %+v", planAfterDue)
+	}
+	renewalOrder, _ := store.GetBillingOrder(context.Background(), "sch_1", appliedDue[0].RenewalOrderID)
+	if renewalOrder == nil || renewalOrder.Status != "quote_issued" || renewalOrder.PlanCode != "campus_standard" || renewalOrder.SeatCount != 500 || renewalOrder.TotalCents != 500*1200 {
+		t.Fatalf("unexpected generated renewal order: %+v", renewalOrder)
 	}
 
 	// 退款窗口超期校验 & 家庭加量包已使用拒绝退款校验
@@ -737,7 +1213,7 @@ func TestStripeAndAlipayAdaptersWithHTTPTest(t *testing.T) {
 	if err != nil || status.Status != "paid" {
 		t.Fatalf("Stripe QueryOrderStatus failed: err=%v status=%+v", err, status)
 	}
-	refundRes, err := stripeGW.RefundPayment(context.Background(), "ORD-STRIPE-1", "cs_test_123", 9900, "test")
+	refundRes, err := stripeGW.RefundPayment(context.Background(), "ORD-STRIPE-1", "cs_test_123", 9900, "test", "rfnd_ord_ORD-STRIPE-1")
 	if err != nil || refundRes.GatewayRefundID != "re_test_456" {
 		t.Fatalf("Stripe RefundPayment failed: err=%v res=%+v", err, refundRes)
 	}
@@ -796,7 +1272,7 @@ func TestStripeAndAlipayAdaptersWithHTTPTest(t *testing.T) {
 	if err != nil || aliStatus.Status != "paid" {
 		t.Fatalf("Alipay QueryOrderStatus failed: err=%v status=%+v", err, aliStatus)
 	}
-	aliRefund, err := alipayGW.RefundPayment(context.Background(), "ORD-ALI-1", "2026061600001", 12800, "test")
+	aliRefund, err := alipayGW.RefundPayment(context.Background(), "ORD-ALI-1", "2026061600001", 12800, "test", "rfnd_ord_ORD-ALI-1")
 	if err != nil || aliRefund.Status != "succeeded" {
 		t.Fatalf("Alipay RefundPayment failed: err=%v res=%+v", err, aliRefund)
 	}
@@ -842,5 +1318,436 @@ func TestConcurrentWebhookIdempotency(t *testing.T) {
 	}
 	if store.completions != 1 {
 		t.Fatalf("expected exactly 1 atomic order completion under concurrency, got %d", store.completions)
+	}
+}
+
+func TestCorporatePOFinanceReviewSeparationOfDutiesAndRejectionFlow(t *testing.T) {
+	store := newStubBillingStore()
+	gw := NewMockSignedPaymentGateway("fin-secret")
+	svc := NewBillingService(store, gw)
+	svc.SetPlatformFinancePolicy(true, true, []string{"finance-allow@platform.edu"}, nil)
+
+	schoolAdmin := &auth.AuthUser{ID: "adm_school_1", SchoolID: "sch_1", Role: "admin", Email: "admin@sch1.edu", DisplayName: "张校长"}
+	financeReviewer := &auth.AuthUser{ID: "fin_platform_1", SchoolID: "", Role: auth.RolePlatformFinance, Email: "fin@platform.edu", DisplayName: "李财务"}
+	dualRoleUser := &auth.AuthUser{ID: "adm_school_1", SchoolID: "sch_1", Role: auth.RolePlatformFinance, Email: "finance-allow@platform.edu", DisplayName: "同人账号"}
+
+	// 1. 学校管理员创建对公采购单并上传回单
+	poRes, err := svc.CreateCorporatePOOrder(context.Background(), schoolAdmin, CreateCorporatePOInput{
+		PlanCode:     "campus_pro",
+		BillingCycle: "annual",
+		SeatCount:    2000,
+	})
+	if err != nil {
+		t.Fatalf("CreateCorporatePOOrder failed: %v", err)
+	}
+	submitted, err := svc.SubmitCorporatePaymentProof(context.Background(), schoolAdmin, poRes.Order.ID, SubmitCorporateProofInput{
+		ProofRef:  "ICBC-ERR-001",
+		ProofNote: "首次上传回单",
+	})
+	if err != nil || submitted.Status != "proof_submitted" {
+		t.Fatalf("SubmitCorporatePaymentProof failed: err=%v order=%+v", err, submitted)
+	}
+
+	// 2. 普通租户学校 admin 调用 ConfirmCorporateOrder 或 ConfirmCorporateOrderSandbox 一律返回 403
+	var appErr *apierror.AppError
+	if _, err := svc.ConfirmCorporateOrder(context.Background(), schoolAdmin, poRes.Order.ID, ConfirmBillingOrderInput{BankTransactionNo: "BANK-1"}); err == nil {
+		t.Fatalf("expected 403 when school admin calls ConfirmCorporateOrder")
+	} else if !errors.As(err, &appErr) || appErr.Status != 403 || appErr.Code != "PLATFORM_FINANCE_FORBIDDEN" {
+		t.Fatalf("expected 403 PLATFORM_FINANCE_FORBIDDEN, got %v", err)
+	}
+	// 生产环境即使传入 allowSandboxCorporateConfirm=true 也必须强制禁止自确认
+	appErr = nil
+	if _, err := svc.ConfirmCorporateOrderSandbox(context.Background(), schoolAdmin, poRes.Order.ID, ConfirmBillingOrderInput{}); err == nil {
+		t.Fatalf("expected 403 when school admin calls ConfirmCorporateOrderSandbox in prod")
+	} else if !errors.As(err, &appErr) || appErr.Status != 403 || appErr.Code != "CORPORATE_PO_FINANCE_REVIEW_REQUIRED" {
+		t.Fatalf("expected 403 CORPORATE_PO_FINANCE_REVIEW_REQUIRED, got %v", err)
+	}
+
+	// 3. 职责分离校验：同一用户（同时为下单人/回单提交人）即使具备 platform_finance 角色也不得自审
+	appErr = nil
+	if _, err := svc.ConfirmCorporateOrder(context.Background(), dualRoleUser, poRes.Order.ID, ConfirmBillingOrderInput{BankTransactionNo: "BANK-2"}); err == nil {
+		t.Fatalf("expected 409 SEPARATION_OF_DUTIES_VIOLATION when reviewer == buyer/submitter")
+	} else if !errors.As(err, &appErr) || appErr.Status != 409 || appErr.Code != "SEPARATION_OF_DUTIES_VIOLATION" {
+		t.Fatalf("expected 409 SEPARATION_OF_DUTIES_VIOLATION, got %v", err)
+	}
+
+	// 4. 独立平台财务缺少银行入账流水号时返回 400
+	appErr = nil
+	if _, err := svc.ConfirmCorporateOrder(context.Background(), financeReviewer, poRes.Order.ID, ConfirmBillingOrderInput{}); err == nil {
+		t.Fatalf("expected 400 BANK_TRANSACTION_NO_REQUIRED when bankTransactionNo is empty")
+	} else if !errors.As(err, &appErr) || appErr.Status != 400 || appErr.Code != "BANK_TRANSACTION_NO_REQUIRED" {
+		t.Fatalf("expected 400 BANK_TRANSACTION_NO_REQUIRED, got %v", err)
+	}
+
+	// 5. 平台财务驳回无效回单 -> 状态退回 proof_rejected 并记录原因与历史
+	rejected, err := svc.RejectCorporatePaymentProof(context.Background(), financeReviewer, poRes.Order.ID, RejectCorporateProofInput{
+		Reason: "到账金额与采购单应付金额不一致，请补充银行电子回单",
+	})
+	if err != nil || rejected.Status != "proof_rejected" || rejected.ProofRejectionReason == "" || len(rejected.ProofRejectionHistory) != 1 {
+		t.Fatalf("RejectCorporatePaymentProof failed: err=%v order=%+v", err, rejected)
+	}
+
+	// 6. 学校管理员重新上传有效回单 -> 状态重新进入 proof_submitted
+	resubmitted, err := svc.SubmitCorporatePaymentProof(context.Background(), schoolAdmin, poRes.Order.ID, SubmitCorporateProofInput{
+		ProofRef:  "ICBC-OK-20261229-8899",
+		ProofNote: "已补齐差额并重传回单",
+	})
+	if err != nil || resubmitted.Status != "proof_submitted" || resubmitted.ProofRejectionReason != "" || len(resubmitted.ProofRejectionHistory) != 1 {
+		t.Fatalf("resubmit proof failed: err=%v order=%+v", err, resubmitted)
+	}
+
+	// 7. 独立平台财务核验银行入账流水并确认生效
+	completed, err := svc.ConfirmCorporateOrder(context.Background(), financeReviewer, poRes.Order.ID, ConfirmBillingOrderInput{
+		BankTransactionNo: "BANK-ICBC-20261229-778899",
+		ReviewNote:        "已核对企业网银实收全额到账",
+	})
+	if err != nil {
+		t.Fatalf("ConfirmCorporateOrder failed: %v", err)
+	}
+	if completed.Order.Status != "paid" || completed.Order.BankTransactionNo != "BANK-ICBC-20261229-778899" {
+		t.Fatalf("unexpected completed order: %+v", completed.Order)
+	}
+	if completed.Order.FinanceReviewedBy == nil || *completed.Order.FinanceReviewedBy != "fin_platform_1" {
+		t.Fatalf("expected financeReviewedBy=fin_platform_1, got %+v", completed.Order.FinanceReviewedBy)
+	}
+	if completed.Plan == nil || completed.Plan.PlanCode != "campus_pro" || completed.Plan.MaxSeats != 2000 {
+		t.Fatalf("expected activated campus_pro 2000 seats, got %+v", completed.Plan)
+	}
+
+	// 8. 非生产显式开启沙盒开关时允许受控模拟确认
+	devSvc := NewBillingService(store, gw)
+	devSvc.SetPlatformFinancePolicy(false, true, nil, nil)
+	po2, err := devSvc.CreateCorporatePOOrder(context.Background(), schoolAdmin, CreateCorporatePOInput{
+		PlanCode:     "campus_standard",
+		BillingCycle: "monthly",
+		SeatCount:    200,
+	})
+	if err != nil {
+		t.Fatalf("CreateCorporatePOOrder po2 failed: %v", err)
+	}
+	if _, err := devSvc.SubmitCorporatePaymentProof(context.Background(), schoolAdmin, po2.Order.ID, SubmitCorporateProofInput{ProofRef: "SBX-REF-1"}); err != nil {
+		t.Fatalf("SubmitCorporatePaymentProof po2 failed: %v", err)
+	}
+	sbxDone, err := devSvc.ConfirmCorporateOrderSandbox(context.Background(), schoolAdmin, po2.Order.ID, ConfirmBillingOrderInput{})
+	if err != nil || sbxDone.Order.Status != "paid" {
+		t.Fatalf("expected non-prod explicit sandbox corporate confirm to succeed, got err=%v res=%+v", err, sbxDone)
+	}
+}
+
+func TestSchedulePlanChangeBlocksBillingBypassVectors(t *testing.T) {
+	store := newStubBillingStore()
+	now := time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC)
+	pStart := now.AddDate(0, -1, 0).Format(time.RFC3339)
+	pEnd := now.AddDate(0, 0, 15).Format(time.RFC3339)
+	store.plans["sch_std"] = repository.SchoolPlan{
+		SchoolID:           "sch_std",
+		PlanCode:           "campus_standard",
+		PlanName:           "智慧校园标准版",
+		MaxSeats:           300,
+		Status:             "active",
+		BillingCycle:       "monthly",
+		CurrentPeriodStart: &pStart,
+		CurrentPeriodEnd:   &pEnd,
+	}
+	store.plans["sch_pro"] = repository.SchoolPlan{
+		SchoolID:           "sch_pro",
+		PlanCode:           "campus_pro",
+		PlanName:           "智慧校园旗舰版",
+		MaxSeats:           500,
+		Status:             "active",
+		BillingCycle:       "monthly",
+		CurrentPeriodStart: &pStart,
+		CurrentPeriodEnd:   &pEnd,
+	}
+
+	svc := NewBillingService(store, NewMockSignedPaymentGateway("sec"))
+	svc.now = func() time.Time { return now }
+	adminStd := &auth.AuthUser{ID: "adm_std", SchoolID: "sch_std", Role: "admin"}
+	adminPro := &auth.AuthUser{ID: "adm_pro", SchoolID: "sch_pro", Role: "admin"}
+
+	strPtr := func(v string) *string { return &v }
+	intPtr := func(v int) *int { return &v }
+
+	cases := []struct {
+		name     string
+		admin    *auth.AuthUser
+		req      SchedulePlanChangeRequest
+		wantCode string
+	}{
+		{
+			name:  "same tier same seat same cycle renewal blocked",
+			admin: adminStd,
+			req: SchedulePlanChangeRequest{
+				CancelAtPeriodEnd:  true,
+				TargetPlanCode:     strPtr("campus_standard"),
+				TargetSeatLimit:    intPtr(300),
+				TargetBillingCycle: strPtr("monthly"),
+			},
+			wantCode: "SCHEDULED_SAME_PLAN_RENEWAL_FORBIDDEN",
+		},
+		{
+			name:  "same tier omitted seat and cycle renewal blocked",
+			admin: adminStd,
+			req: SchedulePlanChangeRequest{
+				CancelAtPeriodEnd: true,
+				TargetPlanCode:    strPtr("campus_standard"),
+			},
+			wantCode: "SCHEDULED_SAME_PLAN_RENEWAL_FORBIDDEN",
+		},
+		{
+			name:  "same tier seat expansion to 5000 blocked",
+			admin: adminStd,
+			req: SchedulePlanChangeRequest{
+				CancelAtPeriodEnd: true,
+				TargetPlanCode:    strPtr("campus_standard"),
+				TargetSeatLimit:   intPtr(5000),
+			},
+			wantCode: "SCHEDULED_SEAT_EXPANSION_FORBIDDEN",
+		},
+		{
+			name:  "downgrade tier with seat expansion blocked",
+			admin: adminPro,
+			req: SchedulePlanChangeRequest{
+				CancelAtPeriodEnd: true,
+				TargetPlanCode:    strPtr("campus_standard"),
+				TargetSeatLimit:   intPtr(800),
+			},
+			wantCode: "SCHEDULED_SEAT_EXPANSION_FORBIDDEN",
+		},
+		{
+			name:  "monthly to annual cycle extension same tier blocked",
+			admin: adminStd,
+			req: SchedulePlanChangeRequest{
+				CancelAtPeriodEnd:  true,
+				TargetPlanCode:     strPtr("campus_standard"),
+				TargetSeatLimit:    intPtr(200),
+				TargetBillingCycle: strPtr("annual"),
+			},
+			wantCode: "SCHEDULED_CYCLE_EXTENSION_FORBIDDEN",
+		},
+		{
+			name:  "monthly to annual cycle extension on tier downgrade blocked",
+			admin: adminPro,
+			req: SchedulePlanChangeRequest{
+				CancelAtPeriodEnd:  true,
+				TargetPlanCode:     strPtr("campus_standard"),
+				TargetSeatLimit:    intPtr(300),
+				TargetBillingCycle: strPtr("annual"),
+			},
+			wantCode: "SCHEDULED_CYCLE_EXTENSION_FORBIDDEN",
+		},
+		{
+			name:  "tier upgrade blocked",
+			admin: adminStd,
+			req: SchedulePlanChangeRequest{
+				CancelAtPeriodEnd: true,
+				TargetPlanCode:    strPtr("campus_pro"),
+				TargetSeatLimit:   intPtr(300),
+			},
+			wantCode: "PLAN_UPGRADE_REQUIRES_CHECKOUT",
+		},
+		{
+			name:  "invalid billing cycle blocked",
+			admin: adminPro,
+			req: SchedulePlanChangeRequest{
+				CancelAtPeriodEnd:  true,
+				TargetPlanCode:     strPtr("campus_standard"),
+				TargetSeatLimit:    intPtr(300),
+				TargetBillingCycle: strPtr("quarterly"),
+			},
+			wantCode: "INVALID_BILLING_CYCLE",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := svc.SchedulePlanChange(context.Background(), tc.admin, tc.req)
+			var appErr *apierror.AppError
+			if !errors.As(err, &appErr) {
+				t.Fatalf("expected *apierror.AppError, got %v", err)
+			}
+			if appErr.Status != http.StatusBadRequest || appErr.Code != tc.wantCode {
+				t.Fatalf("got status=%d code=%s msg=%q, want status=400 code=%s", appErr.Status, appErr.Code, appErr.Message, tc.wantCode)
+			}
+		})
+	}
+}
+
+func TestScheduledFreeDowngradePaidRenewalOrderAndLegacyInvalidDefense(t *testing.T) {
+	store := newStubBillingStore()
+	now := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
+	pStart := now.AddDate(0, -1, 0).Format(time.RFC3339)
+	pEndDue := now.Add(-time.Hour).Format(time.RFC3339)
+	pEndFuture := now.AddDate(0, 0, 20).Format(time.RFC3339)
+
+	strPtr := func(v string) *string { return &v }
+	intPtr := func(v int) *int { return &v }
+
+	// 1. 预约降级至 free：到期直接回退 60 席位免费版，不生成订单
+	store.plans["sch_free"] = repository.SchoolPlan{
+		SchoolID:           "sch_free",
+		PlanCode:           "campus_standard",
+		PlanName:           "智慧校园标准版",
+		MaxSeats:           400,
+		Status:             "active",
+		BillingCycle:       "monthly",
+		CurrentPeriodStart: &pStart,
+		CurrentPeriodEnd:   &pEndFuture,
+	}
+
+	// 2. 合法付费降级（campus_pro 1000 年付 -> campus_standard 400 月付）：到期生成待付续单并先回退免费版，支付后激活
+	store.plans["sch_downgrade"] = repository.SchoolPlan{
+		SchoolID:           "sch_downgrade",
+		PlanCode:           "campus_pro",
+		PlanName:           "智慧校园旗舰版",
+		MaxSeats:           1000,
+		Status:             "active",
+		BillingCycle:       "annual",
+		CurrentPeriodStart: &pStart,
+		CurrentPeriodEnd:   &pEndFuture,
+	}
+
+	// 3. 存量非法到期预约（同档位席位扩容至 50000 + 月转年）：到期结算二次断言拦截并回退免费版，不生成续单也不延长周期
+	store.plans["sch_dirty_due"] = repository.SchoolPlan{
+		SchoolID:              "sch_dirty_due",
+		PlanCode:              "campus_pro",
+		PlanName:              "智慧校园旗舰版",
+		MaxSeats:              300,
+		Status:                "active",
+		BillingCycle:          "monthly",
+		CurrentPeriodStart:    &pStart,
+		CurrentPeriodEnd:      &pEndDue,
+		CancelAtPeriodEnd:     true,
+		ScheduledPlanTier:     strPtr("campus_pro"),
+		ScheduledSeatLimit:    intPtr(50000),
+		ScheduledBillingCycle: strPtr("annual"),
+	}
+
+	// 4. 存量非法未到期预约（同档位同席位续期）：启动清理仅清空预约字段，不削减当前已付费周期权益
+	store.plans["sch_dirty_future"] = repository.SchoolPlan{
+		SchoolID:              "sch_dirty_future",
+		PlanCode:              "campus_standard",
+		PlanName:              "智慧校园标准版",
+		MaxSeats:              500,
+		Status:                "active",
+		BillingCycle:          "monthly",
+		CurrentPeriodStart:    &pStart,
+		CurrentPeriodEnd:      &pEndFuture,
+		CancelAtPeriodEnd:     true,
+		ScheduledPlanTier:     strPtr("campus_standard"),
+		ScheduledSeatLimit:    intPtr(500),
+		ScheduledBillingCycle: strPtr("monthly"),
+	}
+
+	gw := NewMockSignedPaymentGateway("renewal-secret")
+	svc := NewBillingService(store, gw)
+	svc.SetPlatformFinancePolicy(true, false, nil, nil)
+	svc.now = func() time.Time { return now }
+
+	// 管理员提交合法预约
+	adminFree := &auth.AuthUser{ID: "adm_free", SchoolID: "sch_free", Role: "admin"}
+	if _, err := svc.SchedulePlanChange(context.Background(), adminFree, SchedulePlanChangeRequest{
+		CancelAtPeriodEnd: true,
+		TargetPlanCode:    strPtr("free"),
+	}); err != nil {
+		t.Fatalf("schedule free failed: %v", err)
+	}
+
+	adminDown := &auth.AuthUser{ID: "adm_down", SchoolID: "sch_downgrade", Role: "admin"}
+	schedDown, err := svc.SchedulePlanChange(context.Background(), adminDown, SchedulePlanChangeRequest{
+		CancelAtPeriodEnd:  true,
+		TargetPlanCode:     strPtr("campus_standard"),
+		TargetSeatLimit:    intPtr(400),
+		TargetBillingCycle: strPtr("monthly"),
+	})
+	if err != nil || schedDown.ScheduledPlanTier == nil || *schedDown.ScheduledPlanTier != "campus_standard" || schedDown.ScheduledSeatLimit == nil || *schedDown.ScheduledSeatLimit != 400 {
+		t.Fatalf("schedule paid downgrade failed: err=%v plan=%+v", err, schedDown)
+	}
+
+	// 验证到期前 RevokeScheduledPlanChange 正常撤销且不提前削减权益
+	revoked, err := svc.RevokeScheduledPlanChange(context.Background(), adminDown, "sch_downgrade")
+	if err != nil || revoked.CancelAtPeriodEnd || revoked.ScheduledPlanTier != nil || revoked.MaxSeats != 1000 || revoked.PlanCode != "campus_pro" {
+		t.Fatalf("revoke should clear schedule without reducing active entitlements: err=%v plan=%+v", err, revoked)
+	}
+	// 重新预约合法降级
+	if _, err := svc.SchedulePlanChange(context.Background(), adminDown, SchedulePlanChangeRequest{
+		CancelAtPeriodEnd:  true,
+		TargetPlanCode:     strPtr("campus_standard"),
+		TargetSeatLimit:    intPtr(400),
+		TargetBillingCycle: strPtr("monthly"),
+	}); err != nil {
+		t.Fatalf("re-schedule paid downgrade failed: %v", err)
+	}
+
+	// 先运行到期结算，验证 sch_dirty_due 被二次断言拦截（不生成订单、回退 free）
+	appliedDirty, err := svc.ProcessDueScheduledPlanChanges(context.Background())
+	if err != nil || len(appliedDirty) != 1 {
+		t.Fatalf("expected 1 due dirty record processed, got %+v err=%v", appliedDirty, err)
+	}
+	if appliedDirty[0].SchoolID != "sch_dirty_due" || appliedDirty[0].Outcome != "invalid_schedule_rejected" || appliedDirty[0].RenewalOrderID != "" || appliedDirty[0].ToPlanCode != "free" || appliedDirty[0].MaxSeats != 60 {
+		t.Fatalf("expected dirty due record rejected & rolled back to free without order, got %+v", appliedDirty[0])
+	}
+	dirtyDuePlan, _ := store.GetSchoolPlanForBilling(context.Background(), "sch_dirty_due")
+	if dirtyDuePlan.PlanCode != "free" || dirtyDuePlan.MaxSeats != 60 || dirtyDuePlan.CurrentPeriodEnd != nil {
+		t.Fatalf("expected dirty due plan rolled back to free with nil period end, got %+v", dirtyDuePlan)
+	}
+
+	// 运行存量非法预约清理，验证 sch_dirty_future 的非法预约被清理但当前 500 席位标准版权益保留
+	sanitized, err := svc.SanitizeInvalidScheduledPlanChanges(context.Background())
+	if err != nil || len(sanitized) != 1 || sanitized[0].SchoolID != "sch_dirty_future" {
+		t.Fatalf("expected 1 legacy invalid schedule sanitized, got %+v err=%v", sanitized, err)
+	}
+	dirtyFuturePlan, _ := store.GetSchoolPlanForBilling(context.Background(), "sch_dirty_future")
+	if dirtyFuturePlan.PlanCode != "campus_standard" || dirtyFuturePlan.MaxSeats != 500 || dirtyFuturePlan.ScheduledPlanTier != nil || dirtyFuturePlan.CurrentPeriodEnd == nil {
+		t.Fatalf("expected sanitized school to keep active paid plan intact, got %+v", dirtyFuturePlan)
+	}
+
+	// 推进时钟超过 pEndFuture，执行到期结算
+	settleTime := now.AddDate(0, 0, 25)
+	svc.now = func() time.Time { return settleTime }
+	appliedAll, err := svc.ProcessDueScheduledPlanChanges(context.Background())
+	if err != nil || len(appliedAll) != 2 {
+		t.Fatalf("expected 2 due records (sch_free + sch_downgrade), got %+v err=%v", appliedAll, err)
+	}
+
+	bySchool := make(map[string]repository.AppliedScheduledPlanChange, len(appliedAll))
+	for _, item := range appliedAll {
+		bySchool[item.SchoolID] = item
+	}
+
+	// 验证 sch_free 回退 60 席位免费版且无订单
+	freeItem := bySchool["sch_free"]
+	if freeItem.Outcome != "downgraded_to_free" || freeItem.ToPlanCode != "free" || freeItem.MaxSeats != 60 || freeItem.RenewalOrderID != "" {
+		t.Fatalf("unexpected sch_free settlement: %+v", freeItem)
+	}
+	if orders, _ := store.ListSchoolBillingOrders(context.Background(), "sch_free", 10); len(orders) != 0 {
+		t.Fatalf("expected 0 orders for free downgrade, got %d", len(orders))
+	}
+
+	// 验证 sch_downgrade 先回退免费版并生成待支付续费订单，付款后才激活 campus_standard 400 席位
+	downItem := bySchool["sch_downgrade"]
+	if downItem.Outcome != "pending_renewal_order_created" || downItem.ToPlanCode != "free" || downItem.MaxSeats != 60 || downItem.RenewalOrderID == "" || downItem.RenewalTotalCents != 400*1200 {
+		t.Fatalf("unexpected sch_downgrade settlement: %+v", downItem)
+	}
+	downPlanBeforePay, _ := store.GetSchoolPlanForBilling(context.Background(), "sch_downgrade")
+	if downPlanBeforePay.PlanCode != "free" || downPlanBeforePay.MaxSeats != 60 || downPlanBeforePay.CurrentPeriodEnd != nil {
+		t.Fatalf("expected sch_downgrade unpaid plan to remain free before payment, got %+v", downPlanBeforePay)
+	}
+
+	// 通过对公提交回单 + 独立平台财务核验到账完成续费订单 -> 激活 campus_standard 400 席位与新周期
+	if _, err := svc.SubmitCorporatePaymentProof(context.Background(), adminDown, downItem.RenewalOrderID, SubmitCorporateProofInput{
+		ProofRef: "BANK-REN-20260926-001",
+	}); err != nil {
+		t.Fatalf("SubmitCorporatePaymentProof for renewal order failed: %v", err)
+	}
+	financeReviewer := &auth.AuthUser{ID: "fin_1", Role: auth.RolePlatformFinance, Email: "fin@platform.edu"}
+	completed, err := svc.ConfirmCorporateOrder(context.Background(), financeReviewer, downItem.RenewalOrderID, ConfirmBillingOrderInput{
+		BankTransactionNo: "TXN-REN-001",
+	})
+	if err != nil {
+		t.Fatalf("ConfirmCorporateOrder for renewal order failed: %v", err)
+	}
+	if completed.Order.Status != "paid" || completed.Plan == nil || completed.Plan.PlanCode != "campus_standard" || completed.Plan.MaxSeats != 400 || completed.Plan.BillingCycle != "monthly" || completed.Plan.CurrentPeriodEnd == nil {
+		t.Fatalf("expected renewal order payment to activate campus_standard 400 monthly, got order=%+v plan=%+v", completed.Order, completed.Plan)
 	}
 }

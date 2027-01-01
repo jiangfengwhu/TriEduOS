@@ -322,6 +322,7 @@ func TestLoadObservabilityAlertConfigAndEnvTemplate(t *testing.T) {
 		"OBS_ALERT_CLIENT_WINDOW",
 		"OBS_ALERT_CLIENT_THRESHOLD",
 		"OBS_ALERT_DROP_THRESHOLD",
+		"OBS_ALERT_HTTP_TIMEOUT",
 	} {
 		t.Setenv(k, "")
 	}
@@ -348,6 +349,7 @@ func TestLoadObservabilityAlertConfigAndEnvTemplate(t *testing.T) {
 	t.Setenv("OBS_ALERT_CLIENT_WINDOW", "8m")
 	t.Setenv("OBS_ALERT_CLIENT_THRESHOLD", "18")
 	t.Setenv("OBS_ALERT_DROP_THRESHOLD", "25")
+	t.Setenv("OBS_ALERT_HTTP_TIMEOUT", "12s")
 
 	ovCfg := Load()
 	if ovCfg.ObsAlert.WebhookURL != "https://hooks.example.com/alerts" ||
@@ -357,7 +359,8 @@ func TestLoadObservabilityAlertConfigAndEnvTemplate(t *testing.T) {
 		ovCfg.ObsAlert.ServerErrorThreshold != 35 ||
 		ovCfg.ObsAlert.ClientErrorWindow != 8*time.Minute ||
 		ovCfg.ObsAlert.ClientErrorThreshold != 18 ||
-		ovCfg.ObsAlert.DropThreshold != 25 {
+		ovCfg.ObsAlert.DropThreshold != 25 ||
+		ovCfg.ObsAlert.HTTPTimeout != 12*time.Second {
 		t.Fatalf("unexpected overridden ObsAlert config: %+v", ovCfg.ObsAlert)
 	}
 
@@ -373,6 +376,7 @@ func TestLoadObservabilityAlertConfigAndEnvTemplate(t *testing.T) {
 	t.Setenv("OBS_ALERT_CLIENT_WINDOW", "0s")
 	t.Setenv("OBS_ALERT_CLIENT_THRESHOLD", "-3")
 	t.Setenv("OBS_ALERT_DROP_THRESHOLD", "invalid")
+	t.Setenv("OBS_ALERT_HTTP_TIMEOUT", "-2s")
 
 	badCfg := Load()
 	if badCfg.ObsAlert.Cooldown != DefaultObsAlertCooldown ||
@@ -380,7 +384,8 @@ func TestLoadObservabilityAlertConfigAndEnvTemplate(t *testing.T) {
 		badCfg.ObsAlert.ServerErrorThreshold != DefaultObsAlert5xxThreshold ||
 		badCfg.ObsAlert.ClientErrorWindow != DefaultObsAlertClientWindow ||
 		badCfg.ObsAlert.ClientErrorThreshold != DefaultObsAlertClientThreshold ||
-		badCfg.ObsAlert.DropThreshold != DefaultObsAlertDropThreshold {
+		badCfg.ObsAlert.DropThreshold != DefaultObsAlertDropThreshold ||
+		badCfg.ObsAlert.HTTPTimeout != DefaultObsAlertHTTPTimeout {
 		t.Fatalf("expected invalid ObsAlert values to fall back to defaults, got %+v", badCfg.ObsAlert)
 	}
 	logs := logBuf.String()
@@ -391,6 +396,7 @@ func TestLoadObservabilityAlertConfigAndEnvTemplate(t *testing.T) {
 		"OBS_ALERT_CLIENT_WINDOW",
 		"OBS_ALERT_CLIENT_THRESHOLD",
 		"OBS_ALERT_DROP_THRESHOLD",
+		"OBS_ALERT_HTTP_TIMEOUT",
 	} {
 		if !strings.Contains(logs, envKey) {
 			t.Fatalf("expected structured WARN log mentioning %s, got logs:\n%s", envKey, logs)
@@ -418,6 +424,37 @@ func TestLoadObservabilityAlertConfigAndEnvTemplate(t *testing.T) {
 	} {
 		if !strings.Contains(envContent, key) {
 			t.Fatalf("expected deploy/baremetal/trieduos.env.example to contain %s", key)
+		}
+	}
+}
+
+func TestLoadTrustedPreviewDomainsAndCSPFrameAllowlist(t *testing.T) {
+	t.Setenv("TRUSTED_CONFERENCE_DOMAINS", "https://Meet.Campus.Edu.CN/room, *.zoom.us, http://evil.example, 127.0.0.1, localhost, *")
+	t.Setenv("TRUSTED_CHECKOUT_DOMAINS", "checkout.stripe.com, pay.campus.edu.cn")
+	t.Setenv("CSP_FRAME_SRC_DOMAINS", "docs.campus.edu.cn")
+	t.Setenv("ALIPAY_GATEWAY_URL", "https://openapi.alipay.com/gateway.do")
+
+	cfg := Load()
+	if len(cfg.TrustedConferenceDomains) != 2 ||
+		cfg.TrustedConferenceDomains[0] != "meet.campus.edu.cn" ||
+		cfg.TrustedConferenceDomains[1] != "zoom.us" {
+		t.Fatalf("unexpected TrustedConferenceDomains: %#v", cfg.TrustedConferenceDomains)
+	}
+	checkout := cfg.EffectiveTrustedCheckoutDomains()
+	if len(checkout) != 3 || checkout[0] != "checkout.stripe.com" || checkout[1] != "pay.campus.edu.cn" || checkout[2] != "openapi.alipay.com" {
+		t.Fatalf("unexpected EffectiveTrustedCheckoutDomains: %#v", checkout)
+	}
+	frameDomains := cfg.EffectiveCSPFrameDomains()
+	for _, want := range []string{"meet.campus.edu.cn", "zoom.us", "checkout.stripe.com", "pay.campus.edu.cn", "openapi.alipay.com", "docs.campus.edu.cn"} {
+		found := false
+		for _, got := range frameDomains {
+			if got == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected EffectiveCSPFrameDomains to include %q, got %#v", want, frameDomains)
 		}
 	}
 }

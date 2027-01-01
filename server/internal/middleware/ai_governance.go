@@ -1063,6 +1063,223 @@ func (g *AIGovernor) AcquireBackgroundAdmission(
 	return release, forceMockActive, nil
 }
 
+// ReserveBatchDailyTokens atomically reserves estimated daily platform tokens for a multi-page
+// batch job (such as teacher paper scan OCR) before background dispatch. It follows the same
+// school BYOK, demoForceMock, and demo default policy rules as AcquireBackgroundAdmission.
+func (g *AIGovernor) ReserveBatchDailyTokens(
+	ctx context.Context,
+	schoolID, role string,
+	isDemo bool,
+	estimatedTokens int64,
+) (release func(), err error) {
+	if g == nil || g.quotaProvider == nil || estimatedTokens <= 0 {
+		return func() {}, nil
+	}
+	sid := strings.TrimSpace(schoolID)
+	rl := strings.TrimSpace(role)
+	if sid == "" || (isDemo && g.demoForceMock) || g.hasSchoolBYOK(ctx, sid) {
+		return func() {}, nil
+	}
+
+	policy, err := g.getEffectiveQuotaPolicy(ctx, sid, rl)
+	if err != nil {
+		slog.WarnContext(ctx, "ai_batch_quota_policy_lookup_failed",
+			slog.String("school_id", sid),
+			slog.String("role", rl),
+			slog.String("error", err.Error()),
+		)
+		return nil, apierror.ServiceUnavailable("AI_QUOTA_UNAVAILABLE", "学校 AI 配额策略查询异常，请稍后重试。")
+	}
+	if isDemo && (policy == nil || !policy.Enabled || policy.DailyTokenLimit <= 0) {
+		demoRole := rl
+		if demoRole == "" {
+			demoRole = "*"
+		}
+		policy = &repository.AIQuotaPolicy{
+			SchoolID:        sid,
+			Role:            demoRole,
+			DailyTokenLimit: g.demoDailyTokenLimit,
+			RPMLimit:        g.demoRPMLimit,
+			MaxConcurrent:   g.demoMaxConcurrent,
+			Enabled:         true,
+		}
+	}
+	if policy == nil || !policy.Enabled || policy.DailyTokenLimit <= 0 {
+		return func() {}, nil
+	}
+
+	now := g.now()
+	usedTokens, err := g.getDailyPlatformTokens(ctx, sid, policy.Role, now)
+	if err != nil {
+		slog.WarnContext(ctx, "ai_batch_daily_usage_lookup_failed",
+			slog.String("school_id", sid),
+			slog.String("role", policy.Role),
+			slog.String("error", err.Error()),
+		)
+		return nil, apierror.ServiceUnavailable("AI_QUOTA_UNAVAILABLE", "学校 AI 用量查询异常，请稍后重试。")
+	}
+
+	var (
+		resID   string
+		allowed bool
+		resErr  error
+	)
+	if exactStore, ok := g.store.(exactDailyReservationStore); ok {
+		resID, allowed, resErr = exactStore.ReserveDailyTokensExact(
+			ctx, sid, policy.Role, now, usedTokens, policy.DailyTokenLimit, estimatedTokens, g.reservationTTL, now,
+		)
+	} else {
+		activeReserved, rErr := g.store.GetActiveDailyReservedTokens(ctx, sid, policy.Role, now, now)
+		if rErr != nil {
+			slog.WarnContext(ctx, "ai_batch_daily_reserved_lookup_failed",
+				slog.String("school_id", sid),
+				slog.String("role", policy.Role),
+				slog.String("error", rErr.Error()),
+			)
+			return nil, apierror.ServiceUnavailable("AI_QUOTA_UNAVAILABLE", "学校 AI 预留配额查询异常，请稍后重试。")
+		}
+		if usedTokens+activeReserved+estimatedTokens > policy.DailyTokenLimit {
+			return nil, apierror.TooManyRequests("AI_DAILY_QUOTA_EXCEEDED", "当前学校今日平台 AI 配额不足以完成本批扫卷，请减少页数或配置学校 BYOK 后重试。")
+		}
+		resID, allowed, resErr = g.store.ReserveDailyTokens(
+			ctx, sid, policy.Role, now, usedTokens, policy.DailyTokenLimit, estimatedTokens, g.reservationTTL, now,
+		)
+	}
+	if resErr != nil {
+		slog.WarnContext(ctx, "ai_batch_daily_reserve_failed",
+			slog.String("school_id", sid),
+			slog.String("role", policy.Role),
+			slog.String("error", resErr.Error()),
+		)
+		return nil, apierror.ServiceUnavailable("AI_QUOTA_UNAVAILABLE", "学校 AI 预留配额写入异常，请稍后重试。")
+	}
+	if !allowed {
+		return nil, apierror.TooManyRequests("AI_DAILY_QUOTA_EXCEEDED", "当前学校今日平台 AI 配额不足以完成本批扫卷，请减少页数或配置学校 BYOK 后重试。")
+	}
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			if resID != "" {
+				_ = g.store.ReleaseDailyReservation(context.Background(), resID)
+			}
+		})
+	}, nil
+}
+
+// CheckPageQuotaAndTPM performs a read-only check of daily platform token usage and minute-level
+// user/school TPM sliding windows before dispatching an individual page in a background batch.
+// It does not consume RPM or acquire concurrency leases, and exempts school BYOK & demoForceMock.
+func (g *AIGovernor) CheckPageQuotaAndTPM(
+	ctx context.Context,
+	schoolID, userID, role string,
+	isDemo bool,
+) error {
+	if g == nil {
+		return nil
+	}
+	sid := strings.TrimSpace(schoolID)
+	uid := strings.TrimSpace(userID)
+	rl := strings.TrimSpace(role)
+	if (isDemo && g.demoForceMock) || (sid != "" && g.hasSchoolBYOK(ctx, sid)) {
+		return nil
+	}
+
+	var policy *repository.AIQuotaPolicy
+	if g.quotaProvider != nil && sid != "" {
+		p, err := g.getEffectiveQuotaPolicy(ctx, sid, rl)
+		if err != nil {
+			slog.WarnContext(ctx, "ai_page_quota_policy_lookup_failed",
+				slog.String("school_id", sid),
+				slog.String("role", rl),
+				slog.String("error", err.Error()),
+			)
+			return apierror.ServiceUnavailable("AI_QUOTA_UNAVAILABLE", "学校 AI 配额策略查询异常，已暂停剩余页面自动识别。")
+		}
+		policy = p
+	}
+
+	demoPolicyApplied := false
+	if isDemo && (policy == nil || !policy.Enabled || policy.DailyTokenLimit <= 0) {
+		demoRole := rl
+		if demoRole == "" {
+			demoRole = "*"
+		}
+		policy = &repository.AIQuotaPolicy{
+			SchoolID:        sid,
+			Role:            demoRole,
+			DailyTokenLimit: g.demoDailyTokenLimit,
+			RPMLimit:        g.demoRPMLimit,
+			MaxConcurrent:   g.demoMaxConcurrent,
+			Enabled:         true,
+		}
+		demoPolicyApplied = true
+	}
+
+	now := g.now()
+	if g.quotaProvider != nil && sid != "" && policy != nil && policy.Enabled && policy.DailyTokenLimit > 0 {
+		usedTokens, err := g.getDailyPlatformTokens(ctx, sid, policy.Role, now)
+		if err != nil {
+			slog.WarnContext(ctx, "ai_page_daily_usage_lookup_failed",
+				slog.String("school_id", sid),
+				slog.String("role", policy.Role),
+				slog.String("error", err.Error()),
+			)
+			return apierror.ServiceUnavailable("AI_QUOTA_UNAVAILABLE", "学校 AI 用量查询异常，已暂停剩余页面自动识别。")
+		}
+		if usedTokens >= policy.DailyTokenLimit {
+			return apierror.TooManyRequests("AI_DAILY_QUOTA_EXCEEDED", "当前学校今日平台 AI Token 配额已用尽，已暂停剩余页面自动识别。")
+		}
+	}
+
+	userTPMLimit := g.defaultUserTPM
+	if demoPolicyApplied && g.demoTPMLimit > 0 {
+		userTPMLimit = min(userTPMLimit, g.demoTPMLimit)
+	}
+	schoolTPMLimit := max(g.defaultSchoolTPM, userTPMLimit)
+
+	rateChecks := make([]AdmissionRateCheck, 0, 2)
+	if uid != "" && userTPMLimit > 0 {
+		rateChecks = append(rateChecks, AdmissionRateCheck{
+			ScopeKey:        "tpm:user:" + uid,
+			Delta:           0,
+			Limit:           userTPMLimit,
+			Window:          g.rpmWindow,
+			RejectedCode:    "AI_TPM_LIMITED",
+			RejectedMessage: "当前用户 AI 每分钟令牌速率已达上限，已暂停剩余页面自动识别。",
+		})
+	}
+	if sid != "" && schoolTPMLimit > 0 {
+		rateChecks = append(rateChecks, AdmissionRateCheck{
+			ScopeKey:        "tpm:school:" + sid,
+			Delta:           0,
+			Limit:           schoolTPMLimit,
+			Window:          g.rpmWindow,
+			RejectedCode:    "AI_SCHOOL_TPM_LIMITED",
+			RejectedMessage: "当前学校 AI 每分钟令牌速率已达上限，已暂停剩余页面自动识别。",
+		})
+	}
+	if len(rateChecks) > 0 && g.store != nil {
+		res, err := g.store.AcquireAdmission(ctx, AdmissionRequest{
+			RateChecks: rateChecks,
+			Now:        now,
+		})
+		if err != nil {
+			slog.WarnContext(ctx, "ai_page_tpm_check_failed",
+				slog.String("school_id", sid),
+				slog.String("user_id", uid),
+				slog.String("error", err.Error()),
+			)
+			return apierror.ServiceUnavailable("AI_QUOTA_UNAVAILABLE", "学校 AI 速率状态查询异常，已暂停剩余页面自动识别。")
+		}
+		if !res.Allowed {
+			return apierror.TooManyRequests(res.RejectedCode, res.RejectedMessage)
+		}
+	}
+
+	return nil
+}
+
 // Middleware returns a Gin middleware enforcing multi-dimensional AI governance and
 // injecting authenticated CallMeta (school_id, user_id, role, endpoint) into the request context.
 func (g *AIGovernor) Middleware(endpoint string) gin.HandlerFunc {

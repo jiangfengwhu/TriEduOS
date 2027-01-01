@@ -1,6 +1,7 @@
 import { TinyAsrError } from "./types";
 
 export const TINYASR_TARGET_SAMPLE_RATE = 16_000;
+export const TINYASR_WORKLET_MODULE_URL = "/tinyasr-pcm-processor.js";
 const WORKLET_PROCESSOR_NAME = "trieduos-tinyasr-pcm-processor";
 
 /**
@@ -33,38 +34,6 @@ export function resampleTo16kHz(
 
   return output;
 }
-
-const AUDIO_WORKLET_SOURCE = `
-class TriEduTinyAsrPcmProcessor extends AudioWorkletProcessor {
-  constructor() {
-    super();
-    this._buffer = [];
-    this._bufferedSamples = 0;
-    this._chunkSamples = 1600;
-  }
-  process(inputs) {
-    const input = inputs && inputs[0] && inputs[0][0];
-    if (!input || input.length === 0) return true;
-    const copy = new Float32Array(input.length);
-    copy.set(input);
-    this._buffer.push(copy);
-    this._bufferedSamples += copy.length;
-    if (this._bufferedSamples >= this._chunkSamples) {
-      const merged = new Float32Array(this._bufferedSamples);
-      let offset = 0;
-      for (const part of this._buffer) {
-        merged.set(part, offset);
-        offset += part.length;
-      }
-      this._buffer = [];
-      this._bufferedSamples = 0;
-      this.port.postMessage(merged, [merged.buffer]);
-    }
-    return true;
-  }
-}
-registerProcessor("${WORKLET_PROCESSOR_NAME}", TriEduTinyAsrPcmProcessor);
-`;
 
 export interface PcmCaptureSession {
   stop: () => Promise<void>;
@@ -151,122 +120,161 @@ export async function startPcmMicrophoneCapture(
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
       : undefined;
 
+  const stopStreamTracks = () => {
+    stream.getTracks().forEach((track) => {
+      try {
+        track.stop();
+      } catch {
+        // 忽略轨道关闭异常
+      }
+    });
+  };
+
   if (!AudioCtxCtor) {
-    stream.getTracks().forEach((t) => t.stop());
+    stopStreamTracks();
     throw new TinyAsrError("audio-capture", "AudioContext is unavailable", true);
   }
 
-  const audioCtx = new AudioCtxCtor({ sampleRate: TINYASR_TARGET_SAMPLE_RATE });
-  const source = audioCtx.createMediaStreamSource(stream);
-  const actualSampleRate = audioCtx.sampleRate || TINYASR_TARGET_SAMPLE_RATE;
-
+  let audioCtx: AudioContext | null = null;
+  let source: MediaStreamAudioSourceNode | null = null;
   let workletNode: AudioWorkletNode | null = null;
   let legacyNode: LegacyScriptProcessorNode | null = null;
   let silentGain: GainNode | null = null;
-  let workletBlobUrl: string | null = null;
   let stopped = false;
 
-  const emitChunk = (raw: Float32Array) => {
-    if (stopped || raw.length === 0) return;
-    const pcm16k =
-      actualSampleRate === TINYASR_TARGET_SAMPLE_RATE
-        ? raw
-        : resampleTo16kHz(raw, actualSampleRate);
-    options.onPcmChunk(pcm16k);
+  const disconnectNodes = () => {
+    try {
+      if (workletNode) {
+        workletNode.port.onmessage = null;
+        workletNode.disconnect();
+      }
+      if (legacyNode) {
+        legacyNode.onaudioprocess = null;
+        legacyNode.disconnect();
+      }
+      if (silentGain) {
+        silentGain.disconnect();
+      }
+      if (source) {
+        source.disconnect();
+      }
+    } catch {
+      // 忽略断开节点异常
+    }
   };
 
   try {
-    if (
-      typeof AudioWorkletNode !== "undefined" &&
-      audioCtx.audioWorklet &&
-      typeof audioCtx.audioWorklet.addModule === "function" &&
-      typeof URL !== "undefined" &&
-      typeof URL.createObjectURL === "function"
-    ) {
-      const blob = new Blob([AUDIO_WORKLET_SOURCE], { type: "application/javascript" });
-      workletBlobUrl = URL.createObjectURL(blob);
-      await audioCtx.audioWorklet.addModule(workletBlobUrl);
-      workletNode = new AudioWorkletNode(audioCtx, WORKLET_PROCESSOR_NAME, {
-        numberOfInputs: 1,
-        numberOfOutputs: 1,
-        channelCount: 1,
-      });
-      workletNode.port.onmessage = (ev: MessageEvent<Float32Array>) => {
-        if (ev.data instanceof Float32Array) {
-          emitChunk(ev.data);
-        }
-      };
-      silentGain = audioCtx.createGain();
-      silentGain.gain.value = 0;
-      source.connect(workletNode);
-      workletNode.connect(silentGain);
-      silentGain.connect(audioCtx.destination);
-    } else {
-      throw new Error("AudioWorklet unavailable");
+    try {
+      audioCtx = new AudioCtxCtor({ sampleRate: TINYASR_TARGET_SAMPLE_RATE });
+    } catch {
+      audioCtx = new AudioCtxCtor();
     }
-  } catch {
-    // 兼容回退至 ScriptProcessorNode
-    if (workletBlobUrl) {
-      URL.revokeObjectURL(workletBlobUrl);
-      workletBlobUrl = null;
-    }
-    const legacyCtx = audioCtx as unknown as AudioContextWithLegacyProcessor;
-    if (typeof legacyCtx.createScriptProcessor !== "function") {
-      stream.getTracks().forEach((t) => t.stop());
-      await audioCtx.close().catch(() => {});
-      throw new TinyAsrError("audio-capture", "Neither AudioWorklet nor ScriptProcessor is available", true);
-    }
-    legacyNode = legacyCtx.createScriptProcessor(4096, 1, 1);
-    legacyNode.onaudioprocess = (event: LegacyAudioProcessingEvent) => {
-      const channel = event.inputBuffer.getChannelData(0);
-      emitChunk(new Float32Array(channel));
+
+    const activeAudioCtx = audioCtx;
+    source = activeAudioCtx.createMediaStreamSource(stream);
+    const actualSampleRate = activeAudioCtx.sampleRate || TINYASR_TARGET_SAMPLE_RATE;
+
+    const emitChunk = (raw: Float32Array) => {
+      if (stopped || raw.length === 0) return;
+      const pcm16k =
+        actualSampleRate === TINYASR_TARGET_SAMPLE_RATE
+          ? raw
+          : resampleTo16kHz(raw, actualSampleRate);
+      options.onPcmChunk(pcm16k);
     };
-    silentGain = audioCtx.createGain();
-    silentGain.gain.value = 0;
-    source.connect(legacyNode);
-    legacyNode.connect(silentGain);
-    silentGain.connect(audioCtx.destination);
+
+    try {
+      if (
+        typeof AudioWorkletNode !== "undefined" &&
+        activeAudioCtx.audioWorklet &&
+        typeof activeAudioCtx.audioWorklet.addModule === "function"
+      ) {
+        await activeAudioCtx.audioWorklet.addModule(TINYASR_WORKLET_MODULE_URL);
+        workletNode = new AudioWorkletNode(activeAudioCtx, WORKLET_PROCESSOR_NAME, {
+          numberOfInputs: 1,
+          numberOfOutputs: 1,
+          channelCount: 1,
+        });
+        workletNode.port.onmessage = (ev: MessageEvent<Float32Array>) => {
+          if (ev.data instanceof Float32Array) {
+            emitChunk(ev.data);
+          }
+        };
+        silentGain = activeAudioCtx.createGain();
+        silentGain.gain.value = 0;
+        source.connect(workletNode);
+        workletNode.connect(silentGain);
+        silentGain.connect(activeAudioCtx.destination);
+      } else {
+        throw new Error("AudioWorklet unavailable");
+      }
+    } catch {
+      // 兼容回退至 ScriptProcessorNode
+      if (workletNode) {
+        try {
+          workletNode.port.onmessage = null;
+          workletNode.disconnect();
+        } catch {
+          // 忽略
+        }
+        workletNode = null;
+      }
+      if (silentGain) {
+        try {
+          silentGain.disconnect();
+        } catch {
+          // 忽略
+        }
+        silentGain = null;
+      }
+      const legacyCtx = activeAudioCtx as unknown as AudioContextWithLegacyProcessor;
+      if (typeof legacyCtx.createScriptProcessor !== "function") {
+        throw new TinyAsrError(
+          "audio-capture",
+          "Neither AudioWorklet nor ScriptProcessor is available",
+          true,
+        );
+      }
+      legacyNode = legacyCtx.createScriptProcessor(4096, 1, 1);
+      legacyNode.onaudioprocess = (event: LegacyAudioProcessingEvent) => {
+        const channel = event.inputBuffer.getChannelData(0);
+        emitChunk(new Float32Array(channel));
+      };
+      silentGain = activeAudioCtx.createGain();
+      silentGain.gain.value = 0;
+      source.connect(legacyNode);
+      legacyNode.connect(silentGain);
+      silentGain.connect(activeAudioCtx.destination);
+    }
+
+    if (activeAudioCtx.state === "suspended") {
+      await activeAudioCtx.resume().catch(() => {});
+    }
+  } catch (err) {
+    stopped = true;
+    disconnectNodes();
+    stopStreamTracks();
+    if (audioCtx) {
+      await audioCtx.close().catch(() => {});
+    }
+    if (err instanceof TinyAsrError) {
+      throw err;
+    }
+    throw new TinyAsrError(
+      "audio-capture",
+      err instanceof Error ? err.message : "Unable to initialize audio capture pipeline",
+      true,
+    );
   }
 
-  if (audioCtx.state === "suspended") {
-    await audioCtx.resume().catch(() => {});
-  }
-
+  const activeAudioCtx = audioCtx;
   return {
     stop: async () => {
       if (stopped) return;
       stopped = true;
-      try {
-        if (workletNode) {
-          workletNode.port.onmessage = null;
-          workletNode.disconnect();
-        }
-        if (legacyNode) {
-          legacyNode.onaudioprocess = null;
-          legacyNode.disconnect();
-        }
-        if (silentGain) {
-          silentGain.disconnect();
-        }
-        source.disconnect();
-      } catch {
-        // 忽略断开节点异常
-      }
-      stream.getTracks().forEach((track) => {
-        try {
-          track.stop();
-        } catch {
-          // 忽略轨道关闭异常
-        }
-      });
-      if (workletBlobUrl) {
-        try {
-          URL.revokeObjectURL(workletBlobUrl);
-        } catch {
-          // 忽略
-        }
-      }
-      await audioCtx.close().catch(() => {});
+      disconnectNodes();
+      stopStreamTracks();
+      await activeAudioCtx.close().catch(() => {});
     },
   };
 }

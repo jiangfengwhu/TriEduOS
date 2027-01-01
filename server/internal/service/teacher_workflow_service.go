@@ -14,6 +14,7 @@ import (
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
@@ -44,6 +45,30 @@ type TeacherWorkflowService struct {
 	textbookSvc      *TextbookService
 	behaviorRepo     studentClassBehaviorProvider
 	profile360Source studentProfile360DataSource
+	errorRecorderMu  sync.RWMutex
+	errorRecorder    observability.ErrorRecorder
+}
+
+// SetErrorRecorder attaches an optional observability.ErrorRecorder for concurrent aggregation panic tracking.
+func (s *TeacherWorkflowService) SetErrorRecorder(r observability.ErrorRecorder) {
+	if s == nil {
+		return
+	}
+	s.errorRecorderMu.Lock()
+	s.errorRecorder = r
+	s.errorRecorderMu.Unlock()
+}
+
+func (s *TeacherWorkflowService) getErrorRecorder() observability.ErrorRecorder {
+	if s != nil {
+		s.errorRecorderMu.RLock()
+		rec := s.errorRecorder
+		s.errorRecorderMu.RUnlock()
+		if rec != nil {
+			return rec
+		}
+	}
+	return observability.DefaultErrorRecorder()
 }
 
 func NewTeacherWorkflowService(
@@ -1358,7 +1383,11 @@ func (s *TeacherWorkflowService) GetStudentProfile360(ctx context.Context, user 
 	var wg sync.WaitGroup
 	runBranch := func(name string, fn func()) {
 		wg.Add(1)
-		go func() {
+		observability.SafeGo(ctx, "student_profile360_"+name, observability.ErrorRecorderFunc(func(errCtx context.Context, rec observability.ServerErrorRecord) {
+			if r := s.getErrorRecorder(); r != nil {
+				r.RecordBackendError(errCtx, rec)
+			}
+		}), func() {
 			defer wg.Done()
 			if ctx.Err() != nil {
 				return
@@ -1371,16 +1400,19 @@ func (s *TeacherWorkflowService) GetStudentProfile360(ctx context.Context, user 
 			}
 			defer func() {
 				if r := recover(); r != nil {
-					slog.Default().LogAttrs(ctx, slog.LevelWarn, "student_profile360_branch_panic",
+					observability.RecordRecoveredPanic(
+						ctx,
+						"student_profile360_"+name,
+						s.getErrorRecorder(),
+						r,
 						slog.String("branch", name),
 						slog.String("class_id", classID),
 						slog.String("student_id", studentID),
-						slog.Any("panic", r),
 					)
 				}
 			}()
 			fn()
-		}()
+		})
 	}
 
 	// Branch 1: Class basic info
@@ -1791,4 +1823,205 @@ func (s *TeacherWorkflowService) CollectRubricFromAssignment(ctx context.Context
 		SourceAssignmentID: &asgID,
 	})
 }
+
+// ==================== 家校沟通快捷回复模板库（个人 & 校本共享） ====================
+
+// CanReadMessageTemplate 校验家校沟通模板读取权限与校级隔离：
+// - 仅教师或学校管理员可读，且必须属于同一学校；
+// - 个人模板（personal）仅创建者本人可读；
+// - 校本共享模板（school）同校教师与管理员均可读。
+func CanReadMessageTemplate(user *auth.AuthUser, templateSchoolID, creatorUserID, scope string) bool {
+	if user == nil || (user.Role != "teacher" && user.Role != "admin") {
+		return false
+	}
+	if strings.TrimSpace(user.SchoolID) == "" || user.SchoolID != templateSchoolID {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(scope), "school") {
+		return true
+	}
+	return strings.TrimSpace(user.ID) != "" && user.ID == creatorUserID
+}
+
+// CanCreateMessageTemplate 校验家校沟通模板创建权限：
+// - 个人模板：同校教师或管理员均可创建；
+// - 校本共享模板：仅学校管理员（admin）可创建维护。
+func CanCreateMessageTemplate(user *auth.AuthUser, scope string) bool {
+	if user == nil || (user.Role != "teacher" && user.Role != "admin") || strings.TrimSpace(user.SchoolID) == "" {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(scope), "school") {
+		return user.Role == "admin"
+	}
+	return true
+}
+
+// CanModifyMessageTemplate 校验家校沟通模板修改与删除权限：
+// - 个人模板仅创建者本人可改删；
+// - 校本共享模板仅同校管理员（admin）可改删。
+func CanModifyMessageTemplate(user *auth.AuthUser, templateSchoolID, creatorUserID, scope string) bool {
+	if !CanReadMessageTemplate(user, templateSchoolID, creatorUserID, scope) {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(scope), "school") {
+		return user.Role == "admin"
+	}
+	return user.ID == creatorUserID
+}
+
+func NormalizeMessageTemplateScope(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), "school") {
+		return "school"
+	}
+	return "personal"
+}
+
+func NormalizeMessageTemplateCategory(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "homework", "leave", "praise", "activity", "general":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return "general"
+	}
+}
+
+type MessageTemplateInput struct {
+	Scope    string `json:"scope"` // "personal" | "school"
+	Category string `json:"category"`
+	Title    string `json:"title"`
+	Content  string `json:"content"`
+	IsPinned *bool  `json:"isPinned"`
+}
+
+func (s *TeacherWorkflowService) ListMessageTemplates(ctx context.Context, user *auth.AuthUser, f repository.TeacherMessageTemplateFilter) ([]repository.TeacherMessageTemplateItem, error) {
+	if user == nil || (user.Role != "teacher" && user.Role != "admin") || strings.TrimSpace(user.SchoolID) == "" {
+		return nil, apierror.Forbidden("FORBIDDEN", "仅教师或学校管理员可访问家校沟通模板库")
+	}
+	if user.IsSandbox {
+		if strings.TrimSpace(user.SchoolID) != auth.SandboxSchoolID {
+			return nil, apierror.Forbidden("SANDBOX_TENANT_FORBIDDEN", "Sandbox session cannot access non-sandbox school resources")
+		}
+		return []repository.TeacherMessageTemplateItem{}, nil
+	}
+	return s.repo.ListMessageTemplates(ctx, user.SchoolID, user.ID, f)
+}
+
+func (s *TeacherWorkflowService) CreateMessageTemplate(ctx context.Context, user *auth.AuthUser, in MessageTemplateInput) (*repository.TeacherMessageTemplateItem, error) {
+	scope := NormalizeMessageTemplateScope(in.Scope)
+	if !CanCreateMessageTemplate(user, scope) {
+		if scope == "school" {
+			return nil, apierror.Forbidden("FORBIDDEN", "仅学校管理员可创建校本共享家校沟通模板")
+		}
+		return nil, apierror.Forbidden("FORBIDDEN", "仅教师或学校管理员可创建家校沟通模板")
+	}
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "模板标题不能为空")
+	}
+	if len([]rune(title)) > 80 {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "模板标题不能超过 80 个字符")
+	}
+	content := strings.TrimSpace(in.Content)
+	if content == "" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "模板正文不能为空")
+	}
+	if len([]rune(content)) > 2000 {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "模板正文不能超过 2000 个字符")
+	}
+	category := NormalizeMessageTemplateCategory(in.Category)
+	pinnedInt := 0
+	if in.IsPinned != nil && *in.IsPinned {
+		pinnedInt = 1
+	}
+
+	id := auth.NewID("mtpl", 10)
+	now := time.Now().UTC()
+	_, err := s.repo.Pool().Exec(
+		ctx,
+		`INSERT INTO teacher_message_templates (
+		   id, school_id, creator_user_id, scope, category, title, content,
+		   is_pinned, usage_count, created_at, updated_at
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9, $9)`,
+		id, user.SchoolID, user.ID, scope, category, title, content, pinnedInt, now,
+	)
+	if err != nil {
+		return nil, apierror.Internal("创建家校沟通模板失败")
+	}
+	return s.repo.GetMessageTemplateByID(ctx, id)
+}
+
+func (s *TeacherWorkflowService) UpdateMessageTemplate(ctx context.Context, user *auth.AuthUser, id string, in MessageTemplateInput) (*repository.TeacherMessageTemplateItem, error) {
+	existing, err := s.repo.GetMessageTemplateByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !CanModifyMessageTemplate(user, existing.SchoolID, existing.CreatorUserID, existing.Scope) {
+		return nil, apierror.Forbidden("FORBIDDEN", "您无权修改该家校沟通模板")
+	}
+	scope := existing.Scope
+	if strings.TrimSpace(in.Scope) != "" {
+		nextScope := NormalizeMessageTemplateScope(in.Scope)
+		if nextScope == "school" && user.Role != "admin" {
+			return nil, apierror.Forbidden("FORBIDDEN", "仅学校管理员可维护校本共享模板")
+		}
+		scope = nextScope
+	}
+	title := existing.Title
+	if strings.TrimSpace(in.Title) != "" {
+		title = strings.TrimSpace(in.Title)
+	}
+	if len([]rune(title)) > 80 {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "模板标题不能超过 80 个字符")
+	}
+	content := existing.Content
+	if strings.TrimSpace(in.Content) != "" {
+		content = strings.TrimSpace(in.Content)
+	}
+	if len([]rune(content)) > 2000 {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "模板正文不能超过 2000 个字符")
+	}
+	category := existing.Category
+	if strings.TrimSpace(in.Category) != "" {
+		category = NormalizeMessageTemplateCategory(in.Category)
+	}
+	pinnedInt := 0
+	if existing.IsPinned {
+		pinnedInt = 1
+	}
+	if in.IsPinned != nil {
+		if *in.IsPinned {
+			pinnedInt = 1
+		} else {
+			pinnedInt = 0
+		}
+	}
+	now := time.Now().UTC()
+	_, err = s.repo.Pool().Exec(
+		ctx,
+		`UPDATE teacher_message_templates
+		 SET scope = $1, category = $2, title = $3, content = $4, is_pinned = $5, updated_at = $6
+		 WHERE id = $7`,
+		scope, category, title, content, pinnedInt, now, id,
+	)
+	if err != nil {
+		return nil, apierror.Internal("更新家校沟通模板失败")
+	}
+	return s.repo.GetMessageTemplateByID(ctx, id)
+}
+
+func (s *TeacherWorkflowService) DeleteMessageTemplate(ctx context.Context, user *auth.AuthUser, id string) (*repository.TeacherMessageTemplateItem, error) {
+	existing, err := s.repo.GetMessageTemplateByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !CanModifyMessageTemplate(user, existing.SchoolID, existing.CreatorUserID, existing.Scope) {
+		return nil, apierror.Forbidden("FORBIDDEN", "您无权删除该家校沟通模板")
+	}
+	_, err = s.repo.Pool().Exec(ctx, `DELETE FROM teacher_message_templates WHERE id = $1`, id)
+	if err != nil {
+		return nil, apierror.Internal("删除家校沟通模板失败")
+	}
+	return existing, nil
+}
+
 

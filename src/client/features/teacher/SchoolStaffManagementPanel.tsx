@@ -684,8 +684,8 @@ export function SchoolStaffManagementPanel({
     return (
       <div className="space-y-5" data-testid="school-staff-management-panel">
         <Paper
-          stock="ledger"
-          rules="ledger"
+          stock="paper"
+          rules="none"
           seed="staff-batch-import-wizard"
           className="space-y-5 p-5"
           data-testid="staff-batch-import-wizard"
@@ -1181,8 +1181,8 @@ export function SchoolStaffManagementPanel({
     return (
       <div className="space-y-5" data-testid="school-staff-management-panel">
         <Paper
-          stock="ledger"
-          rules="ledger"
+          stock="paper"
+          rules="none"
           seed="staff-offboard-wizard"
           className="space-y-5 p-5"
           data-testid="staff-offboard-wizard"
@@ -1609,7 +1609,7 @@ export function SchoolStaffManagementPanel({
       ) : null}
 
       {/* Main Directory Paper */}
-      <Paper stock="ledger" rules="ledger" seed="staff-directory-paper" className="p-5">
+      <Paper stock="paper" rules="none" seed="staff-directory-paper" className="p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="flex flex-wrap items-center gap-2">

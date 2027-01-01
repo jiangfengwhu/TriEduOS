@@ -1376,3 +1376,274 @@ func BenchmarkExecuteRegradeAssignment(b *testing.B) {
 		}
 	})
 }
+
+func TestIsTimedQuizLockActive_GraceAndLatePolicies(t *testing.T) {
+	startedAt := time.Date(2026, 6, 1, 9, 0, 0, 0, time.UTC)
+
+	t.Run("non-timed or zero started_at is inactive", func(t *testing.T) {
+		if IsTimedQuizLockActive(TimedQuizLockPolicyInput{
+			StartedAt:        startedAt,
+			TimeLimitMinutes: 0,
+			LatePolicy:       "allow",
+			DueAt:            startedAt.Add(2 * time.Hour),
+		}, startedAt.Add(1*time.Minute)) {
+			t.Fatalf("expected TimeLimitMinutes=0 to be inactive")
+		}
+		if IsTimedQuizLockActive(TimedQuizLockPolicyInput{
+			StartedAt:        time.Time{},
+			TimeLimitMinutes: 30,
+			LatePolicy:       "allow",
+			DueAt:            startedAt.Add(2 * time.Hour),
+		}, startedAt.Add(1*time.Minute)) {
+			t.Fatalf("expected zero StartedAt to be inactive")
+		}
+	})
+
+	t.Run("block policy stays locked during default/custom grace and unlocks immediately after", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			graceSec  int
+			wantGrace time.Duration
+		}{
+			{"negative_defaults_to_30s", -1, 30 * time.Second},
+			{"explicit_zero_grace", 0, 0},
+			{"default_30s", 30, 30 * time.Second},
+			{"max_600s", MaxTimeLimitGraceSeconds, 600 * time.Second},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				in := TimedQuizLockPolicyInput{
+					StartedAt:             startedAt,
+					TimeLimitMinutes:      20,
+					TimeLimitGraceSeconds: tc.graceSec,
+					LatePolicy:            "block",
+					DueAt:                 startedAt.Add(24 * time.Hour),
+				}
+				graceDeadline := startedAt.Add(20*time.Minute + tc.wantGrace)
+				if !IsTimedQuizLockActive(in, graceDeadline) {
+					t.Fatalf("expected lock active at exact grace deadline %v", graceDeadline)
+				}
+				if IsTimedQuizLockActive(in, graceDeadline.Add(1*time.Second)) {
+					t.Fatalf("expected lock released 1s after grace deadline under block policy")
+				}
+
+				// Verify exact alignment with EvaluateTimeLimitPolicy
+				limitMin := 20
+				rec := repository.AssignmentRecord{
+					TimeLimitMinutes:      &limitMin,
+					TimeLimitGraceSeconds: tc.graceSec,
+					LatePolicy:            "block",
+				}
+				if _, err := EvaluateTimeLimitPolicy(rec, &startedAt, graceDeadline); err != nil {
+					t.Fatalf("EvaluateTimeLimitPolicy should allow at exact grace deadline, got %v", err)
+				}
+				if _, err := EvaluateTimeLimitPolicy(rec, &startedAt, graceDeadline.Add(1*time.Second)); err == nil {
+					t.Fatalf("EvaluateTimeLimitPolicy should reject 1s after grace deadline under block policy")
+				}
+			})
+		}
+	})
+
+	t.Run("window policy extends lock through grace plus late_window_minutes", func(t *testing.T) {
+		in := TimedQuizLockPolicyInput{
+			StartedAt:             startedAt,
+			TimeLimitMinutes:      20,
+			TimeLimitGraceSeconds: 30,
+			LatePolicy:            "window",
+			LateWindowMinutes:     15,
+			DueAt:                 startedAt.Add(24 * time.Hour),
+		}
+		graceDeadline := startedAt.Add(20*time.Minute + 30*time.Second)
+		windowDeadline := graceDeadline.Add(15 * time.Minute)
+
+		if !IsTimedQuizLockActive(in, graceDeadline.Add(10*time.Minute)) {
+			t.Fatalf("expected lock active inside late window")
+		}
+		if !IsTimedQuizLockActive(in, windowDeadline) {
+			t.Fatalf("expected lock active at exact window deadline")
+		}
+		if IsTimedQuizLockActive(in, windowDeadline.Add(1*time.Second)) {
+			t.Fatalf("expected lock released 1s after window deadline")
+		}
+
+		// Consistency with EvaluateTimeLimitPolicy
+		limitMin := 20
+		rec := repository.AssignmentRecord{
+			TimeLimitMinutes:      &limitMin,
+			TimeLimitGraceSeconds: 30,
+			LatePolicy:            "window",
+			LateWindowMinutes:     15,
+		}
+		if _, err := EvaluateTimeLimitPolicy(rec, &startedAt, windowDeadline); err != nil {
+			t.Fatalf("EvaluateTimeLimitPolicy should allow at exact window deadline, got %v", err)
+		}
+		if _, err := EvaluateTimeLimitPolicy(rec, &startedAt, windowDeadline.Add(1*time.Second)); err == nil {
+			t.Fatalf("EvaluateTimeLimitPolicy should reject 1s after window deadline")
+		}
+
+		// window policy with LateWindowMinutes <= 0 unlocks right after grace
+		inZeroWin := in
+		inZeroWin.LateWindowMinutes = 0
+		if IsTimedQuizLockActive(inZeroWin, graceDeadline.Add(1*time.Second)) {
+			t.Fatalf("expected window policy with 0 late_window_minutes to unlock after grace")
+		}
+	})
+
+	t.Run("allow and deduct policies extend to max(due_at, grace_deadline) without permanent lock", func(t *testing.T) {
+		for _, policy := range []string{"allow", "deduct", ""} {
+			t.Run("policy_"+policy, func(t *testing.T) {
+				// due_at later than grace deadline -> locks through due_at, unlocks after due_at
+				dueLater := startedAt.Add(90 * time.Minute)
+				inLater := TimedQuizLockPolicyInput{
+					StartedAt:             startedAt,
+					TimeLimitMinutes:      20,
+					TimeLimitGraceSeconds: 60,
+					LatePolicy:            policy,
+					DueAt:                 dueLater,
+				}
+				if !IsTimedQuizLockActive(inLater, startedAt.Add(45*time.Minute)) {
+					t.Fatalf("policy=%q: expected lock active past grace before due_at", policy)
+				}
+				if !IsTimedQuizLockActive(inLater, dueLater) {
+					t.Fatalf("policy=%q: expected lock active at exact due_at", policy)
+				}
+				if IsTimedQuizLockActive(inLater, dueLater.Add(1*time.Second)) {
+					t.Fatalf("policy=%q: expected lock released after due_at to prevent permanent lock", policy)
+				}
+
+				// due_at earlier than grace deadline -> still locks through grace deadline, unlocks after
+				dueEarlier := startedAt.Add(10 * time.Minute)
+				inEarlier := TimedQuizLockPolicyInput{
+					StartedAt:             startedAt,
+					TimeLimitMinutes:      20,
+					TimeLimitGraceSeconds: 60,
+					LatePolicy:            policy,
+					DueAt:                 dueEarlier,
+				}
+				graceDeadline := startedAt.Add(21 * time.Minute)
+				if !IsTimedQuizLockActive(inEarlier, graceDeadline) {
+					t.Fatalf("policy=%q: expected lock active through grace deadline even when due_at is earlier", policy)
+				}
+				if IsTimedQuizLockActive(inEarlier, graceDeadline.Add(1*time.Second)) {
+					t.Fatalf("policy=%q: expected lock released after grace deadline when due_at is earlier", policy)
+				}
+			})
+		}
+	})
+}
+
+func TestCheckStudentActiveTimedQuizLock_GraceAndLatePolicies_PG16(t *testing.T) {
+	pool, schoolID := openTestPG16Pool(t)
+	ctx := context.Background()
+	student := createIsolatedTestStudent(t, pool, schoolID, "quiz_lock")
+	teacher := &auth.AuthUser{ID: "usr_teacher_lock_check", SchoolID: schoolID, Role: "teacher"}
+
+	var courseID, classID, teacherID string
+	if err := pool.QueryRow(
+		ctx,
+		`SELECT c.id, c.class_id, c.teacher_user_id
+		 FROM subjects_courses c
+		 JOIN grades_classes gc ON gc.id = c.class_id
+		 WHERE gc.school_id = $1
+		 LIMIT 1`,
+		schoolID,
+	).Scan(&courseID, &classID, &teacherID); err != nil {
+		t.Fatalf("load seeded course/class: %v", err)
+	}
+
+	now := time.Now().UTC()
+
+	seedTimedQuizSubmission := func(
+		timeLimitMin int,
+		graceSec int,
+		latePolicy string,
+		lateWindowMin int,
+		dueAt time.Time,
+		startedAt time.Time,
+	) (string, string) {
+		t.Helper()
+		asgID := auth.NewID("asg", 10)
+		subID := auth.NewID("sub", 10)
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO assignments (
+				id, course_id, class_id, teacher_user_id,
+				title_zh, title_en, description_zh, description_en,
+				due_at, max_score, status, assignment_type,
+				time_limit_minutes, time_limit_grace_seconds, late_policy, late_window_minutes
+			) VALUES ($1, $2, $3, $4, '限时锁测试', 'Timed Lock Test', '', '', $5, 100, 'published', 'quiz', $6, $7, $8, $9)`,
+			asgID, courseID, classID, teacherID, dueAt, timeLimitMin, graceSec, latePolicy, lateWindowMin,
+		); err != nil {
+			t.Fatalf("insert timed assignment: %v", err)
+		}
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO submissions (id, assignment_id, student_user_id, content, status, started_at)
+			 VALUES ($1, $2, $3, '', 'pending', $4)`,
+			subID, asgID, student.ID, startedAt,
+		); err != nil {
+			t.Fatalf("insert in-progress submission: %v", err)
+		}
+		t.Cleanup(func() {
+			_, _ = pool.Exec(context.Background(), `DELETE FROM submissions WHERE id = $1`, subID)
+			_, _ = pool.Exec(context.Background(), `DELETE FROM assignments WHERE id = $1`, asgID)
+		})
+		return asgID, subID
+	}
+
+	markSubmitted := func(subID string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx,
+			`UPDATE submissions SET status = 'submitted', submitted_at = NOW() WHERE id = $1`,
+			subID,
+		); err != nil {
+			t.Fatalf("mark submission submitted: %v", err)
+		}
+	}
+
+	// 1. Custom 600s grace period (past base 10m countdown, still within 600s grace) -> locked, unlocks on submit
+	_, subGrace := seedTimedQuizSubmission(10, 600, "block", 0, now.Add(2*time.Hour), now.Add(-12*time.Minute))
+	if err := CheckStudentActiveTimedQuizLock(ctx, pool, student); !isAPIErrorCode(err, http.StatusForbidden, ErrCodeExamInProgressAILocked, nil) {
+		t.Fatalf("expected 403 EXAM_IN_PROGRESS_AI_LOCKED during 600s grace period, got %v", err)
+	}
+	if err := CheckStudentActiveTimedQuizLock(ctx, pool, teacher); err != nil {
+		t.Fatalf("expected teacher to remain unaffected by timed quiz lock, got %v", err)
+	}
+	markSubmitted(subGrace)
+	if err := CheckStudentActiveTimedQuizLock(ctx, pool, student); err != nil {
+		t.Fatalf("expected immediate unlock after submitting quiz, got %v", err)
+	}
+
+	// 2. block policy past grace -> unlocked
+	_, subBlockExpired := seedTimedQuizSubmission(10, 30, "block", 0, now.Add(2*time.Hour), now.Add(-12*time.Minute))
+	if err := CheckStudentActiveTimedQuizLock(ctx, pool, student); err != nil {
+		t.Fatalf("expected block policy past grace to unlock, got %v", err)
+	}
+
+	// 3. window policy inside late_window_minutes -> locked (even alongside expired block quiz above!)
+	_, subWindow := seedTimedQuizSubmission(10, 30, "window", 15, now.Add(2*time.Hour), now.Add(-20*time.Minute))
+	if err := CheckStudentActiveTimedQuizLock(ctx, pool, student); !isAPIErrorCode(err, http.StatusForbidden, ErrCodeExamInProgressAILocked, nil) {
+		t.Fatalf("expected 403 EXAM_IN_PROGRESS_AI_LOCKED inside window late period, got %v", err)
+	}
+	// Move started_at past grace + late_window_minutes -> unlocked
+	if _, err := pool.Exec(ctx, `UPDATE submissions SET started_at = $1 WHERE id = $2`, now.Add(-30*time.Minute), subWindow); err != nil {
+		t.Fatalf("update window started_at: %v", err)
+	}
+	if err := CheckStudentActiveTimedQuizLock(ctx, pool, student); err != nil {
+		t.Fatalf("expected window policy past late window to unlock, got %v", err)
+	}
+	_ = subBlockExpired
+
+	// 4. allow and deduct policies: locked before due_at, unlocked after due_at & grace
+	for _, policy := range []string{"allow", "deduct"} {
+		asgID, subID := seedTimedQuizSubmission(10, 30, policy, 0, now.Add(1*time.Hour), now.Add(-20*time.Minute))
+		if err := CheckStudentActiveTimedQuizLock(ctx, pool, student); !isAPIErrorCode(err, http.StatusForbidden, ErrCodeExamInProgressAILocked, nil) {
+			t.Fatalf("policy=%s: expected 403 before due_at, got %v", policy, err)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE assignments SET due_at = $1 WHERE id = $2`, now.Add(-5*time.Minute), asgID); err != nil {
+			t.Fatalf("policy=%s: update due_at to past: %v", policy, err)
+		}
+		if err := CheckStudentActiveTimedQuizLock(ctx, pool, student); err != nil {
+			t.Fatalf("policy=%s: expected unlock after both grace and due_at passed, got %v", policy, err)
+		}
+		markSubmitted(subID)
+	}
+}

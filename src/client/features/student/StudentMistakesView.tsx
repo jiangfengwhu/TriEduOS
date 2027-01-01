@@ -39,6 +39,7 @@ import type {
   MistakeMasteryStatus,
   MistakeNotebookItem,
   MistakePreviousFsrsSnapshot,
+  MistakeReviewDayCount,
   MistakeReviewStats,
 } from "@shared/types";
 import { useI18n } from "@/i18n/context";
@@ -78,6 +79,10 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  BarChart,
+  type ChartConfig,
+} from "@/components/ui/chart";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { FlipCard, FlipCardBack, FlipCardFront, FlipCardTrigger } from "@/components/ui/flip-card";
@@ -118,7 +123,7 @@ import {
   useRoleSandboxWriteGuard,
   WorkbenchSectionSkeleton,
 } from "@/features/shared/workbench-primitives";
-import type { StudentTabId, TutorLaunchContext } from "./shared";
+import type { MistakeNavigationFilter, StudentTabId, TutorLaunchContext } from "./shared";
 import {
   useGlobalAssistantExamLocked,
   useRegisterAssistantContext,
@@ -169,6 +174,63 @@ export function hasMathFormula(text?: string | null): boolean {
   return LATEX_MATH_PATTERN.test(text);
 }
 
+const WEEKDAY_LABELS_ZH = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
+
+const REVIEW_TREND_CHART_CONFIG: ChartConfig = {
+  count: {
+    label: "复习题数",
+    color: "var(--ll-green, #2b5941)",
+  },
+};
+
+export type ReviewLast7DayPoint = {
+  date: string;
+  dayLabel: string;
+  count: number;
+};
+
+function formatIsoDateToWeekdayZh(dateStr: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
+  if (!match) return dateStr;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (Number.isNaN(dt.getTime())) return dateStr;
+  return WEEKDAY_LABELS_ZH[dt.getUTCDay()] ?? dateStr;
+}
+
+export function buildReviewLast7DaysChartData(
+  last7Days: MistakeReviewDayCount[] | undefined | null,
+  reviewedToday: number,
+  now: Date = new Date(),
+): ReviewLast7DayPoint[] {
+  const safeReviewedToday = Math.max(0, reviewedToday);
+  if (Array.isArray(last7Days) && last7Days.length > 0) {
+    const slice = last7Days.slice(-7);
+    return slice.map((entry, idx) => ({
+      date: entry.date,
+      dayLabel: formatIsoDateToWeekdayZh(entry.date),
+      count: idx === slice.length - 1 ? safeReviewedToday : Math.max(0, entry.count ?? 0),
+    }));
+  }
+
+  const points: ReviewLast7DayPoint[] = [];
+  for (let offset = 6; offset >= 0; offset -= 1) {
+    const dt = new Date(now.getTime() - offset * 24 * 60 * 60 * 1000);
+    const yyyy = dt.getFullYear();
+    const mm = String(dt.getMonth() + 1).padStart(2, "0");
+    const dd = String(dt.getDate()).padStart(2, "0");
+    const iso = `${yyyy}-${mm}-${dd}`;
+    points.push({
+      date: iso,
+      dayLabel: WEEKDAY_LABELS_ZH[dt.getDay()] ?? iso,
+      count: offset === 0 ? safeReviewedToday : 0,
+    });
+  }
+  return points;
+}
+
 interface QuickPasteStemBarProps {
   examLocked: boolean;
   onOpenInlineDraft: (prefillStem?: string, openPhoto?: boolean) => void;
@@ -201,7 +263,7 @@ const QuickPasteStemBar = memo(function QuickPasteStemBar({
             setQuickPasteText("");
           }
         }}
-        placeholder="粘贴或输入错题题干，直接在列表顶部生成原位草稿卡..."
+        placeholder="粘贴或输入题干，快速生成草稿卡"
         className="w-full text-sm sm:w-auto sm:min-w-[220px] sm:flex-1"
         aria-label="粘贴题干快速建卡"
         data-testid="quick-paste-stem-input"
@@ -236,6 +298,67 @@ const QuickPasteStemBar = memo(function QuickPasteStemBar({
   );
 });
 
+const SUBJECT_CODE_ALIASES: Record<string, string[]> = {
+  math: ["数学", "mathematics", "math"],
+  physics: ["物理", "physics"],
+  chemistry: ["化学", "chemistry"],
+  chinese: ["语文", "chinese"],
+  english: ["英语", "english"],
+  biology: ["生物", "biology"],
+  history: ["历史", "history"],
+  geography: ["地理", "geography"],
+  politics: ["道德与法治", "政治", "道法", "politics", "morality and law"],
+};
+
+function extractNormalizedSubjectTokens(raw: string): Set<string> {
+  const tokens = new Set<string>();
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return tokens;
+  tokens.add(trimmed);
+  for (const part of trimmed.split("/")) {
+    const seg = part.trim();
+    if (seg) tokens.add(seg);
+  }
+  for (const [code, aliases] of Object.entries(SUBJECT_CODE_ALIASES)) {
+    if (tokens.has(code) || aliases.some((alias) => tokens.has(alias))) {
+      tokens.add(code);
+      for (const alias of aliases) tokens.add(alias);
+    }
+  }
+  return tokens;
+}
+
+export function matchesBilingualSubject(mistakeSubject: string, filterSubject: string): boolean {
+  const trimmedFilter = filterSubject.trim();
+  if (!trimmedFilter || trimmedFilter === "all") return true;
+  const filterTokens = extractNormalizedSubjectTokens(trimmedFilter);
+  const mistakeTokens = extractNormalizedSubjectTokens(mistakeSubject);
+  for (const tok of filterTokens) {
+    if (mistakeTokens.has(tok)) return true;
+  }
+  return false;
+}
+
+export function matchesKnowledgePointFilter(
+  mistakeKnowledgePoint: string,
+  filterKnowledgePoint: string,
+): boolean {
+  const trimmedFilter = filterKnowledgePoint.trim().toLowerCase();
+  if (!trimmedFilter) return true;
+  const trimmedMistake = mistakeKnowledgePoint.trim().toLowerCase();
+  if (!trimmedMistake) return false;
+  if (trimmedMistake === trimmedFilter) return true;
+  const mistakeParts = trimmedMistake
+    .split("/")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const filterParts = trimmedFilter
+    .split("/")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  return filterParts.some((fp) => mistakeParts.includes(fp));
+}
+
 export interface StudentMistakesViewProps {
   userId?: string | null;
   studentId?: string | null;
@@ -243,6 +366,8 @@ export interface StudentMistakesViewProps {
   isExamLocked?: boolean;
   initialMode?: "catalog" | "review" | "knowledge";
   onClearInitialMode?: () => void;
+  initialFilter?: MistakeNavigationFilter | null;
+  onClearInitialFilter?: () => void;
   pendingAgentPrefill?: PendingAgentPrefill | null;
   onClearPendingPrefill?: () => void;
   pendingEntityFocus?: PendingEntityFocus | null;
@@ -1261,9 +1386,14 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
                             </div>
 
                             {pState.showHintIds[q.id] && q.hint && !graded ? (
-                              <p className="rounded-sm border border-dashed border-line bg-paper-shade/40 px-2 py-1 text-xs text-ink-muted">
-                                提示：{q.hint}
-                              </p>
+                              <div className="flex flex-wrap items-baseline gap-1 rounded-sm border border-dashed border-line bg-paper-shade/40 px-2 py-1 text-xs text-ink-muted">
+                                <span className="shrink-0">提示：</span>
+                                <RichMarkdownMath
+                                  content={q.hint}
+                                  inline
+                                  className="min-w-0 flex-1 text-ink-muted"
+                                />
+                              </div>
                             ) : null}
 
                             {isObjective && options.length > 0 ? (
@@ -1286,7 +1416,11 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
                                       }
                                       onClick={() => onUpdatePracticeAnswer(item.id, q.id, opt)}
                                     >
-                                      {opt}
+                                      <RichMarkdownMath
+                                        content={opt}
+                                        inline
+                                        className="text-left text-current"
+                                      />
                                     </Button>
                                   );
                                 })}
@@ -1848,6 +1982,8 @@ export function StudentMistakesView({
   isExamLocked,
   initialMode,
   onClearInitialMode,
+  initialFilter,
+  onClearInitialFilter,
   pendingAgentPrefill,
   onClearPendingPrefill,
   pendingEntityFocus,
@@ -1869,6 +2005,8 @@ export function StudentMistakesView({
   // Filters
   const [filterOpen, setFilterOpen] = useState(false);
   const [subjectFilter, setSubjectFilter] = useState("all");
+  const [knowledgePointFilter, setKnowledgePointFilter] = useState("");
+  const [activeKnowledgeNodeId, setActiveKnowledgeNodeId] = useState<string | null>(null);
   const [masteryFilter, setMasteryFilter] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
   const deferredSearchQuery = useDeferredValue(searchQuery);
@@ -1968,12 +2106,38 @@ export function StudentMistakesView({
     };
   }, [inlineDraftScrollNonce, mode]);
 
+  const applyMistakeNavigationFilter = useCallback((filter?: MistakeNavigationFilter) => {
+    setMode("catalog");
+    if (!filter) return;
+    const nextSubject = filter.subject?.trim();
+    const nextKnowledgePoint = filter.knowledgePoint?.trim();
+    setSubjectFilter(nextSubject || "all");
+    setKnowledgePointFilter(nextKnowledgePoint ?? "");
+    setActiveKnowledgeNodeId(filter.nodeId?.trim() || null);
+    setMasteryFilter("all");
+    setSearchQuery("");
+  }, []);
+
+  const handleClearAllFilters = useCallback(() => {
+    setSubjectFilter("all");
+    setMasteryFilter("all");
+    setSearchQuery("");
+    setKnowledgePointFilter("");
+    setActiveKnowledgeNodeId(null);
+  }, []);
+
   useEffect(() => {
     if (initialMode) {
       setMode(initialMode);
       onClearInitialMode?.();
     }
   }, [initialMode, onClearInitialMode]);
+
+  useEffect(() => {
+    if (!initialFilter) return;
+    applyMistakeNavigationFilter(initialFilter);
+    onClearInitialFilter?.();
+  }, [applyMistakeNavigationFilter, initialFilter, onClearInitialFilter]);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -2759,10 +2923,20 @@ export function StudentMistakesView({
     return Array.from(set);
   }, [mistakes]);
 
+  const subjectSelectOptions = useMemo(() => {
+    if (subjectFilter === "all" || subjects.includes(subjectFilter)) {
+      return subjects;
+    }
+    return [subjectFilter, ...subjects];
+  }, [subjectFilter, subjects]);
+
   const filteredMistakes = useMemo(() => {
     const q = deferredSearchQuery.trim().toLowerCase();
     return mistakes.filter((m) => {
-      if (subjectFilter !== "all" && m.subject !== subjectFilter) return false;
+      if (subjectFilter !== "all" && !matchesBilingualSubject(m.subject, subjectFilter)) return false;
+      if (knowledgePointFilter && !matchesKnowledgePointFilter(m.knowledgePoint, knowledgePointFilter)) {
+        return false;
+      }
       if (masteryFilter !== "all" && m.masteryStatus !== masteryFilter) return false;
       if (q) {
         const hay = `${m.subject} ${m.knowledgePoint} ${m.questionText} ${m.errorReason}`.toLowerCase();
@@ -2770,11 +2944,18 @@ export function StudentMistakesView({
       }
       return true;
     });
-  }, [deferredSearchQuery, masteryFilter, mistakes, subjectFilter]);
+  }, [deferredSearchQuery, knowledgePointFilter, masteryFilter, mistakes, subjectFilter]);
+
+  const hasKnowledgeFilterContext = Boolean(knowledgePointFilter.trim()) || Boolean(activeKnowledgeNodeId);
+  const hasAnyActiveFilter =
+    subjectFilter !== "all" ||
+    masteryFilter !== "all" ||
+    searchQuery.trim() !== "" ||
+    hasKnowledgeFilterContext;
 
   useEffect(() => {
     setVisibleCount(CATALOG_PAGE_SIZE);
-  }, [deferredSearchQuery, subjectFilter, masteryFilter]);
+  }, [deferredSearchQuery, knowledgePointFilter, subjectFilter, masteryFilter]);
 
   const visibleMistakes = useMemo(
     () => filteredMistakes.slice(0, visibleCount),
@@ -2792,6 +2973,17 @@ export function StudentMistakesView({
   const reviewedToday = computeReviewedTodayCount(stats?.reviewedToday, reviewedInSession);
   const reviewTotalTarget = Math.max(1, reviewedToday + dueQueue.length);
   const reviewPercent = Math.min(100, Math.round((reviewedToday / reviewTotalTarget) * 100));
+  const reviewStreakDays = Math.max(0, stats?.streakDays ?? 0);
+  const last7DaysChartData = useMemo(
+    () => buildReviewLast7DaysChartData(stats?.last7Days, reviewedToday),
+    [stats?.last7Days, reviewedToday],
+  );
+  const handleToggleFlipCardClick = useCallback(() => {
+    if (typeof window !== "undefined" && window.getSelection()?.toString()) {
+      return;
+    }
+    setFlipped((prev) => !prev);
+  }, []);
 
   const mistakesAssistantContext = useMemo(() => {
     const openPracticeEntry = Object.entries(practiceMap).find(([, st]) => st?.open);
@@ -2994,15 +3186,30 @@ export function StudentMistakesView({
           className="min-w-0 max-w-full"
         >
           <ScrollCueContainer direction="horizontal" className="max-w-full">
-            <TabsList className="max-w-none overflow-x-visible">
-              <TabsTrigger value="catalog" data-testid="mistakes-tab-catalog">
-                错题本 ({mistakes.length})
+            <TabsList className="grid w-full max-w-none grid-cols-3 gap-1 overflow-x-visible sm:inline-flex sm:w-fit">
+              <TabsTrigger
+                value="catalog"
+                data-testid="mistakes-tab-catalog"
+                className="min-w-0 w-full justify-center px-1.5 text-sm whitespace-nowrap sm:w-auto sm:px-4 sm:text-[15px]"
+              >
+                <span className="truncate sm:hidden">错题({mistakes.length})</span>
+                <span className="hidden sm:inline">错题本 ({mistakes.length})</span>
               </TabsTrigger>
-              <TabsTrigger value="review" data-testid="mistakes-tab-review">
-                间隔复习 ({dueQueue.length} 道到期)
+              <TabsTrigger
+                value="review"
+                data-testid="mistakes-tab-review"
+                className="min-w-0 w-full justify-center px-1.5 text-sm whitespace-nowrap sm:w-auto sm:px-4 sm:text-[15px]"
+              >
+                <span className="truncate sm:hidden">复习({dueQueue.length})</span>
+                <span className="hidden sm:inline">间隔复习 ({dueQueue.length} 道到期)</span>
               </TabsTrigger>
-              <TabsTrigger value="knowledge" data-testid="mistakes-tab-knowledge">
-                知识掌握
+              <TabsTrigger
+                value="knowledge"
+                data-testid="mistakes-tab-knowledge"
+                className="min-w-0 w-full justify-center px-1.5 text-sm whitespace-nowrap sm:w-auto sm:px-4 sm:text-[15px]"
+              >
+                <span className="truncate sm:hidden">掌握</span>
+                <span className="hidden sm:inline">知识掌握</span>
               </TabsTrigger>
             </TabsList>
           </ScrollCueContainer>
@@ -3413,6 +3620,40 @@ export function StudentMistakesView({
                 </CollapsibleTrigger>
               </div>
 
+              {hasKnowledgeFilterContext ? (
+                <div
+                  data-testid="mistakes-knowledge-filter-pill"
+                  className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-ink-you/30 bg-ink-you/5 px-3 py-2 text-xs text-ink"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <BookMarked className="size-3.5 shrink-0 text-ink-you" />
+                    <span className="font-medium text-ink-muted">当前知识点筛选：</span>
+                    {subjectFilter !== "all" ? (
+                      <Badge variant="outline" className="text-xs">
+                        {subjectFilter}
+                      </Badge>
+                    ) : null}
+                    {knowledgePointFilter ? (
+                      <span className="font-semibold text-ink">{knowledgePointFilter}</span>
+                    ) : null}
+                    <span className="ll-num text-ink-muted tabular-nums">
+                      命中 {filteredMistakes.length} 道错题
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    data-testid="mistakes-clear-knowledge-filter-btn"
+                    className="h-7 gap-1 px-2 text-xs text-ink-muted hover:text-ink"
+                    onClick={handleClearAllFilters}
+                  >
+                    <X className="size-3.5" />
+                    <span>清除筛选</span>
+                  </Button>
+                </div>
+              ) : null}
+
               <CollapsibleContent className="mt-3">
                 <Paper stock="slip" seed="mistakes-filter-bar" className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-3">
                   <div className="space-y-1">
@@ -3423,7 +3664,7 @@ export function StudentMistakesView({
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem value="all">全部学科</SelectItem>
-                        {subjects.map((sub) => (
+                        {subjectSelectOptions.map((sub) => (
                           <SelectItem key={sub} value={sub}>
                             {sub}
                           </SelectItem>
@@ -3452,11 +3693,7 @@ export function StudentMistakesView({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      onClick={() => {
-                        setSubjectFilter("all");
-                        setMasteryFilter("all");
-                        setSearchQuery("");
-                      }}
+                      onClick={handleClearAllFilters}
                     >
                       <RotateCcw className="size-3.5" />
                       <span>重置筛选</span>
@@ -3473,11 +3710,31 @@ export function StudentMistakesView({
                 <Empty>
                   <EmptyMedia pose="celebrate" size={84} seed="mistakes-empty-mascot" />
                   <EmptyHeader>
-                    <EmptyTitle>活页错题本还是空的</EmptyTitle>
+                    <EmptyTitle>
+                      {hasAnyActiveFilter
+                        ? knowledgePointFilter
+                          ? `「${knowledgePointFilter}」暂无匹配错题`
+                          : "当前筛选条件下暂无匹配错题"
+                        : "活页错题本还是空的"}
+                    </EmptyTitle>
                     <EmptyDescription>
-                      点击右上角「新增错题卡」手动记录，或在批改后的作业页一键收录错题。
+                      {hasAnyActiveFilter
+                        ? "该筛选条件下目前没有符合条件的错题记录，可以清除筛选查看全部错题。"
+                        : "点击右上角「新增错题卡」手动记录，或在批改后的作业页一键收录错题。"}
                     </EmptyDescription>
                   </EmptyHeader>
+                  {hasAnyActiveFilter ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      data-testid="mistakes-empty-clear-filter-btn"
+                      onClick={handleClearAllFilters}
+                    >
+                      <RotateCcw className="size-3.5" />
+                      <span>清除筛选，查看全部错题</span>
+                    </Button>
+                  ) : null}
                 </Empty>
               </Paper>
             ) : (
@@ -3566,50 +3823,91 @@ export function StudentMistakesView({
 
           {/* =================== 沉浸翻转复习流 =================== */}
           <TabsContent value="review" className="mt-5 space-y-5">
-            {/* 今日复习进度与正字计数 */}
-            <Paper stock="slip" seed="review-progress-bar" className="space-y-3 p-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-3">
-                  <BookMarked className="size-4 text-marker" />
-                  <span className="font-hand text-base font-bold text-ink">
-                    今日复习进度：已完成 {reviewedToday} 题，剩余 {dueQueue.length} 题
-                  </span>
-                  <Tally
-                    count={reviewedToday}
-                    size="sm"
-                    tone="blue"
-                    seed="review-today-tally"
-                    data-testid="review-today-tally"
-                    className={reviewedToday === 0 ? "sr-only" : undefined}
-                  />
-                  {reviewedToday === 0 ? (
-                    <span
-                      data-testid="review-today-tally-zero"
-                      className="inline-flex items-center gap-1.5 text-xs text-ink-muted"
-                    >
-                      <span
-                        aria-hidden="true"
-                        className="inline-flex size-5 items-center justify-center rounded border border-dashed border-ink-muted/50 bg-paper-shade/40 font-mono text-xs tabular-nums"
-                      >
-                        0
-                      </span>
-                      <span>今日 0 笔 · 翻转首张卡片点亮</span>
+            {/* 今日复习进度与近 7 天复习趋势 */}
+            <Paper
+              stock="slip"
+              rules="none"
+              seed="review-progress-bar"
+              className="grid grid-cols-1 gap-4 p-4 lg:grid-cols-12 lg:items-center lg:gap-6"
+            >
+              <div className="space-y-3 lg:col-span-7">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <BookMarked className="size-4 text-marker" />
+                    <span className="font-hand text-base font-bold text-ink">
+                      今日复习进度：已完成 {reviewedToday} 题，剩余 {dueQueue.length} 题
                     </span>
+                    <Tally
+                      count={reviewedToday}
+                      size="sm"
+                      tone="blue"
+                      seed="review-today-tally"
+                      data-testid="review-today-tally"
+                      className={reviewedToday === 0 ? "sr-only" : undefined}
+                    />
+                    {reviewedToday === 0 ? (
+                      <span
+                        data-testid="review-today-tally-zero"
+                        className="inline-flex items-center gap-1.5 text-xs text-ink-muted"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="inline-flex size-5 items-center justify-center rounded border border-dashed border-ink-muted/50 bg-paper-shade/40 font-mono text-xs tabular-nums"
+                        >
+                          0
+                        </span>
+                        <span>今日 0 笔 · 翻转首张卡片点亮</span>
+                      </span>
+                    ) : null}
+                  </div>
+                  {lastUndo ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void handleUndoReview(lastUndo)}
+                    >
+                      <Undo2 className="size-3.5" />
+                      <span>撤销上次评分 (Ctrl+Z)</span>
+                    </Button>
                   ) : null}
                 </div>
-                {lastUndo ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => void handleUndoReview(lastUndo)}
-                  >
-                    <Undo2 className="size-3.5" />
-                    <span>撤销上次评分 (Ctrl+Z)</span>
-                  </Button>
-                ) : null}
+                <Progress value={reviewPercent} />
               </div>
-              <Progress value={reviewPercent} />
+
+              <div className="flex flex-col justify-between gap-1.5 border-t border-line-soft pt-3 lg:col-span-5 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-ink-soft">近 7 天复习趋势</span>
+                  <Badge
+                    variant="outline"
+                    data-testid="review-streak-badge"
+                    className={
+                      reviewStreakDays > 0
+                        ? "border-green/40 bg-green/10 px-2 py-0.5 text-xs font-semibold text-green"
+                        : "border-line-soft bg-paper-shade/40 px-2 py-0.5 text-xs text-ink-muted"
+                    }
+                  >
+                    连续 {reviewStreakDays} 天
+                  </Badge>
+                </div>
+                <div data-testid="review-7day-trend-chart" className="w-full">
+                  <BarChart
+                    config={REVIEW_TREND_CHART_CONFIG}
+                    data={last7DaysChartData}
+                    xKey="dayLabel"
+                    series={["count"]}
+                    showGrid={false}
+                    showYAxis={false}
+                    showXAxis
+                    showValues
+                    integerAxis
+                    tooltip
+                    valueFormatter={(v) => `${v} 题`}
+                    label="近 7 天每日复习量柱状趋势图"
+                    className="aspect-auto h-20 w-full"
+                  />
+                </div>
+              </div>
             </Paper>
 
             {activeReviewCard ? (
@@ -3619,15 +3917,15 @@ export function StudentMistakesView({
                   onFlippedChange={setFlipped}
                   trigger={false}
                   label="翻转查看错题解析与反思"
-                  className="h-80 w-full max-w-2xl sm:h-96"
+                  className="h-auto min-h-80 max-h-[min(34rem,70vh)] w-full max-w-2xl sm:min-h-96"
                 >
                   <FlipCardFront
                     rules="none"
                     seed={`flip-front-${activeReviewCard.id}`}
-                    onClick={() => setFlipped((prev) => !prev)}
+                    onClick={handleToggleFlipCardClick}
                     className="cursor-pointer items-start justify-between p-6 text-left font-sans text-base"
                   >
-                    <div className="flex w-full items-center justify-between gap-2">
+                    <div className="flex w-full shrink-0 items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <Badge variant="outline">{activeReviewCard.subject}</Badge>
                         <Badge variant="secondary">{activeReviewCard.knowledgePoint}</Badge>
@@ -3681,7 +3979,7 @@ export function StudentMistakesView({
                       ) : null}
                     </div>
 
-                    <div className="flex w-full items-center justify-between text-xs text-ink-muted">
+                    <div className="flex w-full shrink-0 items-center justify-between text-xs text-ink-muted">
                       <span>先在脑中回想解题第一步，点击卡片或按 Space 翻开背面</span>
                       <span>第 {reviewedInSession + 1} 张</span>
                     </div>
@@ -3690,10 +3988,10 @@ export function StudentMistakesView({
                   <FlipCardBack
                     rules="none"
                     seed={`flip-back-${activeReviewCard.id}`}
-                    onClick={() => setFlipped((prev) => !prev)}
+                    onClick={handleToggleFlipCardClick}
                     className="cursor-pointer items-start justify-between p-6 text-left font-sans text-base"
                   >
-                    <div className="flex w-full items-center justify-between gap-2">
+                    <div className="flex w-full shrink-0 items-center justify-between gap-2">
                       <span className="font-hand text-base font-bold text-ink-you">
                         标准解析与个人反思
                       </span>
@@ -3762,7 +4060,7 @@ export function StudentMistakesView({
                       ) : null}
                     </div>
 
-                    <div className="text-xs text-ink-muted">
+                    <div className="shrink-0 text-xs text-ink-muted">
                       按数字键 1-4 或点击下方 4 档印章按钮记录掌握情况（Space 翻面 · Ctrl+Z 撤销）
                     </div>
                   </FlipCardBack>
@@ -3832,7 +4130,7 @@ export function StudentMistakesView({
                 <StudentKnowledgeGraphView
                   embedded
                   isExamLocked={effectiveExamLocked}
-                  onNavigateMistakes={() => setMode("catalog")}
+                  onNavigateMistakes={applyMistakeNavigationFilter}
                   onLaunchTutor={onLaunchTutor}
                   onFocusContextChange={setKnowledgeFocusContext}
                 />

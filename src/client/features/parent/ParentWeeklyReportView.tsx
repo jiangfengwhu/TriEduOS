@@ -7,6 +7,7 @@ import {
   CalendarClock,
   CalendarHeart,
   CheckCircle2,
+  History,
   Pencil,
   Plus,
   Printer,
@@ -20,6 +21,7 @@ import {
 import type {
   AgentWorkflowItem,
   LinkedChildSummary,
+  ParentWeeklyReportMetrics,
   UpdateParentWeeklyReportRequest,
 } from "@shared/types";
 import {
@@ -40,8 +42,15 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
-import { BarChart, ChartContainer, LineChart, type ChartConfig } from "@/components/ui/chart";
+import { BarChart, ChartContainer, ChartLegend, ChartTooltip, LineChart, type ChartConfig } from "@/components/ui/chart";
 import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import {
   IndexCard,
@@ -94,11 +103,107 @@ export interface ParentWeeklyReportViewProps {
 const GROWTH_CHART_CONFIG = {
   attendancePct: { label: "出勤率 (%)", color: "var(--ll-green)" },
   completionPct: { label: "作业完成 (%)", color: "var(--ll-ink-you)" },
+  mistakePct: { label: "错题巩固率 (%)", color: "var(--ll-marker)" },
 } satisfies ChartConfig;
 
 const SUBJECT_CHART_CONFIG = {
   completionPct: { label: "学科完成率 (%)", color: "var(--ll-marker)" },
 } satisfies ChartConfig;
+
+/**
+ * 计算出勤率百分比；当本周无考勤样本时返回 `null`，避免虚构百分比。
+ */
+export function resolveWeeklyAttendancePct(
+  metrics?: ParentWeeklyReportMetrics | null,
+): number | null {
+  if (!metrics) return null;
+  const recordCount =
+    typeof metrics.attendanceRecordsCount === "number"
+      ? metrics.attendanceRecordsCount
+      : (metrics.presentCount ?? 0) +
+        (metrics.lateCount ?? 0) +
+        (metrics.absentCount ?? 0) +
+        (metrics.excusedCount ?? 0);
+  if (recordCount <= 0) return null;
+  return normalizePercentage0To100(metrics.attendanceRate, 0);
+}
+
+/**
+ * 计算作业完成度百分比；当本周未布置作业（totalAssignments <= 0）时返回 `null`。
+ */
+export function resolveWeeklyCompletionPct(
+  metrics?: Pick<ParentWeeklyReportMetrics, "completedAssignments" | "totalAssignments"> | null,
+): number | null {
+  if (!metrics || metrics.totalAssignments <= 0) return null;
+  return Math.round((metrics.completedAssignments / metrics.totalAssignments) * 100);
+}
+
+/**
+ * 计算错题巩固率百分比；当本周无错题样本（totalMistakes <= 0）时返回 `null`。
+ */
+export function resolveWeeklyMistakePct(
+  metrics?: Pick<ParentWeeklyReportMetrics, "masteredMistakes" | "totalMistakes"> | null,
+): number | null {
+  if (!metrics || metrics.totalMistakes <= 0) return null;
+  return Math.round((metrics.masteredMistakes / metrics.totalMistakes) * 100);
+}
+
+/**
+ * 格式化完整统计周期：`YYYY-MM-DD ~ YYYY-MM-DD`（起止同日自动去重）。
+ */
+export function formatWeeklyReportFullPeriod(
+  weekStart?: string | null,
+  weekEnd?: string | null,
+): string {
+  const startDay = formatShortDay(weekStart);
+  const endDay = formatShortDay(weekEnd);
+  return startDay === endDay ? startDay : `${startDay} ~ ${endDay}`;
+}
+
+/**
+ * 格式化紧凑期次胶囊：`MM-DD ~ MM-DD`（起止同日自动去重）。
+ */
+export function formatWeeklyReportCompactPeriod(
+  weekStart?: string | null,
+  weekEnd?: string | null,
+): string {
+  const startDay = formatShortDay(weekStart);
+  const endDay = formatShortDay(weekEnd);
+  const shortStart = startDay.length >= 10 ? startDay.slice(5) : startDay;
+  const shortEnd = endDay.length >= 10 ? endDay.slice(5) : endDay;
+  return shortStart === shortEnd ? shortStart : `${shortStart} ~ ${shortEnd}`;
+}
+
+const LEGACY_TITLE_DATE_SUFFIX_RE =
+  /[·•\s]*[（(]\s*\d{1,4}[/-]\d{1,2}(?:[/-]\d{1,2})?\s*(?:-|~|至|–|—)\s*\d{1,4}[/-]\d{1,2}(?:[/-]\d{1,2})?\s*[）)]\s*$/;
+
+const INLINE_MIXED_DATE_RANGE_RE =
+  /(\d{4})[/-](\d{2})[/-](\d{2})\s*(?:-|至|–|—)\s*(\d{4})[/-](\d{2})[/-](\d{2})/g;
+
+/**
+ * 规范化周报大标题日期格式：
+ * - 将历史遗留的 `（12/17 - 12/23）`、`(12/17 - 12/23)` 等尾缀统一替换为 ` · YYYY-MM-DD ~ YYYY-MM-DD`；
+ * - 将标题中混用的 `YYYY-MM-DD - YYYY-MM-DD` / `YYYY/MM/DD` 统一为 `YYYY-MM-DD ~ YYYY-MM-DD`。
+ */
+export function formatWeeklyReportTitle(
+  title: string,
+  weekStart?: string | null,
+  weekEnd?: string | null,
+): string {
+  const trimmed = title.trim();
+  const fullPeriod = formatWeeklyReportFullPeriod(weekStart, weekEnd);
+  if (!trimmed) {
+    return fullPeriod !== "—" ? `本周学情周报 · ${fullPeriod}` : "本周学情周报";
+  }
+  if (LEGACY_TITLE_DATE_SUFFIX_RE.test(trimmed)) {
+    const base = trimmed.replace(LEGACY_TITLE_DATE_SUFFIX_RE, "").trim();
+    if (fullPeriod && fullPeriod !== "—") {
+      return `${base} · ${fullPeriod}`;
+    }
+    return base;
+  }
+  return trimmed.replace(INLINE_MIXED_DATE_RANGE_RE, "$1-$2-$3 ~ $4-$5-$6");
+}
 
 /**
  * 格式化周报副标题统计周期与生成日期：
@@ -110,9 +215,8 @@ export function formatWeeklyReportSubtitlePeriod(
   weekEnd?: string | null,
   createdAt?: string | null,
 ): string {
-  const startDay = formatShortDay(weekStart);
   const endDay = formatShortDay(weekEnd);
-  const period = startDay === endDay ? startDay : `${startDay} ~ ${endDay}`;
+  const period = formatWeeklyReportFullPeriod(weekStart, weekEnd);
   const createdDay = createdAt ? formatShortDay(createdAt) : "";
   if (createdDay && createdDay !== "—" && createdDay !== endDay) {
     return `${period} · 生成于 ${createdDay}`;
@@ -240,6 +344,7 @@ export function ParentWeeklyReportView({
   const [savingAutoMode, setSavingAutoMode] = useState(false);
   const [weeklyDraftNonce, setWeeklyDraftNonce] = useState(0);
   const [autoSettingsOpen, setAutoSettingsOpen] = useState(defaultAutoSettingsOpen);
+  const [allHistoryOpen, setAllHistoryOpen] = useState(false);
   const autoSettingsRef = useRef<HTMLDivElement | null>(null);
   const prevStudentIdRef = useRef(activeChild.studentId);
 
@@ -249,6 +354,7 @@ export function ParentWeeklyReportView({
     setUnackedTermCardCount(0);
     setChecklistOverrides({});
     setWeeklyDraftNonce(0);
+    setAllHistoryOpen(false);
     if (prevStudentIdRef.current !== activeChild.studentId) {
       prevStudentIdRef.current = activeChild.studentId;
       setAutoSettingsOpen(false);
@@ -641,53 +747,55 @@ export function ParentWeeklyReportView({
       if (!prev) {
         return [];
       }
-      const curComp =
-        cur.metricsSnapshot.totalAssignments > 0
-          ? Math.round(
-              (cur.metricsSnapshot.completedAssignments / cur.metricsSnapshot.totalAssignments) *
-                100,
-            )
-          : 100;
-      const prevComp =
-        prev.totalAssignments > 0
-          ? Math.round((prev.completedAssignments / prev.totalAssignments) * 100)
-          : 100;
+      const prevAttendancePct =
+        prev.attendanceRecordsCount > 0 && prev.attendanceRate != null
+          ? normalizePercentage0To100(prev.attendanceRate, 0)
+          : null;
       return [
         {
           week: formatShortDay(prev.weekStart).slice(5),
-          attendancePct: normalizePercentage0To100(prev.attendanceRate, 95) ?? 95,
-          completionPct: prevComp,
+          attendancePct: prevAttendancePct,
+          completionPct: resolveWeeklyCompletionPct(prev),
+          mistakePct: resolveWeeklyMistakePct(prev),
         },
         {
           week: formatShortDay(cur.weekStart).slice(5),
-          attendancePct: normalizePercentage0To100(cur.metricsSnapshot.attendanceRate, 0) ?? 0,
-          completionPct: curComp,
+          attendancePct: resolveWeeklyAttendancePct(cur.metricsSnapshot),
+          completionPct: resolveWeeklyCompletionPct(cur.metricsSnapshot),
+          mistakePct: resolveWeeklyMistakePct(cur.metricsSnapshot),
         },
       ];
     }
     return ordered.map((r) => ({
       week: formatShortDay(r.weekStart).slice(5),
-      attendancePct: normalizePercentage0To100(r.metricsSnapshot.attendanceRate, 0) ?? 0,
-      completionPct:
-        r.metricsSnapshot.totalAssignments > 0
-          ? Math.round(
-              (r.metricsSnapshot.completedAssignments / r.metricsSnapshot.totalAssignments) * 100,
-            )
-          : 100,
+      attendancePct: resolveWeeklyAttendancePct(r.metricsSnapshot),
+      completionPct: resolveWeeklyCompletionPct(r.metricsSnapshot),
+      mistakePct: resolveWeeklyMistakePct(r.metricsSnapshot),
     }));
   }, [reports]);
 
+  const hasTrendPoints = useMemo(
+    () =>
+      trendData.length >= 2 &&
+      trendData.some(
+        (point) =>
+          point.attendancePct !== null ||
+          point.completionPct !== null ||
+          point.mistakePct !== null,
+      ),
+    [trendData],
+  );
+
   const subjectChartData = useMemo(() => {
-    const subjects = activeReport?.metricsSnapshot.subjectBreakdown ?? [];
+    const subjects = (activeReport?.metricsSnapshot.subjectBreakdown ?? []).filter(
+      (s) => s.totalAssignments > 0,
+    );
     if (subjects.length === 0) {
       return [];
     }
     return subjects.slice(0, 6).map((s) => ({
       subject: s.subjectZh || s.subjectEn || "学科",
-      completionPct:
-        s.totalAssignments > 0
-          ? Math.round((s.completedAssignments / s.totalAssignments) * 100)
-          : 100,
+      completionPct: Math.round((s.completedAssignments / s.totalAssignments) * 100),
     }));
   }, [activeReport]);
 
@@ -1061,16 +1169,22 @@ export function ParentWeeklyReportView({
   ) : null;
 
   const m = activeReport?.metricsSnapshot;
-  const attendancePct = m ? (normalizePercentage0To100(m.attendanceRate, 0) ?? 0) : 0;
-  const completionPct =
-    m && m.totalAssignments > 0 ? Math.round((m.completedAssignments / m.totalAssignments) * 100) : 100;
-  const mistakePct =
-    m && m.totalMistakes > 0 ? Math.round((m.masteredMistakes / m.totalMistakes) * 100) : 100;
+  const attendancePct = resolveWeeklyAttendancePct(m);
+  const completionPct = resolveWeeklyCompletionPct(m);
+  const mistakePct = resolveWeeklyMistakePct(m);
   const prevPeriod = m?.previousPeriod;
+  const prevMistakePct = resolveWeeklyMistakePct(prevPeriod);
   const mistakeWowDelta =
-    m && m.totalMistakes > 0 && prevPeriod && prevPeriod.totalMistakes > 0
-      ? mistakePct - Math.round((prevPeriod.masteredMistakes / prevPeriod.totalMistakes) * 100)
-      : null;
+    mistakePct !== null && prevMistakePct !== null ? mistakePct - prevMistakePct : null;
+
+  const recentReports = useMemo(() => reports.slice(0, 5), [reports]);
+  const quickSwitchReports = useMemo(() => {
+    if (!activeReport) return recentReports;
+    if (recentReports.some((r) => r.id === activeReport.id)) {
+      return recentReports;
+    }
+    return [...recentReports, activeReport];
+  }, [activeReport, recentReports]);
 
   return (
     <div className="flex flex-col gap-4 sm:gap-6" data-parent-view="weekly-report">
@@ -1181,14 +1295,14 @@ export function ParentWeeklyReportView({
             </>
           ) : (
             <>
-              {/* 历史周报期次切换条（自动优先零点击直读最新一期） */}
+              {/* 历史周报期次切换条（自动优先零点击直读最新一期，超过 5 期支持展开全量归档） */}
               <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 print:hidden">
                 {reports.length > 1 ? (
                   <ScrollCueContainer
                     direction="horizontal"
                     showHorizontalHint
                     hintLabel="左右滑动切换周次"
-                    className="max-w-full"
+                    className="min-w-0 max-w-full flex-1"
                   >
                     <Tabs
                       value={activeReport.id}
@@ -1196,13 +1310,13 @@ export function ParentWeeklyReportView({
                       className="w-max"
                     >
                       <TabsList>
-                        {reports.slice(0, 5).map((rep) => (
+                        {quickSwitchReports.map((rep) => (
                           <TabsTrigger
                             key={rep.id}
                             value={rep.id}
                             className="ll-num whitespace-nowrap text-xs tabular-nums"
                           >
-                            {formatShortDay(rep.weekStart).slice(5)} ~ {formatShortDay(rep.weekEnd).slice(5)}
+                            {formatWeeklyReportCompactPeriod(rep.weekStart, rep.weekEnd)}
                           </TabsTrigger>
                         ))}
                       </TabsList>
@@ -1212,10 +1326,24 @@ export function ParentWeeklyReportView({
                   <Badge variant="outline" className="font-hand text-xs whitespace-nowrap">
                     <span className="hidden sm:inline">当前期次：</span>
                     <span className="ll-num whitespace-nowrap tabular-nums">
-                      {formatShortDay(activeReport.weekStart)} ~ {formatShortDay(activeReport.weekEnd)}
+                      {formatWeeklyReportFullPeriod(activeReport.weekStart, activeReport.weekEnd)}
                     </span>
                   </Badge>
                 )}
+
+                {reports.length > 5 ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="weekly-report-all-history-trigger"
+                    onClick={() => setAllHistoryOpen(true)}
+                    className="min-h-9 shrink-0 gap-1.5 whitespace-nowrap sm:min-h-0"
+                  >
+                    <History className="size-3.5 text-ink-muted" />
+                    <span>全部历史（共 {reports.length} 期）</span>
+                  </Button>
+                ) : null}
               </div>
 
               {/* 原位 AI 结构化周报草稿区（无聊天气泡） */}
@@ -1241,8 +1369,15 @@ export function ParentWeeklyReportView({
                 )}
               </span>
             </p>
-            <h2 className="font-hand text-2xl font-bold text-ink sm:text-3xl">
-              {activeReport.title}
+            <h2
+              data-testid="weekly-report-title"
+              className="font-hand text-2xl font-bold text-ink sm:text-3xl"
+            >
+              {formatWeeklyReportTitle(
+                activeReport.title,
+                activeReport.weekStart,
+                activeReport.weekEnd,
+              )}
             </h2>
           </div>
 
@@ -1282,9 +1417,14 @@ export function ParentWeeklyReportView({
 
         <Separator />
 
-        {/* 4 项核心指标 IndexCard */}
+        {/* 4 项核心指标 IndexCard（无装订孔遮挡，保留清晰底部留白） */}
         <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-          <IndexCard seed="report-kpi-1" rules="none" hole className="min-h-0 max-w-none pb-4">
+          <IndexCard
+            seed="report-kpi-1"
+            rules="none"
+            data-testid="weekly-report-kpi-attendance"
+            className="min-h-0 max-w-none pb-4"
+          >
             <IndexCardHeader className="h-auto pt-4 pb-1">
               <IndexCardTitle className="flex items-center gap-1.5 text-xs text-ink-muted">
                 <CalendarHeart className="size-3.5 text-green" />
@@ -1292,14 +1432,21 @@ export function ParentWeeklyReportView({
               </IndexCardTitle>
             </IndexCardHeader>
             <IndexCardContent className="ll-num font-hand text-3xl font-bold tabular-nums text-ink">
-              {attendancePct}%
+              {attendancePct !== null ? `${attendancePct}%` : "—"}
             </IndexCardContent>
-            <IndexCardFooter className="ll-num text-xs tabular-nums text-ink-muted">
-              准时 {m?.presentCount ?? 0} · 请假 {m?.excusedCount ?? 0}
+            <IndexCardFooter className="ll-num pt-1 text-xs leading-normal tabular-nums text-ink-muted">
+              {attendancePct !== null
+                ? `准时 ${m?.presentCount ?? 0} · 请假 ${m?.excusedCount ?? 0}`
+                : "本周暂无考勤记录"}
             </IndexCardFooter>
           </IndexCard>
 
-          <IndexCard seed="report-kpi-2" rules="none" hole className="min-h-0 max-w-none pb-4">
+          <IndexCard
+            seed="report-kpi-2"
+            rules="none"
+            data-testid="weekly-report-kpi-completion"
+            className="min-h-0 max-w-none pb-4"
+          >
             <IndexCardHeader className="h-auto pt-4 pb-1">
               <IndexCardTitle className="flex items-center gap-1.5 text-xs text-ink-muted">
                 <BookOpenCheck className="size-3.5 text-ink-you" />
@@ -1307,14 +1454,21 @@ export function ParentWeeklyReportView({
               </IndexCardTitle>
             </IndexCardHeader>
             <IndexCardContent className="ll-num font-hand text-3xl font-bold tabular-nums text-ink">
-              {completionPct}%
+              {completionPct !== null ? `${completionPct}%` : "—"}
             </IndexCardContent>
-            <IndexCardFooter className="ll-num text-xs tabular-nums text-ink-muted">
-              已完成 {m?.completedAssignments ?? 0}/{m?.totalAssignments ?? 0} 份
+            <IndexCardFooter className="ll-num pt-1 text-xs leading-normal tabular-nums text-ink-muted">
+              {m && m.totalAssignments > 0
+                ? `已完成 ${m.completedAssignments}/${m.totalAssignments} 份`
+                : "本周暂无布置作业"}
             </IndexCardFooter>
           </IndexCard>
 
-          <IndexCard seed="report-kpi-3" rules="none" hole className="min-h-0 max-w-none pb-4">
+          <IndexCard
+            seed="report-kpi-3"
+            rules="none"
+            data-testid="weekly-report-kpi-mistakes"
+            className="min-h-0 max-w-none pb-4"
+          >
             <IndexCardHeader className="h-auto pt-4 pb-1">
               <IndexCardTitle className="flex items-center gap-1.5 text-xs text-ink-muted">
                 <TrendingUp className="size-3.5 text-marker" />
@@ -1323,7 +1477,7 @@ export function ParentWeeklyReportView({
             </IndexCardHeader>
             <IndexCardContent className="flex flex-wrap items-baseline gap-2">
               <span className="ll-num font-hand text-3xl font-bold tabular-nums text-ink">
-                {mistakePct}%
+                {mistakePct !== null ? `${mistakePct}%` : "—"}
               </span>
               {mistakeWowDelta !== null ? (
                 <Badge
@@ -1345,12 +1499,19 @@ export function ParentWeeklyReportView({
                 </Badge>
               ) : null}
             </IndexCardContent>
-            <IndexCardFooter className="ll-num text-xs tabular-nums text-ink-muted">
-              已掌握 {m?.masteredMistakes ?? 0} · 复习中 {m?.reviewingMistakes ?? 0}
+            <IndexCardFooter className="ll-num pt-1 text-xs leading-normal tabular-nums text-ink-muted">
+              {m && m.totalMistakes > 0
+                ? `已掌握 ${m.masteredMistakes} · 复习中 ${m.reviewingMistakes ?? 0}`
+                : "本周暂无新增错题"}
             </IndexCardFooter>
           </IndexCard>
 
-          <IndexCard seed="report-kpi-4" rules="none" hole className="min-h-0 max-w-none pb-4">
+          <IndexCard
+            seed="report-kpi-4"
+            rules="none"
+            data-testid="weekly-report-kpi-highlights"
+            className="min-h-0 max-w-none pb-4"
+          >
             <IndexCardHeader className="h-auto pt-4 pb-1">
               <IndexCardTitle className="flex items-center gap-1.5 text-xs text-ink-muted">
                 <Sparkles className="size-3.5 text-green" />
@@ -1360,31 +1521,38 @@ export function ParentWeeklyReportView({
             <IndexCardContent className="ll-num font-hand text-3xl font-bold tabular-nums text-ink">
               {activeReport.highlights.length} 条
             </IndexCardContent>
-            <IndexCardFooter className="ll-num text-xs tabular-nums text-ink-muted">
+            <IndexCardFooter className="ll-num pt-1 text-xs leading-normal tabular-nums text-ink-muted">
               习惯建议 {activeReport.studyHabits.length} 条
             </IndexCardFooter>
           </IndexCard>
         </div>
 
-        {/* 多周成长趋势图表（Looseleaf 原生 ChartContainer） */}
+        {/* 多周成长趋势图表（Looseleaf 原生 ChartContainer，三曲线 + 分科参与节奏） */}
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
           <div className="lg:col-span-7">
             <IndexCard seed="report-trend-chart" rules="none" className="h-full max-w-none">
               <IndexCardHeader>
                 <IndexCardTitle className="font-hand text-lg font-bold text-ink">
-                  多周出勤与作业完成趋势
+                  多周出勤、作业与错题巩固趋势
                 </IndexCardTitle>
               </IndexCardHeader>
               <IndexCardContent>
-                {trendData.length >= 2 ? (
-                  <ChartContainer config={GROWTH_CHART_CONFIG} className="h-56 w-full">
+                {hasTrendPoints ? (
+                  <ChartContainer
+                    config={GROWTH_CHART_CONFIG}
+                    data-testid="weekly-report-trend-chart"
+                    className="h-64 w-full"
+                  >
+                    <ChartLegend verticalAlign="top" />
                     <LineChart
                       data={trendData}
                       xKey="week"
-                      series={["attendancePct", "completionPct"]}
+                      series={["attendancePct", "completionPct", "mistakePct"]}
+                      yDomain={[0, 100]}
                       showGrid
-                      label="多周出勤与作业完成趋势"
+                      label="多周出勤、作业与错题巩固趋势"
                     />
+                    <ChartTooltip />
                   </ChartContainer>
                 ) : (
                   <div
@@ -1396,7 +1564,7 @@ export function ParentWeeklyReportView({
                       <EmptyHeader>
                         <EmptyTitle>等待更多周次形成成长趋势</EmptyTitle>
                         <EmptyDescription>
-                          积累 2 期及以上成长周报后，将在此自动绘制多周出勤与作业完成趋势曲线，无需手动操作。
+                          积累 2 期及以上成长周报后，将在此自动绘制多周出勤、作业与错题巩固趋势曲线，无需手动操作。
                         </EmptyDescription>
                       </EmptyHeader>
                     </Empty>
@@ -1412,18 +1580,25 @@ export function ParentWeeklyReportView({
                 <IndexCardTitle className="font-hand text-lg font-bold text-ink">
                   各学科参与节奏
                 </IndexCardTitle>
+                {m && m.totalAssignments > 0 ? (
+                  <span className="ll-num shrink-0 text-xs tabular-nums text-ink-muted">
+                    本周作业 {m.completedAssignments}/{m.totalAssignments} 份
+                  </span>
+                ) : null}
               </IndexCardHeader>
               <IndexCardContent>
                 {subjectChartData.length > 0 ? (
-                  <ChartContainer config={SUBJECT_CHART_CONFIG} className="h-56 w-full">
+                  <ChartContainer config={SUBJECT_CHART_CONFIG} className="h-64 w-full">
                     <BarChart
                       data={subjectChartData}
                       xKey="subject"
                       series={["completionPct"]}
+                      yDomain={[0, 100]}
                       showValues
                       showGrid
                       label="各学科作业完成率"
                     />
+                    <ChartTooltip />
                   </ChartContainer>
                 ) : (
                   <div
@@ -1582,6 +1757,69 @@ export function ParentWeeklyReportView({
           />
         </TabsContent>
       </Tabs>
+
+      <Dialog open={allHistoryOpen} onOpenChange={setAllHistoryOpen}>
+        <DialogContent
+          data-testid="weekly-report-all-history-dialog"
+          seed={`weekly-report-history-dialog-${activeChild.studentId}`}
+          className="sm:max-w-2xl"
+        >
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 font-hand text-xl font-bold text-ink">
+              <History className="size-4 text-green" />
+              <span>全部历史成长周报（共 {reports.length} 期）</span>
+            </DialogTitle>
+            <DialogDescription>
+              点击任意期次即可在主工作区切换查看 {activeChild.displayName} 的完整成长周报记录。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="max-h-[65vh] space-y-2 overflow-y-auto pr-0.5">
+            {reports.map((rep, idx) => {
+              const isSelected = activeReport?.id === rep.id;
+              const repAtt = resolveWeeklyAttendancePct(rep.metricsSnapshot);
+              const repComp = resolveWeeklyCompletionPct(rep.metricsSnapshot);
+              const repMistake = resolveWeeklyMistakePct(rep.metricsSnapshot);
+              return (
+                <button
+                  key={rep.id}
+                  type="button"
+                  data-testid={`weekly-report-history-item-${rep.id}`}
+                  aria-current={isSelected ? "true" : undefined}
+                  onClick={() => {
+                    setSelectedReportId(rep.id);
+                    setAllHistoryOpen(false);
+                  }}
+                  className={`flex w-full flex-col gap-1.5 rounded-md border p-3.5 text-left transition-colors ${
+                    isSelected
+                      ? "border-marker bg-slip shadow-xs"
+                      : "border-line-soft bg-paper/75 hover:border-line hover:bg-slip/60"
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="ll-num text-xs font-semibold tabular-nums text-ink-muted">
+                      第 {reports.length - idx} 期 ·{" "}
+                      {formatWeeklyReportFullPeriod(rep.weekStart, rep.weekEnd)}
+                    </span>
+                    {isSelected ? (
+                      <Badge variant="secondary" className="text-xs">
+                        当前查看
+                      </Badge>
+                    ) : null}
+                  </div>
+                  <div className="font-hand text-base font-bold text-ink">
+                    {formatWeeklyReportTitle(rep.title, rep.weekStart, rep.weekEnd)}
+                  </div>
+                  <div className="ll-num flex flex-wrap items-center gap-3 text-xs tabular-nums text-ink-muted">
+                    <span>出勤 {repAtt !== null ? `${repAtt}%` : "—"}</span>
+                    <span>作业 {repComp !== null ? `${repComp}%` : "—"}</span>
+                    <span>错题巩固 {repMistake !== null ? `${repMistake}%` : "—"}</span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <ShareLinkDialog
         open={Boolean(shareTarget)}

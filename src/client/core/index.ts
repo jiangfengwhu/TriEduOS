@@ -7,7 +7,13 @@ export { ThemeProvider, useTheme, normalizeStoredTheme, normalizeStoredDensity, 
 export type { AppearanceTheme, VisualDensity } from "../theme/context";
 export { SandboxProvider, useSandbox, useIsSandbox } from "../context/SandboxContext";
 export type { SandboxContextValue, SandboxProviderProps } from "../context/SandboxContext";
-export { I18nProvider, useI18n } from "../i18n/context";
+export {
+  I18nProvider,
+  preloadI18nNamespace,
+  useI18n,
+  useI18nNamespace,
+} from "../i18n/context";
+export type { I18nNamespace, RoleI18nNamespace } from "../i18n/types";
 export * from "../lib/featureFlags";
 export * from "../lib/account-sync";
 export * from "../lib/logout-cleanup";

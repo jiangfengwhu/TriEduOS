@@ -1,4 +1,5 @@
 import { STOP_READ_ALOUD_EVENT } from "@/lib/chat-attachments";
+import { reportClientError } from "@/lib/errorReporter";
 import { detectMessageSourceLocale } from "@/lib/messaging-utils";
 import {
   getTtsEnginePreference,
@@ -142,7 +143,18 @@ function createWebAudioChunkPlayer(callbacks: {
     } catch (err) {
       stopped = true;
       void audioCtx.close().catch(() => undefined);
-      callbacks.onError(err instanceof Error ? err : new Error("Audio playback failed"));
+      const playbackError = err instanceof Error ? err : new Error("Audio playback failed");
+      reportClientError({
+        error: playbackError,
+        errorType: "PiperAudioDecodeError",
+        message: playbackError.message,
+        metadata: {
+          scope: "piper-tts",
+          stage: "audio-playback",
+          fallback: "browser-speech",
+        },
+      });
+      callbacks.onError(playbackError);
     }
   };
 
@@ -303,6 +315,16 @@ export class TtsService {
         "message" in event && typeof event.message === "string" && event.message
           ? event.message
           : "Piper Worker error";
+      reportClientError({
+        error: "error" in event ? (event as ErrorEvent).error : undefined,
+        errorType: "PiperWorkerError",
+        message: msg,
+        metadata: {
+          scope: "piper-tts",
+          stage: "worker-runtime",
+          fallback: "browser-speech",
+        },
+      });
       this.handlePiperFailure(this.activeRequestId, msg);
     };
     this.worker = worker;
@@ -351,6 +373,17 @@ export class TtsService {
   private handlePiperFailure(requestId: number, reason: string): void {
     if (requestId !== this.activeRequestId) return;
 
+    const canFallbackToBrowser = this.deps.isBrowserSpeechSupported() && Boolean(this.activeText);
+    reportClientError({
+      errorType: "PiperFallbackError",
+      message: reason || "Piper TTS synthesis failed",
+      metadata: {
+        scope: "piper-tts",
+        stage: "piper-fallback",
+        fallback: canFallbackToBrowser ? "browser-speech" : "none",
+      },
+    });
+
     if (this.audioPlayer) {
       this.audioPlayer.stop();
       this.audioPlayer = null;
@@ -368,7 +401,7 @@ export class TtsService {
     }
 
     // Automatically fall back to browser speechSynthesis without interrupting user
-    if (this.deps.isBrowserSpeechSupported() && this.activeText) {
+    if (canFallbackToBrowser) {
       this.speakWithBrowserSpeech(requestId, this.activeText, this.activeRate, reason);
       return;
     }
@@ -446,8 +479,24 @@ export class TtsService {
         });
         callbacks?.onEnd?.();
       };
-      utterance.onerror = () => {
+      utterance.onerror = (event: SpeechSynthesisErrorEvent | Event) => {
         if (this.activeRequestId !== requestId) return;
+        const errCode =
+          event && "error" in event && typeof event.error === "string" ? event.error : undefined;
+        if (errCode !== "canceled" && errCode !== "interrupted") {
+          reportClientError({
+            errorType: "BrowserSpeechSynthesisError",
+            message: errCode
+              ? `Browser SpeechSynthesis error: ${errCode}`
+              : "Browser SpeechSynthesis playback error",
+            metadata: {
+              scope: "piper-tts",
+              stage: "browser-speech",
+              fallback: "none",
+              ...(errCode ? { errorCode: errCode } : {}),
+            },
+          });
+        }
         const callbacks = this.activeCallbacks;
         this.activeCallbacks = null;
         this.activeStatus = "idle";
@@ -462,7 +511,17 @@ export class TtsService {
 
       this.emitState("speaking", "browser", null, fallbackReason);
       window.speechSynthesis.speak(utterance);
-    } catch {
+    } catch (err) {
+      reportClientError({
+        error: err,
+        errorType: "BrowserSpeechSynthesisError",
+        message: err instanceof Error ? err.message : "Browser SpeechSynthesis init failed",
+        metadata: {
+          scope: "piper-tts",
+          stage: "browser-speech-init",
+          fallback: "none",
+        },
+      });
       const callbacks = this.activeCallbacks;
       this.activeCallbacks = null;
       this.activeStatus = "idle";

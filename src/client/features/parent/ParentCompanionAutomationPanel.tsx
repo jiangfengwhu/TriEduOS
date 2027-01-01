@@ -37,6 +37,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/sonner";
+import { useI18nNamespace } from "@/core";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 import { dispatchParentWorkflowsUpdated } from "@/features/shell/ai-automation-hub-events";
 import {
@@ -58,9 +59,9 @@ function getBrowserTimezone(): string {
 }
 
 const PARENT_CUSTOM_CRON_OPTIONS = [
-  { cron: "0 19 * * 5", label: "每周五 19:00" },
-  { cron: "0 19 * * 0", label: "每周日 19:00" },
-  { cron: "0 20 * * *", label: "每晚 20:00" },
+  { cron: "0 19 * * 5", labelKey: "automation.cronFriday", fallback: "每周五 19:00" },
+  { cron: "0 19 * * 0", labelKey: "automation.cronSunday", fallback: "每周日 19:00" },
+  { cron: "0 20 * * *", labelKey: "automation.cronNightly", fallback: "每晚 20:00" },
 ] as const;
 
 export interface ParentCompanionAutomationPanelProps {
@@ -80,6 +81,7 @@ export function ParentCompanionAutomationPanel({
   initialAutoWorkflow,
   initialCustomWorkflows,
 }: ParentCompanionAutomationPanelProps) {
+  const { tn } = useI18nNamespace("parent");
   const { guardWrite } = useRoleSandboxWriteGuard("家长");
   const hasInitialData =
     initialAutoWorkflow !== undefined || initialCustomWorkflows !== undefined;
@@ -165,7 +167,7 @@ export function ParentCompanionAutomationPanel({
           const res = await toggleAgentWorkflowApi(autoWorkflow.id, false);
           setAutoWorkflow(res.workflow);
         }
-        toast.success("已关闭自动周报推送");
+        toast.success(tn("automation.toastOff", "已关闭自动周报推送"));
         dispatchParentWorkflowsUpdated(studentId);
         return;
       }
@@ -192,12 +194,12 @@ export function ParentCompanionAutomationPanel({
       }
       toast.success(
         nextMode === "sunday"
-          ? "已开启：每周日 19:00 自动生成成长周报"
-          : "已开启：每周五 19:00 自动生成成长周报",
+          ? tn("automation.toastSundayOn", "已开启：每周日 19:00 自动生成成长周报")
+          : tn("automation.toastFridayOn", "已开启：每周五 19:00 自动生成成长周报"),
       );
       dispatchParentWorkflowsUpdated(studentId);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "保存自动周报设置失败，请稍后重试");
+      toast.error(err instanceof Error ? err.message : tn("automation.toastSaveAutoFailed", "保存自动周报设置失败，请稍后重试"));
     } finally {
       setSavingAutoMode(false);
     }
@@ -227,10 +229,10 @@ export function ParentCompanionAutomationPanel({
         setAutoWorkflow(res.workflow);
         setAutoPromptDraft(res.workflow.customPrompt);
       }
-      toast.success("已保存自动周报补充要求");
+      toast.success(tn("automation.toastPromptSaved", "已保存自动周报补充要求"));
       dispatchParentWorkflowsUpdated(studentId);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "保存补充要求失败");
+      toast.error(err instanceof Error ? err.message : tn("automation.toastPromptFailed", "保存补充要求失败"));
     } finally {
       setSavingAutoPrompt(false);
     }
@@ -242,7 +244,7 @@ export function ParentCompanionAutomationPanel({
     const name = customWfName.trim();
     const prompt = customWfPrompt.trim();
     if (!name || !prompt) {
-      toast.error("请填写计划名称与自然语言执行指令");
+      toast.error(tn("automation.toastValidation", "请填写计划名称与自然语言执行指令"));
       return;
     }
     setCreatingCustomWf(true);
@@ -260,10 +262,10 @@ export function ParentCompanionAutomationPanel({
       setCustomWfName("");
       setCustomWfPrompt("");
       setCustomFormOpen(false);
-      toast.success(`已创建定时计划「${res.workflow.name}」`);
+      toast.success(tn("automation.toastCreated", "已创建定时计划「{name}」", { name: res.workflow.name }));
       dispatchParentWorkflowsUpdated(studentId);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "创建自定义计划失败");
+      toast.error(err instanceof Error ? err.message : tn("automation.toastCreateFailed", "创建自定义计划失败"));
     } finally {
       setCreatingCustomWf(false);
     }
@@ -277,10 +279,14 @@ export function ParentCompanionAutomationPanel({
       setChildCustomWorkflows((prev) =>
         prev.map((item) => (item.id === wf.id ? res.workflow : item)),
       );
-      toast.success(enabled ? `已开启「${wf.name}」` : `已暂停「${wf.name}」`);
+      toast.success(
+        enabled
+          ? tn("automation.toastEnabled", "已开启「{name}」", { name: wf.name })
+          : tn("automation.toastPaused", "已暂停「{name}」", { name: wf.name }),
+      );
       dispatchParentWorkflowsUpdated(studentId);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "更新计划状态失败");
+      toast.error(err instanceof Error ? err.message : tn("automation.toastToggleFailed", "更新计划状态失败"));
     } finally {
       setBusyCustomWfId(null);
     }
@@ -294,9 +300,9 @@ export function ParentCompanionAutomationPanel({
       setChildCustomWorkflows((prev) =>
         prev.map((item) => (item.id === wf.id ? res.workflow : item)),
       );
-      toast.success(`已触发「${wf.name}」`);
+      toast.success(tn("automation.toastTriggered", "已触发「{name}」", { name: wf.name }));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "立即运行失败");
+      toast.error(err instanceof Error ? err.message : tn("automation.toastTriggerFailed", "立即运行失败"));
     } finally {
       setBusyCustomWfId(null);
     }
@@ -315,9 +321,9 @@ export function ParentCompanionAutomationPanel({
           item.id === wf.id ? { ...item, lastRunStatus: "cancelled" } : item,
         ),
       );
-      toast.success(`已中止「${wf.name}」当前运行`);
+      toast.success(tn("automation.toastAborted", "已中止「{name}」当前运行", { name: wf.name }));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "中止运行失败");
+      toast.error(err instanceof Error ? err.message : tn("automation.toastAbortFailed", "中止运行失败"));
     } finally {
       setCancellingRunId(null);
     }
@@ -336,10 +342,10 @@ export function ParentCompanionAutomationPanel({
       }
       setChildCustomWorkflows((prev) => prev.filter((item) => item.id !== target.id));
       setDeleteWorkflowTarget(null);
-      toast.success(`已删除定时计划「${target.name}」`);
+      toast.success(tn("automation.toastDeleted", "已删除定时计划「{name}」", { name: target.name }));
       dispatchParentWorkflowsUpdated(studentId);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "删除定时计划失败");
+      toast.error(err instanceof Error ? err.message : tn("automation.toastDeleteFailed", "删除定时计划失败"));
     } finally {
       setDeletingWorkflowId(null);
     }
@@ -353,9 +359,9 @@ export function ParentCompanionAutomationPanel({
         data-testid="parent-companion-automation-empty"
         className="space-y-2 p-6 text-sm text-ink-soft"
       >
-        <p className="font-hand text-base font-bold text-ink">请先在伴学工作台选择一位孩子</p>
+        <p className="font-hand text-base font-bold text-ink">{tn("automation.noChildTitle", "请先在伴学工作台选择一位孩子")}</p>
         <p className="text-xs leading-relaxed text-ink-muted">
-          选择具体孩子后，即可在此统一配置每周自动成长周报的补充关注点与个性化定时伴学计划。
+          {tn("automation.noChildDesc", "选择具体孩子后，即可在此统一配置每周自动成长周报的补充关注点与个性化定时伴学计划。")}
         </p>
       </Paper>
     );
@@ -376,7 +382,7 @@ export function ParentCompanionAutomationPanel({
           <div className="flex items-center gap-2">
             <CalendarClock className="size-4 shrink-0 text-green" />
             <h3 className="font-hand text-base font-bold text-ink">
-              自动周报与补充关注点{studentName ? ` · ${studentName}` : ""}
+              {tn("automation.weeklyTitle", "自动周报与补充关注点")}{studentName ? ` · ${studentName}` : ""}
             </h3>
           </div>
           <Badge
@@ -391,19 +397,19 @@ export function ParentCompanionAutomationPanel({
             data-testid="parent-hub-auto-status-badge"
           >
             {autoWorkflowStatus === "loading"
-              ? "读取中…"
+              ? tn("automation.statusLoading", "读取中…")
               : autoWorkflowStatus === "error"
-                ? "加载失败"
+                ? tn("automation.statusError", "加载失败")
                 : autoMode === "friday"
-                  ? "每周五 19:00"
+                  ? tn("automation.cronFriday", "每周五 19:00")
                   : autoMode === "sunday"
-                    ? "每周日 19:00"
-                    : "未开启"}
+                    ? tn("automation.cronSunday", "每周日 19:00")
+                    : tn("automation.statusOff", "未开启")}
           </Badge>
         </div>
 
         <p className="text-xs leading-relaxed text-ink-soft">
-          设定自动生成周报的固定时间，并补充您希望老师与 AI 重点汇总的学习关注点。
+          {tn("automation.weeklyDesc", "设定自动生成周报的固定时间，并补充您希望老师与 AI 重点汇总的学习关注点。")}
         </p>
 
         {autoWorkflowStatus === "loading" ? (
@@ -413,7 +419,7 @@ export function ParentCompanionAutomationPanel({
           </div>
         ) : autoWorkflowStatus === "error" ? (
           <div className="space-y-2">
-            <p className="text-xs text-red">暂时无法读取自动周报状态，请重试。</p>
+            <p className="text-xs text-red">{tn("automation.loadError", "暂时无法读取自动周报状态，请重试。")}</p>
             <Button
               type="button"
               size="sm"
@@ -421,12 +427,12 @@ export function ParentCompanionAutomationPanel({
               onClick={() => setRetryNonce((n) => n + 1)}
             >
               <RefreshCw className="size-3.5" />
-              <span>重新加载</span>
+              <span>{tn("automation.retry", "重新加载")}</span>
             </Button>
           </div>
         ) : (
           <>
-            <div className="flex flex-wrap items-center gap-2" role="group" aria-label="自动周报定时频次">
+            <div className="flex flex-wrap items-center gap-2" role="group" aria-label={tn("automation.freqGroupAria", "自动周报定时频次")}>
               <Button
                 type="button"
                 size="sm"
@@ -436,7 +442,7 @@ export function ParentCompanionAutomationPanel({
                 data-testid="parent-hub-auto-friday"
                 onClick={() => void handleSelectAutoMode("friday")}
               >
-                每周五
+                {tn("automation.btnFriday", "每周五")}
               </Button>
               <Button
                 type="button"
@@ -447,7 +453,7 @@ export function ParentCompanionAutomationPanel({
                 data-testid="parent-hub-auto-sunday"
                 onClick={() => void handleSelectAutoMode("sunday")}
               >
-                每周日
+                {tn("automation.btnSunday", "每周日")}
               </Button>
               <Button
                 type="button"
@@ -458,7 +464,7 @@ export function ParentCompanionAutomationPanel({
                 data-testid="parent-hub-auto-off"
                 onClick={() => void handleSelectAutoMode("off")}
               >
-                {savingAutoMode ? "保存中…" : "关闭"}
+                {savingAutoMode ? tn("automation.saving", "保存中…") : tn("automation.btnOff", "关闭")}
               </Button>
             </div>
 
@@ -468,7 +474,7 @@ export function ParentCompanionAutomationPanel({
                   htmlFor="parent-hub-auto-prompt"
                   className="font-medium text-ink"
                 >
-                  补充关注点（可选）
+                  {tn("automation.promptLabel", "补充关注点（可选）")}
                 </label>
                 <span className="ll-num text-ink-muted">{autoPromptDraft.length}/1000</span>
               </div>
@@ -479,7 +485,7 @@ export function ParentCompanionAutomationPanel({
                 data-testid="weekly-report-auto-prompt-input"
                 value={autoPromptDraft}
                 disabled={savingAutoPrompt}
-                placeholder="例如：请重点汇总本周数学错题与英语阅读作业完成情况，并给出 2 条适合周末在家沟通的鼓励建议"
+                placeholder={tn("automation.promptPlaceholder", "例如：请重点汇总本周数学错题与英语阅读作业完成情况，并给出 2 条适合周末在家沟通的鼓励建议")}
                 onChange={(e) => setAutoPromptDraft(e.target.value)}
               />
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -500,7 +506,7 @@ export function ParentCompanionAutomationPanel({
                       }
                     >
                       <Square className="size-3.5" />
-                      <span>中止运行</span>
+                      <span>{tn("automation.abortRun", "中止运行")}</span>
                     </Button>
                   ) : null}
                   {autoWorkflow ? (
@@ -514,7 +520,7 @@ export function ParentCompanionAutomationPanel({
                       onClick={() => setDeleteWorkflowTarget(autoWorkflow)}
                     >
                       <Trash2 className="size-3.5" />
-                      <span>删除计划</span>
+                      <span>{tn("automation.deletePlan", "删除计划")}</span>
                     </Button>
                   ) : null}
                 </div>
@@ -530,7 +536,7 @@ export function ParentCompanionAutomationPanel({
                   ) : (
                     <Save className="size-3.5" />
                   )}
-                  <span>保存补充要求</span>
+                  <span>{tn("automation.savePrompt", "保存补充要求")}</span>
                 </Button>
               </div>
             </div>
@@ -547,10 +553,10 @@ export function ParentCompanionAutomationPanel({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="font-hand text-base font-bold text-ink">
-              自定义伴学计划（{childCustomWorkflows.length}）
+              {tn("automation.customTitle", "自定义伴学计划（{count}）", { count: childCustomWorkflows.length })}
             </h3>
             <p className="text-xs text-ink-soft">
-              用自然语言创建专属伴学提醒，定期汇总孩子的错题巩固、作业进度与居家陪伴建议。
+              {tn("automation.customDesc", "用自然语言创建专属伴学提醒，定期汇总孩子的错题巩固、作业进度与居家陪伴建议。")}
             </p>
           </div>
           <Button
@@ -561,7 +567,7 @@ export function ParentCompanionAutomationPanel({
             onClick={() => setCustomFormOpen((prev) => !prev)}
           >
             <Plus className="size-3.5" />
-            <span>{customFormOpen ? "收起表单" : "新建计划"}</span>
+            <span>{customFormOpen ? tn("automation.collapseForm", "收起表单") : tn("automation.newPlan", "新建计划")}</span>
           </Button>
         </div>
 
@@ -572,13 +578,13 @@ export function ParentCompanionAutomationPanel({
           >
             <div className="space-y-1.5">
               <label htmlFor="parent-custom-wf-name" className="text-xs font-medium text-ink">
-                计划名称
+                {tn("automation.planNameLabel", "计划名称")}
               </label>
               <Input
                 id="parent-custom-wf-name"
                 value={customWfName}
                 maxLength={120}
-                placeholder="例如：每晚作业提醒、周末错题复盘"
+                placeholder={tn("automation.planNamePlaceholder", "例如：每晚作业提醒、周末错题复盘")}
                 data-testid="parent-custom-workflow-name-input"
                 onChange={(e) => setCustomWfName(e.target.value)}
               />
@@ -587,7 +593,7 @@ export function ParentCompanionAutomationPanel({
             <div className="space-y-1.5">
               <div className="flex items-center justify-between text-xs">
                 <label htmlFor="parent-custom-wf-prompt" className="font-medium text-ink">
-                  自然语言伴学要求
+                  {tn("automation.planPromptLabel", "自然语言伴学要求")}
                 </label>
                 <span className="ll-num text-ink-muted">{customWfPrompt.length}/1000</span>
               </div>
@@ -596,14 +602,14 @@ export function ParentCompanionAutomationPanel({
                 rows={3}
                 maxLength={1000}
                 value={customWfPrompt}
-                placeholder="自然语言指令，如：汇总孩子本周待巩固错题并给出家庭陪伴建议"
+                placeholder={tn("automation.planPromptPlaceholder", "自然语言指令，如：汇总孩子本周待巩固错题并给出家庭陪伴建议")}
                 data-testid="parent-custom-workflow-prompt-input"
                 onChange={(e) => setCustomWfPrompt(e.target.value)}
               />
             </div>
 
             <div className="space-y-1.5">
-              <span className="text-xs font-medium text-ink">提醒节奏</span>
+              <span className="text-xs font-medium text-ink">{tn("automation.scheduleLabel", "提醒节奏")}</span>
               <div className="flex flex-wrap items-center gap-2">
                 {PARENT_CUSTOM_CRON_OPTIONS.map((opt) => (
                   <Button
@@ -613,7 +619,7 @@ export function ParentCompanionAutomationPanel({
                     variant={customWfCron === opt.cron ? "default" : "outline"}
                     onClick={() => setCustomWfCron(opt.cron)}
                   >
-                    {opt.label}
+                    {tn(opt.labelKey, opt.fallback)}
                   </Button>
                 ))}
               </div>
@@ -627,7 +633,7 @@ export function ParentCompanionAutomationPanel({
                 disabled={creatingCustomWf}
                 onClick={() => setCustomFormOpen(false)}
               >
-                取消
+                {tn("automation.cancel", "取消")}
               </Button>
               <Button
                 type="button"
@@ -641,7 +647,7 @@ export function ParentCompanionAutomationPanel({
                 ) : (
                   <Save className="size-3.5" />
                 )}
-                <span>保存计划</span>
+                <span>{tn("automation.savePlan", "保存计划")}</span>
               </Button>
             </div>
           </div>
@@ -654,7 +660,7 @@ export function ParentCompanionAutomationPanel({
           </div>
         ) : childCustomWorkflows.length === 0 ? (
           <div className="rounded-sm border border-dashed border-line-soft px-4 py-6 text-center text-xs text-ink-muted">
-            尚未创建自定义伴学计划，点击右上角「新建计划」即可按需定制提醒。
+            {tn("automation.emptyCustom", "尚未创建自定义伴学计划，点击右上角「新建计划」即可按需定制提醒。")}
           </div>
         ) : (
           <div className="space-y-3" data-testid="parent-custom-workflow-list">
@@ -673,7 +679,7 @@ export function ParentCompanionAutomationPanel({
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-medium text-sm text-ink">{wf.name}</span>
                         <Badge variant={wf.enabled ? "secondary" : "outline"} className="text-xs">
-                          {wf.enabled ? "已开启" : "已暂停"}
+                          {wf.enabled ? tn("automation.enabled", "已开启") : tn("automation.paused", "已暂停")}
                         </Badge>
                       </div>
                       {wf.customPrompt ? (
@@ -683,7 +689,7 @@ export function ParentCompanionAutomationPanel({
                     <Switch
                       checked={wf.enabled}
                       disabled={isBusy}
-                      aria-label={`开关伴学计划 ${wf.name}`}
+                      aria-label={wf.name}
                       onCheckedChange={(checked) =>
                         void handleToggleChildCustomWorkflow(wf, checked)
                       }
@@ -699,7 +705,7 @@ export function ParentCompanionAutomationPanel({
                         onClick={() => void handleTriggerChildCustomWorkflow(wf)}
                       >
                         <Play className="size-3" />
-                        <span>立即运行</span>
+                        <span>{tn("automation.runNow", "立即运行")}</span>
                       </Button>
                       {isRunning && wf.lastRunId ? (
                         <Button
@@ -711,7 +717,7 @@ export function ParentCompanionAutomationPanel({
                           onClick={() => void handleCancelParentWorkflowRun(wf, wf.lastRunId!)}
                         >
                           <Square className="size-3" />
-                          <span>中止运行</span>
+                          <span>{tn("automation.abortRun", "中止运行")}</span>
                         </Button>
                       ) : null}
                     </div>
@@ -724,7 +730,7 @@ export function ParentCompanionAutomationPanel({
                       onClick={() => setDeleteWorkflowTarget(wf)}
                     >
                       <Trash2 className="size-3" />
-                      <span>删除</span>
+                      <span>{tn("automation.delete", "删除")}</span>
                     </Button>
                   </div>
                 </div>
@@ -742,18 +748,18 @@ export function ParentCompanionAutomationPanel({
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>确认删除这条伴学计划？</AlertDialogTitle>
+            <AlertDialogTitle>{tn("automation.deleteDialogTitle", "确认删除这条伴学计划？")}</AlertDialogTitle>
             <AlertDialogDescription>
-              删除「{deleteWorkflowTarget?.name ?? ""}」后将不再按计划自动生成提醒，过往已生成的周报与对话记录仍会保留。
+              {tn("automation.deleteDialogDesc", "删除「{name}」后将不再按计划自动生成提醒，过往已生成的周报与对话记录仍会保留。", { name: deleteWorkflowTarget?.name ?? "" })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={Boolean(deletingWorkflowId)}>取消</AlertDialogCancel>
+            <AlertDialogCancel disabled={Boolean(deletingWorkflowId)}>{tn("automation.cancel", "取消")}</AlertDialogCancel>
             <AlertDialogAction
               disabled={Boolean(deletingWorkflowId)}
               onClick={() => void handleConfirmDeleteParentWorkflow()}
             >
-              {deletingWorkflowId ? "删除中…" : "确认删除"}
+              {deletingWorkflowId ? tn("automation.deleting", "删除中…") : tn("automation.confirmDelete", "确认删除")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -395,6 +395,115 @@ export function buildQuestionScoresPayload(
   });
 }
 
+export type GradingViewMode = "by_student" | "by_question";
+export type QuestionQueueFilter = "all" | "pending" | "graded";
+
+/**
+ * 为提交列表生成稳定的匿名盲评序号标签（如「匿名学生 #01」）。
+ * 按原始提交列表顺序分配，切换筛选条件不会改变编号。
+ */
+export function buildBlindStudentLabelMap(submissions: SubmissionItem[]): Map<string, string> {
+  const map = new Map<string, string>();
+  submissions.forEach((sub, idx) => {
+    const seq = String(idx + 1).padStart(2, "0");
+    map.set(sub.id, `匿名学生 #${seq}`);
+  });
+  return map;
+}
+
+export function getStudentDisplayName(
+  submission: Pick<SubmissionItem, "id" | "studentName"> | null | undefined,
+  blindMode: boolean,
+  blindLabelMap: Map<string, string>,
+): string {
+  if (!submission) return "";
+  if (!blindMode) return submission.studentName;
+  return blindLabelMap.get(submission.id) ?? "匿名学生 #01";
+}
+
+export function getQuestionScoreEntry(
+  submission: Pick<SubmissionItem, "questionScores"> | null | undefined,
+  questionId: string | null | undefined,
+): QuestionScoreItem | null {
+  if (!submission || !questionId) return null;
+  const entry = (submission.questionScores ?? []).find(
+    (item) => item.questionId === questionId && typeof item.score === "number" && Number.isFinite(item.score),
+  );
+  return entry ?? null;
+}
+
+export function hasQuestionScoreForSubmission(
+  submission: Pick<SubmissionItem, "questionScores"> | null | undefined,
+  questionId: string | null | undefined,
+): boolean {
+  return getQuestionScoreEntry(submission, questionId) !== null;
+}
+
+export function computeQuestionGradingProgress(
+  submissions: SubmissionItem[],
+  questions: AssignmentQuestion[] | undefined,
+): Record<string, { graded: number; total: number }> {
+  const result: Record<string, { graded: number; total: number }> = {};
+  const total = submissions.length;
+  for (const q of questions ?? []) {
+    let graded = 0;
+    for (const sub of submissions) {
+      if (hasQuestionScoreForSubmission(sub, q.id)) {
+        graded += 1;
+      }
+    }
+    result[q.id] = { graded, total };
+  }
+  return result;
+}
+
+export function filterSubmissionsByQuestion(
+  submissions: SubmissionItem[],
+  questionId: string | null,
+  filter: QuestionQueueFilter,
+): SubmissionItem[] {
+  if (!questionId || filter === "all") return submissions;
+  if (filter === "graded") {
+    return submissions.filter((sub) => hasQuestionScoreForSubmission(sub, questionId));
+  }
+  return submissions.filter((sub) => !hasQuestionScoreForSubmission(sub, questionId));
+}
+
+export function findNextPendingSubmissionForQuestion(
+  submissions: SubmissionItem[],
+  questionId: string,
+  currentSubmissionId: string | null,
+): SubmissionItem | null {
+  if (submissions.length === 0) return null;
+  const currentIdx = currentSubmissionId
+    ? submissions.findIndex((s) => s.id === currentSubmissionId)
+    : -1;
+  const total = submissions.length;
+
+  // 优先找当前位置之后（含环绕）下一位本题待批学生
+  for (let offset = 1; offset <= total; offset += 1) {
+    const candidate = submissions[(currentIdx + offset + total) % total];
+    if (candidate && candidate.id !== currentSubmissionId && !hasQuestionScoreForSubmission(candidate, questionId)) {
+      return candidate;
+    }
+  }
+
+  // 若全部学生本题均已批完，则顺延切至下一位（若不止 1 人）
+  if (total > 1 && currentIdx >= 0) {
+    return submissions[(currentIdx + 1) % total] ?? null;
+  }
+  return null;
+}
+
+export function pickInitialGradingQuestionId(
+  questions: AssignmentQuestion[] | undefined,
+): string | null {
+  if (!questions || questions.length === 0) return null;
+  const subjectiveTypes = new Set(["short-answer", "short_answer", "problem-solving", "essay"]);
+  const firstSubjective = questions.find((q) => subjectiveTypes.has(q.type));
+  return (firstSubjective ?? questions[0])?.id ?? null;
+}
+
 export function formatGradingVersionTriggerLabel(triggerEvent: string): string {
   switch (triggerEvent) {
     case "return":

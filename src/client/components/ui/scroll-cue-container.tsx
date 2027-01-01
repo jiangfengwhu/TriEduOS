@@ -707,6 +707,28 @@ function ScrollCueContainer({
     </div>
   ) : null;
 
+  const hasXFade = cueState.left || cueState.right;
+  const hasYFade = cueState.top || cueState.bottom;
+  const xMaskGradient = hasXFade
+    ? `linear-gradient(to right, ${cueState.left ? `transparent 0, #000 ${fadeSize}px` : "#000 0"}, ${cueState.right ? `#000 calc(100% - ${fadeSize}px), transparent 100%` : "#000 100%"})`
+    : null;
+  const yMaskGradient = hasYFade
+    ? `linear-gradient(to bottom, ${cueState.top ? `transparent 0, #000 ${fadeSize}px` : "#000 0"}, ${cueState.bottom ? `#000 calc(100% - ${fadeSize}px), transparent 100%` : "#000 100%"})`
+    : null;
+  const stageMaskStyle: React.CSSProperties & { "--ll-scroll-cue-bg": string } = {
+    "--ll-scroll-cue-bg": "transparent",
+    ...(xMaskGradient && yMaskGradient
+      ? {
+          maskImage: `${xMaskGradient}, ${yMaskGradient}`,
+          maskComposite: "intersect" as const,
+        }
+      : xMaskGradient
+        ? { maskImage: xMaskGradient }
+        : yMaskGradient
+          ? { maskImage: yMaskGradient }
+          : {}),
+  };
+
   return (
     <div
       data-slot="scroll-cue-container"
@@ -752,12 +774,14 @@ function ScrollCueContainer({
 
         <div
           data-slot="scroll-cue-stage"
+          data-fade-mode="mask"
           data-can-scroll-left={scrollCueProps["data-can-scroll-left"]}
           data-can-scroll-right={scrollCueProps["data-can-scroll-right"]}
           data-can-scroll-top={scrollCueProps["data-can-scroll-top"]}
           data-can-scroll-bottom={scrollCueProps["data-can-scroll-bottom"]}
           data-has-x-mask={scrollCueProps["data-has-x-mask"]}
           data-has-y-mask={scrollCueProps["data-has-y-mask"]}
+          style={stageMaskStyle}
           className={cn(
             "ll-scroll-cue-stage relative min-w-0",
             isVerticalOnly && "flex min-h-0 flex-1 flex-col",

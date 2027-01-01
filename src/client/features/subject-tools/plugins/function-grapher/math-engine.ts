@@ -21,7 +21,8 @@ type ExprNode =
   | { kind: "unary"; op: "+" | "-"; arg: ExprNode }
   | { kind: "factorial"; arg: ExprNode }
   | { kind: "binary"; op: "+" | "-" | "*" | "/" | "^"; left: ExprNode; right: ExprNode }
-  | { kind: "call"; fn: string; args: ExprNode[] };
+  | { kind: "call"; fn: string; args: ExprNode[] }
+  | { kind: "sum"; indexVar: string; start: ExprNode; end: ExprNode; body: ExprNode };
 
 export function factorial(n: number): number {
   if (!Number.isFinite(n) || n < 0 || !Number.isInteger(n) || n > 170) return NaN;
@@ -72,24 +73,68 @@ const KNOWN_FUNCTIONS = new Set([
   "ncr",
   "npr",
   "fact",
+  "sum",
 ]);
+
+const KNOWN_FUNCTIONS_BY_LENGTH = Array.from(KNOWN_FUNCTIONS).sort(
+  (a, b) => b.length - a.length,
+);
+
+function levenshteinDistance(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  const dp: number[] = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i += 1) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j += 1) {
+      const temp = dp[j];
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost);
+      prev = temp;
+    }
+  }
+  return dp[n];
+}
+
+function findClosestKnownFunction(ident: string): string | null {
+  let best: string | null = null;
+  let bestDist = Infinity;
+  for (const fn of KNOWN_FUNCTIONS) {
+    const dist = levenshteinDistance(ident, fn);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = fn;
+    }
+  }
+  const maxAllowed = ident.length <= 3 ? 1 : 2;
+  return best && bestDist <= maxAllowed ? best : null;
+}
 
 const KNOWN_CONSTANTS: Record<string, number> = {
   pi: Math.PI,
   e: Math.E,
 };
 
-const MAX_EXPRESSION_LENGTH = 180;
+const MAX_EXPRESSION_LENGTH = 260;
 const MAX_PARSE_DEPTH = 48;
 
-function tokenize(input: string): { ok: true; tokens: Token[] } | { ok: false; error: string } {
-  const cleaned = input
-    .trim()
-    .replace(/^y\s*=\s*/i, "")
-    .replace(/^r\s*=\s*/i, "")
-    .replace(/^[a-z]\s*\(\s*[xtθ]\s*\)\s*=\s*/i, "")
-    .replace(/π/g, "pi")
-    .replace(/θ/g, "theta")
+function tokenize(
+  input: string,
+  stripAssignmentPrefix = true,
+): { ok: true; tokens: Token[] } | { ok: false; error: string } {
+  let cleaned = input.trim();
+  if (stripAssignmentPrefix) {
+    cleaned = cleaned
+      .replace(/^y\s*=\s*/i, "")
+      .replace(/^r\s*=\s*/i, "")
+      .replace(/^[a-z]\s*\(\s*[xtθ]\s*\)\s*=\s*/i, "");
+  }
+  cleaned = cleaned
+    .replace(/π/g, " pi ")
+    .replace(/θ/g, " theta ")
+    .replace(/√\s*\(/g, "sqrt(")
+    .replace(/√\s*([a-zA-Z0-9.]+)/g, "sqrt($1)")
     .replace(/×/g, "*")
     .replace(/÷/g, "/")
     .replace(/−/g, "-")
@@ -145,9 +190,47 @@ function tokenize(input: string): { ok: true; tokens: Token[] } | { ok: false; e
       ) {
         rawTokens.push({ type: "ident", value: lower });
       } else {
-        // 支持如 "ax" / "kx" 拆分为单字母隐式乘法
-        for (const letter of ident) {
-          rawTokens.push({ type: "ident", value: letter.toLowerCase() });
+        // 检查后续非空白字符是否为左括号（表明用户意图调用函数，如 sinn(x)）
+        let lookahead = i;
+        while (lookahead < cleaned.length && /\s/.test(cleaned[lookahead])) {
+          lookahead += 1;
+        }
+        const followedByParen = cleaned[lookahead] === "(";
+        if (followedByParen) {
+          const suggestion = findClosestKnownFunction(lower);
+          return {
+            ok: false,
+            error: suggestion
+              ? `未知函数「${ident}」，请检查拼写（是否想输入 ${suggestion}(x)？）`
+              : `未知函数「${ident}」，请检查函数名拼写`,
+          };
+        }
+
+        // 检查是否漏写函数括号（如 sinx、cosx、lnx、sqrtx）
+        const matchedPrefixFn = KNOWN_FUNCTIONS_BY_LENGTH.find(
+          (fn) => lower.startsWith(fn) && lower.length > fn.length,
+        );
+        if (matchedPrefixFn) {
+          const rest = ident.slice(matchedPrefixFn.length);
+          return {
+            ok: false,
+            error: `函数「${matchedPrefixFn}」后缺少括号，请写作 ${matchedPrefixFn}(${rest})`,
+          };
+        }
+
+        // 仅允许合法的双字母参数隐式乘法（如 ax、kx、bx、xy、ex）
+        if (ident.length === 2) {
+          for (const letter of ident) {
+            rawTokens.push({ type: "ident", value: letter.toLowerCase() });
+          }
+        } else {
+          const suggestion = findClosestKnownFunction(lower);
+          return {
+            ok: false,
+            error: suggestion
+              ? `无法识别「${ident}」，你是否想输入函数 ${suggestion}(x)？`
+              : `无法识别标识符「${ident}」，若需多变量相乘请使用乘号（如 ${ident.split("").join("*")}）`,
+          };
         }
       }
       continue;
@@ -348,6 +431,18 @@ class ExpressionParser {
         if (args.length === 0) {
           throw new Error(`函数 ${tok.value} 至少需要 1 个参数`);
         }
+        if (tok.value === "sum") {
+          if (args.length !== 4 || args[0].kind !== "var") {
+            throw new Error("求和函数格式应为 sum(k, 起始值, 结束值, 表达式)");
+          }
+          return {
+            kind: "sum",
+            indexVar: args[0].name,
+            start: args[1],
+            end: args[2],
+            body: args[3],
+          };
+        }
         return { kind: "call", fn: tok.value, args };
       }
       if (tok.value in KNOWN_CONSTANTS) {
@@ -384,6 +479,15 @@ function collectAstVars(node: ExprNode, out: Set<string>): void {
     case "call":
       for (const a of node.args) collectAstVars(a, out);
       return;
+    case "sum": {
+      collectAstVars(node.start, out);
+      collectAstVars(node.end, out);
+      const bodyVars = new Set<string>();
+      collectAstVars(node.body, bodyVars);
+      bodyVars.delete(node.indexVar);
+      for (const v of bodyVars) out.add(v);
+      return;
+    }
     case "number":
       return;
   }
@@ -430,6 +534,22 @@ function evaluateAst(
         default:
           return NaN;
       }
+    }
+    case "sum": {
+      const startVal = evaluateAst(node.start, vars, angleMode);
+      const endVal = evaluateAst(node.end, vars, angleMode);
+      if (!Number.isFinite(startVal) || !Number.isFinite(endVal)) return NaN;
+      const lo = Math.ceil(startVal);
+      const hi = Math.floor(endVal);
+      if (hi < lo) return 0;
+      if (hi - lo > 500) return NaN;
+      let total = 0;
+      for (let k = lo; k <= hi; k += 1) {
+        const term = evaluateAst(node.body, { ...vars, [node.indexVar]: k }, angleMode);
+        if (!Number.isFinite(term)) return NaN;
+        total += term;
+      }
+      return total;
     }
     case "call": {
       const args = node.args.map((a) => evaluateAst(a, vars, angleMode));
@@ -501,8 +621,8 @@ export type CompiledGraphExpression =
       error: string;
     };
 
-export function compileGraphExpression(expression: string): CompiledGraphExpression {
-  const tokenized = tokenize(expression);
+function compileRawGraphExpression(expression: string): CompiledGraphExpression {
+  const tokenized = tokenize(expression, false);
   if (!tokenized.ok) return tokenized;
   try {
     const parser = new ExpressionParser(tokenized.tokens);
@@ -525,17 +645,389 @@ export function compileGraphExpression(expression: string): CompiledGraphExpress
   }
 }
 
+export function compileGraphExpression(expression: string): CompiledGraphExpression {
+  const tokenized = tokenize(expression, true);
+  if (!tokenized.ok) return tokenized;
+  try {
+    const parser = new ExpressionParser(tokenized.tokens);
+    const ast = parser.parse();
+    const varsSet = new Set<string>();
+    collectAstVars(ast, varsSet);
+    return {
+      ok: true,
+      variables: Array.from(varsSet),
+      evaluate: (vars, angleMode = "rad") => {
+        const res = evaluateAst(ast, vars, angleMode);
+        return Number.isFinite(res) ? res : NaN;
+      },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "表达式语法错误",
+    };
+  }
+}
+
+/* ==========================================================================
+ * 隐函数、不等式与分段函数解析器
+ * ========================================================================== */
+
+export type InequalityOperator = "<" | "<=" | ">" | ">=";
+
+export type CompiledRelationExpression =
+  | {
+      ok: true;
+      kind: "explicit";
+      variables: string[];
+      evaluate: (vars: Record<string, number>, angleMode?: "rad" | "deg") => number;
+    }
+  | {
+      ok: true;
+      kind: "piecewise";
+      variables: string[];
+      evaluate: (vars: Record<string, number>, angleMode?: "rad" | "deg") => number;
+    }
+  | {
+      ok: true;
+      kind: "implicit";
+      variables: string[];
+      /** F(x, y) - G(x, y) = 0 */
+      evaluateDiff: (vars: Record<string, number>, angleMode?: "rad" | "deg") => number;
+    }
+  | {
+      ok: true;
+      kind: "inequality";
+      operator: InequalityOperator;
+      isStrict: boolean;
+      variables: string[];
+      /** F(x, y) - G(x, y) */
+      evaluateDiff: (vars: Record<string, number>, angleMode?: "rad" | "deg") => number;
+      satisfies: (vars: Record<string, number>, angleMode?: "rad" | "deg") => boolean;
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+function splitTopLevel(input: string, sep: string): string[] {
+  const parts: string[] = [];
+  let depthParen = 0;
+  let depthBrace = 0;
+  let start = 0;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (ch === "(") depthParen += 1;
+    else if (ch === ")") depthParen = Math.max(0, depthParen - 1);
+    else if (ch === "{") depthBrace += 1;
+    else if (ch === "}") depthBrace = Math.max(0, depthBrace - 1);
+    else if (depthParen === 0 && depthBrace === 0 && input.slice(i, i + sep.length) === sep) {
+      parts.push(input.slice(start, i));
+      start = i + sep.length;
+      i += sep.length - 1;
+    }
+  }
+  parts.push(input.slice(start));
+  return parts;
+}
+
+function findTopLevelRelationOp(
+  input: string,
+): { op: InequalityOperator | "="; index: number; length: number } | null {
+  let depthParen = 0;
+  let depthBrace = 0;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (ch === "(") {
+      depthParen += 1;
+      continue;
+    }
+    if (ch === ")") {
+      depthParen = Math.max(0, depthParen - 1);
+      continue;
+    }
+    if (ch === "{") {
+      depthBrace += 1;
+      continue;
+    }
+    if (ch === "}") {
+      depthBrace = Math.max(0, depthBrace - 1);
+      continue;
+    }
+    if (depthParen > 0 || depthBrace > 0) continue;
+
+    const two = input.slice(i, i + 2);
+    if (two === "<=" || two === ">=") {
+      return { op: two, index: i, length: 2 };
+    }
+    if (ch === "≤") return { op: "<=", index: i, length: 1 };
+    if (ch === "≥") return { op: ">=", index: i, length: 1 };
+    if (ch === "<" || ch === ">" || ch === "=") {
+      return { op: ch, index: i, length: 1 };
+    }
+  }
+  return null;
+}
+
+function compareOp(lhs: number, op: InequalityOperator | "=", rhs: number): boolean {
+  if (!Number.isFinite(lhs) || !Number.isFinite(rhs)) return false;
+  switch (op) {
+    case "<":
+      return lhs < rhs;
+    case "<=":
+      return lhs <= rhs;
+    case ">":
+      return lhs > rhs;
+    case ">=":
+      return lhs >= rhs;
+    case "=":
+      return Math.abs(lhs - rhs) < 1e-6;
+  }
+}
+
+interface CompiledCondition {
+  variables: string[];
+  test: (vars: Record<string, number>, angleMode?: "rad" | "deg") => boolean;
+}
+
+function compilePiecewiseCondition(rawCond: string): { ok: true; cond: CompiledCondition } | { ok: false; error: string } {
+  const normalized = rawCond
+    .trim()
+    .replace(/≤/g, "<=")
+    .replace(/≥/g, ">=")
+    .replace(/\band\b/gi, "&&");
+  if (!normalized) {
+    return { ok: false, error: "分段条件不能为空" };
+  }
+  const clauses = normalized.split("&&").map((c) => c.trim()).filter(Boolean);
+  const compiledClauses: Array<(vars: Record<string, number>, angleMode?: "rad" | "deg") => boolean> = [];
+  const allVars = new Set<string>();
+
+  for (const clause of clauses) {
+    // 支持链式不等式，如 -2 <= x < 2
+    const ops: Array<{ op: InequalityOperator | "="; index: number; len: number }> = [];
+    let depth = 0;
+    for (let i = 0; i < clause.length; i += 1) {
+      const ch = clause[i];
+      if (ch === "(") depth += 1;
+      else if (ch === ")") depth = Math.max(0, depth - 1);
+      else if (depth === 0) {
+        const two = clause.slice(i, i + 2);
+        if (two === "<=" || two === ">=") {
+          ops.push({ op: two, index: i, len: 2 });
+          i += 1;
+        } else if (ch === "<" || ch === ">" || ch === "=") {
+          ops.push({ op: ch, index: i, len: 1 });
+        }
+      }
+    }
+    if (ops.length === 0) {
+      return { ok: false, error: `分段条件「${clause}」缺少比较符号（<, <=, >, >=, =）` };
+    }
+    const exprStrings: string[] = [];
+    let cursor = 0;
+    for (const item of ops) {
+      exprStrings.push(clause.slice(cursor, item.index).trim());
+      cursor = item.index + item.len;
+    }
+    exprStrings.push(clause.slice(cursor).trim());
+
+    const compiledExprs: Array<Extract<CompiledGraphExpression, { ok: true }>> = [];
+    for (const es of exprStrings) {
+      const res = compileRawGraphExpression(es);
+      if (!res.ok) return { ok: false, error: `分段条件错误：${res.error}` };
+      compiledExprs.push(res);
+      for (const v of res.variables) allVars.add(v);
+    }
+
+    compiledClauses.push((vars, angleMode) => {
+      for (let i = 0; i < ops.length; i += 1) {
+        const lv = compiledExprs[i].evaluate(vars, angleMode);
+        const rv = compiledExprs[i + 1].evaluate(vars, angleMode);
+        if (!compareOp(lv, ops[i].op, rv)) return false;
+      }
+      return true;
+    });
+  }
+
+  return {
+    ok: true,
+    cond: {
+      variables: Array.from(allVars),
+      test: (vars, angleMode) => compiledClauses.every((fn) => fn(vars, angleMode)),
+    },
+  };
+}
+
 /**
- * 从表达式列表中提取自由参数名称（如 a, b, c, k），排除自变量（x, t, theta）与常量。
+ * 解析分段函数语法：{x < 0: -x, x >= 0: x^2}（可选带默认分支与 y= 前缀）。
+ */
+export function compilePiecewiseExpression(raw: string): CompiledRelationExpression {
+  const cleaned = raw
+    .trim()
+    .replace(/^y\s*=\s*/i, "")
+    .replace(/^[a-z]\s*\(\s*x\s*\)\s*=\s*/i, "")
+    .trim();
+  if (!cleaned.startsWith("{") || !cleaned.endsWith("}")) {
+    return { ok: false, error: "分段函数需使用大括号，如 {x < 0: -x, x >= 0: x^2}" };
+  }
+  const inner = cleaned.slice(1, -1).trim();
+  if (!inner) {
+    return { ok: false, error: "分段函数内容不能为空" };
+  }
+  const branchStrings = splitTopLevel(inner, ",").map((s) => s.trim()).filter(Boolean);
+  if (branchStrings.length === 0) {
+    return { ok: false, error: "分段函数至少需要一个分支" };
+  }
+
+  const branches: Array<{
+    cond: CompiledCondition | null;
+    expr: Extract<CompiledGraphExpression, { ok: true }>;
+  }> = [];
+  const allVars = new Set<string>();
+
+  for (const branchStr of branchStrings) {
+    const colonParts = splitTopLevel(branchStr, ":");
+    if (colonParts.length === 1) {
+      const compiledExpr = compileRawGraphExpression(colonParts[0]);
+      if (!compiledExpr.ok) return compiledExpr;
+      for (const v of compiledExpr.variables) allVars.add(v);
+      branches.push({ cond: null, expr: compiledExpr });
+    } else if (colonParts.length === 2) {
+      const compiledCond = compilePiecewiseCondition(colonParts[0]);
+      if (!compiledCond.ok) return compiledCond;
+      const compiledExpr = compileRawGraphExpression(colonParts[1]);
+      if (!compiledExpr.ok) return compiledExpr;
+      for (const v of compiledCond.cond.variables) allVars.add(v);
+      for (const v of compiledExpr.variables) allVars.add(v);
+      branches.push({ cond: compiledCond.cond, expr: compiledExpr });
+    } else {
+      return { ok: false, error: `分段分支「${branchStr}」格式错误，应为 条件: 表达式` };
+    }
+  }
+
+  return {
+    ok: true,
+    kind: "piecewise",
+    variables: Array.from(allVars),
+    evaluate: (vars, angleMode = "rad") => {
+      for (const br of branches) {
+        if (!br.cond || br.cond.test(vars, angleMode)) {
+          return br.expr.evaluate(vars, angleMode);
+        }
+      }
+      return NaN;
+    },
+  };
+}
+
+/**
+ * 统一解析显式函数、分段函数、隐函数 F(x,y)=G(x,y) 与不等式 F(x,y) < / <= / > / >= G(x,y)。
+ */
+export function compileRelationExpression(expression: string): CompiledRelationExpression {
+  const trimmed = expression.trim();
+  if (!trimmed) return { ok: false, error: "表达式不能为空" };
+
+  // 1. 检测分段函数 { ... }
+  const withoutAssign = trimmed
+    .replace(/^y\s*=\s*/i, "")
+    .replace(/^[a-z]\s*\(\s*x\s*\)\s*=\s*/i, "")
+    .trim();
+  if (withoutAssign.startsWith("{") && withoutAssign.endsWith("}")) {
+    return compilePiecewiseExpression(trimmed);
+  }
+
+  // 2. 检测顶层关系运算符（<=, >=, <, >, =）
+  const rel = findTopLevelRelationOp(trimmed);
+  if (rel) {
+    const lhsRaw = trimmed.slice(0, rel.index).trim();
+    const rhsRaw = trimmed.slice(rel.index + rel.length).trim();
+    if (!lhsRaw || !rhsRaw) {
+      return { ok: false, error: `关系符号「${rel.op}」两侧均需填写表达式` };
+    }
+
+    // 若为标准显式函数 y = f(x) 或 f(x) = expr（且右侧不含 y），归类为 explicit
+    if (
+      rel.op === "=" &&
+      (/^y$/i.test(lhsRaw) || /^[a-z]\s*\(\s*x\s*\)$/i.test(lhsRaw))
+    ) {
+      const compiledRhs = compileRawGraphExpression(rhsRaw);
+      if (!compiledRhs.ok) return compiledRhs;
+      if (!compiledRhs.variables.includes("y")) {
+        return {
+          ok: true,
+          kind: "explicit",
+          variables: compiledRhs.variables,
+          evaluate: compiledRhs.evaluate,
+        };
+      }
+    }
+
+    const lhs = compileRawGraphExpression(lhsRaw);
+    if (!lhs.ok) return { ok: false, error: `左侧表达式错误：${lhs.error}` };
+    const rhs = compileRawGraphExpression(rhsRaw);
+    if (!rhs.ok) return { ok: false, error: `右侧表达式错误：${rhs.error}` };
+
+    const vars = Array.from(new Set([...lhs.variables, ...rhs.variables]));
+    const evaluateDiff = (varsMap: Record<string, number>, angleMode: "rad" | "deg" = "rad") => {
+      const l = lhs.evaluate(varsMap, angleMode);
+      const r = rhs.evaluate(varsMap, angleMode);
+      if (!Number.isFinite(l) || !Number.isFinite(r)) return NaN;
+      return l - r;
+    };
+
+    if (rel.op === "=") {
+      return {
+        ok: true,
+        kind: "implicit",
+        variables: vars,
+        evaluateDiff,
+      };
+    }
+
+    const op = rel.op;
+    const isStrict = op === "<" || op === ">";
+    const satisfies = (varsMap: Record<string, number>, angleMode: "rad" | "deg" = "rad") => {
+      const d = evaluateDiff(varsMap, angleMode);
+      if (!Number.isFinite(d)) return false;
+      if (op === "<") return d < 0;
+      if (op === "<=") return d <= 0;
+      if (op === ">") return d > 0;
+      return d >= 0;
+    };
+    return {
+      ok: true,
+      kind: "inequality",
+      operator: op,
+      isStrict,
+      variables: vars,
+      evaluateDiff,
+      satisfies,
+    };
+  }
+
+  // 3. 默认显式函数
+  const explicit = compileGraphExpression(trimmed);
+  if (!explicit.ok) return explicit;
+  return {
+    ok: true,
+    kind: "explicit",
+    variables: explicit.variables,
+    evaluate: explicit.evaluate,
+  };
+}
+
+/**
+ * 从表达式列表中提取自由参数名称（如 a, b, c, k），排除自变量（x, y, t, theta）与常量。
  */
 export function extractFreeParameters(
   expressions: readonly string[],
-  boundVars: readonly string[] = ["x", "t", "theta", "ans"],
+  boundVars: readonly string[] = ["x", "y", "t", "theta", "ans"],
 ): string[] {
   const bound = new Set(boundVars.map((v) => v.toLowerCase()));
   const found = new Set<string>();
   for (const expr of expressions) {
-    const compiled = compileGraphExpression(expr);
+    const compiled = compileRelationExpression(expr);
     if (!compiled.ok) continue;
     for (const v of compiled.variables) {
       if (!bound.has(v) && /^[a-z]$/.test(v)) {
@@ -544,6 +1036,293 @@ export function extractFreeParameters(
     }
   }
   return Array.from(found).sort();
+}
+
+/* ==========================================================================
+ * Marching Squares 隐函数等值线与不等式可行域着色算法
+ * ========================================================================== */
+
+export interface MarchingSegment {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+export interface ViewportBounds {
+  xMin: number;
+  xMax: number;
+  yMin: number;
+  yMax: number;
+}
+
+function interpZero(v1: number, v2: number): number {
+  const denom = v2 - v1;
+  if (Math.abs(denom) < 1e-12) return 0.5;
+  return Math.max(0, Math.min(1, -v1 / denom));
+}
+
+/**
+ * 使用 Marching Squares 算法求解 F(x, y) = 0 在视口内的全部等值线段。
+ */
+export function computeMarchingSquaresSegments(
+  evalDiff: (x: number, y: number) => number,
+  viewport: ViewportBounds,
+  nx = 64,
+  ny = 44,
+): MarchingSegment[] {
+  const dx = (viewport.xMax - viewport.xMin) / nx;
+  const dy = (viewport.yMax - viewport.yMin) / ny;
+  if (dx <= 0 || dy <= 0) return [];
+
+  const grid: number[][] = Array.from({ length: ny + 1 }, (_, j) => {
+    const y = viewport.yMin + j * dy;
+    return Array.from({ length: nx + 1 }, (_, i) => {
+      const x = viewport.xMin + i * dx;
+      return evalDiff(x, y);
+    });
+  });
+
+  const segments: MarchingSegment[] = [];
+
+  for (let j = 0; j < ny; j += 1) {
+    const y0 = viewport.yMin + j * dy;
+    const y1 = y0 + dy;
+    for (let i = 0; i < nx; i += 1) {
+      const x0 = viewport.xMin + i * dx;
+      const x1 = x0 + dx;
+
+      // 四角顺序：v0=左下, v1=右下, v2=右上, v3=左上
+      const v0 = grid[j][i];
+      const v1 = grid[j][i + 1];
+      const v2 = grid[j + 1][i + 1];
+      const v3 = grid[j + 1][i];
+      if (
+        !Number.isFinite(v0) ||
+        !Number.isFinite(v1) ||
+        !Number.isFinite(v2) ||
+        !Number.isFinite(v3)
+      ) {
+        continue;
+      }
+
+      const idx =
+        (v0 >= 0 ? 1 : 0) |
+        (v1 >= 0 ? 2 : 0) |
+        (v2 >= 0 ? 4 : 0) |
+        (v3 >= 0 ? 8 : 0);
+
+      if (idx === 0 || idx === 15) continue;
+
+      // 四条边的交点：0=底边(v0-v1), 1=右边(v1-v2), 2=顶边(v3-v2), 3=左边(v0-v3)
+      const edgePt = (edge: number): { x: number; y: number } => {
+        if (edge === 0) return { x: x0 + interpZero(v0, v1) * dx, y: y0 };
+        if (edge === 1) return { x: x1, y: y0 + interpZero(v1, v2) * dy };
+        if (edge === 2) return { x: x0 + interpZero(v3, v2) * dx, y: y1 };
+        return { x: x0, y: y0 + interpZero(v0, v3) * dy };
+      };
+
+      const pushPair = (eA: number, eB: number) => {
+        const pA = edgePt(eA);
+        const pB = edgePt(eB);
+        segments.push({ x1: pA.x, y1: pA.y, x2: pB.x, y2: pB.y });
+      };
+
+      switch (idx) {
+        case 1:
+        case 14:
+          pushPair(0, 3);
+          break;
+        case 2:
+        case 13:
+          pushPair(0, 1);
+          break;
+        case 3:
+        case 12:
+          pushPair(1, 3);
+          break;
+        case 4:
+        case 11:
+          pushPair(1, 2);
+          break;
+        case 6:
+        case 9:
+          pushPair(0, 2);
+          break;
+        case 7:
+        case 8:
+          pushPair(2, 3);
+          break;
+        case 5: {
+          const center = evalDiff((x0 + x1) / 2, (y0 + y1) / 2);
+          if (Number.isFinite(center) && center >= 0) {
+            pushPair(0, 1);
+            pushPair(2, 3);
+          } else {
+            pushPair(0, 3);
+            pushPair(1, 2);
+          }
+          break;
+        }
+        case 10: {
+          const center = evalDiff((x0 + x1) / 2, (y0 + y1) / 2);
+          if (Number.isFinite(center) && center >= 0) {
+            pushPair(0, 3);
+            pushPair(1, 2);
+          } else {
+            pushPair(0, 1);
+            pushPair(2, 3);
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  return segments;
+}
+
+/**
+ * 计算不等式可行域多边形网格（每个满足条件的网格单元返回数学坐标多边形顶点列表），
+ * 在边界单元格上通过线性插值精确贴合等值线。
+ */
+export function computeInequalityFillPolygons(
+  evalDiff: (x: number, y: number) => number,
+  operator: InequalityOperator,
+  viewport: ViewportBounds,
+  nx = 52,
+  ny = 36,
+): Array<Array<{ x: number; y: number }>> {
+  const dx = (viewport.xMax - viewport.xMin) / nx;
+  const dy = (viewport.yMax - viewport.yMin) / ny;
+  if (dx <= 0 || dy <= 0) return [];
+
+  // 归一化符号：正值表示满足不等式
+  const sign = operator === ">" || operator === ">=" ? 1 : -1;
+  const grid: number[][] = Array.from({ length: ny + 1 }, (_, j) => {
+    const y = viewport.yMin + j * dy;
+    return Array.from({ length: nx + 1 }, (_, i) => {
+      const x = viewport.xMin + i * dx;
+      const v = evalDiff(x, y);
+      return Number.isFinite(v) ? sign * v : NaN;
+    });
+  });
+
+  const polygons: Array<Array<{ x: number; y: number }>> = [];
+
+  for (let j = 0; j < ny; j += 1) {
+    const y0 = viewport.yMin + j * dy;
+    const y1 = y0 + dy;
+    for (let i = 0; i < nx; i += 1) {
+      const x0 = viewport.xMin + i * dx;
+      const x1 = x0 + dx;
+      const corners = [
+        { x: x0, y: y0, v: grid[j][i] },
+        { x: x1, y: y0, v: grid[j][i + 1] },
+        { x: x1, y: y1, v: grid[j + 1][i + 1] },
+        { x: x0, y: y1, v: grid[j + 1][i] },
+      ];
+      if (corners.some((c) => !Number.isFinite(c.v))) continue;
+
+      const insideCount = corners.filter((c) => c.v >= 0).length;
+      if (insideCount === 0) continue;
+      if (insideCount === 4) {
+        polygons.push([
+          { x: x0, y: y0 },
+          { x: x1, y: y0 },
+          { x: x1, y: y1 },
+          { x: x0, y: y1 },
+        ]);
+        continue;
+      }
+
+      // Sutherland-Hodgman 思想沿单元格四边裁剪出 v >= 0 区域多边形
+      const poly: Array<{ x: number; y: number }> = [];
+      for (let k = 0; k < 4; k += 1) {
+        const curr = corners[k];
+        const next = corners[(k + 1) % 4];
+        const currIn = curr.v >= 0;
+        const nextIn = next.v >= 0;
+        if (currIn) {
+          poly.push({ x: curr.x, y: curr.y });
+        }
+        if (currIn !== nextIn) {
+          const t = interpZero(curr.v, next.v);
+          poly.push({
+            x: curr.x + t * (next.x - curr.x),
+            y: curr.y + t * (next.y - curr.y),
+          });
+        }
+      }
+      if (poly.length >= 3) {
+        polygons.push(poly);
+      }
+    }
+  }
+
+  return polygons;
+}
+
+/* ==========================================================================
+ * 动态切线与法线求解
+ * ========================================================================== */
+
+export interface TangentNormalInfo {
+  x0: number;
+  y0: number;
+  slope: number;
+  tangentEquation: string;
+  normalSlope: number | null;
+  normalEquation: string;
+  evaluateTangent: (x: number) => number;
+  evaluateNormal: ((x: number) => number) | null;
+}
+
+function fmtSigned(v: number): string {
+  const clean = Math.abs(v) < 1e-6 ? 0 : v;
+  const str = Number(clean.toFixed(3)).toString();
+  return clean >= 0 ? `+ ${str}` : `- ${Number(Math.abs(clean).toFixed(3)).toString()}`;
+}
+
+export function computeTangentAndNormal(
+  fn: (x: number) => number,
+  x0: number,
+): TangentNormalInfo | null {
+  if (!Number.isFinite(x0)) return null;
+  const y0 = fn(x0);
+  const slope = numericalDerivative(fn, x0);
+  if (!Number.isFinite(y0) || !Number.isFinite(slope)) return null;
+
+  const cleanSlope = Math.abs(slope) < 1e-6 ? 0 : slope;
+  const intercept = y0 - cleanSlope * x0;
+  const tangentEquation =
+    cleanSlope === 0
+      ? `y = ${Number(y0.toFixed(3))}`
+      : `y = ${Number(cleanSlope.toFixed(3))}x ${fmtSigned(intercept)}`;
+
+  let normalSlope: number | null = null;
+  let normalEquation: string;
+  let evaluateNormal: ((x: number) => number) | null = null;
+
+  if (Math.abs(cleanSlope) < 1e-5) {
+    normalEquation = `x = ${Number(x0.toFixed(3))}`;
+  } else {
+    normalSlope = -1 / cleanSlope;
+    const nIntercept = y0 - normalSlope * x0;
+    normalEquation = `y = ${Number(normalSlope.toFixed(3))}x ${fmtSigned(nIntercept)}`;
+    evaluateNormal = (x: number) => y0 + normalSlope! * (x - x0);
+  }
+
+  return {
+    x0,
+    y0,
+    slope: cleanSlope,
+    tangentEquation,
+    normalSlope,
+    normalEquation,
+    evaluateTangent: (x: number) => y0 + cleanSlope * (x - x0),
+    evaluateNormal,
+  };
 }
 
 /* ==========================================================================

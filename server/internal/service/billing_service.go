@@ -12,6 +12,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
@@ -297,14 +298,28 @@ type SubmitCorporateProofInput struct {
 }
 
 type ConfirmBillingOrderInput struct {
-	SchoolID        string `json:"schoolId,omitempty"`
-	ProviderTradeNo string `json:"providerTradeNo,omitempty"`
+	SchoolID          string `json:"schoolId,omitempty"`
+	ProviderTradeNo   string `json:"providerTradeNo,omitempty"`
+	BankTransactionNo string `json:"bankTransactionNo,omitempty"`
+	ReviewNote        string `json:"reviewNote,omitempty"`
+}
+
+type RejectCorporateProofInput struct {
+	SchoolID string `json:"schoolId,omitempty"`
+	Reason   string `json:"reason"`
+}
+
+type ListCorporatePOReviewFilter struct {
+	SchoolID string
+	Status   string
+	Limit    int
 }
 
 type PaymentWebhookInput struct {
 	OrderNo         string `json:"orderNo"`
 	ProviderTradeNo string `json:"providerTradeNo"`
 	AmountCents     int    `json:"amountCents"`
+	Timestamp       string `json:"timestamp,omitempty"`
 	Signature       string `json:"signature"`
 }
 
@@ -335,17 +350,47 @@ type NotifyParentFamilyPackResponse struct {
 
 // BillingService 负责校园双轨结账、按日折算、订阅周期变更、退款闭环及家庭 AI 加量包。
 type BillingService struct {
-	store                      repository.BillingStore
-	gateway                    PaymentGateway
-	auditSvc                   *AuditService
-	onQuotaChanged             func(schoolID string)
-	now                        func() time.Time
-	schoolRefundWindowDays     int
-	familyPackRefundWindowDays int
+	store                        repository.BillingStore
+	gateway                      PaymentGateway
+	auditSvc                     *AuditService
+	onQuotaChanged               func(schoolID string)
+	now                          func() time.Time
+	schoolRefundWindowDays       int
+	familyPackRefundWindowDays   int
+	refundPendingStaleAfter      time.Duration
+	isProd                       bool
+	allowSandboxCorporateConfirm bool
+	platformFinanceEmails        map[string]struct{}
+	platformFinanceUserIDs       map[string]struct{}
+
+	errorRecorderMu sync.RWMutex
+	errorRecorder   observability.ErrorRecorder
 
 	loopMu     sync.Mutex
 	loopCancel context.CancelFunc
 	loopDone   chan struct{}
+}
+
+// SetErrorRecorder 注册后台结算协程异常观测记录器。
+func (s *BillingService) SetErrorRecorder(r observability.ErrorRecorder) {
+	if s == nil {
+		return
+	}
+	s.errorRecorderMu.Lock()
+	s.errorRecorder = r
+	s.errorRecorderMu.Unlock()
+}
+
+func (s *BillingService) getErrorRecorder() observability.ErrorRecorder {
+	if s != nil {
+		s.errorRecorderMu.RLock()
+		rec := s.errorRecorder
+		s.errorRecorderMu.RUnlock()
+		if rec != nil {
+			return rec
+		}
+	}
+	return observability.DefaultErrorRecorder()
 }
 
 func NewBillingService(store repository.BillingStore, gateway PaymentGateway) *BillingService {
@@ -358,6 +403,14 @@ func NewBillingService(store repository.BillingStore, gateway PaymentGateway) *B
 		now:                        func() time.Time { return time.Now().UTC() },
 		schoolRefundWindowDays:     7,
 		familyPackRefundWindowDays: 7,
+		refundPendingStaleAfter:    2 * time.Minute,
+	}
+}
+
+// SetRefundPendingStaleAfter 配置后台定时任务扫描超时 refund_pending 记录的阈值（默认 2 分钟）。
+func (s *BillingService) SetRefundPendingStaleAfter(d time.Duration) {
+	if s != nil && d >= 0 {
+		s.refundPendingStaleAfter = d
 	}
 }
 
@@ -371,6 +424,91 @@ func (s *BillingService) SetRefundWindowDays(schoolDays, familyPackDays int) {
 	if familyPackDays > 0 {
 		s.familyPackRefundWindowDays = familyPackDays
 	}
+}
+
+// SetPlatformFinancePolicy 配置平台财务审核白名单与非生产沙盒测试开关。
+// 生产环境（isProd == true）强制关闭租户侧沙盒自确认开关，严禁任何普通租户校管绕过平台财务审核。
+func (s *BillingService) SetPlatformFinancePolicy(isProd, allowSandboxCorporateConfirm bool, emails, userIDs []string) {
+	if s == nil {
+		return
+	}
+	s.isProd = isProd
+	s.allowSandboxCorporateConfirm = !isProd && allowSandboxCorporateConfirm
+	if len(emails) > 0 {
+		s.platformFinanceEmails = make(map[string]struct{}, len(emails))
+		for _, raw := range emails {
+			if normalized := strings.ToLower(strings.TrimSpace(raw)); normalized != "" {
+				s.platformFinanceEmails[normalized] = struct{}{}
+			}
+		}
+	} else {
+		s.platformFinanceEmails = nil
+	}
+	if len(userIDs) > 0 {
+		s.platformFinanceUserIDs = make(map[string]struct{}, len(userIDs))
+		for _, raw := range userIDs {
+			if normalized := strings.TrimSpace(raw); normalized != "" {
+				s.platformFinanceUserIDs[normalized] = struct{}{}
+			}
+		}
+	} else {
+		s.platformFinanceUserIDs = nil
+	}
+}
+
+// RecordSecurityAudit 写入计费权限拒绝或安全越权审计日志（供路由鉴权与服务层共用）。
+func (s *BillingService) RecordSecurityAudit(
+	ctx context.Context,
+	actor *auth.AuthUser,
+	action, resourceType, resourceID string,
+	detail map[string]any,
+) {
+	if s == nil || s.auditSvc == nil {
+		return
+	}
+	schoolID := ""
+	actorID := "anonymous"
+	actorRole := "anonymous"
+	if actor != nil {
+		schoolID = strings.TrimSpace(actor.SchoolID)
+		if id := strings.TrimSpace(actor.ID); id != "" {
+			actorID = id
+		}
+		if role := strings.TrimSpace(actor.Role); role != "" {
+			actorRole = role
+		}
+	}
+	_ = s.auditSvc.Record(ctx, AuditRecordInput{
+		SchoolID:      schoolID,
+		ActorID:       actorID,
+		ActorRole:     actorRole,
+		Action:        action,
+		ResourceType:  resourceType,
+		ResourceID:    strings.TrimSpace(resourceID),
+		AfterSnapshot: detail,
+	})
+}
+
+func (s *BillingService) validatePlatformFinanceActor(actor *auth.AuthUser) error {
+	if actor == nil || actor.IsSandbox {
+		return apierror.Forbidden("PLATFORM_FINANCE_FORBIDDEN", "仅平台财务审核员可执行对公采购审核操作")
+	}
+	if auth.IsPlatformFinanceRole(actor.Role) || actor.IsPlatformFinance {
+		return nil
+	}
+	if s != nil {
+		if id := strings.TrimSpace(actor.ID); id != "" && len(s.platformFinanceUserIDs) > 0 {
+			if _, ok := s.platformFinanceUserIDs[id]; ok {
+				return nil
+			}
+		}
+		if email := strings.ToLower(strings.TrimSpace(actor.Email)); email != "" && len(s.platformFinanceEmails) > 0 {
+			if _, ok := s.platformFinanceEmails[email]; ok {
+				return nil
+			}
+		}
+	}
+	return apierror.Forbidden("PLATFORM_FINANCE_FORBIDDEN", "仅平台财务审核员可执行对公采购审核操作，普通租户学校管理员无权审批")
 }
 
 func (s *BillingService) GatewayMeta() PaymentGatewayMeta {
@@ -393,6 +531,9 @@ func (s *BillingService) StartScheduledPlanSettlementLoop(ctx context.Context, i
 	if s == nil || s.store == nil {
 		return
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if interval <= 0 {
 		interval = 5 * time.Minute
 	}
@@ -407,8 +548,15 @@ func (s *BillingService) StartScheduledPlanSettlementLoop(ctx context.Context, i
 	s.loopDone = done
 	s.loopMu.Unlock()
 
-	go func() {
+	observability.SafeGo(loopCtx, "billing_scheduled_plan_settlement_loop", observability.ErrorRecorderFunc(func(errCtx context.Context, rec observability.ServerErrorRecord) {
+		if r := s.getErrorRecorder(); r != nil {
+			r.RecordBackendError(errCtx, rec)
+		}
+	}), func() {
 		defer close(done)
+		if _, err := s.SanitizeInvalidScheduledPlanChanges(loopCtx); err != nil {
+			slog.WarnContext(loopCtx, "billing_invalid_scheduled_plan_sanitize_failed", slog.String("error", err.Error()))
+		}
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
@@ -417,11 +565,14 @@ func (s *BillingService) StartScheduledPlanSettlementLoop(ctx context.Context, i
 				return
 			case <-ticker.C:
 				if _, err := s.ProcessDueScheduledPlanChanges(loopCtx); err != nil {
-					slog.Warn("billing_scheduled_plan_settlement_failed", slog.String("error", err.Error()))
+					slog.WarnContext(loopCtx, "billing_scheduled_plan_settlement_failed", slog.String("error", err.Error()))
+				}
+				if _, err := s.ProcessStalePendingRefunds(loopCtx); err != nil {
+					slog.WarnContext(loopCtx, "billing_pending_refund_reconcile_failed", slog.String("error", err.Error()))
 				}
 			}
 		}
-	}()
+	})
 }
 
 // Shutdown 优雅停止周期到期结算任务。
@@ -825,6 +976,33 @@ func (s *BillingService) CompleteOnlineOrder(
 	return s.completeOrder(ctx, schoolID, order.ID, tradeNo, admin.ID, admin.Role, "billing.online_order_paid")
 }
 
+// normalizeWebhookSignature 将独立的 timestamp 字段/请求头与签名规范化为带时间戳签名格式。
+// 若签名中已包含 t= 且与显式 timestamp 不一致，直接拒绝以防止时间戳篡改。
+func normalizeWebhookSignature(signature, timestamp string) (string, bool) {
+	sig := strings.TrimSpace(signature)
+	if sig == "" {
+		return "", false
+	}
+	ts := strings.TrimSpace(timestamp)
+	if ts == "" {
+		return sig, true
+	}
+	if strings.Contains(sig, "v1=") || strings.Contains(sig, "t=") {
+		tsRaw, _, _, ok := parseTimestampedSignature(sig)
+		if ok {
+			if tsRaw != ts {
+				return "", false
+			}
+			return sig, true
+		}
+		if strings.Contains(sig, "v1=") && !strings.Contains(sig, "t=") {
+			return fmt.Sprintf("t=%s,%s", ts, sig), true
+		}
+		return "", false
+	}
+	return fmt.Sprintf("t=%s,v1=%s", ts, sig), true
+}
+
 // HandlePaymentWebhook 校验支付通道签名与金额一致性后幂等激活学校套餐或家庭 AI 加量包。
 func (s *BillingService) HandlePaymentWebhook(
 	ctx context.Context,
@@ -837,7 +1015,8 @@ func (s *BillingService) HandlePaymentWebhook(
 	if strings.TrimSpace(provider) != "" && strings.TrimSpace(provider) != s.gateway.ProviderName() {
 		return nil, apierror.BadRequest("INVALID_PROVIDER", "不支持的支付通道")
 	}
-	if !s.gateway.VerifyWebhookSignature(in.OrderNo, in.ProviderTradeNo, in.AmountCents, in.Signature) {
+	normalizedSig, sigOK := normalizeWebhookSignature(in.Signature, in.Timestamp)
+	if !sigOK || !s.gateway.VerifyWebhookSignature(in.OrderNo, in.ProviderTradeNo, in.AmountCents, normalizedSig) {
 		return nil, apierror.Forbidden("INVALID_WEBHOOK_SIGNATURE", "支付回调签名验证失败")
 	}
 
@@ -1034,7 +1213,7 @@ func (s *BillingService) SubmitCorporatePaymentProof(
 	if len([]rune(proofRef)) > 160 {
 		return nil, apierror.BadRequest("INVALID_PROOF", "付款凭证编号长度不能超过 160 个字符")
 	}
-	order, err := s.store.SubmitOrderPaymentProof(ctx, schoolID, orderID, proofRef, strings.TrimSpace(req.ProofNote))
+	order, err := s.store.SubmitOrderPaymentProof(ctx, schoolID, orderID, proofRef, strings.TrimSpace(req.ProofNote), admin.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -1047,16 +1226,140 @@ func (s *BillingService) SubmitCorporatePaymentProof(
 			ResourceType: "school_billing_order",
 			ResourceID:   order.ID,
 			AfterSnapshot: map[string]any{
-				"orderNo":         order.OrderNo,
-				"paymentProofRef": order.PaymentProofRef,
-				"status":          order.Status,
+				"orderNo":          order.OrderNo,
+				"paymentProofRef":  order.PaymentProofRef,
+				"proofSubmittedBy": admin.ID,
+				"status":           order.Status,
 			},
 		})
 	}
 	return order, nil
 }
 
+// ListPlatformFinanceCorporateOrders 供平台财务审核员跨学校检索对公采购单审核队列。
+func (s *BillingService) ListPlatformFinanceCorporateOrders(
+	ctx context.Context,
+	actor *auth.AuthUser,
+	filter ListCorporatePOReviewFilter,
+) ([]repository.SchoolBillingOrder, error) {
+	if err := s.validatePlatformFinanceActor(actor); err != nil {
+		s.RecordSecurityAudit(ctx, actor, "billing.corporate_po_queue_denied", "school_billing_order", filter.SchoolID, map[string]any{
+			"requestedSchoolId": strings.TrimSpace(filter.SchoolID),
+			"requestedStatus":   strings.TrimSpace(filter.Status),
+		})
+		return nil, err
+	}
+	if s == nil || s.store == nil {
+		return nil, apierror.Internal("账单服务存储未就绪")
+	}
+	status := strings.TrimSpace(filter.Status)
+	if status != "" {
+		switch status {
+		case "quote_issued", "proof_submitted", "proof_rejected", "paid", "cancelled", "refunded":
+		default:
+			return nil, apierror.BadRequest("INVALID_STATUS", "不支持的对公采购单状态筛选值")
+		}
+	}
+	orders, err := s.store.ListCorporatePOOrdersForReview(ctx, repository.CorporatePOReviewFilter{
+		SchoolID: strings.TrimSpace(filter.SchoolID),
+		Status:   status,
+		Limit:    filter.Limit,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if orders == nil {
+		orders = []repository.SchoolBillingOrder{}
+	}
+	return orders, nil
+}
+
+// ConfirmCorporateOrder 供独立平台财务审核员核验银行入账流水后确认对公采购单生效。
+// 强制执行：
+// 1. 独立平台财务角色/权限校验（严禁普通租户学校 admin 通过）
+// 2. 职责分离校验（审核人不得与下单人或回单提交人为同一用户）
+// 3. 核验后的银行入账流水号必填校验
 func (s *BillingService) ConfirmCorporateOrder(
+	ctx context.Context,
+	actor *auth.AuthUser,
+	orderID string,
+	req ConfirmBillingOrderInput,
+) (*repository.CompleteBillingOrderResult, error) {
+	if err := s.validatePlatformFinanceActor(actor); err != nil {
+		s.RecordSecurityAudit(ctx, actor, "billing.corporate_po_confirm_denied", "school_billing_order", orderID, map[string]any{
+			"reason": "not_platform_finance",
+		})
+		return nil, err
+	}
+	if s == nil || s.store == nil {
+		return nil, apierror.Internal("账单服务存储未就绪")
+	}
+	order, err := s.store.GetBillingOrderByID(ctx, orderID)
+	if err != nil {
+		return nil, err
+	}
+	if order == nil {
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "账单订单不存在")
+	}
+	if reqSchool := strings.TrimSpace(req.SchoolID); reqSchool != "" && reqSchool != order.SchoolID {
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "指定学校下不存在该对公采购单")
+	}
+	if order.PaymentMethod != "corporate_po" {
+		return nil, apierror.Conflict("INVALID_PAYMENT_METHOD", "该订单不是对公采购单")
+	}
+	if order.Status != "proof_submitted" {
+		return nil, apierror.Conflict("PROOF_REQUIRED", "仅待财务核验（proof_submitted）状态的对公采购单允许确认到账")
+	}
+
+	actorID := strings.TrimSpace(actor.ID)
+	if order.BuyerUserID != nil && strings.TrimSpace(*order.BuyerUserID) != "" && strings.TrimSpace(*order.BuyerUserID) == actorID {
+		s.RecordSecurityAudit(ctx, actor, "billing.corporate_po_sod_violation", "school_billing_order", order.ID, map[string]any{
+			"orderNo":     order.OrderNo,
+			"schoolId":    order.SchoolID,
+			"conflict":    "reviewer_matches_buyer",
+			"buyerUserId": *order.BuyerUserID,
+		})
+		return nil, apierror.Conflict("SEPARATION_OF_DUTIES_VIOLATION", "职责分离冲突：对公采购单审核人不得与下单人为同一用户")
+	}
+	if order.ProofSubmittedBy != nil && strings.TrimSpace(*order.ProofSubmittedBy) != "" && strings.TrimSpace(*order.ProofSubmittedBy) == actorID {
+		s.RecordSecurityAudit(ctx, actor, "billing.corporate_po_sod_violation", "school_billing_order", order.ID, map[string]any{
+			"orderNo":          order.OrderNo,
+			"schoolId":         order.SchoolID,
+			"conflict":         "reviewer_matches_proof_submitter",
+			"proofSubmittedBy": *order.ProofSubmittedBy,
+		})
+		return nil, apierror.Conflict("SEPARATION_OF_DUTIES_VIOLATION", "职责分离冲突：对公采购单审核人不得与回单提交人为同一用户")
+	}
+
+	bankTxnNo := strings.TrimSpace(req.BankTransactionNo)
+	if bankTxnNo == "" {
+		bankTxnNo = strings.TrimSpace(req.ProviderTradeNo)
+	}
+	if bankTxnNo == "" {
+		return nil, apierror.BadRequest("BANK_TRANSACTION_NO_REQUIRED", "确认对公到账必须填写核验后的银行入账流水号")
+	}
+	if len([]rune(bankTxnNo)) > 160 {
+		return nil, apierror.BadRequest("BANK_TRANSACTION_NO_REQUIRED", "银行入账流水号长度不能超过 160 个字符")
+	}
+
+	reviewedAt := s.now().UTC()
+	return s.completeOrderWithOptions(ctx, completeOrderOptions{
+		SchoolID:          order.SchoolID,
+		OrderID:           order.ID,
+		TradeNo:           bankTxnNo,
+		ActorID:           actorID,
+		ActorRole:         actor.Role,
+		AuditAction:       "billing.corporate_po_confirmed",
+		FinanceReviewedBy: actorID,
+		FinanceReviewedAt: &reviewedAt,
+		BankTransactionNo: bankTxnNo,
+		FinanceReviewNote: strings.TrimSpace(req.ReviewNote),
+	})
+}
+
+// ConfirmCorporateOrderSandbox 仅在非生产环境且显式开启沙盒测试开关时允许受控模拟对公确认。
+// 生产环境与默认配置下一律拒绝租户学校 admin 自确认并写入安全审计日志。
+func (s *BillingService) ConfirmCorporateOrderSandbox(
 	ctx context.Context,
 	admin *auth.AuthUser,
 	orderID string,
@@ -1069,6 +1372,15 @@ func (s *BillingService) ConfirmCorporateOrder(
 	if s == nil || s.store == nil {
 		return nil, apierror.Internal("账单服务存储未就绪")
 	}
+	if s.isProd || !s.allowSandboxCorporateConfirm || s.gateway == nil || !s.gateway.IsSandbox() {
+		s.RecordSecurityAudit(ctx, admin, "billing.corporate_po_self_confirm_blocked", "school_billing_order", orderID, map[string]any{
+			"schoolId":                     schoolID,
+			"isProd":                       s.isProd,
+			"allowSandboxCorporateConfirm": s.allowSandboxCorporateConfirm,
+		})
+		return nil, apierror.Forbidden("CORPORATE_PO_FINANCE_REVIEW_REQUIRED", "对公采购单必须由平台财务审核员核验到账后确认，禁止租户学校管理员自行确认")
+	}
+
 	order, err := s.store.GetBillingOrder(ctx, schoolID, orderID)
 	if err != nil {
 		return nil, err
@@ -1080,19 +1392,136 @@ func (s *BillingService) ConfirmCorporateOrder(
 		return nil, apierror.Conflict("INVALID_PAYMENT_METHOD", "该订单不是对公采购单")
 	}
 	if order.Status != "proof_submitted" {
-		return nil, apierror.Conflict("PROOF_REQUIRED", "请先上传对公付款回单凭证后再确认生效")
+		return nil, apierror.Conflict("PROOF_REQUIRED", "请先上传对公付款回单凭证后再执行沙盒确认")
 	}
-	tradeNo := strings.TrimSpace(req.ProviderTradeNo)
-	if tradeNo == "" {
-		tradeNo = order.PaymentProofRef
+	bankTxnNo := strings.TrimSpace(req.BankTransactionNo)
+	if bankTxnNo == "" {
+		bankTxnNo = strings.TrimSpace(req.ProviderTradeNo)
 	}
-	return s.completeOrder(ctx, schoolID, order.ID, tradeNo, admin.ID, admin.Role, "billing.corporate_po_confirmed")
+	if bankTxnNo == "" {
+		bankTxnNo = "SBX-BANK-" + strings.ToUpper(ai.RandomHex(4))
+	}
+	reviewedAt := s.now().UTC()
+	return s.completeOrderWithOptions(ctx, completeOrderOptions{
+		SchoolID:          schoolID,
+		OrderID:           order.ID,
+		TradeNo:           bankTxnNo,
+		ActorID:           admin.ID,
+		ActorRole:         admin.Role,
+		AuditAction:       "billing.corporate_po_sandbox_confirmed",
+		FinanceReviewedBy: admin.ID,
+		FinanceReviewedAt: &reviewedAt,
+		BankTransactionNo: bankTxnNo,
+		FinanceReviewNote: "sandbox_test_override",
+	})
+}
+
+// RejectCorporatePaymentProof 供平台财务审核员驳回无效对公付款回单，回退状态为 proof_rejected 并记录驳回原因与历史。
+func (s *BillingService) RejectCorporatePaymentProof(
+	ctx context.Context,
+	actor *auth.AuthUser,
+	orderID string,
+	req RejectCorporateProofInput,
+) (*repository.SchoolBillingOrder, error) {
+	if err := s.validatePlatformFinanceActor(actor); err != nil {
+		s.RecordSecurityAudit(ctx, actor, "billing.corporate_proof_reject_denied", "school_billing_order", orderID, map[string]any{
+			"reason": "not_platform_finance",
+		})
+		return nil, err
+	}
+	if s == nil || s.store == nil {
+		return nil, apierror.Internal("账单服务存储未就绪")
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		return nil, apierror.BadRequest("INVALID_REJECTION_REASON", "驳回对公付款回单必须填写明确原因")
+	}
+	if len([]rune(reason)) > 500 {
+		return nil, apierror.BadRequest("INVALID_REJECTION_REASON", "回单驳回原因长度不能超过 500 个字符")
+	}
+	order, err := s.store.GetBillingOrderByID(ctx, orderID)
+	if err != nil {
+		return nil, err
+	}
+	if order == nil {
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "账单订单不存在")
+	}
+	if reqSchool := strings.TrimSpace(req.SchoolID); reqSchool != "" && reqSchool != order.SchoolID {
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "指定学校下不存在该对公采购单")
+	}
+	if order.PaymentMethod != "corporate_po" {
+		return nil, apierror.Conflict("INVALID_PAYMENT_METHOD", "该订单不是对公采购单")
+	}
+	if order.Status != "proof_submitted" {
+		return nil, apierror.Conflict("ORDER_STATE_INVALID", "仅待财务核验（proof_submitted）状态的对公采购单允许驳回回单")
+	}
+
+	rejectedAt := s.now().UTC()
+	rejectedOrder, err := s.store.RejectOrderPaymentProof(ctx, repository.RejectOrderPaymentProofInput{
+		SchoolID:       order.SchoolID,
+		OrderID:        order.ID,
+		RejectedBy:     strings.TrimSpace(actor.ID),
+		RejectedByName: strings.TrimSpace(actor.DisplayName),
+		Reason:         reason,
+		RejectedAt:     rejectedAt,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if s.auditSvc != nil {
+		_ = s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     order.SchoolID,
+			ActorID:      strings.TrimSpace(actor.ID),
+			ActorRole:    actor.Role,
+			Action:       "billing.corporate_proof_rejected",
+			ResourceType: "school_billing_order",
+			ResourceID:   order.ID,
+			AfterSnapshot: map[string]any{
+				"orderNo":          order.OrderNo,
+				"rejectedBy":       strings.TrimSpace(actor.ID),
+				"rejectedAt":       rejectedAt.Format(time.RFC3339),
+				"rejectionReason":  reason,
+				"rejectedProofRef": order.PaymentProofRef,
+				"status":           rejectedOrder.Status,
+			},
+		})
+	}
+	return rejectedOrder, nil
+}
+
+type completeOrderOptions struct {
+	SchoolID          string
+	OrderID           string
+	TradeNo           string
+	ActorID           string
+	ActorRole         string
+	AuditAction       string
+	FinanceReviewedBy string
+	FinanceReviewedAt *time.Time
+	BankTransactionNo string
+	FinanceReviewNote string
 }
 
 func (s *BillingService) completeOrder(
 	ctx context.Context,
 	schoolID, orderID, tradeNo, actorID, actorRole, auditAction string,
 ) (*repository.CompleteBillingOrderResult, error) {
+	return s.completeOrderWithOptions(ctx, completeOrderOptions{
+		SchoolID:    schoolID,
+		OrderID:     orderID,
+		TradeNo:     tradeNo,
+		ActorID:     actorID,
+		ActorRole:   actorRole,
+		AuditAction: auditAction,
+	})
+}
+
+func (s *BillingService) completeOrderWithOptions(
+	ctx context.Context,
+	opts completeOrderOptions,
+) (*repository.CompleteBillingOrderResult, error) {
+	schoolID := opts.SchoolID
+	orderID := opts.OrderID
 	order, err := s.store.GetBillingOrder(ctx, schoolID, orderID)
 	if err != nil {
 		return nil, err
@@ -1116,14 +1545,18 @@ func (s *BillingService) completeOrder(
 	voucherNo := fmt.Sprintf("VCH-%s-%s", now.Format("20060102"), strings.ToUpper(ai.RandomHex(4)))
 
 	res, err := s.store.CompleteBillingOrderAndApplyPlan(ctx, repository.CompleteBillingOrderInput{
-		SchoolID:        schoolID,
-		OrderID:         orderID,
-		ProviderTradeNo: tradeNo,
-		ConfirmedBy:     actorID,
-		PaidAt:          now,
-		PeriodStart:     periodStart,
-		PeriodEnd:       periodEnd,
-		VoucherNo:       voucherNo,
+		SchoolID:          schoolID,
+		OrderID:           orderID,
+		ProviderTradeNo:   opts.TradeNo,
+		ConfirmedBy:       opts.ActorID,
+		FinanceReviewedBy: opts.FinanceReviewedBy,
+		FinanceReviewedAt: opts.FinanceReviewedAt,
+		BankTransactionNo: opts.BankTransactionNo,
+		FinanceReviewNote: opts.FinanceReviewNote,
+		PaidAt:            now,
+		PeriodStart:       periodStart,
+		PeriodEnd:         periodEnd,
+		VoucherNo:         voucherNo,
 	})
 	if err != nil {
 		return nil, err
@@ -1133,23 +1566,42 @@ func (s *BillingService) completeOrder(
 		s.onQuotaChanged(schoolID)
 	}
 	if s.auditSvc != nil {
+		snapshot := map[string]any{
+			"orderId":          res.Order.ID,
+			"orderNo":          res.Order.OrderNo,
+			"planCode":         res.Plan.PlanCode,
+			"maxSeats":         res.Plan.MaxSeats,
+			"billingCycle":     res.Plan.BillingCycle,
+			"totalCents":       res.Order.TotalCents,
+			"voucherNo":        res.Voucher.VoucherNo,
+			"currentPeriodEnd": res.Plan.CurrentPeriodEnd,
+		}
+		if opts.FinanceReviewedBy != "" {
+			snapshot["financeReviewedBy"] = opts.FinanceReviewedBy
+		}
+		if opts.FinanceReviewedAt != nil {
+			snapshot["financeReviewedAt"] = opts.FinanceReviewedAt.UTC().Format(time.RFC3339)
+		}
+		if opts.BankTransactionNo != "" {
+			snapshot["bankTransactionNo"] = opts.BankTransactionNo
+		}
+		if order.PaymentProofRef != "" {
+			snapshot["paymentProofRef"] = order.PaymentProofRef
+		}
+		if order.BuyerUserID != nil {
+			snapshot["buyerUserId"] = *order.BuyerUserID
+		}
+		if order.ProofSubmittedBy != nil {
+			snapshot["proofSubmittedBy"] = *order.ProofSubmittedBy
+		}
 		_ = s.auditSvc.Record(ctx, AuditRecordInput{
-			SchoolID:     schoolID,
-			ActorID:      actorID,
-			ActorRole:    actorRole,
-			Action:       auditAction,
-			ResourceType: "school_plan",
-			ResourceID:   schoolID,
-			AfterSnapshot: map[string]any{
-				"orderId":        res.Order.ID,
-				"orderNo":        res.Order.OrderNo,
-				"planCode":       res.Plan.PlanCode,
-				"maxSeats":       res.Plan.MaxSeats,
-				"billingCycle":   res.Plan.BillingCycle,
-				"totalCents":     res.Order.TotalCents,
-				"voucherNo":      res.Voucher.VoucherNo,
-				"currentPeriodEnd": res.Plan.CurrentPeriodEnd,
-			},
+			SchoolID:      schoolID,
+			ActorID:       opts.ActorID,
+			ActorRole:     opts.ActorRole,
+			Action:        opts.AuditAction,
+			ResourceType:  "school_plan",
+			ResourceID:    schoolID,
+			AfterSnapshot: snapshot,
 		})
 	}
 	return res, nil
@@ -1208,26 +1660,24 @@ func (s *BillingService) SchedulePlanChange(
 		if !ok {
 			return nil, apierror.BadRequest("INVALID_PLAN_CODE", "不支持的目标套餐档位")
 		}
-		if planTierRank(code) > planTierRank(currentPlan.PlanCode) {
-			return nil, apierror.BadRequest("PLAN_UPGRADE_REQUIRES_CHECKOUT", "升级至更高档位请通过结账流程立即按日折算生效")
-		}
 		targetTierPtr = &code
 		if code == "free" {
 			freeSeats := tier.MaxAllowedSeats
 			targetSeatPtr = &freeSeats
-		} else if req.TargetSeatLimit != nil {
-			seats := *req.TargetSeatLimit
-			if seats < tier.MinSeats || seats > tier.MaxAllowedSeats {
-				return nil, apierror.BadRequest("INVALID_SEAT_COUNT", fmt.Sprintf("%s 席位数需在 %d 至 %d 之间", tier.PlanName, tier.MinSeats, tier.MaxAllowedSeats))
+		} else {
+			effectiveSeats, effectiveCycle, verr := repository.ValidateScheduledPaidDowngrade(
+				currentPlan.PlanCode,
+				currentPlan.MaxSeats,
+				currentPlan.BillingCycle,
+				code,
+				req.TargetSeatLimit,
+				req.TargetBillingCycle,
+			)
+			if verr != nil {
+				return nil, apierror.BadRequest(verr.Code, verr.Message)
 			}
-			targetSeatPtr = &seats
-		}
-		if req.TargetBillingCycle != nil && strings.TrimSpace(*req.TargetBillingCycle) != "" {
-			c := strings.TrimSpace(*req.TargetBillingCycle)
-			if c != "annual" {
-				c = "monthly"
-			}
-			targetCyclePtr = &c
+			targetSeatPtr = &effectiveSeats
+			targetCyclePtr = &effectiveCycle
 		}
 	}
 
@@ -1256,10 +1706,11 @@ func (s *BillingService) SchedulePlanChange(
 			ResourceType: "school_plan",
 			ResourceID:   schoolID,
 			AfterSnapshot: map[string]any{
-				"cancelAtPeriodEnd":  updated.CancelAtPeriodEnd,
-				"scheduledPlanTier":  updated.ScheduledPlanTier,
-				"scheduledSeatLimit": updated.ScheduledSeatLimit,
-				"currentPeriodEnd":   updated.CurrentPeriodEnd,
+				"cancelAtPeriodEnd":     updated.CancelAtPeriodEnd,
+				"scheduledPlanTier":     updated.ScheduledPlanTier,
+				"scheduledSeatLimit":    updated.ScheduledSeatLimit,
+				"scheduledBillingCycle": updated.ScheduledBillingCycle,
+				"currentPeriodEnd":      updated.CurrentPeriodEnd,
 			},
 		})
 	}
@@ -1299,7 +1750,40 @@ func (s *BillingService) RevokeScheduledPlanChange(
 	return updated, nil
 }
 
-// ProcessDueScheduledPlanChanges 执行到期预约变更结算（降级后不破坏存量师生登录与只读教学）。
+// SanitizeInvalidScheduledPlanChanges 清理存量非法预约变更记录（保留当前已付费周期权益）并写入审计日志。
+func (s *BillingService) SanitizeInvalidScheduledPlanChanges(ctx context.Context) ([]repository.SanitizedScheduledPlanChange, error) {
+	if s == nil || s.store == nil {
+		return nil, nil
+	}
+	sanitized, err := s.store.SanitizeInvalidScheduledPlanChanges(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range sanitized {
+		if s.auditSvc != nil {
+			_ = s.auditSvc.Record(ctx, AuditRecordInput{
+				SchoolID:     item.SchoolID,
+				ActorID:      "billing_scheduler",
+				ActorRole:    "system",
+				Action:       "billing.invalid_scheduled_plan_change_cleared",
+				ResourceType: "school_plan",
+				ResourceID:   item.SchoolID,
+				AfterSnapshot: map[string]any{
+					"currentPlanCode":       item.CurrentPlanCode,
+					"currentMaxSeats":       item.CurrentMaxSeats,
+					"currentBillingCycle":   item.CurrentBillingCycle,
+					"invalidTargetPlanCode": item.InvalidTargetPlanCode,
+					"invalidTargetSeats":    item.InvalidTargetSeats,
+					"invalidTargetCycle":    item.InvalidTargetCycle,
+					"reason":                item.Reason,
+				},
+			})
+		}
+	}
+	return sanitized, nil
+}
+
+// ProcessDueScheduledPlanChanges 执行到期预约变更结算（降级后不破坏存量师生登录与只读教学，严禁无订单免费续期）。
 func (s *BillingService) ProcessDueScheduledPlanChanges(ctx context.Context) ([]repository.AppliedScheduledPlanChange, error) {
 	if s == nil || s.store == nil {
 		return nil, nil
@@ -1313,18 +1797,38 @@ func (s *BillingService) ProcessDueScheduledPlanChanges(ctx context.Context) ([]
 			s.onQuotaChanged(item.SchoolID)
 		}
 		if s.auditSvc != nil {
+			action := "billing.scheduled_plan_change_applied"
+			switch item.Outcome {
+			case "pending_renewal_order_created":
+				action = "billing.scheduled_plan_renewal_order_created"
+			case "invalid_schedule_rejected":
+				action = "billing.scheduled_plan_invalid_rejected"
+			}
+			snapshot := map[string]any{
+				"fromPlanCode": item.FromPlanCode,
+				"toPlanCode":   item.ToPlanCode,
+				"maxSeats":     item.MaxSeats,
+				"outcome":      item.Outcome,
+			}
+			if item.RenewalOrderID != "" {
+				snapshot["renewalOrderId"] = item.RenewalOrderID
+				snapshot["renewalOrderNo"] = item.RenewalOrderNo
+				snapshot["renewalPlanCode"] = item.RenewalPlanCode
+				snapshot["renewalSeatCount"] = item.RenewalSeatCount
+				snapshot["renewalBillingCycle"] = item.RenewalBillingCycle
+				snapshot["renewalTotalCents"] = item.RenewalTotalCents
+			}
+			if item.RejectionReason != "" {
+				snapshot["rejectionReason"] = item.RejectionReason
+			}
 			_ = s.auditSvc.Record(ctx, AuditRecordInput{
-				SchoolID:     item.SchoolID,
-				ActorID:      "billing_scheduler",
-				ActorRole:    "system",
-				Action:       "billing.scheduled_plan_change_applied",
-				ResourceType: "school_plan",
-				ResourceID:   item.SchoolID,
-				AfterSnapshot: map[string]any{
-					"fromPlanCode": item.FromPlanCode,
-					"toPlanCode":   item.ToPlanCode,
-					"maxSeats":     item.MaxSeats,
-				},
+				SchoolID:      item.SchoolID,
+				ActorID:       "billing_scheduler",
+				ActorRole:     "system",
+				Action:        action,
+				ResourceType:  "school_plan",
+				ResourceID:    item.SchoolID,
+				AfterSnapshot: snapshot,
 			})
 		}
 	}
@@ -1377,7 +1881,238 @@ func (s *BillingService) CancelBillingOrder(
 	return cancelled, nil
 }
 
+// RefundReconcileSummary 记录单轮后台超时 refund_pending 收敛统计。
+type RefundReconcileSummary struct {
+	CompletedOrders  int
+	RolledBackOrders int
+	CompletedPacks   int
+	RolledBackPacks  int
+	FailedAttempts   int
+}
+
+func deterministicOrderRefundIdempotencyKey(orderNo string) string {
+	return "rfnd_ord_" + strings.TrimSpace(orderNo)
+}
+
+func deterministicFamilyPackRefundIdempotencyKey(orderNo string) string {
+	return "rfnd_fpk_" + strings.TrimSpace(orderNo)
+}
+
+// ProcessStalePendingRefunds 扫描超时的 refund_pending 学校订单与家庭 AI 加量包，
+// 复用持久化后的确定性 refund_idempotency_key 幂等重试网关并收敛终态（成功提交 refunded / 明确 4xx 回滚原态）。
+func (s *BillingService) ProcessStalePendingRefunds(ctx context.Context) (RefundReconcileSummary, error) {
+	var summary RefundReconcileSummary
+	if s == nil || s.store == nil || s.gateway == nil || !s.gateway.IsConfigured() {
+		return summary, nil
+	}
+	now := s.now().UTC()
+	staleAfter := s.refundPendingStaleAfter
+	if staleAfter < 0 {
+		staleAfter = 2 * time.Minute
+	}
+	cutoff := now.Add(-staleAfter)
+
+	// 1. 收敛超时 refund_pending 的学校订阅订单
+	staleOrders, err := s.store.ListStaleRefundPendingOrders(ctx, cutoff, 50)
+	if err != nil {
+		return summary, err
+	}
+	for _, order := range staleOrders {
+		if order.PaymentMethod != "online" {
+			continue
+		}
+		idemKey := strings.TrimSpace(order.RefundIdempotencyKey)
+		if idemKey == "" {
+			idemKey = deterministicOrderRefundIdempotencyKey(order.OrderNo)
+		}
+		reason := strings.TrimSpace(order.RefundReason)
+		if reason == "" {
+			reason = "学校管理员申请原路退款"
+		}
+		refundAmount := order.RefundAmountCents
+		if refundAmount <= 0 {
+			refundAmount = order.TotalCents
+		}
+		refundRes, rErr := s.gateway.RefundPayment(ctx, order.OrderNo, order.ProviderTradeNo, refundAmount, reason, idemKey)
+		if rErr != nil {
+			if IsNonRetryableGatewayRejection(rErr) {
+				if _, rbErr := s.store.RollbackBillingOrderRefundPending(ctx, order.SchoolID, order.ID); rbErr != nil {
+					slog.WarnContext(ctx, "billing_order_refund_reconcile_rollback_failed",
+						slog.String("order_id", order.ID),
+						slog.String("error", rbErr.Error()),
+					)
+					summary.FailedAttempts++
+					continue
+				}
+				summary.RolledBackOrders++
+				if s.auditSvc != nil {
+					_ = s.auditSvc.Record(ctx, AuditRecordInput{
+						SchoolID:     order.SchoolID,
+						ActorID:      "billing_scheduler",
+						ActorRole:    "system",
+						Action:       "billing.order_refund_rejected",
+						ResourceType: "school_billing_order",
+						ResourceID:   order.ID,
+						AfterSnapshot: map[string]any{
+							"orderNo":              order.OrderNo,
+							"refundIdempotencyKey": idemKey,
+							"gatewayError":         rErr.Error(),
+							"status":               "paid",
+						},
+					})
+				}
+			} else {
+				slog.WarnContext(ctx, "billing_order_refund_reconcile_gateway_retryable_error",
+					slog.String("order_id", order.ID),
+					slog.String("error", rErr.Error()),
+				)
+				summary.FailedAttempts++
+			}
+			continue
+		}
+
+		refundedBy := "billing_scheduler"
+		if order.RefundedBy != nil && strings.TrimSpace(*order.RefundedBy) != "" {
+			refundedBy = strings.TrimSpace(*order.RefundedBy)
+		}
+		res, cErr := s.store.CompleteBillingOrderRefund(ctx, repository.RefundBillingOrderInput{
+			SchoolID:          order.SchoolID,
+			OrderID:           order.ID,
+			RefundedBy:        refundedBy,
+			RefundAmountCents: refundAmount,
+			RefundReason:      reason,
+			GatewayRefundID:   refundRes.GatewayRefundID,
+			RefundedAt:        now,
+			RollbackToFree:    true,
+		})
+		if cErr != nil {
+			slog.WarnContext(ctx, "billing_order_refund_reconcile_commit_failed",
+				slog.String("order_id", order.ID),
+				slog.String("error", cErr.Error()),
+			)
+			summary.FailedAttempts++
+			continue
+		}
+		summary.CompletedOrders++
+		if s.onQuotaChanged != nil {
+			s.onQuotaChanged(order.SchoolID)
+		}
+		if s.auditSvc != nil && res != nil && res.Order != nil {
+			_ = s.auditSvc.Record(ctx, AuditRecordInput{
+				SchoolID:     order.SchoolID,
+				ActorID:      "billing_scheduler",
+				ActorRole:    "system",
+				Action:       "billing.order_refund_reconciled",
+				ResourceType: "school_billing_order",
+				ResourceID:   res.Order.ID,
+				AfterSnapshot: map[string]any{
+					"orderNo":              res.Order.OrderNo,
+					"refundAmountCents":    res.Order.RefundAmountCents,
+					"gatewayRefundId":      res.Order.GatewayRefundID,
+					"refundIdempotencyKey": idemKey,
+					"refundReason":         res.Order.RefundReason,
+				},
+			})
+		}
+	}
+
+	// 2. 收敛超时 refund_pending 的家庭 AI 加量包
+	stalePacks, err := s.store.ListStaleRefundPendingFamilyAIPacks(ctx, cutoff, 50)
+	if err != nil {
+		return summary, err
+	}
+	for _, pack := range stalePacks {
+		idemKey := strings.TrimSpace(pack.RefundIdempotencyKey)
+		if idemKey == "" {
+			idemKey = deterministicFamilyPackRefundIdempotencyKey(pack.OrderNo)
+		}
+		reason := strings.TrimSpace(pack.RefundReason)
+		if reason == "" {
+			reason = "家长申请未消耗家庭 AI 加量包原路退款"
+		}
+		refundRes, rErr := s.gateway.RefundPayment(ctx, pack.OrderNo, pack.ProviderTradeNo, pack.PriceCents, reason, idemKey)
+		if rErr != nil {
+			if IsNonRetryableGatewayRejection(rErr) {
+				if _, rbErr := s.store.RollbackFamilyAIPackRefundPending(ctx, pack.SchoolID, pack.ParentUserID, pack.ID); rbErr != nil {
+					slog.WarnContext(ctx, "family_pack_refund_reconcile_rollback_failed",
+						slog.String("pack_id", pack.ID),
+						slog.String("error", rbErr.Error()),
+					)
+					summary.FailedAttempts++
+					continue
+				}
+				summary.RolledBackPacks++
+				if s.auditSvc != nil {
+					_ = s.auditSvc.Record(ctx, AuditRecordInput{
+						SchoolID:     pack.SchoolID,
+						ActorID:      "billing_scheduler",
+						ActorRole:    "system",
+						Action:       "billing.family_ai_pack_refund_rejected",
+						ResourceType: "family_ai_pack",
+						ResourceID:   pack.ID,
+						AfterSnapshot: map[string]any{
+							"orderNo":              pack.OrderNo,
+							"refundIdempotencyKey": idemKey,
+							"gatewayError":         rErr.Error(),
+							"status":               "active",
+						},
+					})
+				}
+			} else {
+				slog.WarnContext(ctx, "family_pack_refund_reconcile_gateway_retryable_error",
+					slog.String("pack_id", pack.ID),
+					slog.String("error", rErr.Error()),
+				)
+				summary.FailedAttempts++
+			}
+			continue
+		}
+
+		refunded, cErr := s.store.CompleteFamilyAIPackRefund(ctx, repository.RefundFamilyAIPackInput{
+			SchoolID:        pack.SchoolID,
+			ParentUserID:    pack.ParentUserID,
+			PackID:          pack.ID,
+			RefundReason:    reason,
+			GatewayRefundID: refundRes.GatewayRefundID,
+			RefundedAt:      now,
+		})
+		if cErr != nil {
+			slog.WarnContext(ctx, "family_pack_refund_reconcile_commit_failed",
+				slog.String("pack_id", pack.ID),
+				slog.String("error", cErr.Error()),
+			)
+			summary.FailedAttempts++
+			continue
+		}
+		summary.CompletedPacks++
+		if s.onQuotaChanged != nil {
+			s.onQuotaChanged(pack.SchoolID)
+		}
+		if s.auditSvc != nil && refunded != nil {
+			_ = s.auditSvc.Record(ctx, AuditRecordInput{
+				SchoolID:     pack.SchoolID,
+				ActorID:      "billing_scheduler",
+				ActorRole:    "system",
+				Action:       "billing.family_ai_pack_refund_reconciled",
+				ResourceType: "family_ai_pack",
+				ResourceID:   refunded.ID,
+				AfterSnapshot: map[string]any{
+					"orderNo":              refunded.OrderNo,
+					"gatewayRefundId":      refunded.GatewayRefundID,
+					"refundIdempotencyKey": idemKey,
+					"refundReason":         refunded.RefundReason,
+				},
+			})
+		}
+	}
+
+	return summary, nil
+}
+
 // RefundBillingOrder 对符合退款窗口的已支付学校订单发起原路退款、作废关联电子凭证并回退套餐。
+// 在线订单采用两阶段状态机：先在数据库事务内加 FOR UPDATE 锁冻结为 refund_pending 并持久化幂等键，
+// 释放行锁后再调用外部支付网关，最后按网关结果原子提交 refunded 或 4xx 补偿回滚至 paid。
+// 对公采购单无外部网关调用，直接在单事务内完成校验、作废凭证与套餐回退。
 func (s *BillingService) RefundBillingOrder(
 	ctx context.Context,
 	admin *auth.AuthUser,
@@ -1398,66 +2133,142 @@ func (s *BillingService) RefundBillingOrder(
 	if order == nil {
 		return nil, apierror.NotFound("ORDER_NOT_FOUND", "账单订单不存在")
 	}
-	if order.Status == "refunded" {
-		return nil, apierror.Conflict("ORDER_ALREADY_REFUNDED", "该订单已完成退款，请勿重复操作")
-	}
-	if order.Status != "paid" {
-		return nil, apierror.Conflict("ORDER_REFUND_NOT_ALLOWED", "仅已支付生效的订单可发起原路退款")
-	}
 
 	now := s.now().UTC()
 	windowDays := s.schoolRefundWindowDays
 	if windowDays <= 0 {
 		windowDays = 7
 	}
-	if order.PaidAt != nil {
-		if paidAt, pErr := time.Parse(time.RFC3339, *order.PaidAt); pErr == nil {
-			if now.Sub(paidAt) > time.Duration(windowDays)*24*time.Hour {
-				return nil, apierror.Conflict("REFUND_WINDOW_EXPIRED", fmt.Sprintf("该订单已超过 %d 天无忧退款窗口，请联系专属客服处理", windowDays))
-			}
-		}
-	}
+	refundWindow := time.Duration(windowDays) * 24 * time.Hour
 
 	reason := strings.TrimSpace(req.Reason)
 	if reason == "" {
 		reason = "学校管理员申请原路退款"
 	}
 
-	var gatewayRefundID string
-	if order.PaymentMethod == "online" {
-		if s.gateway == nil {
-			return nil, apierror.ServiceUnavailable("PAYMENT_GATEWAY_ERROR", "支付网关未就绪，无法发起原路退款")
+	// 对公采购单无外部支付网关调用：在单事务内直接加锁校验并完成退款、作废凭证与套餐回退
+	if order.PaymentMethod != "online" {
+		res, err := s.store.RefundBillingOrderAndRollbackPlan(ctx, repository.RefundBillingOrderInput{
+			SchoolID:          schoolID,
+			OrderID:           order.ID,
+			RefundedBy:        admin.ID,
+			RefundAmountCents: order.TotalCents,
+			RefundReason:      reason,
+			GatewayRefundID:   "rfnd_po_" + ai.RandomHex(6),
+			RefundedAt:        now,
+			RollbackToFree:    true,
+			RefundWindow:      refundWindow,
+		})
+		if err != nil {
+			return nil, err
 		}
-		refundRes, rErr := s.gateway.RefundPayment(ctx, order.OrderNo, order.ProviderTradeNo, order.TotalCents, reason)
-		if rErr != nil {
-			if apiErr, ok := rErr.(*apierror.AppError); ok {
-				return nil, apiErr
-			}
-			return nil, apierror.ServiceUnavailable("PAYMENT_GATEWAY_ERROR", "支付通道原路退款失败，请稍后重试")
-		}
-		gatewayRefundID = refundRes.GatewayRefundID
-	} else {
-		gatewayRefundID = "rfnd_po_" + ai.RandomHex(6)
+		s.notifyAndAuditOrderRefunded(ctx, schoolID, admin, res)
+		return res, nil
 	}
 
-	res, err := s.store.RefundBillingOrderAndRollbackPlan(ctx, repository.RefundBillingOrderInput{
-		SchoolID:          schoolID,
-		OrderID:           order.ID,
-		RefundedBy:        admin.ID,
-		RefundAmountCents: order.TotalCents,
-		RefundReason:      reason,
-		GatewayRefundID:   gatewayRefundID,
-		RefundedAt:        now,
-		RollbackToFree:    true,
+	// 在线支付订单：先确认支付网关就绪，避免在网关未配置时进入 refund_pending
+	if s.gateway == nil || !s.gateway.IsConfigured() {
+		return nil, apierror.ServiceUnavailable("PAYMENT_GATEWAY_ERROR", "支付网关未就绪，无法发起原路退款")
+	}
+
+	// 阶段一（预锁定冻结）：在数据库事务内 FOR UPDATE 校验状态与窗口，推进至 refund_pending 并提交释放行锁
+	idemKey := deterministicOrderRefundIdempotencyKey(order.OrderNo)
+	pendingOrder, err := s.store.BeginBillingOrderRefund(ctx, repository.BeginBillingOrderRefundInput{
+		SchoolID:             schoolID,
+		OrderID:              order.ID,
+		RefundedBy:           admin.ID,
+		RefundAmountCents:    order.TotalCents,
+		RefundReason:         reason,
+		RefundIdempotencyKey: idemKey,
+		RequestedAt:          now,
+		RefundWindow:         refundWindow,
 	})
 	if err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(pendingOrder.RefundIdempotencyKey) != "" {
+		idemKey = strings.TrimSpace(pendingOrder.RefundIdempotencyKey)
+	}
 
+	// 阶段二（无锁外部退款）：严禁在持有数据库事务/行锁期间发起外部 HTTP 请求
+	refundRes, rErr := s.gateway.RefundPayment(
+		ctx,
+		pendingOrder.OrderNo,
+		pendingOrder.ProviderTradeNo,
+		pendingOrder.TotalCents,
+		reason,
+		idemKey,
+	)
+	if rErr != nil {
+		if IsNonRetryableGatewayRejection(rErr) {
+			// 阶段三（明确不可重试业务拒绝补偿回滚）：恢复为 paid，避免残留僵尸中间态
+			if _, rbErr := s.store.RollbackBillingOrderRefundPending(ctx, schoolID, pendingOrder.ID); rbErr != nil {
+				slog.WarnContext(ctx, "billing_order_refund_rollback_failed",
+					slog.String("order_id", pendingOrder.ID),
+					slog.String("error", rbErr.Error()),
+				)
+			}
+			if s.auditSvc != nil {
+				_ = s.auditSvc.Record(ctx, AuditRecordInput{
+					SchoolID:     schoolID,
+					ActorID:      admin.ID,
+					ActorRole:    admin.Role,
+					Action:       "billing.order_refund_rejected",
+					ResourceType: "school_billing_order",
+					ResourceID:   pendingOrder.ID,
+					AfterSnapshot: map[string]any{
+						"orderNo":              pendingOrder.OrderNo,
+						"refundIdempotencyKey": idemKey,
+						"gatewayError":         rErr.Error(),
+						"status":               "paid",
+					},
+				})
+			}
+			return nil, apierror.BadRequest("PAYMENT_GATEWAY_REFUND_REJECTED", "支付通道拒绝原路退款，订单已恢复为已支付状态")
+		}
+		// 网络超时或 5xx 瞬时异常：保留 refund_pending 与确定性幂等键，由后台补偿任务收敛
+		if apiErr, ok := rErr.(*apierror.AppError); ok {
+			return nil, apiErr
+		}
+		return nil, apierror.ServiceUnavailable("PAYMENT_GATEWAY_ERROR", "支付通道原路退款暂未确认，系统将在后台自动核验并完成退款")
+	}
+
+	// 阶段三（终态提交）：网关明确成功后提交 refunded、作废凭证并回退套餐；
+	// 若终态落库瞬时失败，保留 refund_pending 由后台定时补偿任务幂等收敛。
+	res, err := s.store.CompleteBillingOrderRefund(ctx, repository.RefundBillingOrderInput{
+		SchoolID:          schoolID,
+		OrderID:           pendingOrder.ID,
+		RefundedBy:        admin.ID,
+		RefundAmountCents: pendingOrder.TotalCents,
+		RefundReason:      reason,
+		GatewayRefundID:   refundRes.GatewayRefundID,
+		RefundedAt:        s.now().UTC(),
+		RollbackToFree:    true,
+	})
+	if err != nil {
+		slog.WarnContext(ctx, "billing_order_refund_commit_failed_pending_reconcile",
+			slog.String("order_id", pendingOrder.ID),
+			slog.String("refund_idempotency_key", idemKey),
+			slog.String("gateway_refund_id", refundRes.GatewayRefundID),
+			slog.String("error", err.Error()),
+		)
+		return nil, err
+	}
+
+	s.notifyAndAuditOrderRefunded(ctx, schoolID, admin, res)
+	return res, nil
+}
+
+func (s *BillingService) notifyAndAuditOrderRefunded(
+	ctx context.Context,
+	schoolID string,
+	admin *auth.AuthUser,
+	res *repository.RefundBillingOrderResult,
+) {
 	if s.onQuotaChanged != nil {
 		s.onQuotaChanged(schoolID)
 	}
-	if s.auditSvc != nil {
+	if s.auditSvc != nil && res != nil && res.Order != nil {
 		_ = s.auditSvc.Record(ctx, AuditRecordInput{
 			SchoolID:     schoolID,
 			ActorID:      admin.ID,
@@ -1473,7 +2284,6 @@ func (s *BillingService) RefundBillingOrder(
 			},
 		})
 	}
-	return res, nil
 }
 
 func (s *BillingService) ListSchoolBillingOrders(ctx context.Context, admin *auth.AuthUser, requestedSchoolID string) ([]repository.SchoolBillingOrder, error) {
@@ -1707,6 +2517,9 @@ func (s *BillingService) ConfirmSandboxFamilyAIPack(
 }
 
 // RefundFamilyAIPack 仅限绑定家长对未使用（used_tokens == 0）且在退款窗口内的生效加量包发起原路退款。
+// 采用两阶段状态机：先在数据库事务内 FOR UPDATE 锁定并校验状态、消耗量、在途预占与窗口，
+// 原子推进至 refund_pending 冻结额度并释放行锁，再携带持久化幂等键调用外部网关，
+// 最终按网关结果原子提交 refunded 或在明确不可重试拒绝时补偿回滚至 active。
 func (s *BillingService) RefundFamilyAIPack(
 	ctx context.Context,
 	user *auth.AuthUser,
@@ -1722,21 +2535,8 @@ func (s *BillingService) RefundFamilyAIPack(
 	if s == nil || s.store == nil || s.gateway == nil {
 		return nil, apierror.Internal("家庭加量包服务未就绪")
 	}
-	pack, err := s.store.GetFamilyAIPackByID(ctx, user.SchoolID, user.ID, packID)
-	if err != nil {
-		return nil, err
-	}
-	if pack == nil {
-		return nil, apierror.NotFound("ORDER_NOT_FOUND", "家庭 AI 加量包记录不存在")
-	}
-	if pack.Status == "refunded" {
-		return nil, apierror.Conflict("ORDER_ALREADY_REFUNDED", "该家庭 AI 加量包已完成退款")
-	}
-	if pack.Status != "active" {
-		return nil, apierror.Conflict("FAMILY_PACK_REFUND_NOT_ALLOWED", "仅已生效的家庭 AI 加量包可申请原路退款")
-	}
-	if pack.UsedTokens > 0 {
-		return nil, apierror.Conflict("FAMILY_PACK_ALREADY_USED", "该家庭 AI 加量包已开始消耗额度，不支持原路退款")
+	if !s.gateway.IsConfigured() {
+		return nil, apierror.ServiceUnavailable("ONLINE_PAYMENT_UNAVAILABLE", "当前环境尚未配置在线支付通道，无法发起原路退款")
 	}
 
 	now := s.now().UTC()
@@ -1744,35 +2544,90 @@ func (s *BillingService) RefundFamilyAIPack(
 	if windowDays <= 0 {
 		windowDays = 7
 	}
-	if pack.PaidAt != nil {
-		if paidAt, pErr := time.Parse(time.RFC3339, *pack.PaidAt); pErr == nil {
-			if now.Sub(paidAt) > time.Duration(windowDays)*24*time.Hour {
-				return nil, apierror.Conflict("REFUND_WINDOW_EXPIRED", fmt.Sprintf("已超过 %d 天退款窗口，无法自助退款", windowDays))
-			}
-		}
-	}
+	refundWindow := time.Duration(windowDays) * 24 * time.Hour
 
 	reason := strings.TrimSpace(req.Reason)
 	if reason == "" {
 		reason = "家长申请未消耗家庭 AI 加量包原路退款"
 	}
-	refundRes, rErr := s.gateway.RefundPayment(ctx, pack.OrderNo, pack.ProviderTradeNo, pack.PriceCents, reason)
+
+	// 阶段一（预锁定冻结）：在事务内 FOR UPDATE 校验状态、used_tokens == 0、无活跃预占与退款窗口，
+	// 推进至 refund_pending 并持久化确定性 refund_idempotency_key 后提交释放行锁。
+	pendingPack, err := s.store.BeginFamilyAIPackRefund(ctx, repository.BeginFamilyAIPackRefundInput{
+		SchoolID:     user.SchoolID,
+		ParentUserID: user.ID,
+		PackID:       packID,
+		RefundReason: reason,
+		RequestedAt:  now,
+		RefundWindow: refundWindow,
+	})
+	if err != nil {
+		return nil, err
+	}
+	idemKey := strings.TrimSpace(pendingPack.RefundIdempotencyKey)
+	if idemKey == "" {
+		idemKey = deterministicFamilyPackRefundIdempotencyKey(pendingPack.OrderNo)
+	}
+
+	// 阶段二（无锁外部退款）：严禁在持有数据库事务/行锁期间发起外部 HTTP 请求
+	refundRes, rErr := s.gateway.RefundPayment(
+		ctx,
+		pendingPack.OrderNo,
+		pendingPack.ProviderTradeNo,
+		pendingPack.PriceCents,
+		reason,
+		idemKey,
+	)
 	if rErr != nil {
+		if IsNonRetryableGatewayRejection(rErr) {
+			// 阶段三（明确不可重试业务拒绝补偿回滚）：恢复为 active，避免残留僵尸中间态
+			if _, rbErr := s.store.RollbackFamilyAIPackRefundPending(ctx, user.SchoolID, user.ID, pendingPack.ID); rbErr != nil {
+				slog.WarnContext(ctx, "family_pack_refund_rollback_failed",
+					slog.String("pack_id", pendingPack.ID),
+					slog.String("error", rbErr.Error()),
+				)
+			}
+			if s.auditSvc != nil {
+				_ = s.auditSvc.Record(ctx, AuditRecordInput{
+					SchoolID:     user.SchoolID,
+					ActorID:      user.ID,
+					ActorRole:    user.Role,
+					Action:       "billing.family_ai_pack_refund_rejected",
+					ResourceType: "family_ai_pack",
+					ResourceID:   pendingPack.ID,
+					AfterSnapshot: map[string]any{
+						"orderNo":              pendingPack.OrderNo,
+						"refundIdempotencyKey": idemKey,
+						"gatewayError":         rErr.Error(),
+						"status":               "active",
+					},
+				})
+			}
+			return nil, apierror.BadRequest("PAYMENT_GATEWAY_REFUND_REJECTED", "支付通道拒绝原路退款，家庭 AI 加量包已恢复为生效状态")
+		}
+		// 网络超时或 5xx 瞬时异常：保留 refund_pending 由后台定时补偿任务收敛
 		if apiErr, ok := rErr.(*apierror.AppError); ok {
 			return nil, apiErr
 		}
-		return nil, apierror.ServiceUnavailable("PAYMENT_GATEWAY_ERROR", "支付通道原路退款失败，请稍后重试")
+		return nil, apierror.ServiceUnavailable("PAYMENT_GATEWAY_ERROR", "支付通道原路退款暂未确认，系统将在后台自动核验并完成退款")
 	}
 
-	refunded, err := s.store.RefundFamilyAIPack(ctx, repository.RefundFamilyAIPackInput{
+	// 阶段三（终态提交）：网关明确成功后提交 refunded；若落库瞬时失败，保留 refund_pending 由后台补偿收敛
+	refunded, err := s.store.CompleteFamilyAIPackRefund(ctx, repository.RefundFamilyAIPackInput{
 		SchoolID:        user.SchoolID,
 		ParentUserID:    user.ID,
-		PackID:          pack.ID,
+		PackID:          pendingPack.ID,
 		RefundReason:    reason,
 		GatewayRefundID: refundRes.GatewayRefundID,
-		RefundedAt:      now,
+		RefundedAt:      s.now().UTC(),
 	})
 	if err != nil {
+		slog.WarnContext(ctx, "family_pack_refund_commit_failed_pending_reconcile",
+			slog.String("pack_id", pendingPack.ID),
+			slog.String("refund_idempotency_key", idemKey),
+			slog.String("gateway_refund_id", refundRes.GatewayRefundID),
+			slog.String("error", err.Error()),
+		)
 		return nil, err
 	}
 

@@ -1,8 +1,32 @@
+import { reportClientError } from "../errorReporter";
 import type {
   TinyAsrCacheBackend,
   TinyAsrCacheEntryInfo,
   TinyAsrCacheStatus,
 } from "./types";
+
+function isNotFoundError(err: unknown): boolean {
+  return Boolean(err && typeof err === "object" && (err as { name?: unknown }).name === "NotFoundError");
+}
+
+function reportTinyAsrCacheError(
+  err: unknown,
+  stage: "cache-read" | "cache-write" | "cache-status" | "cache-clear",
+  backend: TinyAsrCacheBackend,
+  fallback: string,
+): void {
+  reportClientError({
+    error: err,
+    errorType: "TinyAsrCacheError",
+    message: err instanceof Error ? err.message : `TinyASR ${backend} ${stage} failed`,
+    metadata: {
+      scope: "tinyasr",
+      stage,
+      backend,
+      fallback,
+    },
+  });
+}
 
 export const TINYASR_CACHE_NAME = "trieduos-tinyasr-models-v1";
 export const TINYASR_IDB_NAME = "trieduos-tinyasr-cache-v1";
@@ -167,7 +191,10 @@ async function getOpfsDir(create: boolean): Promise<OpfsDirectoryHandleWithEntri
     return (await root.getDirectoryHandle(OPFS_DIR_NAME, {
       create,
     })) as OpfsDirectoryHandleWithEntries;
-  } catch {
+  } catch (err) {
+    if (create || !isNotFoundError(err)) {
+      reportTinyAsrCacheError(err, create ? "cache-write" : "cache-read", "opfs", "indexeddb");
+    }
     return null;
   }
 }
@@ -180,8 +207,8 @@ export async function getCachedBuffer(key: string): Promise<ArrayBuffer | null> 
       const res = await cache.match(buildCacheRequestUrl(key));
       if (!res) return null;
       return await res.arrayBuffer();
-    } catch {
-      // 降级尝试其他存储
+    } catch (err) {
+      reportTinyAsrCacheError(err, "cache-read", "cache-api", "next-cache-backend");
     }
   }
 
@@ -193,15 +220,18 @@ export async function getCachedBuffer(key: string): Promise<ArrayBuffer | null> 
         const file = await fileHandle.getFile();
         return await file.arrayBuffer();
       }
-    } catch {
-      // 未命中或读取失败
+    } catch (err) {
+      if (!isNotFoundError(err)) {
+        reportTinyAsrCacheError(err, "cache-read", "opfs", "indexeddb");
+      }
     }
   }
 
   if (backend === "indexeddb" || hasIndexedDb()) {
     try {
       return await idbGet(key);
-    } catch {
+    } catch (err) {
+      reportTinyAsrCacheError(err, "cache-read", "indexeddb", "network");
       return null;
     }
   }
@@ -223,8 +253,8 @@ export async function putCachedBuffer(key: string, buffer: ArrayBuffer): Promise
       });
       await cache.put(buildCacheRequestUrl(key), response);
       return true;
-    } catch {
-      // 降级尝试后续存储
+    } catch (err) {
+      reportTinyAsrCacheError(err, "cache-write", "cache-api", "next-cache-backend");
     }
   }
 
@@ -238,8 +268,8 @@ export async function putCachedBuffer(key: string, buffer: ArrayBuffer): Promise
         await writable.close();
         return true;
       }
-    } catch {
-      // 降级尝试后续存储
+    } catch (err) {
+      reportTinyAsrCacheError(err, "cache-write", "opfs", "indexeddb");
     }
   }
 
@@ -247,7 +277,8 @@ export async function putCachedBuffer(key: string, buffer: ArrayBuffer): Promise
     try {
       await idbPut(key, buffer);
       return true;
-    } catch {
+    } catch (err) {
+      reportTinyAsrCacheError(err, "cache-write", "indexeddb", "in-memory");
       return false;
     }
   }
@@ -279,8 +310,8 @@ export async function getTinyAsrCacheStatus(): Promise<TinyAsrCacheStatus> {
           updatedAt: Number.isFinite(updatedHeader) && updatedHeader > 0 ? updatedHeader : undefined,
         });
       }
-    } catch {
-      // 忽略异常返回空列表
+    } catch (err) {
+      reportTinyAsrCacheError(err, "cache-status", "cache-api", "empty-status");
     }
   } else if (backend === "opfs") {
     try {
@@ -297,14 +328,16 @@ export async function getTinyAsrCacheStatus(): Promise<TinyAsrCacheStatus> {
           }
         }
       }
-    } catch {
-      // 忽略异常
+    } catch (err) {
+      if (!isNotFoundError(err)) {
+        reportTinyAsrCacheError(err, "cache-status", "opfs", "empty-status");
+      }
     }
   } else if (backend === "indexeddb") {
     try {
       entries.push(...(await idbList()));
-    } catch {
-      // 忽略异常
+    } catch (err) {
+      reportTinyAsrCacheError(err, "cache-status", "indexeddb", "empty-status");
     }
   }
 
@@ -320,23 +353,25 @@ export async function clearTinyAsrCache(): Promise<void> {
   if (hasCacheApi()) {
     try {
       await globalThis.caches.delete(TINYASR_CACHE_NAME);
-    } catch {
-      // 忽略
+    } catch (err) {
+      reportTinyAsrCacheError(err, "cache-clear", "cache-api", "ignore");
     }
   }
   if (hasOpfs()) {
     try {
       const root = await navigator.storage.getDirectory();
       await root.removeEntry(OPFS_DIR_NAME, { recursive: true });
-    } catch {
-      // 目录不存在或移除失败
+    } catch (err) {
+      if (!isNotFoundError(err)) {
+        reportTinyAsrCacheError(err, "cache-clear", "opfs", "ignore");
+      }
     }
   }
   if (hasIndexedDb()) {
     try {
       await idbClear();
-    } catch {
-      // 忽略
+    } catch (err) {
+      reportTinyAsrCacheError(err, "cache-clear", "indexeddb", "ignore");
     }
   }
 }

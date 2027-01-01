@@ -23,6 +23,7 @@ import {
   fetchStudentHub,
   markNotificationReadApi,
 } from "@/api";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
@@ -49,6 +50,7 @@ import {
   STUDENT_FOCUS_MODE_EVENT,
   STUDENT_FOCUS_MODE_STORAGE_KEY,
   writeStudentFocusMode,
+  type MistakeNavigationFilter,
   type StudentNotificationFocus,
   type StudentScheduleSection,
   type StudentScheduleSectionFocus,
@@ -56,6 +58,7 @@ import {
   type TutorLaunchContext,
 } from "@/features/student/shared";
 import { shouldRefreshOnAgentActionUpdate } from "@/features/shared/workbench-primitives";
+import { buildSubjectToolCommands } from "@/features/subject-tools/command-palette";
 
 const StudentAssignmentsView = lazy(() =>
   import("@/features/student/StudentAssignmentsView").then((m) => ({
@@ -75,6 +78,11 @@ const StudentScheduleNoticesView = lazy(() =>
 const StudentTextbooksView = lazy(() =>
   import("@/features/student/StudentTextbooksView").then((m) => ({
     default: m.StudentTextbooksView,
+  })),
+);
+const LazySubjectToolWorkspaceModal = lazy(() =>
+  import("@/features/subject-tools/SubjectToolWorkspaceModal").then((m) => ({
+    default: m.SubjectToolWorkspaceModal,
   })),
 );
 
@@ -371,12 +379,15 @@ export function StudentWorkbench({
   const [pendingMistakeMode, setPendingMistakeMode] = useState<
     "catalog" | "review" | "knowledge" | undefined
   >(undefined);
+  const [pendingMistakeFilter, setPendingMistakeFilter] =
+    useState<MistakeNavigationFilter | null>(null);
   const [pendingScheduleSection, setPendingScheduleSection] =
     useState<StudentScheduleSectionFocus | null>(null);
   const [viewExamLocked, setViewExamLocked] = useState(false);
   const [viewExamBannerVisible, setViewExamBannerVisible] = useState(false);
   const [expiredDeadlineMs, setExpiredDeadlineMs] = useState<number | null>(null);
   const [joinClassOpen, setJoinClassOpen] = useState(false);
+  const [activeSubjectToolId, setActiveSubjectToolId] = useState<string | null>(null);
   const [focusMode, setFocusMode] = useState<boolean>(() => readStudentFocusMode());
 
   const handleSetFocusMode = useCallback((next: boolean) => {
@@ -549,6 +560,13 @@ export function StudentWorkbench({
   const showWorkbenchExamBanner =
     examLocked && !(normalizedTab === "assignments" && viewExamBannerVisible);
 
+  // 限时测验锁定生效时立即关闭互动教具工作区，防止借教具绕过锁定
+  useEffect(() => {
+    if (examLocked) {
+      setActiveSubjectToolId(null);
+    }
+  }, [examLocked]);
+
   // 兼容路由回退：历史状态传入 tutor / ai-tutor 自动落回学习书桌并打开苏格拉底导学工作区
   useEffect(() => {
     if (activeTab === "tutor" || activeTab === "ai-tutor") {
@@ -585,9 +603,16 @@ export function StudentWorkbench({
     setPendingAssignmentId(null);
   }, []);
 
-  const handleNavigateMistakes = useCallback(() => {
-    onSelectTab("mistakes");
-  }, [onSelectTab]);
+  const handleNavigateMistakes = useCallback(
+    (filter?: MistakeNavigationFilter) => {
+      if (filter && (filter.subject || filter.knowledgePoint || filter.nodeId)) {
+        setPendingMistakeFilter(filter);
+        setPendingMistakeMode("catalog");
+      }
+      onSelectTab("mistakes");
+    },
+    [onSelectTab],
+  );
 
   const handleOpenMistakeReview = useCallback(() => {
     setPendingMistakeMode("review");
@@ -716,6 +741,8 @@ export function StudentWorkbench({
     [effectiveAssignments],
   );
 
+  const studentPrimarySubject = hub?.enrolledClasses?.[0]?.subject ?? undefined;
+
   const studentCommandGroups = useMemo<ShellCommandGroup[]>(() => {
     const items: ShellCommandGroup["items"] = [
       {
@@ -793,13 +820,26 @@ export function StudentWorkbench({
       });
     }
 
-    return [
+    const groups: ShellCommandGroup[] = [
       {
         id: "student-actions",
         heading: "学习快捷命令",
         items,
       },
     ];
+
+    if (!examLocked) {
+      groups.push(
+        buildSubjectToolCommands({
+          role: "student",
+          subject: studentPrimarySubject,
+          onOpenSubjectTool: setActiveSubjectToolId,
+          groupId: "student-subject-tools",
+        }),
+      );
+    }
+
+    return groups;
   }, [
     activeTabLabel,
     examLocked,
@@ -809,6 +849,7 @@ export function StudentWorkbench({
     handleOpenMistakeReview,
     normalizedTab,
     onSelectTab,
+    studentPrimarySubject,
   ]);
 
   useEffect(() => {
@@ -940,7 +981,8 @@ export function StudentWorkbench({
         </Paper>
       ) : null}
 
-      <Suspense fallback={<StudentViewFallback />}>
+      <ErrorBoundary variant="section" scope="student-tab" resetKeys={[normalizedTab]}>
+        <Suspense fallback={<StudentViewFallback />}>
         <Reveal key={normalizedTab} effect="soak" threshold={0.01} immediate>
           {normalizedTab === "assignments" ? (
             <StudentAssignmentsView
@@ -968,6 +1010,8 @@ export function StudentWorkbench({
               isExamLocked={examLocked}
               initialMode={pendingMistakeMode}
               onClearInitialMode={() => setPendingMistakeMode(undefined)}
+              initialFilter={pendingMistakeFilter}
+              onClearInitialFilter={() => setPendingMistakeFilter(null)}
               pendingAgentPrefill={pendingAgentPrefill}
               onClearPendingPrefill={onClearPendingPrefill}
               pendingEntityFocus={pendingEntityFocus}
@@ -978,6 +1022,8 @@ export function StudentWorkbench({
             />
           ) : normalizedTab === "textbooks" ? (
             <StudentTextbooksView
+              userRole={workspace?.currentUser?.role}
+              currentUserId={currentUserId}
               isExamLocked={examLocked}
               studentGradeLevel={hub?.enrolledClasses?.[0]?.gradeLevel ?? null}
               onLaunchTutor={handleLaunchTutor}
@@ -1013,6 +1059,9 @@ export function StudentWorkbench({
               onOpenWorkflows={() =>
                 openAIAutomationHub({ section: "student-rhythm", isExamLocked: examLocked })
               }
+              onOpenSubjectTools={
+                examLocked ? undefined : () => setActiveSubjectToolId("math-function-grapher")
+              }
               onNavigateTab={handleNavigateTab}
               onNavigateScheduleSection={handleNavigateScheduleSection}
               onOpenAssignment={handleOpenAssignment}
@@ -1023,7 +1072,8 @@ export function StudentWorkbench({
             />
           )}
         </Reveal>
-      </Suspense>
+        </Suspense>
+      </ErrorBoundary>
 
       {/* 全局加入班级邀请码弹窗 */}
       <JoinClassDialog
@@ -1031,6 +1081,19 @@ export function StudentWorkbench({
         onOpenChange={setJoinClassOpen}
         onJoined={handleRefreshAll}
       />
+
+      {/* 全学科互动教具全宽居中工作区（限时测验锁定时禁止挂载） */}
+      {activeSubjectToolId && !examLocked ? (
+        <Suspense fallback={null}>
+          <LazySubjectToolWorkspaceModal
+            activeToolId={activeSubjectToolId}
+            onSelectToolId={setActiveSubjectToolId}
+            role="student"
+            subject={studentPrimarySubject}
+            testId="student-subject-tool-workspace-modal"
+          />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

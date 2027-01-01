@@ -1945,12 +1945,14 @@
                 "initial_state": {
                   "functions": [
                     {
-                      "id": "fn_linear_1",
+                      "id": "f1",
                       "expression": "-2*x + 3",
                       "label": "y = -2x + 3"
                     }
                   ]
-                }
+                },
+                "caption": "在画板上观察一次函数 y = -2x + 3 的直线走向与坐标轴交点。",
+                "guiding_question": "你能从图像中找出直线与 x 轴、y 轴的交点坐标吗？"
               }
             }
           ]

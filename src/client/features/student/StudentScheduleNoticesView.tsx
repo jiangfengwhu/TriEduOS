@@ -440,10 +440,13 @@ export function StudentScheduleNoticesView({
           showHorizontalHint
           hintLabel="左右滑动查看完整课表"
         >
-          <Table>
+          <Table
+            className="lg:w-full lg:table-fixed"
+            containerClassName="m-0 w-full overflow-x-visible p-0"
+          >
             <TableHeader>
               <TableRow>
-                <TableHead className="w-20">节次</TableHead>
+                <TableHead className="w-16 whitespace-nowrap lg:w-[100px] lg:px-2">节次</TableHead>
                 {WEEKDAYS.map((day) => {
                   const isToday = day.key === liveSchedule.todayKey;
                   return (
@@ -451,7 +454,7 @@ export function StudentScheduleNoticesView({
                       key={day.key}
                       data-testid={`timetable-head-${day.key}`}
                       data-today-column={isToday ? "true" : "false"}
-                      className={isToday ? "bg-green/10 font-bold text-green" : undefined}
+                      className={`lg:px-2 ${isToday ? "bg-green/10 font-bold text-green" : ""}`}
                     >
                       <div className="flex items-center gap-1.5">
                         <span>{day.label}</span>
@@ -472,7 +475,7 @@ export function StudentScheduleNoticesView({
             <TableBody>
               {periodLabels.map((period) => (
                 <TableRow key={period}>
-                  <TableCell className="font-hand font-bold">{period}</TableCell>
+                  <TableCell className="font-hand font-bold whitespace-nowrap lg:px-2">{period}</TableCell>
                   {WEEKDAYS.map((day) => {
                     const isToday = day.key === liveSchedule.todayKey;
                     const slot = slotMap.get(`${day.key}-${period}`);
@@ -480,7 +483,7 @@ export function StudentScheduleNoticesView({
                       return (
                         <TableCell
                           key={day.key}
-                          className={`text-xs text-ink-muted ${isToday ? "bg-green/5" : ""}`}
+                          className={`text-xs text-ink-muted lg:px-2 ${isToday ? "bg-green/5" : ""}`}
                         >
                           —
                         </TableCell>
@@ -493,14 +496,14 @@ export function StudentScheduleNoticesView({
                     return (
                       <TableCell
                         key={day.key}
-                        className={`min-w-36 align-top ${isToday ? "bg-green/5" : ""}`}
+                        className={`min-w-36 align-top lg:min-w-0 lg:px-2 lg:whitespace-normal ${isToday ? "bg-green/5" : ""}`}
                       >
                         <Paper
                           stock="slip"
                           seed={`cell-${slot.id}`}
                           data-testid={`timetable-slot-${slot.id}`}
                           data-slot-status={meta?.phase ?? "other_day"}
-                          className={`space-y-1 p-2.5 transition-colors ${
+                          className={`min-w-0 space-y-1 p-2.5 transition-colors ${
                             isOngoing
                               ? "border-l-4 border-l-green bg-green/10 ring-1 ring-green/40"
                               : isNext
@@ -510,8 +513,8 @@ export function StudentScheduleNoticesView({
                                   : ""
                           }`}
                         >
-                          <div className="flex items-start justify-between gap-1">
-                            <span className="font-hand text-sm font-bold text-ink">
+                          <div className="flex flex-wrap items-start justify-between gap-1">
+                            <span className="min-w-0 break-words font-hand text-sm font-bold text-ink">
                               {slot.subject}
                             </span>
                             {slot.overrideType ? (

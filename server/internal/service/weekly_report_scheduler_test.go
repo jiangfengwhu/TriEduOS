@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,6 +15,7 @@ import (
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
@@ -126,6 +130,8 @@ func makeTestCandidates(schoolID string, count int, startIdx int) []WeeklyReport
 			ParentName:      fmt.Sprintf("家长%03d", idx),
 			PreferredLocale: "zh-CN",
 			StudentUserID:   fmt.Sprintf("%s_s%03d", schoolID, idx),
+			CronExpr:        defaultWeeklyReportCronExpr,
+			Timezone:        defaultWeeklyReportTimezone,
 		})
 	}
 	return out
@@ -173,14 +179,14 @@ func TestWeeklyReportScheduler_BoundedWorkerPoolThroughput(t *testing.T) {
 		batchLimit:        50,
 		workerConcurrency: 6,
 		itemTimeout:       5 * time.Second,
-		now:               func() time.Time { return time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC) },
+		now:               func() time.Time { return time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC) },
 	}
 
 	runCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
 	start := time.Now()
-	summary, err := sched.RunOnce(runCtx, time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC))
+	summary, err := sched.RunOnce(runCtx, time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC))
 	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatalf("RunOnce returned error: %v", err)
@@ -262,14 +268,14 @@ func TestWeeklyReportScheduler_ItemSubTimeoutFallbackDoesNotBlockSiblings(t *tes
 		batchLimit:        10,
 		workerConcurrency: 6,
 		itemTimeout:       80 * time.Millisecond,
-		now:               func() time.Time { return time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC) },
+		now:               func() time.Time { return time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC) },
 	}
 
 	outerCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
 	start := time.Now()
-	summary, err := sched.RunOnce(outerCtx, time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC))
+	summary, err := sched.RunOnce(outerCtx, time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC))
 	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatalf("RunOnce failed: %v", err)
@@ -321,13 +327,13 @@ func TestWeeklyReportScheduler_FailureIsolationAndPanicRecovery(t *testing.T) {
 		batchLimit:        10,
 		workerConcurrency: 4,
 		itemTimeout:       2 * time.Second,
-		now:               func() time.Time { return time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC) },
+		now:               func() time.Time { return time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC) },
 	}
 	sched.SetErrorRecorder(observability.ErrorRecorderFunc(func(_ context.Context, _ observability.ServerErrorRecord) {
 		recordedPanics.Add(1)
 	}))
 
-	summary, err := sched.RunOnce(context.Background(), time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC))
+	summary, err := sched.RunOnce(context.Background(), time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatalf("RunOnce should isolate item failures and panics, got error: %v", err)
 	}
@@ -383,7 +389,7 @@ func TestWeeklyReportScheduler_CrossCycleCursorAndFailureCooldownAntiStarvation(
 		failureCooldown:   2 * time.Hour,
 	}
 
-	t0 := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	t0 := time.Date(2027, 1, 1, 11, 30, 0, 0, time.UTC)
 
 	// Sweep 1: processes sch_a_p001..sch_a_p005 -> all 5 fail and enter cooldown; cursor advances to sch_a_p005.
 	res1, err := sched.RunOnce(context.Background(), t0)
@@ -488,7 +494,7 @@ func TestWeeklyReportScheduler_PlainStoreInMemoryCursorRotation(t *testing.T) {
 		failureCooldown:   1 * time.Hour,
 	}
 
-	t0 := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	t0 := time.Date(2027, 1, 1, 11, 30, 0, 0, time.UTC)
 	res1, err := sched.RunOnce(context.Background(), t0)
 	if err != nil {
 		t.Fatalf("run 1 failed: %v", err)
@@ -538,7 +544,7 @@ func TestWeeklyReportScheduler_GracefulShutdownWithInFlightWorkers(t *testing.T)
 		workerConcurrency: 4,
 		itemTimeout:       5 * time.Second,
 		runBudget:         10 * time.Second,
-		now:               func() time.Time { return time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC) },
+		now:               func() time.Time { return time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC) },
 	}
 
 	loopCtx, loopCancel := context.WithCancel(context.Background())
@@ -568,4 +574,381 @@ func TestWeeklyReportScheduler_GracefulShutdownWithInFlightWorkers(t *testing.T)
 		}
 	}
 	store.mu.Unlock()
+}
+
+func TestIsWeeklyReportScheduleDue(t *testing.T) {
+	shanghai := defaultShanghaiLocation()
+	nyLoc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("LoadLocation(America/New_York) failed: %v", err)
+	}
+
+	cases := []struct {
+		name     string
+		cronExpr string
+		timezone string
+		now      time.Time
+		want     bool
+	}{
+		{
+			name:     "friday 19:00 skipped on monday early morning",
+			cronExpr: "0 19 * * 5",
+			timezone: "Asia/Shanghai",
+			now:      time.Date(2026, 12, 28, 0, 5, 0, 0, shanghai),
+			want:     false,
+		},
+		{
+			name:     "friday 19:00 skipped at friday 18:59",
+			cronExpr: "0 19 * * 5",
+			timezone: "Asia/Shanghai",
+			now:      time.Date(2027, 1, 1, 18, 59, 0, 0, shanghai),
+			want:     false,
+		},
+		{
+			name:     "friday 19:00 skipped during 30m grace buffer at friday 19:29",
+			cronExpr: "0 19 * * 5",
+			timezone: "Asia/Shanghai",
+			now:      time.Date(2027, 1, 1, 19, 29, 0, 0, shanghai),
+			want:     false,
+		},
+		{
+			name:     "friday 19:00 due at friday 19:30",
+			cronExpr: "0 19 * * 5",
+			timezone: "Asia/Shanghai",
+			now:      time.Date(2027, 1, 1, 19, 30, 0, 0, shanghai),
+			want:     true,
+		},
+		{
+			name:     "staggered friday 19:17 skipped at 19:46 and due at 19:47",
+			cronExpr: "17 19 * * 5",
+			timezone: "Asia/Shanghai",
+			now:      time.Date(2027, 1, 1, 19, 46, 0, 0, shanghai),
+			want:     false,
+		},
+		{
+			name:     "staggered friday 19:17 due at 19:47",
+			cronExpr: "17 19 * * 5",
+			timezone: "Asia/Shanghai",
+			now:      time.Date(2027, 1, 1, 19, 47, 0, 0, shanghai),
+			want:     true,
+		},
+		{
+			name:     "sunday 19:00 (dow 0) skipped on friday evening",
+			cronExpr: "0 19 * * 0",
+			timezone: "Asia/Shanghai",
+			now:      time.Date(2027, 1, 1, 20, 0, 0, 0, shanghai),
+			want:     false,
+		},
+		{
+			name:     "sunday 19:00 (dow 0) due at sunday 19:30",
+			cronExpr: "0 19 * * 0",
+			timezone: "Asia/Shanghai",
+			now:      time.Date(2027, 1, 3, 19, 30, 0, 0, shanghai),
+			want:     true,
+		},
+		{
+			name:     "sunday 19:00 (dow 7) due at sunday 19:30",
+			cronExpr: "0 19 * * 7",
+			timezone: "",
+			now:      time.Date(2027, 1, 3, 19, 30, 0, 0, shanghai),
+			want:     true,
+		},
+		{
+			name:     "invalid cron falls back to Asia/Shanghai friday 19:00 (skipped monday)",
+			cronExpr: "not-a-cron",
+			timezone: "Asia/Shanghai",
+			now:      time.Date(2026, 12, 28, 0, 10, 0, 0, shanghai),
+			want:     false,
+		},
+		{
+			name:     "invalid cron falls back to Asia/Shanghai friday 19:00 (due friday 19:30)",
+			cronExpr: "99 99 * * 9",
+			timezone: "Asia/Shanghai",
+			now:      time.Date(2027, 1, 1, 19, 30, 0, 0, shanghai),
+			want:     true,
+		},
+		{
+			name:     "invalid timezone falls back to Asia/Shanghai friday 19:00 (skipped friday 18:59 CST)",
+			cronExpr: "0 19 * * 0",
+			timezone: "Mars/Olympus_Mons",
+			now:      time.Date(2027, 1, 1, 18, 59, 0, 0, shanghai),
+			want:     false,
+		},
+		{
+			name:     "invalid timezone falls back to Asia/Shanghai friday 19:00 (due friday 19:30 CST)",
+			cronExpr: "0 19 * * 0",
+			timezone: "Mars/Olympus_Mons",
+			now:      time.Date(2027, 1, 1, 19, 30, 0, 0, shanghai),
+			want:     true,
+		},
+		{
+			name:     "custom valid timezone America/New_York skipped before friday 19:30 NY",
+			cronExpr: "0 19 * * 5",
+			timezone: "America/New_York",
+			now:      time.Date(2027, 1, 1, 19, 29, 0, 0, nyLoc),
+			want:     false,
+		},
+		{
+			name:     "custom valid timezone America/New_York due at friday 19:30 NY",
+			cronExpr: "0 19 * * 5",
+			timezone: "America/New_York",
+			now:      time.Date(2027, 1, 1, 19, 30, 0, 0, nyLoc),
+			want:     true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := isWeeklyReportScheduleDue(tc.cronExpr, tc.timezone, tc.now.UTC(), defaultWeeklyReportGraceWait)
+			if got != tc.want {
+				t.Fatalf("isWeeklyReportScheduleDue(%q, %q, %v) = %v, want %v", tc.cronExpr, tc.timezone, tc.now, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestWeeklyReportScheduler_ScheduleGateAndTimezonePassthrough(t *testing.T) {
+	shanghai := defaultShanghaiLocation()
+	candidates := []WeeklyReportCandidate{
+		{
+			SchoolID:        "sch_gate",
+			ParentUserID:    "usr_p_fri",
+			ParentName:      "周五家长",
+			PreferredLocale: "zh-CN",
+			StudentUserID:   "usr_s_fri",
+			CronExpr:        "0 19 * * 5",
+			Timezone:        "Asia/Shanghai",
+		},
+		{
+			SchoolID:        "sch_gate",
+			ParentUserID:    "usr_p_sun",
+			ParentName:      "周日家长",
+			PreferredLocale: "en",
+			StudentUserID:   "usr_s_sun",
+			CronExpr:        "0 19 * * 0",
+			Timezone:        "Asia/Tokyo",
+		},
+	}
+	store := newCursorFakeWeeklyReportStore(candidates)
+
+	var (
+		mu             sync.Mutex
+		generatedTZMap = make(map[string]string)
+	)
+	gen := &funcWeeklyReportGenerator{
+		fn: func(_ context.Context, parent *auth.AuthUser, studentID string, in GenerateWeeklyReportInput) (repository.ParentWeeklyReportItem, error) {
+			mu.Lock()
+			generatedTZMap[parent.ID] = in.Timezone
+			mu.Unlock()
+			store.markGenerated(parent.ID, studentID, in.WeekStart, in.WeekEnd)
+			return repository.ParentWeeklyReportItem{
+				ID:        "pwr_" + parent.ID,
+				WeekStart: in.WeekStart,
+				WeekEnd:   in.WeekEnd,
+			}, nil
+		},
+	}
+
+	sched := &WeeklyReportSchedulerService{
+		store:             store,
+		generator:         gen,
+		batchLimit:        10,
+		workerConcurrency: 2,
+		itemTimeout:       2 * time.Second,
+	}
+
+	// 1. Monday 00:10 CST: neither Friday nor Sunday schedule is due.
+	monEarly := time.Date(2026, 12, 28, 0, 10, 0, 0, shanghai).UTC()
+	resMon, err := sched.RunOnce(context.Background(), monEarly)
+	if err != nil {
+		t.Fatalf("Monday RunOnce failed: %v", err)
+	}
+	if resMon.Scanned != 0 || resMon.Generated != 0 || store.notifiedCnt != 0 {
+		t.Fatalf("expected Monday early morning to skip all candidates, got %+v notified=%d", resMon, store.notifiedCnt)
+	}
+
+	// 2. Friday 18:59 CST: still before Friday 19:00 + 30m grace.
+	friBefore := time.Date(2027, 1, 1, 18, 59, 0, 0, shanghai).UTC()
+	resFriBefore, err := sched.RunOnce(context.Background(), friBefore)
+	if err != nil {
+		t.Fatalf("Friday 18:59 RunOnce failed: %v", err)
+	}
+	if resFriBefore.Scanned != 0 || resFriBefore.Generated != 0 || store.notifiedCnt != 0 {
+		t.Fatalf("expected Friday 18:59 to skip all candidates, got %+v notified=%d", resFriBefore, store.notifiedCnt)
+	}
+
+	// 3. Friday 19:30 CST: only Friday parent is due; Sunday parent stays skipped.
+	friDue := time.Date(2027, 1, 1, 19, 30, 0, 0, shanghai).UTC()
+	resFriDue, err := sched.RunOnce(context.Background(), friDue)
+	if err != nil {
+		t.Fatalf("Friday 19:30 RunOnce failed: %v", err)
+	}
+	if resFriDue.Scanned != 1 || resFriDue.Generated != 1 || store.notifiedCnt != 1 {
+		t.Fatalf("expected only Friday candidate generated at 19:30, got %+v notified=%d", resFriDue, store.notifiedCnt)
+	}
+	if gotTZ := generatedTZMap["usr_p_fri"]; gotTZ != "Asia/Shanghai" {
+		t.Fatalf("expected Friday candidate timezone Asia/Shanghai, got %q", gotTZ)
+	}
+	if _, sunRan := generatedTZMap["usr_p_sun"]; sunRan {
+		t.Fatalf("expected Sunday candidate not to run on Friday evening")
+	}
+
+	// 4. Friday 20:30 CST: Friday parent already has a report -> idempotent skip; Sunday still not due.
+	friLater := time.Date(2027, 1, 1, 20, 30, 0, 0, shanghai).UTC()
+	resFriLater, err := sched.RunOnce(context.Background(), friLater)
+	if err != nil {
+		t.Fatalf("Friday 20:30 RunOnce failed: %v", err)
+	}
+	if resFriLater.Scanned != 0 || resFriLater.Generated != 0 || store.notifiedCnt != 1 {
+		t.Fatalf("expected idempotent skip on Friday 20:30, got %+v notified=%d", resFriLater, store.notifiedCnt)
+	}
+
+	// 5. Sunday 19:30 CST (= 20:30 Asia/Tokyo): Sunday parent is now due and receives Asia/Tokyo timezone.
+	sunDue := time.Date(2027, 1, 3, 19, 30, 0, 0, shanghai).UTC()
+	resSunDue, err := sched.RunOnce(context.Background(), sunDue)
+	if err != nil {
+		t.Fatalf("Sunday 19:30 RunOnce failed: %v", err)
+	}
+	if resSunDue.Scanned != 1 || resSunDue.Generated != 1 || store.notifiedCnt != 2 {
+		t.Fatalf("expected Sunday candidate generated at Sunday 19:30, got %+v notified=%d", resSunDue, store.notifiedCnt)
+	}
+	if gotTZ := generatedTZMap["usr_p_sun"]; gotTZ != "Asia/Tokyo" {
+		t.Fatalf("expected Sunday candidate timezone Asia/Tokyo passed through, got %q", gotTZ)
+	}
+}
+
+func TestPGWeeklyReportStore_ListMissingCandidatesWorkflowAndDemoGate(t *testing.T) {
+	testDSN := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if testDSN == "" {
+		t.Skip("TEST_DATABASE_URL is not set; skipping PostgreSQL 16 weekly report scheduler store test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	adminPool, err := db.OpenPostgres(ctx, db.PoolConfig{URL: testDSN, MaxConns: 2, MinConns: 1})
+	if err != nil {
+		t.Fatalf("OpenPostgres(admin) failed: %v", err)
+	}
+	defer adminPool.Close()
+
+	schemaName := fmt.Sprintf("test_wrs_%d", time.Now().UTC().UnixNano())
+	if _, err := adminPool.Exec(ctx, fmt.Sprintf(`CREATE SCHEMA "%s"`, schemaName)); err != nil {
+		t.Fatalf("create schema failed: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cleanupCancel()
+		_, _ = adminPool.Exec(cleanupCtx, fmt.Sprintf(`DROP SCHEMA IF EXISTS "%s" CASCADE`, schemaName))
+	})
+
+	pool, err := db.OpenPostgres(ctx, db.PoolConfig{URL: testDSN, MaxConns: 4, MinConns: 1, SearchPath: schemaName})
+	if err != nil {
+		t.Fatalf("OpenPostgres(schema) failed: %v", err)
+	}
+	defer pool.Close()
+
+	migrationsDir := filepath.Join("..", "..", "migrations")
+	if _, err := db.RunMigrations(ctx, pool, migrationsDir); err != nil {
+		t.Fatalf("RunMigrations failed: %v", err)
+	}
+
+	nowUTC := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	weekStart, weekEnd := ComputeWeeklyReportWindow(nowUTC)
+
+	// Create a real non-demo school and a demo school.
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO schools (id, name, code, is_demo)
+		VALUES ('sch_real_wrs', '实测实验中学', 'REALWRS', FALSE),
+		       ('sch_demo_wrs', '演示体验学校', 'DEMOWRS', TRUE)
+		ON CONFLICT (id) DO NOTHING
+	`); err != nil {
+		t.Fatalf("insert schools failed: %v", err)
+	}
+
+	// Insert test users:
+	// 1) p_enabled + s_enabled: real school, enabled workflow -> MUST be returned
+	// 2) p_disabled + s_disabled: real school, disabled workflow (even with announcement alerts enabled) -> MUST be skipped
+	// 3) p_existing + s_existing: real school, enabled workflow, already has report for week -> MUST be skipped
+	// 4) p_demo_sch + s_demo_sch: demo school, enabled workflow -> MUST be skipped
+	// 5) p_demo_usr + s_demo_usr: real school, user.is_demo = TRUE, enabled workflow -> MUST be skipped
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO users (id, school_id, email, password_hash, role, display_name, status, is_demo)
+		VALUES
+			('usr_p_enabled',  'sch_real_wrs', 'p_enabled@example.com',  'hash', 'parent',  '开启周报家长', 'active', FALSE),
+			('usr_s_enabled',  'sch_real_wrs', 's_enabled@example.com',  'hash', 'student', '开启周报学生', 'active', FALSE),
+			('usr_p_disabled', 'sch_real_wrs', 'p_disabled@example.com', 'hash', 'parent',  '关闭周报家长', 'active', FALSE),
+			('usr_s_disabled', 'sch_real_wrs', 's_disabled@example.com', 'hash', 'student', '关闭周报学生', 'active', FALSE),
+			('usr_p_existing', 'sch_real_wrs', 'p_existing@example.com', 'hash', 'parent',  '已有周报家长', 'active', FALSE),
+			('usr_s_existing', 'sch_real_wrs', 's_existing@example.com', 'hash', 'student', '已有周报学生', 'active', FALSE),
+			('usr_p_demo_sch', 'sch_demo_wrs', 'p_demo_sch@example.com', 'hash', 'parent',  '演示校家长',   'active', FALSE),
+			('usr_s_demo_sch', 'sch_demo_wrs', 's_demo_sch@example.com', 'hash', 'student', '演示校学生',   'active', FALSE),
+			('usr_p_demo_usr', 'sch_real_wrs', 'p_demo_usr@example.com', 'hash', 'parent',  '演示号家长',   'active', TRUE),
+			('usr_s_demo_usr', 'sch_real_wrs', 's_demo_usr@example.com', 'hash', 'student', '演示号学生',   'active', FALSE)
+	`); err != nil {
+		t.Fatalf("insert users failed: %v", err)
+	}
+
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relation)
+		VALUES
+			('psl_1', 'usr_p_enabled',  'usr_s_enabled',  'parent'),
+			('psl_2', 'usr_p_disabled', 'usr_s_disabled', 'parent'),
+			('psl_3', 'usr_p_existing', 'usr_s_existing', 'parent'),
+			('psl_4', 'usr_p_demo_sch', 'usr_s_demo_sch', 'parent'),
+			('psl_5', 'usr_p_demo_usr', 'usr_s_demo_usr', 'parent')
+	`); err != nil {
+		t.Fatalf("insert parent_student_links failed: %v", err)
+	}
+
+	// Ensure disabled parent still has announcement alerts turned ON to prove agent_workflows is the sole source of truth.
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO notification_preferences (user_id, enable_announcement_alerts)
+		VALUES ('usr_p_disabled', 1)
+		ON CONFLICT (user_id) DO UPDATE SET enable_announcement_alerts = 1
+	`); err != nil {
+		t.Fatalf("insert notification_preferences failed: %v", err)
+	}
+
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO agent_workflows (
+			id, school_id, user_id, role, student_id, name, template_type,
+			cron_expr, timezone, custom_prompt, enabled, created_at, updated_at
+		) VALUES
+			('agwf_enabled',  'sch_real_wrs', 'usr_p_enabled',  'parent', 'usr_s_enabled',  '每周成长简报', 'parent_weekly_growth_brief', '0 19 * * 0', 'Asia/Tokyo',    '', TRUE,  $1, $1),
+			('agwf_disabled', 'sch_real_wrs', 'usr_p_disabled', 'parent', 'usr_s_disabled', '每周成长简报', 'parent_weekly_growth_brief', '0 19 * * 5', 'Asia/Shanghai', '', FALSE, $1, $1),
+			('agwf_existing', 'sch_real_wrs', 'usr_p_existing', 'parent', 'usr_s_existing', '每周成长简报', 'parent_weekly_growth_brief', '0 19 * * 5', 'Asia/Shanghai', '', TRUE,  $1, $1),
+			('agwf_demo_sch', 'sch_demo_wrs', 'usr_p_demo_sch', 'parent', 'usr_s_demo_sch', '每周成长简报', 'parent_weekly_growth_brief', '0 19 * * 5', 'Asia/Shanghai', '', TRUE,  $1, $1),
+			('agwf_demo_usr', 'sch_real_wrs', 'usr_p_demo_usr', 'parent', 'usr_s_demo_usr', '每周成长简报', 'parent_weekly_growth_brief', '0 19 * * 5', 'Asia/Shanghai', '', TRUE,  $1, $1)
+	`, nowUTC); err != nil {
+		t.Fatalf("insert agent_workflows failed: %v", err)
+	}
+
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO parent_weekly_reports (
+			id, school_id, student_user_id, parent_user_id, week_start, week_end,
+			title, summary, highlights_json, weak_points_json, parent_tips_json, created_at
+		) VALUES (
+			'pwr_existing_1', 'sch_real_wrs', 'usr_s_existing', 'usr_p_existing', $1, $2,
+			'本周周报', '已完成', '[]', '[]', '[]', $3
+		)
+	`, weekStart, weekEnd, nowUTC); err != nil {
+		t.Fatalf("insert parent_weekly_reports failed: %v", err)
+	}
+
+	store := &pgWeeklyReportStore{pool: pool}
+	got, err := store.ListMissingWeeklyReportCandidatesAfter(ctx, weekStart, weekEnd, weeklyReportCursor{}, 50)
+	if err != nil {
+		t.Fatalf("ListMissingWeeklyReportCandidatesAfter failed: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("expected exactly 1 eligible candidate, got %d: %+v", len(got), got)
+	}
+	c := got[0]
+	if c.ParentUserID != "usr_p_enabled" || c.StudentUserID != "usr_s_enabled" {
+		t.Fatalf("unexpected candidate: %+v", c)
+	}
+	if c.CronExpr != "0 19 * * 0" || c.Timezone != "Asia/Tokyo" {
+		t.Fatalf("expected CronExpr='0 19 * * 0' Timezone='Asia/Tokyo', got cron=%q tz=%q", c.CronExpr, c.Timezone)
+	}
 }

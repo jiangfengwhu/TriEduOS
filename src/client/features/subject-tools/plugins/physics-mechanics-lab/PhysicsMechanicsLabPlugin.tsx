@@ -9,6 +9,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
+import { SubjectToolWorkspaceLayout } from "../../SubjectToolWorkspaceLayout";
 import {
   createDefaultPhysicsMechanicsLabState,
   deserializePhysicsMechanicsLabState,
@@ -29,6 +30,10 @@ import {
   type PendulumState,
   type ProjectilePoint,
 } from "./mechanics-engine";
+import {
+  MechanicsExtendedTabs,
+  type ExtendedMechanicsTabId,
+} from "./MechanicsExtendedTabs";
 
 function fmt(n: number, digits = 2): string {
   if (!Number.isFinite(n)) return "0.00";
@@ -64,6 +69,8 @@ export function PhysicsMechanicsLabPlugin({
   );
   const [playing, setPlaying] = useState(true);
   const [speed, setSpeed] = useState<number>(1);
+  const [extendedTab, setExtendedTab] = useState<ExtendedMechanicsTabId | null>(null);
+  const [extResetSignal, setExtResetSignal] = useState(0);
 
   // 实验 A（斜面）时间状态
   const [inclineTimeSec, setInclineTimeSec] = useState(0);
@@ -117,7 +124,7 @@ export function PhysicsMechanicsLabPlugin({
 
   // 统一动画主循环（斜面 / 单摆 RK4 / 抛体）
   useEffect(() => {
-    if (!playing) {
+    if (!playing || extendedTab !== null) {
       lastRafRef.current = null;
       return;
     }
@@ -167,7 +174,7 @@ export function PhysicsMechanicsLabPlugin({
       window.cancelAnimationFrame(rafId);
       lastRafRef.current = null;
     };
-  }, [playing, speed, state.activeTab, state.incline, state.pendulum, projectileSummary.flightTimeSec]);
+  }, [playing, speed, extendedTab, state.activeTab, state.incline, state.pendulum, projectileSummary.flightTimeSec]);
 
   /* ---------------- 实验 A：斜面计算与几何坐标 ---------------- */
   const inclineResult = useMemo(
@@ -301,6 +308,7 @@ export function PhysicsMechanicsLabPlugin({
   };
 
   const handleSwitchTab = (tab: MechanicsExperimentTab) => {
+    setExtendedTab(null);
     updateState((prev) => ({ ...prev, activeTab: tab }));
     resetActiveExperiment(tab);
   };
@@ -327,7 +335,7 @@ export function PhysicsMechanicsLabPlugin({
               { id: "projectile", label: "抛体运动（平抛/斜抛）" },
             ] as const
           ).map((tab) => {
-            const active = state.activeTab === tab.id;
+            const active = extendedTab === null && state.activeTab === tab.id;
             return (
               <Button
                 key={tab.id}
@@ -338,6 +346,34 @@ export function PhysicsMechanicsLabPlugin({
                 variant={active ? "secondary" : "outline"}
                 data-testid={`mechanics-tab-${tab.id}`}
                 onClick={() => handleSwitchTab(tab.id)}
+                className={`h-7 px-2.5 text-xs ${active ? "border-ink-you font-bold" : ""}`}
+              >
+                {tab.label}
+              </Button>
+            );
+          })}
+          {(
+            [
+              { id: "spring", label: "弹簧振子 SHM" },
+              { id: "collision", label: "碰撞与动量守恒" },
+              { id: "orbit", label: "万有引力与轨道" },
+              { id: "buoyancy", label: "浮力与流体压强" },
+            ] as const
+          ).map((tab) => {
+            const active = extendedTab === tab.id;
+            return (
+              <Button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                size="sm"
+                variant={active ? "secondary" : "outline"}
+                data-testid={`mechanics-tab-${tab.id}`}
+                onClick={() => {
+                  setExtendedTab(tab.id);
+                  setExtResetSignal((n) => n + 1);
+                }}
                 className={`h-7 px-2.5 text-xs ${active ? "border-ink-you font-bold" : ""}`}
               >
                 {tab.label}
@@ -363,7 +399,13 @@ export function PhysicsMechanicsLabPlugin({
             size="sm"
             variant="outline"
             data-testid="mechanics-reset-btn"
-            onClick={() => resetActiveExperiment(state.activeTab)}
+            onClick={() => {
+              if (extendedTab !== null) {
+                setExtResetSignal((n) => n + 1);
+              } else {
+                resetActiveExperiment(state.activeTab);
+              }
+            }}
             className="h-7 gap-1 px-2 text-xs"
           >
             <RotateCcw className="size-3.5" />
@@ -397,17 +439,30 @@ export function PhysicsMechanicsLabPlugin({
         </div>
       </div>
 
+      {/* ================= 实验 D-G：PhET 扩展力学实验 ================= */}
+      {extendedTab !== null ? (
+        <MechanicsExtendedTabs
+          activeTab={extendedTab}
+          isReadonly={isReadonly}
+          playing={playing}
+          speed={speed}
+          resetSignal={extResetSignal}
+        />
+      ) : null}
+
       {/* ================= 实验 A：斜面受力与滑动 ================= */}
-      {state.activeTab === "incline" ? (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12" data-testid="mechanics-incline-view">
-          <div className="space-y-3 lg:col-span-7">
+      {extendedTab === null && state.activeTab === "incline" ? (
+        <SubjectToolWorkspaceLayout
+          testId="mechanics-incline-view"
+          stage={
+            <>
             <div className="overflow-hidden rounded-sm border border-line-soft bg-paper-shade/25 p-2">
               <svg
                 viewBox="0 0 540 290"
                 role="img"
                 aria-label="斜面受力分解与滑动仿真画布"
                 data-testid="mechanics-incline-svg"
-                className="block h-auto w-full select-none"
+                className="mx-auto block h-auto max-h-[360px] w-full select-none"
               >
                 <defs>
                   <marker id="arr-red" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
@@ -667,11 +722,12 @@ export function PhysicsMechanicsLabPlugin({
                 </div>
               </Paper>
             </div>
-          </div>
-
-          {/* 右侧：斜面参数调节面板 */}
-          <div className="space-y-3 lg:col-span-5">
-            <Paper stock="paper" rules="none" seed="inc-ctrl" className="space-y-3 p-3.5">
+            </>
+          }
+          controls={
+            <>
+            {/* 左卡：斜面力学参数 */}
+            <Paper stock="paper" rules="none" seed="inc-ctrl-left" className="space-y-3 p-3.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-ink">斜面力学参数</span>
                 <Badge variant="outline" className="font-mono text-xs">
@@ -746,8 +802,12 @@ export function PhysicsMechanicsLabPlugin({
                   className="h-2 w-full cursor-pointer accent-ink-you"
                 />
               </div>
+            </Paper>
 
-              <div className="space-y-1.5 border-t border-line-soft pt-2">
+            {/* 右卡：重力环境与受力分解明细 */}
+            <Paper stock="paper" rules="none" seed="inc-ctrl-right" className="space-y-3 p-3.5">
+              <div className="text-xs font-bold text-ink">重力场与受力分解明细</div>
+              <div className="space-y-1.5">
                 <div className="flex justify-between text-xs">
                   <span>重力加速度 g</span>
                   <span className="font-mono font-bold tabular-nums">{fmt(state.incline.gravity, 2)} m/s²</span>
@@ -794,16 +854,19 @@ export function PhysicsMechanicsLabPlugin({
                 </div>
               </div>
             </Paper>
-          </div>
-        </div>
+            </>
+          }
+        />
       ) : null}
 
       {/* ================= 实验 B：单摆周期与能量守恒 ================= */}
-      {state.activeTab === "pendulum" ? (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12" data-testid="mechanics-pendulum-view">
-          <div className="space-y-3 lg:col-span-7">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
-              <div className="overflow-hidden rounded-sm border border-line-soft bg-paper-shade/25 p-2 sm:col-span-8">
+      {extendedTab === null && state.activeTab === "pendulum" ? (
+        <SubjectToolWorkspaceLayout
+          testId="mechanics-pendulum-view"
+          stage={
+            <>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-[2fr_1fr]">
+              <div className="overflow-hidden rounded-sm border border-line-soft bg-paper-shade/25 p-2">
                 <svg
                   viewBox="0 0 360 280"
                   role="img"
@@ -866,7 +929,7 @@ export function PhysicsMechanicsLabPlugin({
               </div>
 
               {/* 能量柱状图 */}
-              <Paper stock="paper" rules="none" seed="pen-energy" className="flex flex-col justify-between p-3 sm:col-span-4">
+              <Paper stock="paper" rules="none" seed="pen-energy" className="flex flex-col justify-between p-3">
                 <div className="text-xs font-bold text-ink">机械能实时分布 (J)</div>
                 <div className="my-2 flex h-44 items-end justify-around gap-2 border-b border-line-soft pb-1">
                   {[
@@ -918,12 +981,13 @@ export function PhysicsMechanicsLabPlugin({
                 </div>
               </Paper>
             </div>
-          </div>
-
-          {/* 右侧：单摆参数调节 */}
-          <div className="space-y-3 lg:col-span-5">
-            <Paper stock="paper" rules="none" seed="pen-ctrl" className="space-y-3 p-3.5">
-              <div className="text-xs font-bold text-ink">单摆仿真参数（RK4 高精度积分）</div>
+            </>
+          }
+          controls={
+            <>
+            {/* 左卡：单摆几何与初始条件 */}
+            <Paper stock="paper" rules="none" seed="pen-ctrl-left" className="space-y-3 p-3.5">
+              <div className="text-xs font-bold text-ink">单摆几何与初始条件（RK4 高精度积分）</div>
 
               <div className="space-y-1">
                 <div className="flex justify-between text-xs">
@@ -991,7 +1055,11 @@ export function PhysicsMechanicsLabPlugin({
                   className="h-2 w-full cursor-pointer accent-ink-you"
                 />
               </div>
+            </Paper>
 
+            {/* 右卡：阻尼与重力场 */}
+            <Paper stock="paper" rules="none" seed="pen-ctrl-right" className="space-y-3 p-3.5">
+              <div className="text-xs font-bold text-ink">空气阻尼与重力场</div>
               <div className="space-y-1">
                 <div className="flex justify-between text-xs">
                   <span>空气阻尼系数</span>
@@ -1040,21 +1108,24 @@ export function PhysicsMechanicsLabPlugin({
                 </div>
               </div>
             </Paper>
-          </div>
-        </div>
+            </>
+          }
+        />
       ) : null}
 
       {/* ================= 实验 C：抛体运动（平抛 / 斜抛） ================= */}
-      {state.activeTab === "projectile" ? (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12" data-testid="mechanics-projectile-view">
-          <div className="space-y-3 lg:col-span-7">
+      {extendedTab === null && state.activeTab === "projectile" ? (
+        <SubjectToolWorkspaceLayout
+          testId="mechanics-projectile-view"
+          stage={
+            <>
             <div className="overflow-hidden rounded-sm border border-line-soft bg-paper-shade/25 p-2">
               <svg
                 viewBox="0 0 540 280"
                 role="img"
                 aria-label="抛体运动轨迹与速度矢量分解画布"
                 data-testid="mechanics-projectile-svg"
-                className="block h-auto w-full select-none"
+                className="mx-auto block h-auto max-h-[360px] w-full select-none"
               >
                 <defs>
                   <marker id="proj-arr-blue" markerWidth="7" markerHeight="7" refX="5" refY="3" orient="auto">
@@ -1237,11 +1308,12 @@ export function PhysicsMechanicsLabPlugin({
                 </div>
               </Paper>
             </div>
-          </div>
-
-          {/* 右侧：抛体参数调节与多轨迹叠加 */}
-          <div className="space-y-3 lg:col-span-5">
-            <Paper stock="paper" rules="none" seed="proj-ctrl" className="space-y-3 p-3.5">
+            </>
+          }
+          controls={
+            <>
+            {/* 左卡：抛体运动参数 */}
+            <Paper stock="paper" rules="none" seed="proj-ctrl-left" className="space-y-3 p-3.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-ink">抛体运动参数</span>
                 <span className="font-mono text-xs text-ink-muted tabular-nums">
@@ -1317,8 +1389,12 @@ export function PhysicsMechanicsLabPlugin({
                   className="h-2 w-full cursor-pointer accent-ink-you"
                 />
               </div>
+            </Paper>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-soft pt-2">
+            {/* 右卡：空气阻力与多轨迹叠加对比 */}
+            <Paper stock="paper" rules="none" seed="proj-ctrl-right" className="space-y-3 p-3.5">
+              <div className="text-xs font-bold text-ink">空气阻力与多轨迹叠加对比</div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <Button
                   type="button"
                   size="sm"
@@ -1382,10 +1458,15 @@ export function PhysicsMechanicsLabPlugin({
                     </div>
                   ))}
                 </div>
-              ) : null}
+              ) : (
+                <div className="rounded-sm border border-dashed border-line-soft bg-paper-shade/25 p-2.5 text-xs text-ink-muted">
+                  调整初速度或抛射角后点击「保留轨迹对比」，可在上方坐标系中叠加多条抛体曲线。
+                </div>
+              )}
             </Paper>
-          </div>
-        </div>
+            </>
+          }
+        />
       ) : null}
     </div>
   );

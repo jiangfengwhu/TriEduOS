@@ -1,4 +1,6 @@
 import type {
+  BiologyExperimentTab,
+  BiologyLabState,
   BoardViewport,
   ChemistrySolutionLabState,
   ChemistrySolutionTab,
@@ -6,10 +8,22 @@ import type {
   CircuitLabToolState,
   CircuitPresetId,
   CircuitSourceMode,
+  CirculationLayerMode,
+  ContourTerrainId,
+  DnaBase,
+  DnaMutationKind,
   ElementCategoryKey,
   ElementPhaseFilter,
+  EmFieldSubMode,
+  EmThermoExperimentTab,
+  EnzymeInhibitorType,
+  EnzymePhotoSubMode,
   FunctionCurveItem,
   FunctionGrapherToolState,
+  GasProcessType,
+  GeneticsCrossMode,
+  GeoAstronomyExperimentTab,
+  GeographyAstronomyLabState,
   GeometryFunctionBoardState,
   GeometryPresetId,
   GeometryShapeItem,
@@ -18,14 +32,22 @@ import type {
   GraphCurveItem,
   IndicatorId,
   LensType,
+  LorentzFieldMode,
+  LorentzParticlePreset,
+  MagnetSourceType,
   MechanicsExperimentTab,
+  MicroscopeObjectiveMag,
+  MicroscopeSpecimenId,
   OpticsExperimentTab,
   ParameterSliderItem,
   PeriodicTableToolState,
+  PhysicsEmThermoLabState,
   PhysicsMechanicsLabState,
   PhysicsOpticsLabState,
+  PointChargeItem,
   SciCalcHistoryItem,
   SoluteId,
+  SolutionTonicity,
   TitrationAnalyteId,
   TitrationTitrantId,
 } from "./types";
@@ -848,6 +870,479 @@ export function deserializeChemistrySolutionLabState(raw: unknown): ChemistrySol
           : defaults.solubility.soluteId,
       soluteMoles: clampNumber(sol?.soluteMoles, defaults.solubility.soluteMoles, 0, 2.0),
       solventVolL: clampNumber(sol?.solventVolL, defaults.solubility.solventVolL, 0.1, 1.0),
+    },
+  };
+}
+
+/* ==========================================================================
+ * 7. 物理电磁与热力学仿真实验台状态工厂与容错反序列化
+ * ========================================================================== */
+
+const VALID_EM_THERMO_TABS: ReadonlySet<EmThermoExperimentTab> = new Set([
+  "fields",
+  "faraday",
+  "lorentz",
+  "gas",
+]);
+const VALID_EM_FIELD_MODES: ReadonlySet<EmFieldSubMode> = new Set(["electric", "magnet"]);
+const VALID_MAGNET_SOURCES: ReadonlySet<MagnetSourceType> = new Set(["bar", "solenoid"]);
+const VALID_LORENTZ_MODES: ReadonlySet<LorentzFieldMode> = new Set([
+  "magnetic",
+  "electric",
+  "velocity-selector",
+]);
+const VALID_PARTICLE_PRESETS: ReadonlySet<LorentzParticlePreset> = new Set([
+  "electron",
+  "proton",
+  "alpha",
+  "custom",
+]);
+const VALID_GAS_PROCESSES: ReadonlySet<GasProcessType> = new Set([
+  "isochoric",
+  "isobaric",
+  "isothermal",
+  "adiabatic",
+]);
+
+export function createDefaultPhysicsEmThermoLabState(): PhysicsEmThermoLabState {
+  return {
+    activeTab: "fields",
+    fields: {
+      subMode: "electric",
+      magnetSource: "bar",
+      magnetFlipped: false,
+      charges: [
+        { id: "q1", x: 210, y: 160, qUc: 4 },
+        { id: "q2", x: 390, y: 160, qUc: -4 },
+      ],
+      probeX: 300,
+      probeY: 110,
+      compassX: 300,
+      compassY: 90,
+      showFieldLines: true,
+      showEquipotentials: true,
+      showVectors: true,
+    },
+    faraday: {
+      coilTurns: 5,
+      fieldStrengthT: 1.0,
+      magnetX: -0.7,
+      magnetFlipped: false,
+      autoOscillate: false,
+    },
+    lorentz: {
+      fieldMode: "magnetic",
+      particlePreset: "proton",
+      chargeE: 1,
+      massU: 1,
+      v0Kms: 180,
+      magneticB_mT: 25,
+      electricE_kVm: 20,
+    },
+    gas: {
+      processType: "isochoric",
+      moles: 1.5,
+      temperatureK: 300,
+      volumeL: 20,
+    },
+  };
+}
+
+export function deserializePhysicsEmThermoLabState(raw: unknown): PhysicsEmThermoLabState {
+  const defaults = createDefaultPhysicsEmThermoLabState();
+  const obj = asRecord(raw);
+  if (!obj) return defaults;
+
+  const activeTab: EmThermoExperimentTab =
+    typeof obj.activeTab === "string" &&
+    VALID_EM_THERMO_TABS.has(obj.activeTab as EmThermoExperimentTab)
+      ? (obj.activeTab as EmThermoExperimentTab)
+      : defaults.activeTab;
+
+  const fieldsRec = asRecord(obj.fields);
+  const faradayRec = asRecord(obj.faraday);
+  const lorentzRec = asRecord(obj.lorentz);
+  const gasRec = asRecord(obj.gas);
+
+  let charges = defaults.fields.charges;
+  if (Array.isArray(fieldsRec?.charges)) {
+    const parsed: PointChargeItem[] = [];
+    fieldsRec.charges.slice(0, 8).forEach((item, idx) => {
+      const rec = asRecord(item);
+      if (!rec) return;
+      parsed.push({
+        id: typeof rec.id === "string" && rec.id.trim() ? rec.id.trim() : `q${idx + 1}`,
+        x: clampNumber(rec.x, 300, 30, 570),
+        y: clampNumber(rec.y, 160, 30, 290),
+        qUc: clampNumber(rec.qUc, 2, -10, 10),
+      });
+    });
+    if (parsed.length > 0) charges = parsed;
+  }
+
+  return {
+    activeTab,
+    fields: {
+      subMode:
+        typeof fieldsRec?.subMode === "string" &&
+        VALID_EM_FIELD_MODES.has(fieldsRec.subMode as EmFieldSubMode)
+          ? (fieldsRec.subMode as EmFieldSubMode)
+          : defaults.fields.subMode,
+      magnetSource:
+        typeof fieldsRec?.magnetSource === "string" &&
+        VALID_MAGNET_SOURCES.has(fieldsRec.magnetSource as MagnetSourceType)
+          ? (fieldsRec.magnetSource as MagnetSourceType)
+          : defaults.fields.magnetSource,
+      magnetFlipped: fieldsRec?.magnetFlipped === true,
+      charges,
+      probeX: clampNumber(fieldsRec?.probeX, defaults.fields.probeX, 20, 580),
+      probeY: clampNumber(fieldsRec?.probeY, defaults.fields.probeY, 20, 300),
+      compassX: clampNumber(fieldsRec?.compassX, defaults.fields.compassX, 20, 580),
+      compassY: clampNumber(fieldsRec?.compassY, defaults.fields.compassY, 20, 300),
+      showFieldLines: fieldsRec?.showFieldLines !== false,
+      showEquipotentials: fieldsRec?.showEquipotentials !== false,
+      showVectors: fieldsRec?.showVectors !== false,
+    },
+    faraday: {
+      coilTurns: Math.round(clampNumber(faradayRec?.coilTurns, defaults.faraday.coilTurns, 1, 10)),
+      fieldStrengthT: clampNumber(faradayRec?.fieldStrengthT, defaults.faraday.fieldStrengthT, 0.2, 2.0),
+      magnetX: clampNumber(faradayRec?.magnetX, defaults.faraday.magnetX, -1, 1),
+      magnetFlipped: faradayRec?.magnetFlipped === true,
+      autoOscillate: faradayRec?.autoOscillate === true,
+    },
+    lorentz: {
+      fieldMode:
+        typeof lorentzRec?.fieldMode === "string" &&
+        VALID_LORENTZ_MODES.has(lorentzRec.fieldMode as LorentzFieldMode)
+          ? (lorentzRec.fieldMode as LorentzFieldMode)
+          : defaults.lorentz.fieldMode,
+      particlePreset:
+        typeof lorentzRec?.particlePreset === "string" &&
+        VALID_PARTICLE_PRESETS.has(lorentzRec.particlePreset as LorentzParticlePreset)
+          ? (lorentzRec.particlePreset as LorentzParticlePreset)
+          : defaults.lorentz.particlePreset,
+      chargeE: clampNumber(lorentzRec?.chargeE, defaults.lorentz.chargeE, -4, 4),
+      massU: clampNumber(lorentzRec?.massU, defaults.lorentz.massU, 0.0005, 12),
+      v0Kms: clampNumber(lorentzRec?.v0Kms, defaults.lorentz.v0Kms, 10, 500),
+      magneticB_mT: clampNumber(lorentzRec?.magneticB_mT, defaults.lorentz.magneticB_mT, 1, 100),
+      electricE_kVm: clampNumber(lorentzRec?.electricE_kVm, defaults.lorentz.electricE_kVm, 1, 100),
+    },
+    gas: {
+      processType:
+        typeof gasRec?.processType === "string" &&
+        VALID_GAS_PROCESSES.has(gasRec.processType as GasProcessType)
+          ? (gasRec.processType as GasProcessType)
+          : defaults.gas.processType,
+      moles: clampNumber(gasRec?.moles, defaults.gas.moles, 0.5, 5.0),
+      temperatureK: clampNumber(gasRec?.temperatureK, defaults.gas.temperatureK, 150, 900),
+      volumeL: clampNumber(gasRec?.volumeL, defaults.gas.volumeL, 5, 40),
+    },
+  };
+}
+
+/* ==========================================================================
+ * 8. 生物全系互动实验台状态工厂与容错反序列化
+ * ========================================================================== */
+
+const VALID_BIOLOGY_TABS: ReadonlySet<BiologyExperimentTab> = new Set([
+  "microscope",
+  "genetics",
+  "dna",
+  "enzyme-photo",
+]);
+const VALID_SPECIMENS: ReadonlySet<MicroscopeSpecimenId> = new Set([
+  "animal",
+  "plant",
+  "bacteria",
+  "onion-plasmolysis",
+]);
+const VALID_MAGS: ReadonlySet<MicroscopeObjectiveMag> = new Set([4, 10, 40, 100]);
+const VALID_TONICITIES: ReadonlySet<SolutionTonicity> = new Set([
+  "hypertonic",
+  "isotonic",
+  "hypotonic",
+]);
+const VALID_GENETICS_MODES: ReadonlySet<GeneticsCrossMode> = new Set([
+  "monohybrid",
+  "abo",
+  "dihybrid",
+]);
+const VALID_MUTATION_KINDS: ReadonlySet<DnaMutationKind> = new Set([
+  "none",
+  "substitution",
+  "insertion",
+  "deletion",
+]);
+const VALID_DNA_BASES: ReadonlySet<DnaBase> = new Set(["A", "T", "C", "G"]);
+const VALID_ENZYME_PHOTO_MODES: ReadonlySet<EnzymePhotoSubMode> = new Set([
+  "enzyme",
+  "photosynthesis",
+]);
+const VALID_INHIBITORS: ReadonlySet<EnzymeInhibitorType> = new Set([
+  "none",
+  "competitive",
+  "noncompetitive",
+]);
+
+export function createDefaultBiologyLabState(): BiologyLabState {
+  return {
+    activeTab: "microscope",
+    microscope: {
+      specimenId: "plant",
+      objectiveMag: 40,
+      coarseFocus: 50,
+      fineFocus: 50,
+      apertureBrightness: 80,
+      solutionTonicity: "isotonic",
+      selectedOrganelleId: "nucleus",
+    },
+    genetics: {
+      mode: "monohybrid",
+      parent1Genotype: "Aa",
+      parent2Genotype: "Aa",
+    },
+    dna: {
+      templateStrand: "TACGGACTACCGATT",
+      mutationKind: "none",
+      mutationIndex: 4,
+      mutationBase: "A",
+    },
+    enzymePhoto: {
+      subMode: "enzyme",
+      temperatureC: 37,
+      pH: 7.0,
+      substrateConc: 50,
+      inhibitor: "none",
+      lightIntensity: 60,
+      co2ConcPpm: 400,
+      photoTempC: 25,
+    },
+  };
+}
+
+export function deserializeBiologyLabState(raw: unknown): BiologyLabState {
+  const defaults = createDefaultBiologyLabState();
+  const obj = asRecord(raw);
+  if (!obj) return defaults;
+
+  const activeTab: BiologyExperimentTab =
+    typeof obj.activeTab === "string" &&
+    VALID_BIOLOGY_TABS.has(obj.activeTab as BiologyExperimentTab)
+      ? (obj.activeTab as BiologyExperimentTab)
+      : defaults.activeTab;
+
+  const mic = asRecord(obj.microscope);
+  const gen = asRecord(obj.genetics);
+  const dna = asRecord(obj.dna);
+  const ep = asRecord(obj.enzymePhoto);
+
+  const rawMag = Number(mic?.objectiveMag);
+  const objectiveMag: MicroscopeObjectiveMag = VALID_MAGS.has(rawMag as MicroscopeObjectiveMag)
+    ? (rawMag as MicroscopeObjectiveMag)
+    : defaults.microscope.objectiveMag;
+
+  const rawStrand =
+    typeof dna?.templateStrand === "string"
+      ? dna.templateStrand.toUpperCase().replace(/[^ATCG]/g, "").slice(0, 45)
+      : "";
+
+  return {
+    activeTab,
+    microscope: {
+      specimenId:
+        typeof mic?.specimenId === "string" &&
+        VALID_SPECIMENS.has(mic.specimenId as MicroscopeSpecimenId)
+          ? (mic.specimenId as MicroscopeSpecimenId)
+          : defaults.microscope.specimenId,
+      objectiveMag,
+      coarseFocus: clampNumber(mic?.coarseFocus, defaults.microscope.coarseFocus, 0, 100),
+      fineFocus: clampNumber(mic?.fineFocus, defaults.microscope.fineFocus, 0, 100),
+      apertureBrightness: clampNumber(
+        mic?.apertureBrightness,
+        defaults.microscope.apertureBrightness,
+        20,
+        100,
+      ),
+      solutionTonicity:
+        typeof mic?.solutionTonicity === "string" &&
+        VALID_TONICITIES.has(mic.solutionTonicity as SolutionTonicity)
+          ? (mic.solutionTonicity as SolutionTonicity)
+          : defaults.microscope.solutionTonicity,
+      selectedOrganelleId:
+        mic?.selectedOrganelleId === null
+          ? null
+          : typeof mic?.selectedOrganelleId === "string"
+            ? mic.selectedOrganelleId.slice(0, 32)
+            : defaults.microscope.selectedOrganelleId,
+    },
+    genetics: {
+      mode:
+        typeof gen?.mode === "string" && VALID_GENETICS_MODES.has(gen.mode as GeneticsCrossMode)
+          ? (gen.mode as GeneticsCrossMode)
+          : defaults.genetics.mode,
+      parent1Genotype:
+        typeof gen?.parent1Genotype === "string" && gen.parent1Genotype.trim()
+          ? gen.parent1Genotype.trim().slice(0, 12)
+          : defaults.genetics.parent1Genotype,
+      parent2Genotype:
+        typeof gen?.parent2Genotype === "string" && gen.parent2Genotype.trim()
+          ? gen.parent2Genotype.trim().slice(0, 12)
+          : defaults.genetics.parent2Genotype,
+    },
+    dna: {
+      templateStrand: rawStrand.length >= 3 ? rawStrand : defaults.dna.templateStrand,
+      mutationKind:
+        typeof dna?.mutationKind === "string" &&
+        VALID_MUTATION_KINDS.has(dna.mutationKind as DnaMutationKind)
+          ? (dna.mutationKind as DnaMutationKind)
+          : defaults.dna.mutationKind,
+      mutationIndex: Math.round(clampNumber(dna?.mutationIndex, defaults.dna.mutationIndex, 0, 44)),
+      mutationBase:
+        typeof dna?.mutationBase === "string" && VALID_DNA_BASES.has(dna.mutationBase as DnaBase)
+          ? (dna.mutationBase as DnaBase)
+          : defaults.dna.mutationBase,
+    },
+    enzymePhoto: {
+      subMode:
+        typeof ep?.subMode === "string" &&
+        VALID_ENZYME_PHOTO_MODES.has(ep.subMode as EnzymePhotoSubMode)
+          ? (ep.subMode as EnzymePhotoSubMode)
+          : defaults.enzymePhoto.subMode,
+      temperatureC: clampNumber(ep?.temperatureC, defaults.enzymePhoto.temperatureC, 0, 80),
+      pH: clampNumber(ep?.pH, defaults.enzymePhoto.pH, 1, 14),
+      substrateConc: clampNumber(ep?.substrateConc, defaults.enzymePhoto.substrateConc, 0, 100),
+      inhibitor:
+        typeof ep?.inhibitor === "string" &&
+        VALID_INHIBITORS.has(ep.inhibitor as EnzymeInhibitorType)
+          ? (ep.inhibitor as EnzymeInhibitorType)
+          : defaults.enzymePhoto.inhibitor,
+      lightIntensity: clampNumber(ep?.lightIntensity, defaults.enzymePhoto.lightIntensity, 0, 100),
+      co2ConcPpm: clampNumber(ep?.co2ConcPpm, defaults.enzymePhoto.co2ConcPpm, 50, 1200),
+      photoTempC: clampNumber(ep?.photoTempC, defaults.enzymePhoto.photoTempC, 5, 45),
+    },
+  };
+}
+
+/* ==========================================================================
+ * 9. 地理与天文互动实验台状态工厂与容错反序列化
+ * ========================================================================== */
+
+const VALID_GEO_TABS: ReadonlySet<GeoAstronomyExperimentTab> = new Set([
+  "earth-orbit",
+  "contour",
+  "circulation",
+  "timezone",
+]);
+const VALID_TERRAINS: ReadonlySet<ContourTerrainId> = new Set([
+  "peak",
+  "basin",
+  "ridge",
+  "valley",
+  "saddle",
+  "cliff",
+]);
+const VALID_CIRCULATION_LAYERS: ReadonlySet<CirculationLayerMode> = new Set([
+  "wind-belts",
+  "ocean-currents",
+  "plate-tectonics",
+]);
+
+export function createDefaultGeographyAstronomyLabState(): GeographyAstronomyLabState {
+  return {
+    activeTab: "earth-orbit",
+    earthOrbit: {
+      dayOfYear: 172,
+      obliquityDeg: 23.44,
+      observerLatDeg: 30,
+    },
+    contour: {
+      terrainId: "peak",
+      pointAX: 16,
+      pointAY: 52,
+      pointBX: 84,
+      pointBY: 48,
+    },
+    circulation: {
+      layerMode: "wind-belts",
+      seasonMonth: 7,
+      selectedFeatureId: "northeast-trade",
+    },
+    timezone: {
+      baseCityId: "beijing",
+      baseHour: 10,
+      baseMinute: 0,
+      baseDateStr: "2026-06-21",
+      destCityId: "new-york",
+      flightHours: 14,
+    },
+  };
+}
+
+export function deserializeGeographyAstronomyLabState(raw: unknown): GeographyAstronomyLabState {
+  const defaults = createDefaultGeographyAstronomyLabState();
+  const obj = asRecord(raw);
+  if (!obj) return defaults;
+
+  const activeTab: GeoAstronomyExperimentTab =
+    typeof obj.activeTab === "string" &&
+    VALID_GEO_TABS.has(obj.activeTab as GeoAstronomyExperimentTab)
+      ? (obj.activeTab as GeoAstronomyExperimentTab)
+      : defaults.activeTab;
+
+  const eo = asRecord(obj.earthOrbit);
+  const ct = asRecord(obj.contour);
+  const cc = asRecord(obj.circulation);
+  const tz = asRecord(obj.timezone);
+
+  const rawDate =
+    typeof tz?.baseDateStr === "string" && /^\d{4}-\d{2}-\d{2}$/.test(tz.baseDateStr)
+      ? tz.baseDateStr
+      : defaults.timezone.baseDateStr;
+
+  return {
+    activeTab,
+    earthOrbit: {
+      dayOfYear: Math.round(clampNumber(eo?.dayOfYear, defaults.earthOrbit.dayOfYear, 1, 365)),
+      obliquityDeg: clampNumber(eo?.obliquityDeg, defaults.earthOrbit.obliquityDeg, 0, 45),
+      observerLatDeg: clampNumber(eo?.observerLatDeg, defaults.earthOrbit.observerLatDeg, -90, 90),
+    },
+    contour: {
+      terrainId:
+        typeof ct?.terrainId === "string" && VALID_TERRAINS.has(ct.terrainId as ContourTerrainId)
+          ? (ct.terrainId as ContourTerrainId)
+          : defaults.contour.terrainId,
+      pointAX: clampNumber(ct?.pointAX, defaults.contour.pointAX, 5, 95),
+      pointAY: clampNumber(ct?.pointAY, defaults.contour.pointAY, 5, 95),
+      pointBX: clampNumber(ct?.pointBX, defaults.contour.pointBX, 5, 95),
+      pointBY: clampNumber(ct?.pointBY, defaults.contour.pointBY, 5, 95),
+    },
+    circulation: {
+      layerMode:
+        typeof cc?.layerMode === "string" &&
+        VALID_CIRCULATION_LAYERS.has(cc.layerMode as CirculationLayerMode)
+          ? (cc.layerMode as CirculationLayerMode)
+          : defaults.circulation.layerMode,
+      seasonMonth: Math.round(clampNumber(cc?.seasonMonth, defaults.circulation.seasonMonth, 1, 12)),
+      selectedFeatureId:
+        cc?.selectedFeatureId === null
+          ? null
+          : typeof cc?.selectedFeatureId === "string"
+            ? cc.selectedFeatureId.slice(0, 48)
+            : defaults.circulation.selectedFeatureId,
+    },
+    timezone: {
+      baseCityId:
+        typeof tz?.baseCityId === "string" && tz.baseCityId.trim()
+          ? tz.baseCityId.trim().slice(0, 32)
+          : defaults.timezone.baseCityId,
+      baseHour: Math.round(clampNumber(tz?.baseHour, defaults.timezone.baseHour, 0, 23)),
+      baseMinute: Math.round(clampNumber(tz?.baseMinute, defaults.timezone.baseMinute, 0, 59)),
+      baseDateStr: rawDate,
+      destCityId:
+        typeof tz?.destCityId === "string" && tz.destCityId.trim()
+          ? tz.destCityId.trim().slice(0, 32)
+          : defaults.timezone.destCityId,
+      flightHours: clampNumber(tz?.flightHours, defaults.timezone.flightHours, 1, 24),
     },
   };
 }

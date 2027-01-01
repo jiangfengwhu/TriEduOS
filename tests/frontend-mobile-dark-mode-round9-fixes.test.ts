@@ -114,38 +114,56 @@ describe("第 9 轮移动端与暗色模式 UX 修复回归验证", () => {
     expect(studentSchedSrc).toContain('stock="index-card" rules="none" seed="student-schedule-highlights"');
   });
 
-  it("【P1】3 处横向标签栏均接入 ScrollCueContainer 横向滚动提示", () => {
-    const files = [
+  it("【P1】横向标签栏防裁切：学生/教师使用 ScrollCueContainer，家长信箱 3 页签采用移动端三列等宽网格", () => {
+    const scrollCueFiles = [
       "src/client/features/student/StudentTextbooksView.tsx",
       "src/client/features/teacher/TeacherMessagesView.tsx",
-      "src/client/features/parent/ParentMessagesView.tsx",
     ];
-    for (const file of files) {
+    for (const file of scrollCueFiles) {
       const src = readClientFile(file);
       expect(src).toContain("ScrollCueContainer");
       expect(src).toContain('direction="horizontal"');
       expect(src).toContain('className="w-max max-w-none overflow-x-visible"');
     }
+
+    const parentMsgSrc = readClientFile("src/client/features/parent/ParentMessagesView.tsx");
+    expect(parentMsgSrc).toContain("grid w-full grid-cols-3");
+    expect(parentMsgSrc).not.toContain("w-max");
   });
 
   it("【P1】班级花名册分层分组列使用语义化 12px Badge，明暗主题高对比度", () => {
     const sprintCls = getRosterTierGroupBadgeClassName("冲刺提高组");
     expect(sprintCls).toContain("text-xs");
-    expect(sprintCls).toContain("text-blue-800");
-    expect(sprintCls).toContain("dark:text-blue-200");
+    expect(sprintCls).toContain("text-ink-you");
+    expect(sprintCls).toContain("bg-ink-you/10");
+    expect(sprintCls).toContain("dark:text-ink-you");
 
     const baseCls = getRosterTierGroupBadgeClassName("基础巩固组");
     expect(baseCls).toContain("text-xs");
-    expect(baseCls).toContain("text-amber-900");
-    expect(baseCls).toContain("dark:text-amber-200");
+    expect(baseCls).toContain("text-orange-text");
+    expect(baseCls).toContain("bg-orange-text/10");
+    expect(baseCls).toContain("dark:text-orange-text");
 
     const expCls = getRosterTierGroupBadgeClassName("进阶拓展组");
     expect(expCls).toContain("text-xs");
-    expect(expCls).toContain("text-emerald-900");
-    expect(expCls).toContain("dark:text-emerald-200");
+    expect(expCls).toContain("text-check-ink");
+    expect(expCls).toContain("bg-green/10");
+    expect(expCls).toContain("dark:text-green");
 
     const defaultCls = getRosterTierGroupBadgeClassName("A组");
     expect(defaultCls).toContain("text-xs");
     expect(defaultCls).toContain("text-ink");
+  });
+
+  it("【A11y】SidebarInset 渲染为语义中性 div，避免与 AppShell app-shell-main 形成双层嵌套 main 地标", () => {
+    const sidebarSrc = readClientFile("src/client/components/ui/sidebar.tsx");
+    expect(sidebarSrc).toContain('function SidebarInset({ className, ...props }: React.ComponentProps<"div">)');
+    expect(sidebarSrc).toMatch(/<div\s+data-slot="sidebar-inset"/);
+    expect(sidebarSrc).not.toMatch(/<main\b/);
+
+    const appShellSrc = readClientFile("src/client/features/shell/AppShell.tsx");
+    const mainTagMatches = appShellSrc.match(/<main\b/g) ?? [];
+    expect(mainTagMatches).toHaveLength(1);
+    expect(appShellSrc).toContain('data-testid="app-shell-main"');
   });
 });

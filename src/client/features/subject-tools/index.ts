@@ -2,6 +2,8 @@
  * TriEduOS 学科互动教具插件系统统一入口（仅导出轻量协议、注册表、编解码与宿主组件，严禁静态导出插件实现）。
  */
 export type {
+  BiologyExperimentTab,
+  BiologyLabState,
   BoardViewport,
   BuiltinSubjectToolId,
   ChemistrySolutionLabState,
@@ -10,10 +12,22 @@ export type {
   CircuitLabToolState,
   CircuitPresetId,
   CircuitSourceMode,
+  CirculationLayerMode,
+  ContourTerrainId,
+  DnaBase,
+  DnaMutationKind,
   ElementCategoryKey,
   ElementPhaseFilter,
+  EmFieldSubMode,
+  EmThermoExperimentTab,
+  EnzymeInhibitorType,
+  EnzymePhotoSubMode,
   FunctionCurveItem,
   FunctionGrapherToolState,
+  GasProcessType,
+  GeneticsCrossMode,
+  GeoAstronomyExperimentTab,
+  GeographyAstronomyLabState,
   GeometryFunctionBoardState,
   GeometryPresetId,
   GeometryShapeItem,
@@ -23,14 +37,22 @@ export type {
   GraphIntegralConfig,
   IndicatorId,
   LensType,
+  LorentzFieldMode,
+  LorentzParticlePreset,
+  MagnetSourceType,
   MechanicsExperimentTab,
+  MicroscopeObjectiveMag,
+  MicroscopeSpecimenId,
   OpticsExperimentTab,
   ParameterSliderItem,
   PeriodicTableToolState,
+  PhysicsEmThermoLabState,
   PhysicsMechanicsLabState,
   PhysicsOpticsLabState,
+  PointChargeItem,
   SciCalcHistoryItem,
   SoluteId,
+  SolutionTonicity,
   SubjectTag,
   SubjectToolContextProps,
   SubjectToolId,
@@ -46,18 +68,24 @@ export type {
 
 export {
   createCircuitPresetComponents,
+  createDefaultBiologyLabState,
   createDefaultChemistrySolutionLabState,
   createDefaultCircuitLabState,
   createDefaultFunctionGrapherState,
+  createDefaultGeographyAstronomyLabState,
   createDefaultGeometryBoardState,
   createDefaultPeriodicTableState,
+  createDefaultPhysicsEmThermoLabState,
   createDefaultPhysicsMechanicsLabState,
   createDefaultPhysicsOpticsLabState,
+  deserializeBiologyLabState,
   deserializeChemistrySolutionLabState,
   deserializeCircuitLabState,
   deserializeFunctionGrapherState,
+  deserializeGeographyAstronomyLabState,
   deserializeGeometryBoardState,
   deserializePeriodicTableState,
+  deserializePhysicsEmThermoLabState,
   deserializePhysicsMechanicsLabState,
   deserializePhysicsOpticsLabState,
   serializeToolStateSafe,
@@ -65,6 +93,7 @@ export {
 
 export {
   BUILTIN_SUBJECT_TOOL_IDS,
+  filterSubjectToolPluginsByTag,
   filterSubjectToolSlashCommands,
   getSubjectTagLabel,
   getSubjectToolPlugin,
@@ -72,9 +101,19 @@ export {
   normalizeSubjectTag,
   partitionSubjectToolPluginsBySubject,
   registerSubjectToolPlugin,
+  resolveCanonicalSubjectToolId,
+  SUBJECT_FILTER_TABS,
+  SUBJECT_TOOL_ID_ALIASES,
   unregisterSubjectToolPlugin,
   type PartitionedSubjectTools,
+  type SubjectFilterKey,
 } from "./registry";
+
+export {
+  buildSubjectToolCommands,
+  SUBJECT_TOOL_COMMAND_ALIASES,
+  type BuildSubjectToolCommandsOptions,
+} from "./command-palette";
 
 export {
   extractSubjectToolBlocks,
@@ -98,3 +137,18 @@ export {
   openSubjectToolWorkbench,
   type SubjectToolWorkbenchLaunchPayload,
 } from "./workbench-bus";
+export {
+  SubjectToolWorkspaceLayout,
+  type SubjectToolWorkspaceLayoutProps,
+} from "./SubjectToolWorkspaceLayout";
+export {
+  clientDeltaToMathDelta,
+  clientPointToMath,
+  clientPointToSvgPoint,
+  svgPointToMath,
+  useSvgCanvasInteraction,
+  type Point2D,
+  type SvgElementCoordinateSource,
+  type SvgScreenCtmLike,
+  type UseSvgCanvasInteractionOptions,
+} from "./useSvgCanvasInteraction";

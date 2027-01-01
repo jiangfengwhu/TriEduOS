@@ -509,3 +509,132 @@ func (r *TeacherWorkflowRepository) GetRubricTemplateByID(ctx context.Context, i
 	return item, nil
 }
 
+// ==================== 家校沟通快捷回复模板库（个人 & 校本共享） ====================
+
+type TeacherMessageTemplateItem struct {
+	ID            string `json:"id"`
+	SchoolID      string `json:"schoolId"`
+	CreatorUserID string `json:"creatorUserId"`
+	CreatorName   string `json:"creatorName,omitempty"`
+	Scope         string `json:"scope"` // "personal" | "school"
+	Category      string `json:"category"`
+	Title         string `json:"title"`
+	Content       string `json:"content"`
+	IsPinned      bool   `json:"isPinned"`
+	UsageCount    int    `json:"usageCount"`
+	CreatedAt     string `json:"createdAt"`
+	UpdatedAt     string `json:"updatedAt"`
+}
+
+type TeacherMessageTemplateFilter struct {
+	Scope    string // "all" | "personal" | "school"
+	Category string
+	Q        string
+}
+
+func scanMessageTemplate(row pgx.Row) (*TeacherMessageTemplateItem, error) {
+	var (
+		item        TeacherMessageTemplateItem
+		pinnedInt   int
+		ca, ua      time.Time
+		creatorName *string
+	)
+	if err := row.Scan(
+		&item.ID, &item.SchoolID, &item.CreatorUserID, &creatorName,
+		&item.Scope, &item.Category, &item.Title, &item.Content,
+		&pinnedInt, &item.UsageCount, &ca, &ua,
+	); err != nil {
+		return nil, err
+	}
+	if creatorName != nil {
+		item.CreatorName = *creatorName
+	}
+	item.IsPinned = pinnedInt == 1
+	item.CreatedAt = FormatISO(ca)
+	item.UpdatedAt = FormatISO(ua)
+	return &item, nil
+}
+
+func (r *TeacherWorkflowRepository) ListMessageTemplates(ctx context.Context, schoolID, userID string, f TeacherMessageTemplateFilter) ([]TeacherMessageTemplateItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	conds := []string{"mt.school_id = $1"}
+	args := []any{schoolID}
+	argIdx := 2
+
+	scope := strings.ToLower(strings.TrimSpace(f.Scope))
+	switch scope {
+	case "personal":
+		conds = append(conds, fmt.Sprintf("(mt.scope = 'personal' AND mt.creator_user_id = $%d)", argIdx))
+		args = append(args, userID)
+		argIdx++
+	case "school":
+		conds = append(conds, "mt.scope = 'school'")
+	default:
+		conds = append(conds, fmt.Sprintf("(mt.scope = 'school' OR (mt.scope = 'personal' AND mt.creator_user_id = $%d))", argIdx))
+		args = append(args, userID)
+		argIdx++
+	}
+
+	if cat := strings.ToLower(strings.TrimSpace(f.Category)); cat != "" && cat != "all" {
+		conds = append(conds, fmt.Sprintf("mt.category = $%d", argIdx))
+		args = append(args, cat)
+		argIdx++
+	}
+	if q := strings.TrimSpace(f.Q); q != "" {
+		conds = append(conds, fmt.Sprintf("(mt.title ILIKE $%d OR mt.content ILIKE $%d)", argIdx, argIdx))
+		args = append(args, "%"+q+"%")
+		argIdx++
+	}
+
+	query := fmt.Sprintf(`
+		SELECT mt.id, mt.school_id, mt.creator_user_id, u.display_name,
+		       mt.scope, mt.category, mt.title, mt.content,
+		       mt.is_pinned, mt.usage_count, mt.created_at, mt.updated_at
+		FROM teacher_message_templates mt
+		LEFT JOIN users u ON u.id = mt.creator_user_id
+		WHERE %s
+		ORDER BY mt.is_pinned DESC, mt.usage_count DESC, mt.updated_at DESC
+		LIMIT 200`, strings.Join(conds, " AND "))
+
+	rows, err := r.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, apierror.Internal("获取家校沟通模板列表失败")
+	}
+	defer rows.Close()
+
+	out := make([]TeacherMessageTemplateItem, 0)
+	for rows.Next() {
+		item, err := scanMessageTemplate(rows)
+		if err == nil {
+			out = append(out, *item)
+		}
+	}
+	return out, nil
+}
+
+func (r *TeacherWorkflowRepository) GetMessageTemplateByID(ctx context.Context, id string) (*TeacherMessageTemplateItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	item, err := scanMessageTemplate(r.pool.QueryRow(
+		ctx,
+		`SELECT mt.id, mt.school_id, mt.creator_user_id, u.display_name,
+		        mt.scope, mt.category, mt.title, mt.content,
+		        mt.is_pinned, mt.usage_count, mt.created_at, mt.updated_at
+		 FROM teacher_message_templates mt
+		 LEFT JOIN users u ON u.id = mt.creator_user_id
+		 WHERE mt.id = $1 LIMIT 1`,
+		id,
+	))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apierror.NotFound("NOT_FOUND", "家校沟通模板不存在")
+		}
+		return nil, apierror.Internal("获取家校沟通模板失败")
+	}
+	return item, nil
+}
+
+

@@ -3,10 +3,14 @@ package handler
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -106,6 +110,17 @@ func (m *memBillingStore) GetBillingOrder(_ context.Context, schoolID, orderID s
 	return &cp, nil
 }
 
+func (m *memBillingStore) GetBillingOrderByID(_ context.Context, orderID string) (*repository.SchoolBillingOrder, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	o, ok := m.orders[orderID]
+	if !ok {
+		return nil, nil
+	}
+	cp := o
+	return &cp, nil
+}
+
 func (m *memBillingStore) GetBillingOrderByNo(_ context.Context, orderNo string) (*repository.SchoolBillingOrder, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -134,18 +149,76 @@ func (m *memBillingStore) ListSchoolBillingOrders(_ context.Context, schoolID st
 	return out, nil
 }
 
-func (m *memBillingStore) SubmitOrderPaymentProof(_ context.Context, schoolID, orderID, proofRef, proofNote string) (*repository.SchoolBillingOrder, error) {
+func (m *memBillingStore) ListCorporatePOOrdersForReview(_ context.Context, filter repository.CorporatePOReviewFilter) ([]repository.SchoolBillingOrder, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]repository.SchoolBillingOrder, 0)
+	for i := len(m.orderList) - 1; i >= 0; i-- {
+		o := m.orders[m.orderList[i]]
+		if o.PaymentMethod != "corporate_po" {
+			continue
+		}
+		if filter.SchoolID != "" && o.SchoolID != filter.SchoolID {
+			continue
+		}
+		if filter.Status != "" && o.Status != filter.Status {
+			continue
+		}
+		out = append(out, o)
+		if filter.Limit > 0 && len(out) >= filter.Limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (m *memBillingStore) SubmitOrderPaymentProof(_ context.Context, schoolID, orderID, proofRef, proofNote, submittedBy string) (*repository.SchoolBillingOrder, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	o, ok := m.orders[orderID]
 	if !ok || o.SchoolID != schoolID {
 		return nil, apierror.Conflict("ORDER_STATE_INVALID", "订单不存在或状态异常")
 	}
+	now := time.Now().UTC().Format(time.RFC3339)
 	o.PaymentProofRef = proofRef
 	o.PaymentProofNote = proofNote
+	if submittedBy != "" {
+		sb := submittedBy
+		o.ProofSubmittedBy = &sb
+	}
+	o.ProofSubmittedAt = &now
+	o.ProofRejectionReason = ""
 	o.Status = "proof_submitted"
-	o.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	o.UpdatedAt = now
 	m.orders[orderID] = o
+	cp := o
+	return &cp, nil
+}
+
+func (m *memBillingStore) RejectOrderPaymentProof(_ context.Context, in repository.RejectOrderPaymentProofInput) (*repository.SchoolBillingOrder, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	o, ok := m.orders[in.OrderID]
+	if !ok || o.SchoolID != in.SchoolID || o.Status != "proof_submitted" {
+		return nil, apierror.Conflict("ORDER_STATE_INVALID", "订单不存在或当前不处于待财务核验状态")
+	}
+	ts := in.RejectedAt.UTC().Format(time.RFC3339)
+	rb := in.RejectedBy
+	o.Status = "proof_rejected"
+	o.ProofRejectedAt = &ts
+	o.ProofRejectedBy = &rb
+	o.ProofRejectionReason = in.Reason
+	o.FinanceReviewedBy = &rb
+	o.FinanceReviewedAt = &ts
+	o.ProofRejectionHistory = append(o.ProofRejectionHistory, repository.CorporateProofRejectionRecord{
+		RejectedAt:       ts,
+		RejectedBy:       in.RejectedBy,
+		RejectedByName:   in.RejectedByName,
+		Reason:           in.Reason,
+		RejectedProofRef: o.PaymentProofRef,
+	})
+	o.UpdatedAt = ts
+	m.orders[in.OrderID] = o
 	cp := o
 	return &cp, nil
 }
@@ -164,6 +237,17 @@ func (m *memBillingStore) CompleteBillingOrderAndApplyPlan(ctx context.Context, 
 	o.Status = "paid"
 	o.ProviderTradeNo = in.ProviderTradeNo
 	o.ConfirmedBy = &cb
+	if in.FinanceReviewedBy != "" {
+		frb := in.FinanceReviewedBy
+		o.FinanceReviewedBy = &frb
+	}
+	if in.FinanceReviewedAt != nil && !in.FinanceReviewedAt.IsZero() {
+		fra := in.FinanceReviewedAt.UTC().Format(time.RFC3339)
+		o.FinanceReviewedAt = &fra
+	}
+	if in.BankTransactionNo != "" {
+		o.BankTransactionNo = in.BankTransactionNo
+	}
 	o.PaidAt = &paidAt
 	o.PeriodStart = &pStart
 	o.PeriodEnd = &pEnd
@@ -175,6 +259,16 @@ func (m *memBillingStore) CompleteBillingOrderAndApplyPlan(ctx context.Context, 
 		vType = "invoice"
 	}
 	m.seq++
+	vPayload := map[string]any{
+		"orderNo":       o.OrderNo,
+		"paymentMethod": o.PaymentMethod,
+	}
+	if in.FinanceReviewedBy != "" {
+		vPayload["financeReviewedBy"] = in.FinanceReviewedBy
+	}
+	if in.BankTransactionNo != "" {
+		vPayload["bankTransactionNo"] = in.BankTransactionNo
+	}
 	v := repository.SchoolBillingVoucher{
 		ID:           fmt.Sprintf("vch_mem_%d", m.seq),
 		SchoolID:     in.SchoolID,
@@ -187,6 +281,7 @@ func (m *memBillingStore) CompleteBillingOrderAndApplyPlan(ctx context.Context, 
 		Currency:     o.Currency,
 		Status:       "issued",
 		IssuedAt:     paidAt,
+		Payload:      vPayload,
 		CreatedAt:    paidAt,
 	}
 	m.vouchers[o.ID] = append(m.vouchers[o.ID], v)
@@ -432,6 +527,10 @@ func (m *memBillingStore) ApplyDueScheduledPlanChanges(_ context.Context, now ti
 	return applied, nil
 }
 
+func (m *memBillingStore) SanitizeInvalidScheduledPlanChanges(_ context.Context) ([]repository.SanitizedScheduledPlanChange, error) {
+	return nil, nil
+}
+
 func (m *memBillingStore) UpdateOrderCheckoutSession(_ context.Context, schoolID, orderID, provider, providerTradeNo, checkoutURL string) (*repository.SchoolBillingOrder, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -467,6 +566,154 @@ func (m *memBillingStore) CancelBillingOrder(_ context.Context, schoolID, orderI
 	m.orders[orderID] = o
 	cp := o
 	return &cp, nil
+}
+
+func (m *memBillingStore) BeginBillingOrderRefund(_ context.Context, in repository.BeginBillingOrderRefundInput) (*repository.SchoolBillingOrder, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	o, ok := m.orders[in.OrderID]
+	if !ok || o.SchoolID != in.SchoolID {
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "账单订单不存在")
+	}
+	switch o.Status {
+	case "refunded":
+		return nil, apierror.Conflict("ORDER_ALREADY_REFUNDED", "该订单已完成退款，请勿重复操作")
+	case "refund_pending":
+		return nil, apierror.Conflict("ORDER_REFUND_IN_PROGRESS", "该订单退款正在处理中")
+	case "paid":
+	default:
+		return nil, apierror.Conflict("ORDER_REFUND_NOT_ALLOWED", "订单不是已支付状态")
+	}
+	now := in.RequestedAt.UTC()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if in.RefundWindow > 0 && o.PaidAt != nil {
+		if paidAt, err := time.Parse(time.RFC3339, *o.PaidAt); err == nil && now.Sub(paidAt) > in.RefundWindow {
+			return nil, apierror.Conflict("REFUND_WINDOW_EXPIRED", "超过退款窗口")
+		}
+	}
+	idemKey := strings.TrimSpace(o.RefundIdempotencyKey)
+	if idemKey == "" {
+		idemKey = strings.TrimSpace(in.RefundIdempotencyKey)
+	}
+	if idemKey == "" {
+		idemKey = "rfnd_ord_" + strings.TrimSpace(o.OrderNo)
+	}
+	reqAt := now.Format(time.RFC3339)
+	rb := in.RefundedBy
+	o.Status = "refund_pending"
+	o.RefundedBy = &rb
+	if in.RefundAmountCents > 0 {
+		o.RefundAmountCents = in.RefundAmountCents
+	} else {
+		o.RefundAmountCents = o.TotalCents
+	}
+	o.RefundReason = in.RefundReason
+	o.RefundIdempotencyKey = idemKey
+	o.RefundRequestedAt = &reqAt
+	o.UpdatedAt = reqAt
+	m.orders[in.OrderID] = o
+	cp := o
+	return &cp, nil
+}
+
+func (m *memBillingStore) CompleteBillingOrderRefund(ctx context.Context, in repository.RefundBillingOrderInput) (*repository.RefundBillingOrderResult, error) {
+	m.mu.Lock()
+	o, ok := m.orders[in.OrderID]
+	if !ok || o.SchoolID != in.SchoolID {
+		m.mu.Unlock()
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "账单订单不存在")
+	}
+	if o.Status == "refunded" {
+		m.mu.Unlock()
+		plan, _ := m.planStore.GetSchoolPlan(ctx, in.SchoolID)
+		cp := o
+		return &repository.RefundBillingOrderResult{Order: &cp, Plan: plan}, nil
+	}
+	if o.Status != "refund_pending" {
+		m.mu.Unlock()
+		return nil, apierror.Conflict("ORDER_REFUND_NOT_ALLOWED", "订单不处于退款处理中状态")
+	}
+	refAt := in.RefundedAt.UTC().Format(time.RFC3339)
+	if in.RefundedBy != "" {
+		rb := in.RefundedBy
+		o.RefundedBy = &rb
+	}
+	o.Status = "refunded"
+	o.RefundedAt = &refAt
+	if in.RefundAmountCents > 0 {
+		o.RefundAmountCents = in.RefundAmountCents
+	}
+	if in.RefundReason != "" {
+		o.RefundReason = in.RefundReason
+	}
+	if in.GatewayRefundID != "" {
+		o.GatewayRefundID = in.GatewayRefundID
+	}
+	o.UpdatedAt = refAt
+	m.orders[in.OrderID] = o
+
+	for i := range m.vouchers[in.OrderID] {
+		m.vouchers[in.OrderID][i].Status = "void"
+	}
+	m.mu.Unlock()
+
+	var plan *repository.SchoolPlan
+	if in.RollbackToFree {
+		plan, _ = m.planStore.UpsertSchoolPlan(ctx, repository.UpsertSchoolPlanInput{
+			SchoolID:               in.SchoolID,
+			PlanCode:               "free",
+			PlanName:               "校园免费版",
+			MaxSeats:               60,
+			DefaultDailyTokenLimit: 150000,
+			Status:                 "active",
+			BillingCycle:           "monthly",
+			Currency:               "CNY",
+			UpdatedBy:              in.RefundedBy,
+		})
+	}
+	cp := o
+	return &repository.RefundBillingOrderResult{Order: &cp, Plan: plan}, nil
+}
+
+func (m *memBillingStore) RollbackBillingOrderRefundPending(_ context.Context, schoolID, orderID string) (*repository.SchoolBillingOrder, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	o, ok := m.orders[orderID]
+	if !ok || o.SchoolID != schoolID || o.Status != "refund_pending" {
+		return nil, nil
+	}
+	o.Status = "paid"
+	o.RefundedBy = nil
+	o.RefundAmountCents = 0
+	o.RefundReason = ""
+	o.RefundIdempotencyKey = ""
+	o.RefundRequestedAt = nil
+	m.orders[orderID] = o
+	cp := o
+	return &cp, nil
+}
+
+func (m *memBillingStore) ListStaleRefundPendingOrders(_ context.Context, olderThan time.Time, limit int) ([]repository.SchoolBillingOrder, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]repository.SchoolBillingOrder, 0)
+	for _, o := range m.orders {
+		if o.Status != "refund_pending" {
+			continue
+		}
+		if o.RefundRequestedAt != nil {
+			if ts, err := time.Parse(time.RFC3339, *o.RefundRequestedAt); err == nil && ts.After(olderThan.UTC()) {
+				continue
+			}
+		}
+		out = append(out, o)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
 }
 
 func (m *memBillingStore) RefundBillingOrderAndRollbackPlan(ctx context.Context, in repository.RefundBillingOrderInput) (*repository.RefundBillingOrderResult, error) {
@@ -557,6 +804,120 @@ func (m *memBillingStore) ActivateFamilyAIPack(_ context.Context, in repository.
 		}
 	}
 	return nil, apierror.NotFound("ORDER_NOT_FOUND", "家庭加量包不存在")
+}
+
+func (m *memBillingStore) BeginFamilyAIPackRefund(_ context.Context, in repository.BeginFamilyAIPackRefundInput) (*repository.FamilyAIPack, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.familyPacks {
+		p := &m.familyPacks[i]
+		if p.ID == in.PackID && p.SchoolID == in.SchoolID && p.ParentUserID == in.ParentUserID {
+			switch p.Status {
+			case "refunded":
+				return nil, apierror.Conflict("ORDER_ALREADY_REFUNDED", "已完成退款")
+			case "refund_pending":
+				return nil, apierror.Conflict("FAMILY_PACK_REFUND_IN_PROGRESS", "退款处理中")
+			case "active":
+			default:
+				return nil, apierror.Conflict("FAMILY_PACK_REFUND_NOT_ALLOWED", "非生效状态")
+			}
+			if p.UsedTokens > 0 {
+				return nil, apierror.Conflict("FAMILY_PACK_ALREADY_USED", "家庭加量包已使用")
+			}
+			now := in.RequestedAt.UTC()
+			if now.IsZero() {
+				now = time.Now().UTC()
+			}
+			if in.RefundWindow > 0 && p.PaidAt != nil {
+				if paidAt, err := time.Parse(time.RFC3339, *p.PaidAt); err == nil && now.Sub(paidAt) > in.RefundWindow {
+					return nil, apierror.Conflict("REFUND_WINDOW_EXPIRED", "超过退款窗口")
+				}
+			}
+			idemKey := strings.TrimSpace(p.RefundIdempotencyKey)
+			if idemKey == "" {
+				idemKey = strings.TrimSpace(in.RefundIdempotencyKey)
+			}
+			if idemKey == "" {
+				idemKey = "rfnd_fpk_" + strings.TrimSpace(p.OrderNo)
+			}
+			reqAt := now.Format(time.RFC3339)
+			p.Status = "refund_pending"
+			p.RefundReason = in.RefundReason
+			p.RefundIdempotencyKey = idemKey
+			p.RefundRequestedAt = &reqAt
+			cp := *p
+			return &cp, nil
+		}
+	}
+	return nil, apierror.NotFound("ORDER_NOT_FOUND", "家庭加量包不存在")
+}
+
+func (m *memBillingStore) CompleteFamilyAIPackRefund(_ context.Context, in repository.RefundFamilyAIPackInput) (*repository.FamilyAIPack, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.familyPacks {
+		p := &m.familyPacks[i]
+		if p.ID == in.PackID && p.SchoolID == in.SchoolID && p.ParentUserID == in.ParentUserID {
+			if p.Status == "refunded" {
+				cp := *p
+				return &cp, nil
+			}
+			if p.Status != "refund_pending" {
+				return nil, apierror.Conflict("FAMILY_PACK_REFUND_NOT_ALLOWED", "不处于退款处理中状态")
+			}
+			refAt := in.RefundedAt.UTC().Format(time.RFC3339)
+			p.Status = "refunded"
+			p.RefundedAt = &refAt
+			if in.RefundReason != "" {
+				p.RefundReason = in.RefundReason
+			}
+			if in.GatewayRefundID != "" {
+				p.GatewayRefundID = in.GatewayRefundID
+			}
+			p.RemainingTokens = 0
+			cp := *p
+			return &cp, nil
+		}
+	}
+	return nil, apierror.NotFound("ORDER_NOT_FOUND", "家庭加量包不存在")
+}
+
+func (m *memBillingStore) RollbackFamilyAIPackRefundPending(_ context.Context, schoolID, parentUserID, packID string) (*repository.FamilyAIPack, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.familyPacks {
+		p := &m.familyPacks[i]
+		if p.ID == packID && p.SchoolID == schoolID && p.ParentUserID == parentUserID && p.Status == "refund_pending" {
+			p.Status = "active"
+			p.RefundReason = ""
+			p.RefundIdempotencyKey = ""
+			p.RefundRequestedAt = nil
+			cp := *p
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
+func (m *memBillingStore) ListStaleRefundPendingFamilyAIPacks(_ context.Context, olderThan time.Time, limit int) ([]repository.FamilyAIPack, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]repository.FamilyAIPack, 0)
+	for _, p := range m.familyPacks {
+		if p.Status != "refund_pending" {
+			continue
+		}
+		if p.RefundRequestedAt != nil {
+			if ts, err := time.Parse(time.RFC3339, *p.RefundRequestedAt); err == nil && ts.After(olderThan.UTC()) {
+				continue
+			}
+		}
+		out = append(out, p)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
 }
 
 func (m *memBillingStore) RefundFamilyAIPack(_ context.Context, in repository.RefundFamilyAIPackInput) (*repository.FamilyAIPack, error) {
@@ -842,7 +1203,8 @@ func TestSchoolBillingDualTrackAndFamilyAIPacksClosedLoop(t *testing.T) {
 		t.Fatalf("expected 404 when adminB queries sch_a voucher, got %d", wCrossVoucher.Code)
 	}
 
-	// 4. 对公采购单全流程：创建报价单 -> 上传付款回单 -> 确认生效至旗舰版 1000 席位
+	// 4. 对公采购单全流程：创建报价单 -> 上传付款回单 -> 拦截校管自确认(403) -> 平台财务驳回 -> 校管重提 -> 平台财务确认生效至旗舰版 1000 席位
+	platformFinanceBearer := msBearer("fin_platform_01", "", auth.RolePlatformFinance)
 	reqPO := httptest.NewRequest(http.MethodPost, "/api/admin/ai/billing/po", bytes.NewBufferString(`{"planCode":"campus_pro","billingCycle":"annual","seatCount":1000}`))
 	reqPO.Header.Set("Authorization", adminABearer)
 	reqPO.Header.Set("Content-Type", "application/json")
@@ -854,7 +1216,7 @@ func TestSchoolBillingDualTrackAndFamilyAIPacksClosedLoop(t *testing.T) {
 	var poResp service.SchoolCheckoutResponse
 	_ = json.Unmarshal(wPO.Body.Bytes(), &poResp)
 
-	reqProof := httptest.NewRequest(http.MethodPost, "/api/admin/ai/billing/orders/"+poResp.Order.ID+"/proof", bytes.NewBufferString(`{"proofRef":"ICBC-20261228-9988","proofNote":"学校财务对公转账回单"}`))
+	reqProof := httptest.NewRequest(http.MethodPost, "/api/admin/ai/billing/orders/"+poResp.Order.ID+"/proof", bytes.NewBufferString(`{"proofRef":"ICBC-BAD-001","proofNote":"首次上传回单"}`))
 	reqProof.Header.Set("Authorization", adminABearer)
 	reqProof.Header.Set("Content-Type", "application/json")
 	wProof := httptest.NewRecorder()
@@ -863,13 +1225,71 @@ func TestSchoolBillingDualTrackAndFamilyAIPacksClosedLoop(t *testing.T) {
 		t.Fatalf("POST proof status=%d body=%s", wProof.Code, wProof.Body.String())
 	}
 
-	reqConfirmPO := httptest.NewRequest(http.MethodPost, "/api/admin/ai/billing/orders/"+poResp.Order.ID+"/confirm", bytes.NewBufferString(`{}`))
-	reqConfirmPO.Header.Set("Authorization", adminABearer)
+	// 4a. 普通租户学校 admin 调用原确认接口与新平台财务接口一律返回 403，且不变更套餐
+	reqSelfConfirm := httptest.NewRequest(http.MethodPost, "/api/admin/ai/billing/orders/"+poResp.Order.ID+"/confirm", bytes.NewBufferString(`{}`))
+	reqSelfConfirm.Header.Set("Authorization", adminABearer)
+	reqSelfConfirm.Header.Set("Content-Type", "application/json")
+	wSelfConfirm := httptest.NewRecorder()
+	r.ServeHTTP(wSelfConfirm, reqSelfConfirm)
+	if wSelfConfirm.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when school admin self-confirms PO via legacy endpoint, got %d body=%s", wSelfConfirm.Code, wSelfConfirm.Body.String())
+	}
+
+	reqAdminHitPF := httptest.NewRequest(http.MethodPost, "/api/platform/finance/billing/corporate-orders/"+poResp.Order.ID+"/confirm", bytes.NewBufferString(`{"bankTransactionNo":"BANK-FAKE-1"}`))
+	reqAdminHitPF.Header.Set("Authorization", adminABearer)
+	reqAdminHitPF.Header.Set("Content-Type", "application/json")
+	wAdminHitPF := httptest.NewRecorder()
+	r.ServeHTTP(wAdminHitPF, reqAdminHitPF)
+	if wAdminHitPF.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when school admin calls platform finance confirm endpoint, got %d body=%s", wAdminHitPF.Code, wAdminHitPF.Body.String())
+	}
+
+	reqAdminQueue := httptest.NewRequest(http.MethodGet, "/api/platform/finance/billing/corporate-orders", nil)
+	reqAdminQueue.Header.Set("Authorization", adminABearer)
+	wAdminQueue := httptest.NewRecorder()
+	r.ServeHTTP(wAdminQueue, reqAdminQueue)
+	if wAdminQueue.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when school admin queries platform finance queue, got %d body=%s", wAdminQueue.Code, wAdminQueue.Body.String())
+	}
+
+	// 4b. 独立平台财务查看审核队列并驳回无效回单
+	reqPFQueue := httptest.NewRequest(http.MethodGet, "/api/platform/finance/billing/corporate-orders?status=proof_submitted", nil)
+	reqPFQueue.Header.Set("Authorization", platformFinanceBearer)
+	wPFQueue := httptest.NewRecorder()
+	r.ServeHTTP(wPFQueue, reqPFQueue)
+	if wPFQueue.Code != http.StatusOK || !bytes.Contains(wPFQueue.Body.Bytes(), []byte(poResp.Order.ID)) {
+		t.Fatalf("expected 200 platform finance queue containing PO, got %d body=%s", wPFQueue.Code, wPFQueue.Body.String())
+	}
+
+	reqReject := httptest.NewRequest(http.MethodPost, "/api/platform/finance/billing/corporate-orders/"+poResp.Order.ID+"/reject-proof", bytes.NewBufferString(`{"reason":"回单号模糊，请重新上传银行电子回单"}`))
+	reqReject.Header.Set("Authorization", platformFinanceBearer)
+	reqReject.Header.Set("Content-Type", "application/json")
+	wReject := httptest.NewRecorder()
+	r.ServeHTTP(wReject, reqReject)
+	if wReject.Code != http.StatusOK || !bytes.Contains(wReject.Body.Bytes(), []byte("proof_rejected")) {
+		t.Fatalf("POST reject-proof status=%d body=%s", wReject.Code, wReject.Body.String())
+	}
+
+	// 4c. 学校管理员重新上传有效回单，独立平台财务填写核验银行流水号确认生效
+	reqReProof := httptest.NewRequest(http.MethodPost, "/api/admin/ai/billing/orders/"+poResp.Order.ID+"/proof", bytes.NewBufferString(`{"proofRef":"ICBC-20261228-9988","proofNote":"学校财务对公转账回单（重传）"}`))
+	reqReProof.Header.Set("Authorization", adminABearer)
+	reqReProof.Header.Set("Content-Type", "application/json")
+	wReProof := httptest.NewRecorder()
+	r.ServeHTTP(wReProof, reqReProof)
+	if wReProof.Code != http.StatusOK {
+		t.Fatalf("POST resubmit proof status=%d body=%s", wReProof.Code, wReProof.Body.String())
+	}
+
+	reqConfirmPO := httptest.NewRequest(http.MethodPost, "/api/platform/finance/billing/corporate-orders/"+poResp.Order.ID+"/confirm", bytes.NewBufferString(`{"bankTransactionNo":"ICBC-TXN-20261228-998811","reviewNote":"已核对企业网银到账"}`))
+	reqConfirmPO.Header.Set("Authorization", platformFinanceBearer)
 	reqConfirmPO.Header.Set("Content-Type", "application/json")
 	wConfirmPO := httptest.NewRecorder()
 	r.ServeHTTP(wConfirmPO, reqConfirmPO)
 	if wConfirmPO.Code != http.StatusOK {
-		t.Fatalf("POST confirm PO status=%d body=%s", wConfirmPO.Code, wConfirmPO.Body.String())
+		t.Fatalf("POST platform finance confirm PO status=%d body=%s", wConfirmPO.Code, wConfirmPO.Body.String())
+	}
+	if !bytes.Contains(wConfirmPO.Body.Bytes(), []byte("fin_platform_01")) || !bytes.Contains(wConfirmPO.Body.Bytes(), []byte("ICBC-TXN-20261228-998811")) {
+		t.Fatalf("expected finance reviewer and bankTransactionNo in confirm response, got %s", wConfirmPO.Body.String())
 	}
 	planPro, _ := planStore.GetSchoolPlan(context.Background(), "sch_a")
 	if planPro == nil || planPro.PlanCode != "campus_pro" || planPro.MaxSeats != 1000 {
@@ -977,6 +1397,21 @@ func TestSchoolBillingDualTrackAndFamilyAIPacksClosedLoop(t *testing.T) {
 		t.Fatalf("POST preview status=%d body=%s", wPreview.Code, wPreview.Body.String())
 	}
 
+	// 预约期末变更拦截非法扩容与同档位免费续期（400）
+	for _, payload := range []string{
+		`{"cancelAtPeriodEnd":true,"targetPlanCode":"campus_pro","targetSeatLimit":50000}`,
+		`{"cancelAtPeriodEnd":true,"targetPlanCode":"campus_pro","targetSeatLimit":1000}`,
+	} {
+		reqBad := httptest.NewRequest(http.MethodPost, "/api/admin/ai/plan/schedule-change", bytes.NewBufferString(payload))
+		reqBad.Header.Set("Authorization", adminABearer)
+		reqBad.Header.Set("Content-Type", "application/json")
+		wBad := httptest.NewRecorder()
+		r.ServeHTTP(wBad, reqBad)
+		if wBad.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for invalid schedule-change payload %s, got status=%d body=%s", payload, wBad.Code, wBad.Body.String())
+		}
+	}
+
 	// 预约期末降级 + 撤销
 	reqSched := httptest.NewRequest(http.MethodPost, "/api/admin/ai/plan/schedule-change", bytes.NewBufferString(`{"cancelAtPeriodEnd":true,"targetPlanCode":"campus_standard","targetSeatLimit":500}`))
 	reqSched.Header.Set("Authorization", adminABearer)
@@ -1046,3 +1481,205 @@ func TestSchoolBillingDualTrackAndFamilyAIPacksClosedLoop(t *testing.T) {
 		t.Fatalf("POST parent family pack refund status=%d body=%s", wParRefund.Code, wParRefund.Body.String())
 	}
 }
+
+func TestPaymentWebhookRateLimitingByIPAndProvider(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	planStore := newMemSchoolPlanQuotaStore()
+	billingStore := newMemBillingStore(planStore)
+	gateway := service.NewMockSignedPaymentGateway("webhook-rl-secret")
+	billingSvc := service.NewBillingService(billingStore, gateway)
+
+	meteringStore := newQuotaMeStubStore()
+	meteringSvc := service.NewAIMeteringService(meteringStore)
+	defer func() { _ = meteringSvc.Shutdown(context.Background()) }()
+	authenticator := auth.NewAuthenticator(auth.DefaultSessionCookieName, &multiSchoolStubSessionStore{})
+
+	// 1. 验证客户端 IP 维度限流（2 req/min）触发 429 RATE_LIMITED 并返回 Retry-After
+	adminHandler := NewAIAdminHandler(meteringSvc, authenticator, false)
+	adminHandler.SetBillingService(billingSvc)
+	adminHandler.SetWebhookRateLimiters(
+		middleware.NewBoundedRateLimiter(2, time.Minute, 100),
+		middleware.NewBoundedRateLimiter(10, time.Minute, 100),
+	)
+
+	r := gin.New()
+	adminHandler.RegisterRoutes(r.Group("/api"))
+
+	body := []byte(`{"orderNo":"ORD-RL-1","providerTradeNo":"trd_rl_1","amountCents":100,"signature":"bad"}`)
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/api/billing/webhook/mock_gateway", bytes.NewReader(body))
+		req.RemoteAddr = "203.0.113.10:12345"
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("request %d expected 403 before rate limit, got %d body=%s", i+1, w.Code, w.Body.String())
+		}
+	}
+
+	reqLimited := httptest.NewRequest(http.MethodPost, "/api/billing/webhook/mock_gateway", bytes.NewReader(body))
+	reqLimited.RemoteAddr = "203.0.113.10:12345"
+	reqLimited.Header.Set("Content-Type", "application/json")
+	wLimited := httptest.NewRecorder()
+	r.ServeHTTP(wLimited, reqLimited)
+	if wLimited.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 RATE_LIMITED on 3rd request from same IP, got %d body=%s", wLimited.Code, wLimited.Body.String())
+	}
+	if !bytes.Contains(wLimited.Body.Bytes(), []byte("RATE_LIMITED")) {
+		t.Fatalf("expected RATE_LIMITED error code in response body, got %s", wLimited.Body.String())
+	}
+	if wLimited.Header().Get("Retry-After") == "" {
+		t.Fatalf("expected Retry-After header on 429 response")
+	}
+
+	// 不同客户端 IP 不应被前一个 IP 的限流桶拦截
+	reqOtherIP := httptest.NewRequest(http.MethodPost, "/api/billing/webhook/mock_gateway", bytes.NewReader(body))
+	reqOtherIP.RemoteAddr = "203.0.113.11:12345"
+	reqOtherIP.Header.Set("Content-Type", "application/json")
+	wOtherIP := httptest.NewRecorder()
+	r.ServeHTTP(wOtherIP, reqOtherIP)
+	if wOtherIP.Code != http.StatusForbidden {
+		t.Fatalf("expected different IP to bypass first IP bucket (403 invalid sig), got %d body=%s", wOtherIP.Code, wOtherIP.Body.String())
+	}
+
+	// 2. 验证 provider 维度独立限流（2 req/min）
+	adminHandler2 := NewAIAdminHandler(meteringSvc, authenticator, false)
+	adminHandler2.SetBillingService(billingSvc)
+	adminHandler2.SetWebhookRateLimiters(
+		middleware.NewBoundedRateLimiter(10, time.Minute, 100),
+		middleware.NewBoundedRateLimiter(2, time.Minute, 100),
+	)
+	r2 := gin.New()
+	adminHandler2.RegisterRoutes(r2.Group("/api"))
+
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/api/billing/webhook/stripe", bytes.NewReader(body))
+		req.RemoteAddr = fmt.Sprintf("198.51.100.%d:12345", i+1)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r2.ServeHTTP(w, req)
+		if w.Code == http.StatusTooManyRequests {
+			t.Fatalf("provider request %d unexpectedly rate limited: %s", i+1, w.Body.String())
+		}
+	}
+	reqProvLimited := httptest.NewRequest(http.MethodPost, "/api/billing/webhook/stripe", bytes.NewReader(body))
+	reqProvLimited.RemoteAddr = "198.51.100.99:12345"
+	reqProvLimited.Header.Set("Content-Type", "application/json")
+	wProvLimited := httptest.NewRecorder()
+	r2.ServeHTTP(wProvLimited, reqProvLimited)
+	if wProvLimited.Code != http.StatusTooManyRequests || wProvLimited.Header().Get("Retry-After") == "" {
+		t.Fatalf("expected 429 RATE_LIMITED with Retry-After for stripe provider bucket, got %d retry=%q body=%s",
+			wProvLimited.Code, wProvLimited.Header().Get("Retry-After"), wProvLimited.Body.String())
+	}
+
+	// 另一支付通道（alipay）不受 stripe 限流桶影响
+	reqOtherProv := httptest.NewRequest(http.MethodPost, "/api/billing/webhook/alipay", bytes.NewReader(body))
+	reqOtherProv.RemoteAddr = "198.51.100.100:12345"
+	reqOtherProv.Header.Set("Content-Type", "application/json")
+	wOtherProv := httptest.NewRecorder()
+	r2.ServeHTTP(wOtherProv, reqOtherProv)
+	if wOtherProv.Code == http.StatusTooManyRequests {
+		t.Fatalf("expected alipay provider bucket to remain independent of stripe, got 429")
+	}
+}
+
+func TestStripeWebhookRouteRejectsExpiredAndStaticSignaturesAndAcceptsValidTimestampedHeader(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	baseTime := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	currentTime := baseTime
+
+	planStore := newMemSchoolPlanQuotaStore()
+	billingStore := newMemBillingStore(planStore)
+	_, err := billingStore.CreateBillingOrder(context.Background(), repository.CreateBillingOrderInput{
+		SchoolID:        "sch_stripe",
+		OrderNo:         "ORD-STRIPE-HTTP-1",
+		PlanCode:        "campus_standard",
+		PlanName:        "校园标准版",
+		BillingCycle:    "annual",
+		SeatCount:       500,
+		DailyTokenLimit: 1000000,
+		TotalCents:      9900,
+		Currency:        "CNY",
+		PaymentMethod:   "online",
+		PaymentProvider: "stripe",
+		ProviderTradeNo: "cs_http_1",
+		Status:          "pending_payment",
+		BuyerUserID:     "adm_s",
+		BuyerName:       "王校长",
+	})
+	if err != nil {
+		t.Fatalf("CreateBillingOrder failed: %v", err)
+	}
+
+	stripeGW := service.NewStripePaymentGateway(service.StripeGatewayConfig{
+		SecretKey:        "sk_test_http",
+		WebhookSecret:    "whsec_http_strict",
+		WebhookTolerance: 5 * time.Minute,
+		Now:              func() time.Time { return currentTime },
+	})
+	billingSvc := service.NewBillingService(billingStore, stripeGW)
+
+	meteringStore := newQuotaMeStubStore()
+	meteringSvc := service.NewAIMeteringService(meteringStore)
+	defer func() { _ = meteringSvc.Shutdown(context.Background()) }()
+	authenticator := auth.NewAuthenticator(auth.DefaultSessionCookieName, &multiSchoolStubSessionStore{})
+
+	adminHandler := NewAIAdminHandler(meteringSvc, authenticator, false)
+	adminHandler.SetBillingService(billingSvc)
+
+	r := gin.New()
+	adminHandler.RegisterRoutes(r.Group("/api"))
+
+	// 1. 无时间戳静态 HMAC -> 403 INVALID_WEBHOOK_SIGNATURE
+	mac := hmac.New(sha256.New, []byte("whsec_http_strict"))
+	_, _ = mac.Write([]byte("ORD-STRIPE-HTTP-1|cs_http_1|9900"))
+	staticSig := hex.EncodeToString(mac.Sum(nil))
+	staticBody, _ := json.Marshal(service.PaymentWebhookInput{
+		OrderNo:         "ORD-STRIPE-HTTP-1",
+		ProviderTradeNo: "cs_http_1",
+		AmountCents:     9900,
+		Signature:       staticSig,
+	})
+	reqStatic := httptest.NewRequest(http.MethodPost, "/api/billing/webhook/stripe", bytes.NewReader(staticBody))
+	reqStatic.Header.Set("Content-Type", "application/json")
+	wStatic := httptest.NewRecorder()
+	r.ServeHTTP(wStatic, reqStatic)
+	if wStatic.Code != http.StatusForbidden || !bytes.Contains(wStatic.Body.Bytes(), []byte("INVALID_WEBHOOK_SIGNATURE")) {
+		t.Fatalf("expected 403 INVALID_WEBHOOK_SIGNATURE for static Stripe HMAC, got %d body=%s", wStatic.Code, wStatic.Body.String())
+	}
+
+	// 2. 超过 5 分钟时间窗的过期 t=...,v1=... 签名 -> 403 INVALID_WEBHOOK_SIGNATURE
+	validSigAtBase := stripeGW.SignWebhook("ORD-STRIPE-HTTP-1", "cs_http_1", 9900)
+	currentTime = baseTime.Add(6 * time.Minute)
+	expiredBody, _ := json.Marshal(service.PaymentWebhookInput{
+		OrderNo:         "ORD-STRIPE-HTTP-1",
+		ProviderTradeNo: "cs_http_1",
+		AmountCents:     9900,
+	})
+	reqExpired := httptest.NewRequest(http.MethodPost, "/api/billing/webhook/stripe", bytes.NewReader(expiredBody))
+	reqExpired.Header.Set("Content-Type", "application/json")
+	reqExpired.Header.Set("Stripe-Signature", validSigAtBase)
+	wExpired := httptest.NewRecorder()
+	r.ServeHTTP(wExpired, reqExpired)
+	if wExpired.Code != http.StatusForbidden || !bytes.Contains(wExpired.Body.Bytes(), []byte("INVALID_WEBHOOK_SIGNATURE")) {
+		t.Fatalf("expected 403 INVALID_WEBHOOK_SIGNATURE for expired Stripe signature, got %d body=%s", wExpired.Code, wExpired.Body.String())
+	}
+
+	// 3. 合法时间窗内的 Stripe-Signature 头 -> 200 OK 并激活学校套餐
+	currentTime = baseTime.Add(2 * time.Minute)
+	reqValid := httptest.NewRequest(http.MethodPost, "/api/billing/webhook/stripe", bytes.NewReader(expiredBody))
+	reqValid.Header.Set("Content-Type", "application/json")
+	reqValid.Header.Set("Stripe-Signature", validSigAtBase)
+	wValid := httptest.NewRecorder()
+	r.ServeHTTP(wValid, reqValid)
+	if wValid.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for valid timestamped Stripe webhook, got %d body=%s", wValid.Code, wValid.Body.String())
+	}
+	planAfter, _ := planStore.GetSchoolPlan(context.Background(), "sch_stripe")
+	if planAfter == nil || planAfter.PlanCode != "campus_standard" || planAfter.Status != "active" {
+		t.Fatalf("expected school plan activated after valid Stripe webhook, got %+v", planAfter)
+	}
+}
+

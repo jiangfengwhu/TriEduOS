@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   Check,
@@ -17,6 +17,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -27,7 +28,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useCloseOnRouteChange } from "@/hooks/use-close-on-route-change";
+import { isAbortLikeError } from "@/lib/abort";
+import { reportApiError } from "@/lib/errorReporter";
 import {
+  computeScaledImageLayoutSize,
   detectDocumentPreviewKind,
   extractFilenameFromUrlOrKey,
   formatFileSizeLabel,
@@ -101,6 +105,12 @@ export function InAppDocumentPreviewDialog({
   const [imgRotation, setImgRotation] = useState(0);
   const [imgFailed, setImgFailed] = useState(false);
   const [imgReloadNonce, setImgReloadNonce] = useState(0);
+  const [imgNaturalSize, setImgNaturalSize] = useState<{ width: number; height: number } | null>(null);
+  const [imgStageSize, setImgStageSize] = useState<{ width: number; height: number }>({
+    width: 720,
+    height: 480,
+  });
+  const imageStageRef = useRef<HTMLDivElement | null>(null);
 
   // Text / Markdown preview state
   const [textContent, setTextContent] = useState<string | null>(null);
@@ -120,8 +130,38 @@ export function InAppDocumentPreviewDialog({
     setImgZoom(100);
     setImgRotation(0);
     setImgFailed(false);
+    setImgNaturalSize(null);
     setCopiedText(false);
   }, [resolvedUrl, open]);
+
+  useEffect(() => {
+    if (!open || kind !== "image") return;
+    const syncStageSize = () => {
+      const el = imageStageRef.current;
+      if (!el) return;
+      const nextWidth = Math.max(240, el.clientWidth - 32);
+      const nextHeight = Math.max(220, el.clientHeight - 32);
+      setImgStageSize((prev) =>
+        prev.width === nextWidth && prev.height === nextHeight
+          ? prev
+          : { width: nextWidth, height: nextHeight },
+      );
+    };
+    syncStageSize();
+    window.addEventListener("resize", syncStageSize);
+    return () => window.removeEventListener("resize", syncStageSize);
+  }, [open, kind, resolvedUrl]);
+
+  const scaledImageLayout = imgNaturalSize
+    ? computeScaledImageLayoutSize({
+        naturalWidth: imgNaturalSize.width,
+        naturalHeight: imgNaturalSize.height,
+        stageWidth: imgStageSize.width,
+        stageHeight: imgStageSize.height,
+        zoomPercent: imgZoom,
+        rotationDeg: imgRotation,
+      })
+    : null;
 
   // Fetch inline text/markdown when applicable
   useEffect(() => {
@@ -138,12 +178,16 @@ export function InAppDocumentPreviewDialog({
     setTextTruncated(false);
 
     async function loadText() {
+      let httpStatus: number | undefined;
+      let requestId: string | undefined;
       try {
         const res = await fetch(resolvedUrl, {
           credentials: "include",
           signal: controller.signal,
         });
         if (!res.ok) {
+          httpStatus = res.status;
+          requestId = res.headers.get("x-request-id") ?? undefined;
           throw new Error(`HTTP ${res.status}`);
         }
         const raw = await res.text();
@@ -156,8 +200,23 @@ export function InAppDocumentPreviewDialog({
           setTextTruncated(false);
         }
       } catch (err) {
-        if (controller.signal.aborted) return;
-        setTextError(err instanceof Error ? err.message : "文本内容加载失败");
+        if (controller.signal.aborted || isAbortLikeError(err)) return;
+        const message = err instanceof Error ? err.message : "文本内容加载失败";
+        if (httpStatus === undefined || httpStatus >= 500) {
+          reportApiError({
+            path: resolvedUrl,
+            method: "GET",
+            status: httpStatus,
+            code:
+              httpStatus !== undefined
+                ? "DOCUMENT_TEXT_PREVIEW_HTTP_ERROR"
+                : "DOCUMENT_TEXT_PREVIEW_NETWORK_ERROR",
+            message,
+            requestId,
+            error: err,
+          });
+        }
+        setTextError(message);
       } finally {
         if (!controller.signal.aborted) {
           setTextLoading(false);
@@ -216,21 +275,27 @@ export function InAppDocumentPreviewDialog({
 
         <div className="min-h-0 flex-1 overflow-y-auto">
           {kind === "pdf" ? (
-            <Suspense
-              fallback={
-                <div className="flex flex-col items-center justify-center gap-2 py-16 text-xs text-ink-muted">
-                  <Loader2 className="size-6 animate-spin text-ink-you motion-reduce:animate-none" />
-                  <span>正在初始化站内 PDF 阅读器...</span>
-                </div>
-              }
+            <ErrorBoundary
+              variant="section"
+              scope="in-app-document-preview-pdf"
+              resetKeys={[resolvedUrl, initialPage, open]}
             >
-              <LazyInAppPdfViewer
-                url={resolvedUrl}
-                downloadUrl={resolvedDownloadUrl}
-                filename={resolvedFilename}
-                initialPage={initialPage}
-              />
-            </Suspense>
+              <Suspense
+                fallback={
+                  <div className="flex flex-col items-center justify-center gap-2 py-16 text-xs text-ink-muted">
+                    <Loader2 className="size-6 animate-spin text-ink-you motion-reduce:animate-none" />
+                    <span>正在初始化站内 PDF 阅读器...</span>
+                  </div>
+                }
+              >
+                <LazyInAppPdfViewer
+                  url={resolvedUrl}
+                  downloadUrl={resolvedDownloadUrl}
+                  filename={resolvedFilename}
+                  initialPage={initialPage}
+                />
+              </Suspense>
+            </ErrorBoundary>
           ) : kind === "image" ? (
             <div className="flex flex-col gap-3" data-testid="in-app-image-preview">
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-soft px-3 py-2">
@@ -298,9 +363,13 @@ export function InAppDocumentPreviewDialog({
                 </Button>
               </div>
 
-              <div className="flex max-h-[68vh] min-h-[280px] items-center justify-center overflow-auto rounded-sm border border-line-soft bg-paper-shade/40 p-4">
+              <div
+                ref={imageStageRef}
+                data-testid="in-app-image-stage"
+                className="flex max-h-[68vh] min-h-[280px] overflow-auto rounded-sm border border-line-soft bg-paper-shade/40 p-4"
+              >
                 {imgFailed ? (
-                  <div className="flex flex-col items-center justify-center gap-3 py-10 text-center text-xs text-ink-muted">
+                  <div className="m-auto flex flex-col items-center justify-center gap-3 py-10 text-center text-xs text-ink-muted">
                     <AlertCircle className="size-8 text-red" />
                     <span>图片加载失败，请重试或下载原文件查看。</span>
                     <div className="flex items-center gap-2">
@@ -310,6 +379,7 @@ export function InAppDocumentPreviewDialog({
                         variant="outline"
                         onClick={() => {
                           setImgFailed(false);
+                          setImgNaturalSize(null);
                           setImgReloadNonce((n) => n + 1);
                         }}
                       >
@@ -325,17 +395,62 @@ export function InAppDocumentPreviewDialog({
                     </div>
                   </div>
                 ) : (
-                  <img
-                    key={`${resolvedUrl}-${imgReloadNonce}`}
-                    src={resolvedUrl}
-                    alt={resolvedTitle}
-                    onError={() => setImgFailed(true)}
-                    className="max-h-[62vh] max-w-full rounded-sm object-contain transition-transform duration-150"
-                    style={{
-                      transform: `scale(${imgZoom / 100}) rotate(${imgRotation}deg)`,
-                      transformOrigin: "center center",
-                    }}
-                  />
+                  <div
+                    data-testid="in-app-image-layout-box"
+                    className="relative m-auto flex shrink-0 items-center justify-center"
+                    style={
+                      scaledImageLayout
+                        ? {
+                            width: `${scaledImageLayout.wrapperWidth}px`,
+                            height: `${scaledImageLayout.wrapperHeight}px`,
+                          }
+                        : undefined
+                    }
+                  >
+                    <img
+                      key={`${resolvedUrl}-${imgReloadNonce}`}
+                      src={resolvedUrl}
+                      alt={resolvedTitle}
+                      data-testid="in-app-image-element"
+                      onLoad={(e) => {
+                        const target = e.currentTarget;
+                        if (target.naturalWidth > 0 && target.naturalHeight > 0) {
+                          setImgNaturalSize({
+                            width: target.naturalWidth,
+                            height: target.naturalHeight,
+                          });
+                        }
+                        const stageEl = imageStageRef.current;
+                        if (stageEl) {
+                          setImgStageSize({
+                            width: Math.max(240, stageEl.clientWidth - 32),
+                            height: Math.max(220, stageEl.clientHeight - 32),
+                          });
+                        }
+                      }}
+                      onError={() => setImgFailed(true)}
+                      className={
+                        scaledImageLayout
+                          ? "block max-w-none shrink-0 rounded-sm object-contain transition-[width,height] duration-150"
+                          : "block max-h-[62vh] max-w-full rounded-sm object-contain"
+                      }
+                      style={
+                        scaledImageLayout
+                          ? {
+                              width: `${scaledImageLayout.imageWidth}px`,
+                              height: `${scaledImageLayout.imageHeight}px`,
+                              transform: imgRotation !== 0 ? `rotate(${imgRotation}deg)` : undefined,
+                              transformOrigin: "center center",
+                            }
+                          : imgRotation !== 0
+                            ? {
+                                transform: `rotate(${imgRotation}deg)`,
+                                transformOrigin: "center center",
+                              }
+                            : undefined
+                      }
+                    />
+                  </div>
                 )}
               </div>
             </div>

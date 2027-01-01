@@ -12,6 +12,7 @@ import (
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 // ToolRegistry manages declarative Agent tool registration, role-scoped discovery,
@@ -603,13 +604,40 @@ func CreateCardID() string {
 	return "card_" + ai.RandomHex(6)
 }
 
+const (
+	maxCompactSummaryStatusRunes      = 32
+	maxCompactSummaryTitleRunes       = 120
+	maxCompactSummaryBodyRunes        = 320
+	maxCompactSummaryMetricLabelRunes = 48
+	maxCompactSummaryMetricValueRunes = 64
+	maxCompactSummaryMetricUnitRunes  = 24
+	maxCompactSummaryItemTitleRunes   = 120
+)
+
+// sanitizeCompactSummaryField 对进入默认 LLMSummary 的单个业务字段执行控制字符清理、
+// 单行折叠、保留前缀中和、闭合定界标签转义与长度截断，防止多行伪造指令破坏摘要结构。
+func sanitizeCompactSummaryField(raw string, maxRunes int) string {
+	cleaned := textutil.SanitizeControlChars(raw)
+	cleaned = strings.Join(strings.Fields(cleaned), " ")
+	cleaned = textutil.NeutralizePredictablePrefixes(cleaned)
+	cleaned = textutil.EscapeUntrustedDelimiterTags(cleaned)
+	return textutil.TruncateRunesWithEllipsis(cleaned, maxRunes)
+}
+
 func BuildCompactLLMSummary(card ResultCard) string {
+	status := sanitizeCompactSummaryField(card.Status, maxCompactSummaryStatusRunes)
+	title := sanitizeCompactSummaryField(card.Title, maxCompactSummaryTitleRunes)
+	summary := sanitizeCompactSummaryField(card.Summary, maxCompactSummaryBodyRunes)
+
 	var parts []string
-	parts = append(parts, fmt.Sprintf("[%s] %s: %s", card.Status, card.Title, card.Summary))
+	parts = append(parts, fmt.Sprintf("[%s] %s: %s", status, title, summary))
 	if len(card.Metrics) > 0 {
 		mParts := make([]string, 0, len(card.Metrics))
 		for _, m := range card.Metrics {
-			mParts = append(mParts, fmt.Sprintf("%s=%v%s", m.Label, m.Value, m.Unit))
+			label := sanitizeCompactSummaryField(m.Label, maxCompactSummaryMetricLabelRunes)
+			val := sanitizeCompactSummaryField(fmt.Sprintf("%v", m.Value), maxCompactSummaryMetricValueRunes)
+			unit := sanitizeCompactSummaryField(m.Unit, maxCompactSummaryMetricUnitRunes)
+			mParts = append(mParts, fmt.Sprintf("%s=%s%s", label, val, unit))
 		}
 		parts = append(parts, "Metrics: "+strings.Join(mParts, ", "))
 	}
@@ -617,7 +645,7 @@ func BuildCompactLLMSummary(card ResultCard) string {
 		limit := min(len(card.Items), 5)
 		iParts := make([]string, 0, limit)
 		for _, it := range card.Items[:limit] {
-			iParts = append(iParts, it.Title)
+			iParts = append(iParts, sanitizeCompactSummaryField(it.Title, maxCompactSummaryItemTitleRunes))
 		}
 		parts = append(parts, "Items: "+strings.Join(iParts, " | "))
 	}

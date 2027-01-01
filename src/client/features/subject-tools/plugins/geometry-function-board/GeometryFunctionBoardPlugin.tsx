@@ -4,12 +4,14 @@ import {
   useRef,
   useState,
   type PointerEvent,
-  type WheelEvent,
 } from "react";
 import {
+  Box,
   Grid3X3,
+  Layers,
   Redo2,
   RotateCcw,
+  Sparkles,
   Trash2,
   Undo2,
   ZoomIn,
@@ -20,6 +22,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Paper } from "@/components/ui/paper";
 import { deserializeGeometryBoardState } from "../../state";
+import { SubjectToolWorkspaceLayout } from "../../SubjectToolWorkspaceLayout";
+import { useSvgCanvasInteraction } from "../../useSvgCanvasInteraction";
 import type {
   BoardViewport,
   FunctionCurveItem,
@@ -36,8 +40,14 @@ import {
   type LineEquation,
   type SolvedGeoEntry,
 } from "./geometry-engine";
-import { GEOMETRY_BOARD_PRESETS, getGeometryPresetState } from "./presets";
+import {
+  EXTENDED_GEOMETRY_PRESETS,
+  GEOMETRY_BOARD_PRESETS,
+  getGeometryPresetState,
+  type ExtendedGeometryPresetId,
+} from "./presets";
 import { compileSafeMathExpression } from "./safe-math-eval";
+import { SolidGeometry3DView } from "./SolidGeometry3DView";
 
 const SVG_WIDTH = 720;
 const SVG_HEIGHT = 460;
@@ -59,14 +69,24 @@ type GeoToolId =
   | "ray"
   | "circle-two-points"
   | "circle-radius"
+  | "arc-sector"
   | "polygon"
   | "perpendicular-bisector"
   | "angle-bisector"
   | "perpendicular-line"
   | "parallel-line"
+  | "tangent-line"
+  | "vector"
+  | "vector-add"
+  | "vector-sub"
+  | "vector-dot"
+  | "conic-ellipse"
+  | "conic-hyperbola"
+  | "conic-parabola"
   | "translated"
   | "rotated"
   | "reflected"
+  | "dilated"
   | "measure-distance"
   | "measure-angle"
   | "measure-polygon";
@@ -74,7 +94,7 @@ type GeoToolId =
 interface ToolMeta {
   id: GeoToolId;
   label: string;
-  group: "basic" | "construct" | "transform" | "measure";
+  group: "basic" | "construct" | "vector-conic" | "transform" | "measure";
   hint: string;
 }
 
@@ -86,6 +106,7 @@ const GEO_TOOLS: readonly ToolMeta[] = [
   { id: "ray", label: "射线", group: "basic", hint: "依次选择起点与经过点构造射线" },
   { id: "circle-two-points", label: "圆(两点)", group: "basic", hint: "先选圆心，再选圆上一点" },
   { id: "circle-radius", label: "圆(定半径)", group: "basic", hint: "选择圆心，按设定半径作圆" },
+  { id: "arc-sector", label: "弧/扇形", group: "basic", hint: "依次选择圆心、起始点、终止点构造扇形并测弧长面积" },
   { id: "polygon", label: "多边形", group: "basic", hint: "依次点击多个顶点，再点「闭合多边形」" },
   { id: "midpoint", label: "中点", group: "construct", hint: "选择 2 个点构造中点" },
   { id: "intersection", label: "交点", group: "construct", hint: "选择 2 个直线/线段/圆构造交点" },
@@ -93,9 +114,18 @@ const GEO_TOOLS: readonly ToolMeta[] = [
   { id: "angle-bisector", label: "角平分线", group: "construct", hint: "依次选择 3 个点 A-B-C 构造 ∠ABC 平分线" },
   { id: "perpendicular-line", label: "垂线", group: "construct", hint: "先选 1 个点，再选 1 条直线/线段/射线" },
   { id: "parallel-line", label: "平行线", group: "construct", hint: "先选 1 个点，再选 1 条直线/线段/射线" },
+  { id: "tangent-line", label: "圆的切线", group: "construct", hint: "先选圆外或圆上 1 个点，再选 1 个圆自动作切线" },
+  { id: "vector", label: "向量", group: "vector-conic", hint: "依次选择起点与终点构造向量" },
+  { id: "vector-add", label: "向量和 u+v", group: "vector-conic", hint: "依次选择 2 个向量构造合向量" },
+  { id: "vector-sub", label: "向量差 u-v", group: "vector-conic", hint: "依次选择 2 个向量构造差向量" },
+  { id: "vector-dot", label: "点积 u·v", group: "vector-conic", hint: "依次选择 2 个向量计算数量积" },
+  { id: "conic-ellipse", label: "椭圆", group: "vector-conic", hint: "依次选择焦点 F₁、焦点 F₂ 与椭圆上一点 P" },
+  { id: "conic-hyperbola", label: "双曲线", group: "vector-conic", hint: "依次选择焦点 F₁、焦点 F₂ 与双曲线上一点 P" },
+  { id: "conic-parabola", label: "抛物线", group: "vector-conic", hint: "先选焦点 F，再选准线（直线/线段）" },
   { id: "translated", label: "平移", group: "transform", hint: "先选源对象，再选向量起点与终点" },
   { id: "rotated", label: "旋转", group: "transform", hint: "先选源对象，再选旋转中心（角度在右侧调整）" },
   { id: "reflected", label: "轴对称", group: "transform", hint: "先选源对象，再选对称轴直线/线段" },
+  { id: "dilated", label: "位似缩放", group: "transform", hint: "先选源对象，再选位似中心（缩放比 k 在下方调整）" },
   { id: "measure-distance", label: "测距离", group: "measure", hint: "选择 2 个点测量距离" },
   { id: "measure-angle", label: "测角度", group: "measure", hint: "依次选择 3 个点 A-B-C 测量 ∠ABC" },
   { id: "measure-polygon", label: "测周长面积", group: "measure", hint: "点击任意多边形测量周长与面积" },
@@ -197,12 +227,19 @@ export function GeometryFunctionBoardPlugin({
     return parsed;
   });
 
+  const [boardMode, setBoardMode] = useState<"2d" | "3d">("2d");
+  const [activeExtendedPresetId, setActiveExtendedPresetId] =
+    useState<ExtendedGeometryPresetId | null>(null);
   const [activeTool, setActiveTool] = useState<GeoToolId>("move");
   const [pendingIds, setPendingIds] = useState<string[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [circleRadiusInput, setCircleRadiusInput] = useState("2.5");
   const [rotateAngleDeg, setRotateAngleDeg] = useState(60);
+  const [dilateScale, setDilateScale] = useState(1.5);
   const [showGrid, setShowGrid] = useState(true);
+  const [traceEnabled, setTraceEnabled] = useState(false);
+  const [tracedPointIds, setTracedPointIds] = useState<string[]>([]);
+  const [tracePaths, setTracePaths] = useState<Record<string, GeoPoint2D[]>>({});
   const [undoStack, setUndoStack] = useState<DynamicGeometryScene[]>([]);
   const [redoStack, setRedoStack] = useState<DynamicGeometryScene[]>([]);
 
@@ -285,20 +322,35 @@ export function GeometryFunctionBoardPlugin({
     [state.viewport.yMax, state.viewport.yMin],
   );
 
-  const clientToMath = useCallback(
-    (clientX: number, clientY: number): GeoPoint2D | null => {
-      if (!svgRef.current) return null;
-      const rect = svgRef.current.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return null;
-      const relX = (clientX - rect.left) / rect.width;
-      const relY = (clientY - rect.top) / rect.height;
-      return {
-        x: Number((state.viewport.xMin + relX * (state.viewport.xMax - state.viewport.xMin)).toFixed(2)),
-        y: Number((state.viewport.yMax - relY * (state.viewport.yMax - state.viewport.yMin)).toFixed(2)),
-      };
+  const handleZoom = useCallback(
+    (factor: number) => {
+      updateState((prev) => {
+        const cx = (prev.viewport.xMin + prev.viewport.xMax) / 2;
+        const cy = (prev.viewport.yMin + prev.viewport.yMax) / 2;
+        const halfW = Math.min(80, Math.max(1, ((prev.viewport.xMax - prev.viewport.xMin) / 2) * factor));
+        const halfH = Math.min(80, Math.max(1, ((prev.viewport.yMax - prev.viewport.yMin) / 2) * factor));
+        return {
+          ...prev,
+          viewport: {
+            xMin: Number((cx - halfW).toFixed(2)),
+            xMax: Number((cx + halfW).toFixed(2)),
+            yMin: Number((cy - halfH).toFixed(2)),
+            yMax: Number((cy + halfH).toFixed(2)),
+          },
+        };
+      });
     },
-    [state.viewport],
+    [updateState],
   );
+
+  const { clientToMath, clientDeltaToMath } = useSvgCanvasInteraction({
+    svgRef,
+    svgWidth: SVG_WIDTH,
+    svgHeight: SVG_HEIGHT,
+    viewport: state.viewport,
+    onWheelZoom: handleZoom,
+    precision: 2,
+  });
 
   // 网格刻度
   const gridTicks = useMemo(() => {
@@ -592,6 +644,148 @@ export function GeometryFunctionBoardPlugin({
       return;
     }
 
+    if (activeTool === "dilated") {
+      if (pendingIds.length === 0 && isTransformable(entry)) {
+        setPendingIds([id]);
+      } else if (pendingIds.length === 1 && isPt) {
+        addObjects([
+          {
+            id: `dil-${Date.now()}`,
+            kind: "dilated",
+            sourceId: pendingIds[0],
+            centerId: id,
+            scale: dilateScale,
+            label: `位似 k=${dilateScale}`,
+          },
+        ]);
+      }
+      return;
+    }
+
+    if (activeTool === "tangent-line") {
+      if (pendingIds.length === 0 && isPt) {
+        setPendingIds([id]);
+      } else if (pendingIds.length === 1 && entry.defined && entry.value?.type === "circle") {
+        const ts = Date.now();
+        addObjects([
+          {
+            id: `tan0-${ts}`,
+            kind: "tangent-line",
+            pointId: pendingIds[0],
+            circleId: id,
+            index: 0,
+            label: "切线₁",
+          },
+          {
+            id: `tan1-${ts + 1}`,
+            kind: "tangent-line",
+            pointId: pendingIds[0],
+            circleId: id,
+            index: 1,
+            label: "切线₂",
+          },
+        ]);
+      }
+      return;
+    }
+
+    if (activeTool === "arc-sector" && isPt) {
+      const next = [...pendingIds, id];
+      if (next.length < 3) setPendingIds(next);
+      else {
+        addObjects([
+          {
+            id: `arc-${Date.now()}`,
+            kind: "arc-sector",
+            centerId: next[0],
+            startPointId: next[1],
+            endPointId: next[2],
+            isSector: true,
+            label: "扇形",
+          },
+        ]);
+      }
+      return;
+    }
+
+    if (activeTool === "vector" && isPt) {
+      if (pendingIds.length === 0) setPendingIds([id]);
+      else if (pendingIds[0] !== id) {
+        addObjects([
+          {
+            id: `vec-${Date.now()}`,
+            kind: "vector",
+            fromId: pendingIds[0],
+            toId: id,
+            label: `v`,
+          },
+        ]);
+      }
+      return;
+    }
+
+    if (
+      (activeTool === "vector-add" || activeTool === "vector-sub" || activeTool === "vector-dot") &&
+      entry.defined &&
+      entry.value?.type === "vector"
+    ) {
+      if (pendingIds.length === 0) setPendingIds([id]);
+      else if (pendingIds[0] !== id) {
+        const op =
+          activeTool === "vector-add" ? "add" : activeTool === "vector-sub" ? "sub" : "dot";
+        const label = op === "add" ? "u+v" : op === "sub" ? "u-v" : "u·v";
+        addObjects([
+          {
+            id: `vop-${Date.now()}`,
+            kind: "vector-op",
+            op,
+            vec1Id: pendingIds[0],
+            vec2Id: id,
+            label,
+          },
+        ]);
+      }
+      return;
+    }
+
+    if ((activeTool === "conic-ellipse" || activeTool === "conic-hyperbola") && isPt) {
+      const next = [...pendingIds, id];
+      if (next.length < 3) setPendingIds(next);
+      else {
+        const conicType = activeTool === "conic-ellipse" ? "ellipse" : "hyperbola";
+        addObjects([
+          {
+            id: `conic-${Date.now()}`,
+            kind: "conic",
+            conicType,
+            focus1Id: next[0],
+            focus2Id: next[1],
+            pointOnConicId: next[2],
+            label: conicType === "ellipse" ? "椭圆" : "双曲线",
+          },
+        ]);
+      }
+      return;
+    }
+
+    if (activeTool === "conic-parabola") {
+      if (pendingIds.length === 0 && isPt) {
+        setPendingIds([id]);
+      } else if (pendingIds.length === 1 && isLineLike(entry)) {
+        addObjects([
+          {
+            id: `parab-${Date.now()}`,
+            kind: "conic",
+            conicType: "parabola",
+            focus1Id: pendingIds[0],
+            directrixLineId: id,
+            label: "抛物线",
+          },
+        ]);
+      }
+      return;
+    }
+
     if (activeTool === "measure-distance" && isPt) {
       if (pendingIds.length === 0) setPendingIds([id]);
       else if (pendingIds[0] !== id) {
@@ -664,6 +858,34 @@ export function GeometryFunctionBoardPlugin({
           ? { ...o, x: pt.x, y: pt.y }
           : o,
       );
+      if (traceEnabled) {
+        const nextSolved = solveGeometryScene({ objects: nextObjects });
+        const targetIds =
+          tracedPointIds.length > 0
+            ? tracedPointIds
+            : nextSolved.entries
+                .filter(
+                  (en) =>
+                    en.defined &&
+                    en.value?.type === "point" &&
+                    (en.object.id === draggingPointId || en.object.kind !== "free-point"),
+                )
+                .map((en) => en.object.id);
+        setTracePaths((prev) => {
+          const updated = { ...prev };
+          for (const pid of targetIds) {
+            const en = nextSolved.byId.get(pid);
+            if (!en?.defined || en.value?.type !== "point") continue;
+            const existing = updated[pid] ?? [];
+            const last = existing[existing.length - 1];
+            const cur = en.value.point;
+            if (!last || Math.hypot(cur.x - last.x, cur.y - last.y) > 0.05) {
+              updated[pid] = [...existing.slice(-260), cur];
+            }
+          }
+          return updated;
+        });
+      }
       updateState((prev) => ({
         ...prev,
         dynamicScene: { objects: nextObjects } as unknown as Record<string, unknown>,
@@ -671,22 +893,18 @@ export function GeometryFunctionBoardPlugin({
       return;
     }
 
-    if (panOrigin && svgRef.current) {
-      const rect = svgRef.current.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
+    if (panOrigin) {
       const dxPx = e.clientX - panOrigin.clientX;
       const dyPx = e.clientY - panOrigin.clientY;
-      const xSpan = panOrigin.viewport.xMax - panOrigin.viewport.xMin;
-      const ySpan = panOrigin.viewport.yMax - panOrigin.viewport.yMin;
-      const dxMath = (-dxPx / rect.width) * xSpan;
-      const dyMath = (dyPx / rect.height) * ySpan;
+      const delta = clientDeltaToMath(dxPx, dyPx, panOrigin.viewport);
+      if (!delta) return;
       updateState((prev) => ({
         ...prev,
         viewport: {
-          xMin: Number((panOrigin.viewport.xMin + dxMath).toFixed(2)),
-          xMax: Number((panOrigin.viewport.xMax + dxMath).toFixed(2)),
-          yMin: Number((panOrigin.viewport.yMin + dyMath).toFixed(2)),
-          yMax: Number((panOrigin.viewport.yMax + dyMath).toFixed(2)),
+          xMin: Number((panOrigin.viewport.xMin + delta.x).toFixed(2)),
+          xMax: Number((panOrigin.viewport.xMax + delta.x).toFixed(2)),
+          yMin: Number((panOrigin.viewport.yMin + delta.y).toFixed(2)),
+          yMax: Number((panOrigin.viewport.yMax + delta.y).toFixed(2)),
         },
       }));
     }
@@ -697,38 +915,39 @@ export function GeometryFunctionBoardPlugin({
     setPanOrigin(null);
   };
 
-  const handleZoom = (factor: number) => {
-    updateState((prev) => {
-      const cx = (prev.viewport.xMin + prev.viewport.xMax) / 2;
-      const cy = (prev.viewport.yMin + prev.viewport.yMax) / 2;
-      const halfW = Math.min(80, Math.max(1, ((prev.viewport.xMax - prev.viewport.xMin) / 2) * factor));
-      const halfH = Math.min(80, Math.max(1, ((prev.viewport.yMax - prev.viewport.yMin) / 2) * factor));
-      return {
-        ...prev,
-        viewport: {
-          xMin: Number((cx - halfW).toFixed(2)),
-          xMax: Number((cx + halfW).toFixed(2)),
-          yMin: Number((cy - halfH).toFixed(2)),
-          yMax: Number((cy + halfH).toFixed(2)),
-        },
-      };
-    });
-  };
-
-  const handleWheel = (e: WheelEvent<SVGSVGElement>) => {
-    e.preventDefault();
-    handleZoom(e.deltaY > 0 ? 1.15 : 0.85);
-  };
-
   const handleApplyPreset = (presetId: GeometryPresetId) => {
     if (isReadonly) return;
+    setActiveExtendedPresetId(null);
     setPendingIds([]);
     setSelectedId(null);
+    setTracePaths({});
     setUndoStack((u) => [...u.slice(-30), scene]);
     setRedoStack([]);
     const next = getGeometryPresetState(presetId);
     setState(next);
     onStateChange?.(next);
+  };
+
+  const handleApplyExtendedPreset = (presetId: ExtendedGeometryPresetId) => {
+    if (isReadonly) return;
+    const found = EXTENDED_GEOMETRY_PRESETS.find((p) => p.id === presetId);
+    if (!found) return;
+    setActiveExtendedPresetId(presetId);
+    setPendingIds([]);
+    setSelectedId(null);
+    setTracePaths({});
+    setUndoStack((u) => [...u.slice(-30), scene]);
+    setRedoStack([]);
+    const next = found.buildState();
+    setState(next);
+    onStateChange?.(next);
+  };
+
+  const handleTogglePointTrace = (pointId: string) => {
+    setTracedPointIds((prev) =>
+      prev.includes(pointId) ? prev.filter((id) => id !== pointId) : [...prev, pointId],
+    );
+    setTraceEnabled(true);
   };
 
   const handleDeleteObject = (id: string) => {
@@ -747,11 +966,57 @@ export function GeometryFunctionBoardPlugin({
       (e.value?.type === "measure-distance" ||
         e.value?.type === "measure-angle" ||
         e.value?.type === "measure-polygon" ||
+        e.value?.type === "measure-scalar" ||
+        e.value?.type === "arc-sector" ||
+        e.value?.type === "vector" ||
+        e.value?.type === "conic" ||
         (e.value?.type === "segment" && e.object.kind === "segment" && e.object.showLength)),
   );
+  const hasTracePoints = Object.keys(tracePaths).length > 0;
 
   return (
     <div className="space-y-3" data-testid="geometry-function-board-plugin">
+      {/* 2D 平面几何 / 3D 立体几何模式切换栏 */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-soft pb-2">
+        <div className="flex items-center gap-1.5" role="tablist" aria-label="几何画板维度切换">
+          <Button
+            type="button"
+            size="sm"
+            role="tab"
+            aria-selected={boardMode === "2d"}
+            variant={boardMode === "2d" ? "secondary" : "outline"}
+            data-testid="geo-mode-2d-btn"
+            onClick={() => setBoardMode("2d")}
+            className={`h-7 gap-1 px-2.5 text-xs ${boardMode === "2d" ? "border-ink-you font-bold" : ""}`}
+          >
+            <Layers className="size-3.5" />
+            <span>2D 平面几何</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            role="tab"
+            aria-selected={boardMode === "3d"}
+            variant={boardMode === "3d" ? "secondary" : "outline"}
+            data-testid="geo-mode-3d-btn"
+            onClick={() => setBoardMode("3d")}
+            className={`h-7 gap-1 px-2.5 text-xs ${boardMode === "3d" ? "border-ink-you font-bold" : ""}`}
+          >
+            <Box className="size-3.5" />
+            <span>3D 立体几何</span>
+          </Button>
+        </div>
+        <span className="text-xs text-ink-muted">
+          {boardMode === "2d"
+            ? "支持尺规作图、圆锥曲线、平面向量、位似变换与点轨迹追踪"
+            : "支持 8 种 K12 立体模型、动态平面截面与展开图折叠动画"}
+        </span>
+      </div>
+
+      {boardMode === "3d" ? (
+        <SolidGeometry3DView isReadonly={isReadonly} />
+      ) : (
+      <>
       {/* 经典 K12 几何教学预设栏 */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="几何教学预设">
@@ -760,10 +1025,26 @@ export function GeometryFunctionBoardPlugin({
               key={preset.id}
               type="button"
               size="sm"
-              variant={state.presetId === preset.id ? "secondary" : "outline"}
+              variant={
+                !activeExtendedPresetId && state.presetId === preset.id ? "secondary" : "outline"
+              }
               disabled={isReadonly}
               data-testid={`geo-preset-${preset.id}`}
               onClick={() => handleApplyPreset(preset.id)}
+              className="h-7 px-2.5 text-xs"
+            >
+              {preset.labelZh}
+            </Button>
+          ))}
+          {EXTENDED_GEOMETRY_PRESETS.map((preset) => (
+            <Button
+              key={preset.id}
+              type="button"
+              size="sm"
+              variant={activeExtendedPresetId === preset.id ? "secondary" : "outline"}
+              disabled={isReadonly}
+              data-testid={`geo-preset-${preset.id}`}
+              onClick={() => handleApplyExtendedPreset(preset.id)}
               className="h-7 px-2.5 text-xs"
             >
               {preset.labelZh}
@@ -874,6 +1155,45 @@ export function GeometryFunctionBoardPlugin({
                   <span className="font-mono font-bold text-ink">{rotateAngleDeg}°</span>
                 </label>
               ) : null}
+              {activeTool === "dilated" ? (
+                <label className="flex items-center gap-1">
+                  <span>位似系数 k</span>
+                  <input
+                    type="range"
+                    min={-3}
+                    max={3}
+                    step={0.25}
+                    value={dilateScale}
+                    onChange={(e) => setDilateScale(Number(e.target.value))}
+                    className="w-24 accent-ink-you"
+                  />
+                  <span className="font-mono font-bold text-ink">{dilateScale}</span>
+                </label>
+              ) : null}
+              <Button
+                type="button"
+                size="sm"
+                variant={traceEnabled ? "secondary" : "outline"}
+                aria-pressed={traceEnabled}
+                data-testid="geo-trace-toggle-btn"
+                onClick={() => setTraceEnabled((v) => !v)}
+                className={`h-6 gap-1 px-2 text-xs ${traceEnabled ? "border-ink-you font-bold" : ""}`}
+              >
+                <Sparkles className="size-3" />
+                <span>点轨迹{traceEnabled ? "已开启" : ""}</span>
+              </Button>
+              {hasTracePoints ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  data-testid="geo-clear-trace-btn"
+                  onClick={() => setTracePaths({})}
+                  className="h-6 px-2 text-xs text-red"
+                >
+                  清除轨迹
+                </Button>
+              ) : null}
               {activeTool === "polygon" && pendingIds.length >= 3 ? (
                 <Button
                   type="button"
@@ -901,7 +1221,10 @@ export function GeometryFunctionBoardPlugin({
       ) : null}
 
       {/* 主区域：宽幅动态几何画布 + 下方双栏度量与对象控制区 */}
-      <div className="space-y-4">
+      <SubjectToolWorkspaceLayout
+        controlsTestId="geo-controls-panel"
+        controlsClassName="gap-3"
+        stage={
         <div className="overflow-hidden rounded-sm border border-line-soft bg-paper">
           <div className="flex items-center justify-between border-b border-line-soft bg-paper-shade/40 px-3 py-1.5">
             <span
@@ -981,8 +1304,32 @@ export function GeometryFunctionBoardPlugin({
             onPointerMove={handleCanvasPointerMove}
             onPointerUp={handleCanvasPointerUp}
             onPointerLeave={handleCanvasPointerUp}
-            onWheel={handleWheel}
           >
+            <defs>
+              <marker
+                id="geo-vector-arrow"
+                viewBox="0 0 10 10"
+                refX="8.5"
+                refY="5"
+                markerWidth="6.5"
+                markerHeight="6.5"
+                orient="auto-start-reverse"
+              >
+                <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="var(--ll-marker, #d96b38)" />
+              </marker>
+              <marker
+                id="geo-vector-op-arrow"
+                viewBox="0 0 10 10"
+                refX="8.5"
+                refY="5"
+                markerWidth="6.5"
+                markerHeight="6.5"
+                orient="auto-start-reverse"
+              >
+                <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="var(--ll-green, #2f7d4d)" />
+              </marker>
+            </defs>
+
             {/* 严格对齐坐标网格 */}
             {showGrid ? (
               <g>
@@ -1034,6 +1381,26 @@ export function GeometryFunctionBoardPlugin({
               </g>
             ))}
 
+            {/* 0.5 点轨迹层 */}
+            {Object.entries(tracePaths).map(([pid, pts]) => {
+              if (pts.length < 2) return null;
+              const d = pts
+                .map((p, idx) => `${idx === 0 ? "M" : "L"}${toSvgX(p.x).toFixed(1)},${toSvgY(p.y).toFixed(1)}`)
+                .join(" ");
+              return (
+                <g key={`trace-${pid}`} data-testid={`geo-trace-${pid}`}>
+                  <path
+                    d={d}
+                    fill="none"
+                    stroke="var(--ll-marker, #d96b38)"
+                    strokeWidth={1.8}
+                    strokeOpacity={0.7}
+                    strokeDasharray="4 3"
+                  />
+                </g>
+              );
+            })}
+
             {/* 1. 多边形面层 */}
             {solved.entries.map((entry) => {
               if (!entry.defined || entry.value?.type !== "polygon") return null;
@@ -1043,7 +1410,8 @@ export function GeometryFunctionBoardPlugin({
               const isTransformed =
                 entry.object.kind === "translated" ||
                 entry.object.kind === "rotated" ||
-                entry.object.kind === "reflected";
+                entry.object.kind === "reflected" ||
+                entry.object.kind === "dilated";
               return (
                 <polygon
                   key={entry.object.id}
@@ -1091,7 +1459,112 @@ export function GeometryFunctionBoardPlugin({
               );
             })}
 
-            {/* 3. 直线、射线、线段层 */}
+            {/* 2.5 圆弧/扇形与圆锥曲线层 */}
+            {solved.entries.map((entry) => {
+              if (!entry.defined || !entry.value) return null;
+
+              if (entry.value.type === "arc-sector") {
+                const { center, radius, startAngleRad, sweepAngleRad, isSector, arcLength, sectorArea } =
+                  entry.value;
+                const steps = 44;
+                const arcPts: string[] = [];
+                for (let i = 0; i <= steps; i += 1) {
+                  const ang = startAngleRad + (sweepAngleRad * i) / steps;
+                  const px = center.x + radius * Math.cos(ang);
+                  const py = center.y + radius * Math.sin(ang);
+                  arcPts.push(`${toSvgX(px).toFixed(1)},${toSvgY(py).toFixed(1)}`);
+                }
+                const d = isSector
+                  ? `M${toSvgX(center.x).toFixed(1)},${toSvgY(center.y).toFixed(1)} L${arcPts.join(" L")} Z`
+                  : `M${arcPts.join(" L")}`;
+                const midAng = startAngleRad + sweepAngleRad / 2;
+                const lx = toSvgX(center.x + radius * 0.65 * Math.cos(midAng));
+                const ly = toSvgY(center.y + radius * 0.65 * Math.sin(midAng));
+                return (
+                  <g
+                    key={entry.object.id}
+                    className="cursor-pointer"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleObjectClick(entry);
+                    }}
+                  >
+                    <path
+                      d={d}
+                      fill={isSector ? "var(--ll-green, #2f7d4d)" : "none"}
+                      fillOpacity={isSector ? 0.16 : 0}
+                      stroke="var(--ll-green, #2f7d4d)"
+                      strokeWidth={2}
+                    />
+                    <text
+                      x={lx}
+                      y={ly}
+                      textAnchor="middle"
+                      fontSize={10}
+                      fill="var(--ll-green, #2f7d4d)"
+                      className="font-mono font-bold"
+                    >
+                      L={formatNum(arcLength)} S={formatNum(sectorArea)}
+                    </text>
+                  </g>
+                );
+              }
+
+              if (entry.value.type === "conic") {
+                const { branches, directrices } = entry.value;
+                return (
+                  <g
+                    key={entry.object.id}
+                    className="cursor-pointer"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleObjectClick(entry);
+                    }}
+                  >
+                    {directrices.map((dirLine, idx) => {
+                      const clipped = clipInfiniteLine(dirLine, state.viewport);
+                      if (!clipped) return null;
+                      return (
+                        <line
+                          key={`dir-${idx}`}
+                          x1={toSvgX(clipped[0].x)}
+                          y1={toSvgY(clipped[0].y)}
+                          x2={toSvgX(clipped[1].x)}
+                          y2={toSvgY(clipped[1].y)}
+                          stroke="var(--ll-ink-muted, #6f685e)"
+                          strokeWidth={1.15}
+                          strokeDasharray="5 4"
+                        />
+                      );
+                    })}
+                    {branches.map((branch, idx) => {
+                      if (branch.length < 2) return null;
+                      const d = branch
+                        .map(
+                          (p, i) =>
+                            `${i === 0 ? "M" : "L"}${toSvgX(p.x).toFixed(1)},${toSvgY(p.y).toFixed(1)}`,
+                        )
+                        .join(" ");
+                      return (
+                        <path
+                          key={`br-${idx}`}
+                          d={d}
+                          fill="none"
+                          stroke="var(--ll-ink-you, #2b5b84)"
+                          strokeWidth={2.2}
+                        />
+                      );
+                    })}
+                  </g>
+                );
+              }
+
+              return null;
+            })}
+
+            {/* 3. 直线、射线、线段与向量层 */}
             {solved.entries.map((entry) => {
               if (!entry.defined || !entry.value) return null;
               const isSelected =
@@ -1105,23 +1578,87 @@ export function GeometryFunctionBoardPlugin({
                   entry.object.kind === "angle-bisector" ||
                   entry.object.kind === "perpendicular-line" ||
                   entry.object.kind === "parallel-line";
+                const isTangent = entry.object.kind === "tangent-line";
+                const tp = entry.value.tangentPoint;
                 return (
-                  <line
+                  <g
                     key={entry.object.id}
-                    x1={toSvgX(clipped[0].x)}
-                    y1={toSvgY(clipped[0].y)}
-                    x2={toSvgX(clipped[1].x)}
-                    y2={toSvgY(clipped[1].y)}
-                    stroke={isSelected ? "var(--ll-red, #c94a3c)" : isAux ? "var(--ll-marker, #d96b38)" : "var(--ll-ink-you, #2b5b84)"}
-                    strokeWidth={isSelected ? 2.6 : 1.6}
-                    strokeDasharray={isAux ? "6 4" : undefined}
                     className="cursor-pointer"
                     onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
                       handleObjectClick(entry);
                     }}
-                  />
+                  >
+                    <line
+                      x1={toSvgX(clipped[0].x)}
+                      y1={toSvgY(clipped[0].y)}
+                      x2={toSvgX(clipped[1].x)}
+                      y2={toSvgY(clipped[1].y)}
+                      stroke={
+                        isSelected
+                          ? "var(--ll-red, #c94a3c)"
+                          : isAux || isTangent
+                            ? "var(--ll-marker, #d96b38)"
+                            : "var(--ll-ink-you, #2b5b84)"
+                      }
+                      strokeWidth={isSelected ? 2.6 : isTangent ? 1.9 : 1.6}
+                      strokeDasharray={isAux ? "6 4" : undefined}
+                    />
+                    {tp ? (
+                      <circle
+                        cx={toSvgX(tp.x)}
+                        cy={toSvgY(tp.y)}
+                        r={4}
+                        fill="var(--ll-marker, #d96b38)"
+                        stroke="var(--ll-paper, #f7f4ec)"
+                        strokeWidth={1.5}
+                      />
+                    ) : null}
+                  </g>
+                );
+              }
+
+              if (entry.value.type === "vector") {
+                const x1 = toSvgX(entry.value.from.x);
+                const y1 = toSvgY(entry.value.from.y);
+                const x2 = toSvgX(entry.value.to.x);
+                const y2 = toSvgY(entry.value.to.y);
+                const isOp = entry.object.kind === "vector-op";
+                const strokeColor = isSelected
+                  ? "var(--ll-red, #c94a3c)"
+                  : isOp
+                    ? "var(--ll-green, #2f7d4d)"
+                    : "var(--ll-marker, #d96b38)";
+                return (
+                  <g
+                    key={entry.object.id}
+                    className="cursor-pointer"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleObjectClick(entry);
+                    }}
+                  >
+                    <line
+                      x1={x1}
+                      y1={y1}
+                      x2={x2}
+                      y2={y2}
+                      stroke={strokeColor}
+                      strokeWidth={isSelected ? 3 : 2.3}
+                      markerEnd={isOp ? "url(#geo-vector-op-arrow)" : "url(#geo-vector-arrow)"}
+                    />
+                    <text
+                      x={(x1 + x2) / 2 + 6}
+                      y={(y1 + y2) / 2 - 6}
+                      fontSize={10.5}
+                      fill={strokeColor}
+                      className="font-mono font-bold"
+                    >
+                      {entry.object.label || "v"}({formatNum(entry.value.dx)},{formatNum(entry.value.dy)})
+                    </text>
+                  </g>
                 );
               }
 
@@ -1311,12 +1848,9 @@ export function GeometryFunctionBoardPlugin({
             })}
           </svg>
         </div>
-
-        {/* 下方宽屏双栏：实时度量与参数滑块 + 对象列表 */}
-        <div
-          data-testid="geo-controls-panel"
-          className="grid grid-cols-1 gap-3 lg:grid-cols-2"
-        >
+        }
+        controls={
+          <>
           {/* 兼容旧版参数滑块（如二次函数预设的 a/b/c） */}
           {state.parameters.length > 0 ? (
             <Paper stock="paper" seed="geo-legacy-params" className="space-y-2 p-3">
@@ -1422,6 +1956,75 @@ export function GeometryFunctionBoardPlugin({
                       </div>
                     );
                   }
+                  if (val.type === "arc-sector") {
+                    return (
+                      <div
+                        key={entry.object.id}
+                        className="space-y-0.5 rounded-sm border border-line-soft bg-paper/75 px-2.5 py-1.5 font-mono text-xs"
+                      >
+                        <div className="font-bold text-ink">
+                          {entry.object.label || "扇形/圆弧"} (r={formatNum(val.radius)})
+                        </div>
+                        <div className="flex items-center justify-between text-ink-soft tabular-nums">
+                          <span>弧长 L = {formatNum(val.arcLength)}</span>
+                          <span>面积 S = {formatNum(val.sectorArea)}</span>
+                        </div>
+                      </div>
+                    );
+                  }
+                  if (val.type === "vector") {
+                    return (
+                      <div
+                        key={entry.object.id}
+                        className="flex items-center justify-between rounded-sm border border-line-soft bg-paper/75 px-2.5 py-1.5 font-mono text-xs"
+                      >
+                        <span>
+                          向量 {entry.object.label || entry.object.id} ({formatNum(val.dx)},{" "}
+                          {formatNum(val.dy)})
+                        </span>
+                        <strong className="tabular-nums">|v|={formatNum(val.magnitude)}</strong>
+                      </div>
+                    );
+                  }
+                  if (val.type === "measure-scalar") {
+                    return (
+                      <div
+                        key={entry.object.id}
+                        className="flex items-center justify-between rounded-sm border border-line-soft bg-paper/75 px-2.5 py-1.5 font-mono text-xs"
+                      >
+                        <span>{entry.object.label || "数量积"}</span>
+                        <strong className="tabular-nums">{formatNum(val.value)}</strong>
+                      </div>
+                    );
+                  }
+                  if (val.type === "conic") {
+                    const conicName =
+                      val.conicType === "ellipse"
+                        ? "椭圆"
+                        : val.conicType === "hyperbola"
+                          ? "双曲线"
+                          : "抛物线";
+                    return (
+                      <div
+                        key={entry.object.id}
+                        className="space-y-0.5 rounded-sm border border-line-soft bg-paper/75 px-2.5 py-1.5 font-mono text-xs"
+                      >
+                        <div className="font-bold text-ink">
+                          {entry.object.label || conicName}
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-ink-soft tabular-nums">
+                          <span>e = {formatNum(val.eccentricity)}</span>
+                          {val.conicType === "parabola" ? (
+                            <span>p = {formatNum(val.a * 2)}</span>
+                          ) : (
+                            <span>
+                              a={formatNum(val.a)} b={formatNum(val.b)} c={formatNum(val.c)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  }
                   return null;
                 })}
               </div>
@@ -1453,24 +2056,41 @@ export function GeometryFunctionBoardPlugin({
                       <span className="text-ink-muted">{coordText}</span>
                     </span>
                     {!isReadonly ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        aria-label={`删除 ${label}`}
-                        onClick={() => handleDeleteObject(entry.object.id)}
-                        className="size-6 p-0 text-red"
-                      >
-                        <Trash2 className="size-3" />
-                      </Button>
+                      <div className="flex items-center gap-0.5">
+                        {entry.defined && entry.value?.type === "point" ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={tracedPointIds.includes(entry.object.id) ? "secondary" : "ghost"}
+                            aria-label={`追踪 ${label} 轨迹`}
+                            onClick={() => handleTogglePointTrace(entry.object.id)}
+                            className="h-6 px-1.5 text-xs"
+                          >
+                            轨迹
+                          </Button>
+                        ) : null}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          aria-label={`删除 ${label}`}
+                          onClick={() => handleDeleteObject(entry.object.id)}
+                          className="size-6 p-0 text-red"
+                        >
+                          <Trash2 className="size-3" />
+                        </Button>
+                      </div>
                     ) : null}
                   </div>
                 );
               })}
             </div>
           </Paper>
-        </div>
-      </div>
+          </>
+        }
+      />
+      </>
+      )}
     </div>
   );
 }

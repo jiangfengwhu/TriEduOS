@@ -5,13 +5,15 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/middleware"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
 // TermReportCardHandler exposes HTTP endpoints for term report cards across teacher, parent, and student roles.
 type TermReportCardHandler struct {
 	baseHandler
-	svc *service.TermReportCardService
+	svc      *service.TermReportCardService
+	governor *middleware.AIGovernor
 }
 
 // NewTermReportCardHandler constructs a TermReportCardHandler.
@@ -19,6 +21,24 @@ func NewTermReportCardHandler(svc *service.TermReportCardService, authenticator 
 	return &TermReportCardHandler{
 		baseHandler: newBaseHandler(authenticator, isProd),
 		svc:         svc,
+	}
+}
+
+// SetGovernor attaches the multi-dimensional AI quota & concurrency governance middleware.
+func (h *TermReportCardHandler) SetGovernor(gov *middleware.AIGovernor) {
+	if h == nil {
+		return
+	}
+	h.governor = gov
+}
+
+func (h *TermReportCardHandler) governMiddleware(endpoint string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if h.governor != nil {
+			h.governor.Middleware(endpoint)(c)
+			return
+		}
+		c.Next()
 	}
 }
 
@@ -32,7 +52,7 @@ func (h *TermReportCardHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/classes/:classId/report-cards", teacherOrAdmin, h.listClassReportCards)
 	api.POST("/classes/:classId/report-cards/generate", teacherOrAdmin, h.generateClassReportCards)
 	api.PUT("/classes/:classId/report-cards/:cardId", teacherOrAdmin, h.updateReportCardComment)
-	api.POST("/classes/:classId/report-cards/:cardId/ai-draft", teacherOrAdmin, h.draftReportCardCommentAI)
+	api.POST("/classes/:classId/report-cards/:cardId/ai-draft", teacherOrAdmin, h.governMiddleware("teacher.report_card.ai_draft"), h.draftReportCardCommentAI)
 	api.POST("/classes/:classId/report-cards/publish", teacherOrAdmin, h.publishReportCards)
 	api.POST("/classes/:classId/report-cards/:cardId/recall", teacherOrAdmin, h.recallReportCard)
 

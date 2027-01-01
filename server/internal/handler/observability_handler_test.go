@@ -86,7 +86,7 @@ func matchesStubScope(recordSchoolID, filterSchoolID, scope string) bool {
 		if filterSchoolID != "" {
 			return recordSchoolID == filterSchoolID || recordSchoolID == ""
 		}
-		return recordSchoolID == ""
+		return true
 	default:
 		if filterSchoolID != "" {
 			return recordSchoolID == filterSchoolID
@@ -827,6 +827,47 @@ func TestObservabilityHandlerPurePlatformSuperAdminSystemScope(t *testing.T) {
 		t.Fatalf("expected 200 for platform admin scope=system, got %d body=%s", wSys.Code, wSys.Body.String())
 	}
 
+	// 2b. Explicit scope=all for school-less platform admin -> 200 with both system and school groups + hasBoundSchool=false
+	reqAll := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/groups?scope=all", nil)
+	reqAll.Header.Set("Authorization", "Bearer platform-super-tok")
+	wAll := httptest.NewRecorder()
+	r.ServeHTTP(wAll, reqAll)
+	if wAll.Code != http.StatusOK {
+		t.Fatalf("expected 200 for platform admin scope=all, got %d body=%s", wAll.Code, wAll.Body.String())
+	}
+	var allResp struct {
+		Groups         []repository.ObservabilityErrorGroup `json:"groups"`
+		Total          int64                                `json:"total"`
+		Scope          string                               `json:"scope"`
+		HasBoundSchool bool                                 `json:"hasBoundSchool"`
+	}
+	if err := json.Unmarshal(wAll.Body.Bytes(), &allResp); err != nil {
+		t.Fatalf("unmarshal scope=all response: %v", err)
+	}
+	if allResp.Total != 2 || len(allResp.Groups) != 2 || allResp.Scope != repository.ErrorScopeAll || allResp.HasBoundSchool {
+		t.Fatalf("expected 2 cross-school+system groups with scope=all and hasBoundSchool=false, got %+v", allResp)
+	}
+
+	reqAllEvents := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/events?scope=all", nil)
+	reqAllEvents.Header.Set("Authorization", "Bearer platform-super-tok")
+	wAllEvents := httptest.NewRecorder()
+	r.ServeHTTP(wAllEvents, reqAllEvents)
+	if wAllEvents.Code != http.StatusOK {
+		t.Fatalf("expected 200 for platform admin events scope=all, got %d body=%s", wAllEvents.Code, wAllEvents.Body.String())
+	}
+	var allEventsResp struct {
+		Events         []repository.ObservabilityErrorEvent `json:"events"`
+		Total          int64                                `json:"total"`
+		Scope          string                               `json:"scope"`
+		HasBoundSchool bool                                 `json:"hasBoundSchool"`
+	}
+	if err := json.Unmarshal(wAllEvents.Body.Bytes(), &allEventsResp); err != nil {
+		t.Fatalf("unmarshal events scope=all response: %v", err)
+	}
+	if allEventsResp.Total != 2 || len(allEventsResp.Events) != 2 || allEventsResp.Scope != repository.ErrorScopeAll || allEventsResp.HasBoundSchool {
+		t.Fatalf("expected 2 cross-school+system events with scope=all and hasBoundSchool=false, got %+v", allEventsResp)
+	}
+
 	// 3. Explicit scope=school for school-less platform admin -> 403 SCHOOL_SCOPE_REQUIRED
 	reqSchool := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/groups?scope=school", nil)
 	reqSchool.Header.Set("Authorization", "Bearer platform-super-tok")
@@ -854,13 +895,13 @@ func TestObservabilityHandlerPurePlatformSuperAdminSystemScope(t *testing.T) {
 		t.Fatalf("expected 200 for platform admin PATCH system group, got %d body=%s", wSysPatch.Code, wSysPatch.Body.String())
 	}
 
-	// 5. Fail-closed: school-less platform admin cannot inspect or patch tenant school group -> 404
+	// 5. Pure whitelisted platform super-admin can inspect and patch tenant school group -> 200
 	reqTenantDetail := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/groups/"+sch1GroupID, nil)
 	reqTenantDetail.Header.Set("Authorization", "Bearer platform-super-tok")
 	wTenantDetail := httptest.NewRecorder()
 	r.ServeHTTP(wTenantDetail, reqTenantDetail)
-	if wTenantDetail.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 for school-less platform admin accessing tenant group detail, got %d body=%s", wTenantDetail.Code, wTenantDetail.Body.String())
+	if wTenantDetail.Code != http.StatusOK {
+		t.Fatalf("expected 200 for whitelisted school-less platform admin accessing tenant group detail, got %d body=%s", wTenantDetail.Code, wTenantDetail.Body.String())
 	}
 
 	reqTenantPatch := httptest.NewRequest(http.MethodPatch, "/api/v1/observability/errors/groups/"+sch1GroupID, strings.NewReader(`{"status":"ignored"}`))
@@ -868,8 +909,8 @@ func TestObservabilityHandlerPurePlatformSuperAdminSystemScope(t *testing.T) {
 	reqTenantPatch.Header.Set("Authorization", "Bearer platform-super-tok")
 	wTenantPatch := httptest.NewRecorder()
 	r.ServeHTTP(wTenantPatch, reqTenantPatch)
-	if wTenantPatch.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 for school-less platform admin patching tenant group, got %d body=%s", wTenantPatch.Code, wTenantPatch.Body.String())
+	if wTenantPatch.Code != http.StatusOK {
+		t.Fatalf("expected 200 for whitelisted school-less platform admin patching tenant group, got %d body=%s", wTenantPatch.Code, wTenantPatch.Body.String())
 	}
 
 	// 6. Non-whitelisted school-less admin still receives 403

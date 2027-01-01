@@ -632,5 +632,15 @@ func TestBuildErrorGroupWhereFailClosed(t *testing.T) {
 	if !strings.Contains(whereSchoolBound, "school_id = $1") || len(argsSchoolBound) != 1 || argsSchoolBound[0] != "sch_1" {
 		t.Fatalf("expected school_id = $1 for bound school scope, got where=%q args=%v", whereSchoolBound, argsSchoolBound)
 	}
+
+	whereAllPlatform, argsAllPlatform := buildErrorGroupWhere(ErrorGroupFilter{Scope: ErrorScopeAll, SchoolID: ""})
+	if whereAllPlatform != "" || len(argsAllPlatform) != 0 {
+		t.Fatalf("expected unrestricted where clause for pure platform super-admin scope=all, got where=%q args=%v", whereAllPlatform, argsAllPlatform)
+	}
+
+	whereAllBound, argsAllBound := buildErrorGroupWhere(ErrorGroupFilter{Scope: ErrorScopeAll, SchoolID: "sch_1"})
+	if !strings.Contains(whereAllBound, "(school_id = $1 OR school_id = '')") || len(argsAllBound) != 1 || argsAllBound[0] != "sch_1" {
+		t.Fatalf("expected (school_id = $1 OR school_id = '') for bound admin scope=all, got where=%q args=%v", whereAllBound, argsAllBound)
+	}
 }
 

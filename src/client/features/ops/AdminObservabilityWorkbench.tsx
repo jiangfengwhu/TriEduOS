@@ -209,6 +209,49 @@ export function formatObservabilitySourceLabel(source?: string): string {
   return source || "未知";
 }
 
+export function buildObservabilityTroubleshootingContext(
+  detail: ObservabilityErrorGroupDetailResponse,
+): string {
+  const { group, events } = detail;
+  const latestEvent = events[0];
+  const latestRequestId = events.find((ev) => ev.requestId?.trim())?.requestId?.trim() || "—";
+  const latestEventId = events.find((ev) => ev.eventId?.trim())?.eventId?.trim() || "—";
+  const release = group.releaseVersion?.trim() || "";
+  const symbolicateCmd = release
+    ? `node scripts/symbolicate-stack.mjs --maps dist/sourcemaps --release ${release} --repo-root . < stack.txt`
+    : "node scripts/symbolicate-stack.mjs --maps dist/sourcemaps --repo-root . < stack.txt";
+  const compStack = extractComponentStackFromEvents(events);
+
+  const lines = [
+    "=== TriEduOS 排障上下文 ===",
+    `Group ID: ${group.id}`,
+    `Fingerprint: ${group.fingerprint}`,
+    `状态: ${formatObservabilityStatusLabel(group.status)} (${group.status || "open"})`,
+    `来源: ${formatObservabilitySourceLabel(group.source)} (${group.source})`,
+    `错误类型: ${group.errorType}`,
+    `发布版本: ${release || "—"}`,
+    `路由: ${group.route || "/"}`,
+    `累计次数: ${group.occurrenceCount}`,
+    `受影响角色: ${(group.affectedRoles ?? []).join(", ") || "—"}`,
+    `最新 Request ID: ${latestRequestId}`,
+    `最新 Event ID: ${latestEventId}`,
+    `最近发生时间: ${latestEvent?.createdAt || group.lastSeenAt || "—"}`,
+    `SourceMap 还原命令: ${symbolicateCmd}`,
+    "",
+    "--- 错误消息 ---",
+    group.sampleMessage || group.normalizedMessage || "—",
+    "",
+    "--- 脱敏堆栈 (sampleStack) ---",
+    group.sampleStack?.trim() || "（无堆栈样本）",
+  ];
+
+  if (compStack) {
+    lines.push("", "--- 组件树堆栈 (componentStack) ---", compStack);
+  }
+
+  return lines.join("\n");
+}
+
 const DEFAULT_FILTERS: ObservabilityWorkbenchFilters = {
   scope: undefined,
   status: "open",
@@ -222,7 +265,7 @@ const DEFAULT_FILTERS: ObservabilityWorkbenchFilters = {
 };
 
 export interface AdminObservabilityWorkbenchProps {
-  quotasCount?: number;
+  hasBoundSchool?: boolean;
   guardWrite: (actionLabel: string) => boolean;
   onOpenErrorsTotalChange?: (total: number) => void;
 }
@@ -256,7 +299,7 @@ function formatFeedbackStatusLabel(status: UserFeedbackStatus): string {
 }
 
 export function AdminObservabilityWorkbench({
-  quotasCount = 0,
+  hasBoundSchool,
   guardWrite,
   onOpenErrorsTotalChange,
 }: AdminObservabilityWorkbenchProps) {
@@ -280,6 +323,8 @@ export function AdminObservabilityWorkbench({
     useState<FeedbackAttachment | null>(null);
   const [feedbackNoteInput, setFeedbackNoteInput] = useState("");
   const [mutatingFeedbackId, setMutatingFeedbackId] = useState<string | null>(null);
+  const [feedbackDeepLinkNotice, setFeedbackDeepLinkNotice] = useState<string | null>(null);
+  const handledDeepLinkFeedbackRef = useRef<string | null>(null);
 
   // Filter state (text inputs debounced by 300ms)
   const [filters, setFilters] = useState<ObservabilityWorkbenchFilters>(DEFAULT_FILTERS);
@@ -294,7 +339,11 @@ export function AdminObservabilityWorkbench({
   const [groupsTotal, setGroupsTotal] = useState(0);
   const [summary, setSummary] = useState<ObservabilityErrorGroupsSummary | null>(null);
   const [canAccessSystemScope, setCanAccessSystemScope] = useState(false);
-  const [resolvedScope, setResolvedScope] = useState<ObservabilityErrorScope>("school");
+  const [backendHasBoundSchool, setBackendHasBoundSchool] = useState<boolean | undefined>(undefined);
+  const effectiveHasBoundSchool = backendHasBoundSchool ?? hasBoundSchool;
+  const [resolvedScope, setResolvedScope] = useState<ObservabilityErrorScope>(
+    hasBoundSchool === false ? "system" : "school",
+  );
   const [loadingGroups, setLoadingGroups] = useState(false);
   const [groupsError, setGroupsError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -335,15 +384,67 @@ export function AdminObservabilityWorkbench({
   const urlSubView = useWorkspaceUrlSubView();
 
   useEffect(() => {
-    if (!urlSubView) return;
+    if (!urlSubView) {
+      handledDeepLinkFeedbackRef.current = null;
+      return;
+    }
     if (urlSubView.subview === "obs-error-group" && urlSubView.entityId) {
       setActiveGroupId((prev) => (prev === urlSubView.entityId ? prev : urlSubView.entityId ?? null));
     } else if (urlSubView.subview === "obs-feedback" && urlSubView.entityId) {
-      const matched = feedbackItems.find((item) => item.id === urlSubView.entityId);
-      if (matched && selectedFeedback?.id !== matched.id) {
-        setSelectedFeedback(matched);
-        setFeedbackNoteInput(matched.resolutionNote ?? "");
+      const targetId = urlSubView.entityId;
+      setSubView("feedback");
+      const matched = feedbackItems.find((item) => item.id === targetId);
+      if (matched) {
+        handledDeepLinkFeedbackRef.current = targetId;
+        setFeedbackDeepLinkNotice(null);
+        if (selectedFeedback?.id !== matched.id) {
+          setSelectedFeedback(matched);
+          setFeedbackNoteInput(matched.resolutionNote ?? "");
+        }
+        return;
       }
+      if (handledDeepLinkFeedbackRef.current === targetId || selectedFeedback?.id === targetId) {
+        return;
+      }
+      handledDeepLinkFeedbackRef.current = targetId;
+      const controller = new AbortController();
+      void (async () => {
+        try {
+          const maxPages = 5;
+          const pageLimit = 100;
+          for (let pageIdx = 0; pageIdx < maxPages; pageIdx += 1) {
+            const res = await fetchObservabilityFeedbackApi(
+              {
+                status: "all",
+                limit: pageLimit,
+                offset: pageIdx * pageLimit,
+              },
+              controller.signal,
+            );
+            const items = res.items ?? [];
+            const found = items.find((item) => item.id === targetId);
+            if (found) {
+              if (!controller.signal.aborted) {
+                setFeedbackDeepLinkNotice(null);
+                setSelectedFeedback(found);
+                setFeedbackNoteInput(found.resolutionNote ?? "");
+              }
+              return;
+            }
+            if (items.length < pageLimit || (pageIdx + 1) * pageLimit >= (res.total ?? 0)) {
+              break;
+            }
+          }
+          if (!controller.signal.aborted) {
+            setFeedbackDeepLinkNotice(`未在当前学校反馈工单中找到 ID 为「${targetId}」的工单，可能已被归档或无权限访问。`);
+          }
+        } catch (err) {
+          if (controller.signal.aborted) return;
+          const msg = err instanceof Error ? err.message : "加载指定反馈工单失败";
+          setFeedbackDeepLinkNotice(`无法定位反馈工单「${targetId}」：${msg}`);
+        }
+      })();
+      return () => controller.abort();
     }
   }, [feedbackItems, selectedFeedback?.id, urlSubView]);
 
@@ -408,9 +509,19 @@ export function AdminObservabilityWorkbench({
         setGroupsTotal(res.total ?? 0);
         setSummary(res.summary ?? null);
         setCanAccessSystemScope(Boolean(res.canAccessSystemScope));
-        const responseScope = (res as { scope?: ObservabilityErrorScope }).scope;
+        if (typeof res.hasBoundSchool === "boolean") {
+          setBackendHasBoundSchool(res.hasBoundSchool);
+        }
+        const nextHasBoundSchool =
+          typeof res.hasBoundSchool === "boolean" ? res.hasBoundSchool : hasBoundSchool;
+        const responseScope = res.scope;
         setResolvedScope(
-          resolveObservabilityDisplayScope(filters.scope, responseScope, nextGroups),
+          resolveObservabilityDisplayScope(
+            filters.scope,
+            responseScope,
+            nextGroups,
+            nextHasBoundSchool,
+          ),
         );
 
         const isDefaultOpenOverview =
@@ -441,7 +552,7 @@ export function AdminObservabilityWorkbench({
       });
 
     return () => controller.abort();
-  }, [filters, page, reloadNonce]);
+  }, [filters, hasBoundSchool, page, reloadNonce]);
 
   // Fetch group detail & paginated sampled events when Sheet is open
   useEffect(() => {
@@ -499,7 +610,10 @@ export function AdminObservabilityWorkbench({
         setEventsList(res.events ?? []);
         setEventsTotal(res.total ?? 0);
         setEventsSearched(true);
-        const responseScope = (res as { scope?: ObservabilityErrorScope }).scope;
+        if (typeof res.hasBoundSchool === "boolean") {
+          setBackendHasBoundSchool(res.hasBoundSchool);
+        }
+        const responseScope = res.scope;
         if (responseScope === "school" || responseScope === "system" || responseScope === "all") {
           setResolvedScope(responseScope);
         }
@@ -677,6 +791,23 @@ export function AdminObservabilityWorkbench({
     }
   };
 
+  const handleTraceRequestId = useCallback((reqId: string) => {
+    const trimmed = reqId.trim();
+    if (!trimmed) return;
+    setActiveGroupId(null);
+    setSubView("events");
+    setEventRequestId(trimmed);
+    setEventIdQuery("");
+    setEventReleaseFilter("");
+    setEventSourceFilter("all");
+    setDebouncedEventFilters({
+      requestId: trimmed,
+      eventId: "",
+      releaseVersion: "",
+    });
+    setEventsPage(1);
+  }, []);
+
   const groupsPagination = useMemo(
     () => getPaginationMeta(groupsTotal, page, OBSERVABILITY_PAGE_SIZE),
     [groupsTotal, page],
@@ -740,12 +871,12 @@ export function AdminObservabilityWorkbench({
         </IndexCard>
       </div>
 
-      <Paper stock="ledger" rules="ledger" seed="admin-diag-paper" className="space-y-4 p-5">
+      <Paper stock="paper" rules="none" seed="admin-diag-paper" className="space-y-4 p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="font-hand text-xl font-bold text-ink">管理员可观测性处置工作台</h3>
             <p className="text-xs text-ink-muted">
-              生效 AI 配额策略 {quotasCount} 条 · 支持多维筛选、堆栈抽屉排查、状态闭环与全链路事件追踪
+              支持多维筛选、主工作区堆栈排查、状态闭环与全链路事件追踪
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -767,7 +898,9 @@ export function AdminObservabilityWorkbench({
                   <SelectValue placeholder="选择范围" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="school">本校范围</SelectItem>
+                  {effectiveHasBoundSchool !== false ? (
+                    <SelectItem value="school">本校范围</SelectItem>
+                  ) : null}
                   <SelectItem value="system">系统与认证前</SelectItem>
                   <SelectItem value="all">全部范围</SelectItem>
                 </SelectContent>
@@ -1399,6 +1532,27 @@ export function AdminObservabilityWorkbench({
               </Button>
             </div>
 
+            {feedbackDeepLinkNotice ? (
+              <Paper
+                stock="slip"
+                edge="cut"
+                tilt={false}
+                seed="obs-feedback-deeplink-notice"
+                className="flex flex-wrap items-center justify-between gap-2 p-3 text-xs text-ink"
+                data-testid="obs-feedback-deeplink-notice"
+              >
+                <span>{feedbackDeepLinkNotice}</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setFeedbackDeepLinkNotice(null)}
+                >
+                  知道了
+                </Button>
+              </Paper>
+            ) : null}
+
             {feedbackError ? (
               <Paper stock="slip" edge="cut" tilt={false} seed="obs-feedback-error" className="p-4 text-sm text-red">
                 加载反馈工单失败：{feedbackError}
@@ -1771,15 +1925,32 @@ export function AdminObservabilityWorkbench({
                       <span className="truncate font-mono text-xs text-ink-muted">
                         Fingerprint: {detail.group.fingerprint}
                       </span>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => void handleCopyText(detail.group.fingerprint, "错误指纹")}
-                      >
-                        <Copy className="size-3.5" />
-                        <span>复制指纹</span>
-                      </Button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => void handleCopyText(detail.group.fingerprint, "错误指纹")}
+                        >
+                          <Copy className="size-3.5" />
+                          <span>复制指纹</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          data-testid="obs-copy-context-btn"
+                          onClick={() =>
+                            void handleCopyText(
+                              buildObservabilityTroubleshootingContext(detail),
+                              "排障上下文",
+                            )
+                          }
+                        >
+                          <Copy className="size-3.5" />
+                          <span>一键复制排障上下文</span>
+                        </Button>
+                      </div>
                     </div>
 
                     {detail.group.resolvedAt || detail.group.resolvedInRelease ? (
@@ -1878,10 +2049,46 @@ export function AdminObservabilityWorkbench({
                               </span>
                             </div>
                             <p className="break-words font-mono text-xs text-ink">{ev.message}</p>
-                            <div className="flex flex-wrap items-center gap-3 font-mono text-xs text-ink-muted">
+                            <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-ink-muted">
                               <span>route: {ev.route || "/"}</span>
-                              {ev.eventId ? <span>eventId: {ev.eventId}</span> : null}
-                              {ev.requestId ? <span>requestId: {ev.requestId}</span> : null}
+                              {ev.eventId ? (
+                                <span className="inline-flex items-center gap-1">
+                                  <span>eventId: {ev.eventId}</span>
+                                  <button
+                                    type="button"
+                                    className="inline-flex items-center rounded px-1 py-0.5 text-ink-muted transition-colors hover:bg-paper-shade hover:text-ink"
+                                    title="复制 Event ID"
+                                    aria-label={`复制 Event ID ${ev.eventId}`}
+                                    onClick={() => void handleCopyText(ev.eventId || "", "Event ID")}
+                                  >
+                                    <Copy className="size-3" />
+                                  </button>
+                                </span>
+                              ) : null}
+                              {ev.requestId ? (
+                                <span className="inline-flex items-center gap-1">
+                                  <span>requestId:</span>
+                                  <button
+                                    type="button"
+                                    className="underline decoration-dashed underline-offset-2 transition-colors hover:text-ink"
+                                    title="跳转到事件追踪检索此 Request ID"
+                                    onClick={() => handleTraceRequestId(ev.requestId || "")}
+                                  >
+                                    {ev.requestId}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="inline-flex items-center rounded px-1 py-0.5 text-ink-muted transition-colors hover:bg-paper-shade hover:text-ink"
+                                    title="复制 Request ID"
+                                    aria-label={`复制 Request ID ${ev.requestId}`}
+                                    onClick={() =>
+                                      void handleCopyText(ev.requestId || "", "Request ID")
+                                    }
+                                  >
+                                    <Copy className="size-3" />
+                                  </button>
+                                </span>
+                              ) : null}
                             </div>
                           </Paper>
                         ))}

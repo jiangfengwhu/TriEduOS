@@ -285,3 +285,70 @@ INSERT INTO user_sessions (id, user_id, token_hash, expires_at, revoked_at) VALU
 		t.Fatalf("optional auth without token: expected 200, got %d", w.Code)
 	}
 }
+
+type mapSessionResolver map[string]*AuthUser
+
+func (m mapSessionResolver) ResolveSession(_ context.Context, rawToken string) (*AuthUser, error) {
+	return m[rawToken], nil
+}
+
+func TestRequirePlatformFinanceMiddleware(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	sessions := mapSessionResolver{
+		"tok_school_admin": {ID: "adm_1", SchoolID: "sch_1", Email: "admin@school.edu", Role: "admin"},
+		"tok_pf_role":      {ID: "fin_1", SchoolID: "", Email: "fin@platform.edu", Role: RolePlatformFinance},
+		"tok_pf_allowlist": {ID: "ops_1", SchoolID: "sch_ops", Email: "finance-ops@platform.edu", Role: "admin"},
+	}
+	authenticator := NewAuthenticator(DefaultSessionCookieName, sessions)
+	authenticator.SetPlatformFinanceAllowlist([]string{"finance-ops@platform.edu"}, nil)
+
+	deniedCount := 0
+	r := gin.New()
+	r.GET("/finance", authenticator.RequirePlatformFinance(func(_ *gin.Context, _ *AuthUser) {
+		deniedCount++
+	}), func(c *gin.Context) {
+		u, _ := CurrentUser(c)
+		c.JSON(http.StatusOK, gin.H{"id": u.ID, "isPlatformFinance": u.IsPlatformFinance})
+	})
+
+	// Ordinary school admin -> 403 PLATFORM_FINANCE_FORBIDDEN
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/finance", nil)
+	req.Header.Set("Authorization", "Bearer tok_school_admin")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "PLATFORM_FINANCE_FORBIDDEN") || deniedCount != 1 {
+		t.Fatalf("school admin: expected 403 PLATFORM_FINANCE_FORBIDDEN and deniedCount=1, got status=%d denied=%d body=%s", w.Code, deniedCount, w.Body.String())
+	}
+
+	// Dedicated platform_finance role -> 200
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/finance", nil)
+	req.Header.Set("Authorization", "Bearer tok_pf_role")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"isPlatformFinance":true`) {
+		t.Fatalf("platform_finance role: expected 200, got %d body=%s", w.Code, w.Body.String())
+	}
+
+	// Explicit allowlist email -> 200
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/finance", nil)
+	req.Header.Set("Authorization", "Bearer tok_pf_allowlist")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"isPlatformFinance":true`) {
+		t.Fatalf("allowlist user: expected 200, got %d body=%s", w.Code, w.Body.String())
+	}
+
+	// Sandbox session -> 403
+	_, sbxToken, _, err := authenticator.IssueSandboxSession("teacher")
+	if err != nil {
+		t.Fatalf("IssueSandboxSession failed: %v", err)
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/finance", nil)
+	req.Header.Set("Authorization", "Bearer "+sbxToken)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("sandbox session: expected 403, got %d body=%s", w.Code, w.Body.String())
+	}
+}

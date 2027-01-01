@@ -135,6 +135,7 @@ function readViewportPriority(el: Element): number {
 function readSize(el: Element): [number, number] {
   const h = el as HTMLElement
   if (typeof h.offsetWidth === "number") return [h.offsetWidth, h.offsetHeight]
+  if (typeof el.getBoundingClientRect !== "function") return [0, 0]
   const r = el.getBoundingClientRect()
   return [r.width, r.height]
 }
@@ -384,7 +385,9 @@ function focusVisible(target: EventTarget | null): boolean {
 }
 
 function detectDir(el: Element): Dir | null {
-  const d = el.closest("[dir]")?.getAttribute("dir") ?? el.ownerDocument.documentElement.getAttribute("dir")
+  const d =
+    (typeof el.closest === "function" ? el.closest("[dir]")?.getAttribute("dir") : null) ??
+    el.ownerDocument?.documentElement?.getAttribute?.("dir")
   return d === "rtl" || d === "ltr" ? d : null
 }
 
@@ -423,7 +426,14 @@ export function useInkCore<P>(o: UseInkOptions<P>): UseInkCore {
           cleanups.push(() => el.removeEventListener(type, on))
         }
       }
-      if (lazyDecl.includes("focus") && el.contains(el.ownerDocument.activeElement) && focusVisible(el.ownerDocument.activeElement)) want("focus")
+      if (
+        lazyDecl.includes("focus") &&
+        typeof el.contains === "function" &&
+        el.contains(el.ownerDocument?.activeElement ?? null) &&
+        focusVisible(el.ownerDocument?.activeElement ?? null)
+      ) {
+        want("focus")
+      }
       if (!ctx.hasProvider) ensureInkDefs()
       return () => {
         for (const c of cleanups) c()

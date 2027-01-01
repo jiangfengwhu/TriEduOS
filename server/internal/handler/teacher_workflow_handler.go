@@ -52,6 +52,12 @@ func (h *TeacherWorkflowHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.DELETE("/teacher/rubric-templates/:id", teacherOrAdmin, h.deleteRubricTemplate)
 	api.POST("/teacher/rubric-templates/from-assignment", teacherOrAdmin, h.collectRubricFromAssignment)
 
+	// 家校沟通快捷回复模板库（个人 & 校本共享）
+	api.GET("/teacher/message-templates", teacherOrAdmin, h.listMessageTemplates)
+	api.POST("/teacher/message-templates", teacherOrAdmin, h.createMessageTemplate)
+	api.PUT("/teacher/message-templates/:id", teacherOrAdmin, h.updateMessageTemplate)
+	api.DELETE("/teacher/message-templates/:id", teacherOrAdmin, h.deleteMessageTemplate)
+
 	// Class Gradebook Weights
 	api.GET("/classes/:classId/gradebook/weights", teacherOrAdmin, h.getClassGradebookWeights)
 	api.PUT("/classes/:classId/gradebook/weights", teacherOrAdmin, h.updateClassGradebookWeights)
@@ -257,6 +263,74 @@ func (h *TeacherWorkflowHandler) collectRubricFromAssignment(c *gin.Context) {
 	}
 	item, err := h.svc.CollectRubricFromAssignment(c.Request.Context(), user, in)
 	h.writeJSON(c, http.StatusCreated, gin.H{"template": item}, err)
+}
+
+func (h *TeacherWorkflowHandler) listMessageTemplates(c *gin.Context) {
+	user := h.currentUser(c)
+	items, err := h.svc.ListMessageTemplates(c.Request.Context(), user, repository.TeacherMessageTemplateFilter{
+		Scope:    c.Query("scope"),
+		Category: c.Query("category"),
+		Q:        c.Query("q"),
+	})
+	h.writeJSON(c, http.StatusOK, gin.H{"templates": items}, err)
+}
+
+func (h *TeacherWorkflowHandler) createMessageTemplate(c *gin.Context) {
+	user := h.currentUser(c)
+	var in service.MessageTemplateInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	item, err := h.svc.CreateMessageTemplate(c.Request.Context(), user, in)
+	h.writeJSON(c, http.StatusCreated, gin.H{"template": item}, err)
+}
+
+func (h *TeacherWorkflowHandler) updateMessageTemplate(c *gin.Context) {
+	user := h.currentUser(c)
+	var in service.MessageTemplateInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	item, err := h.svc.UpdateMessageTemplate(c.Request.Context(), user, c.Param("id"), in)
+	h.writeJSON(c, http.StatusOK, gin.H{"template": item}, err)
+}
+
+func (h *TeacherWorkflowHandler) deleteMessageTemplate(c *gin.Context) {
+	user := h.currentUser(c)
+	ctx := c.Request.Context()
+	templateID := c.Param("id")
+	deletedItem, err := h.svc.DeleteMessageTemplate(ctx, user, templateID)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	if h.auditSvc != nil && user != nil {
+		var beforeSnap map[string]any
+		if deletedItem != nil {
+			beforeSnap = map[string]any{
+				"id":            deletedItem.ID,
+				"schoolId":      deletedItem.SchoolID,
+				"creatorUserId": deletedItem.CreatorUserID,
+				"scope":         deletedItem.Scope,
+				"category":      deletedItem.Category,
+				"title":         deletedItem.Title,
+			}
+		}
+		if err := h.auditSvc.Record(ctx, service.AuditRecordInput{
+			SchoolID:       user.SchoolID,
+			ActorID:        user.ID,
+			ActorRole:      user.Role,
+			Action:         "message_template.delete",
+			ResourceType:   "teacher_message_template",
+			ResourceID:     templateID,
+			BeforeSnapshot: beforeSnap,
+			AfterSnapshot:  map[string]any{"deleted": true},
+		}); err != nil {
+			h.writeError(c, err)
+			return
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"deleted": true})
 }
 
 func (h *TeacherWorkflowHandler) getClassGradebookWeights(c *gin.Context) {

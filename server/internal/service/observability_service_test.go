@@ -115,7 +115,7 @@ func (m *memObservabilityStore) ListErrorGroups(_ context.Context, filter reposi
 		if filter.Scope == repository.ErrorScopeSystem && g.SchoolID != "" {
 			continue
 		} else if filter.Scope == repository.ErrorScopeAll {
-			if g.SchoolID != filter.SchoolID && g.SchoolID != "" {
+			if filter.SchoolID != "" && g.SchoolID != filter.SchoolID && g.SchoolID != "" {
 				continue
 			}
 		} else if filter.SchoolID != "" && g.SchoolID != filter.SchoolID {
@@ -190,7 +190,7 @@ func (m *memObservabilityStore) ListErrorEvents(_ context.Context, filter reposi
 		if filter.Scope == repository.ErrorScopeSystem && ev.SchoolID != "" {
 			continue
 		} else if filter.Scope == repository.ErrorScopeAll {
-			if ev.SchoolID != filter.SchoolID && ev.SchoolID != "" {
+			if filter.SchoolID != "" && ev.SchoolID != filter.SchoolID && ev.SchoolID != "" {
 				continue
 			}
 		} else if filter.SchoolID != "" && ev.SchoolID != filter.SchoolID {
@@ -960,19 +960,39 @@ func TestObservabilityServiceFailClosedTenantIsolation(t *testing.T) {
 		t.Fatalf("expected fail-closed empty events for empty schoolID, got total=%d len=%d err=%v", evTotal, len(events), err)
 	}
 
-	// Empty schoolID with allowSystemScope=true can inspect system group, but gets 404 on tenant group
+	// Empty schoolID with allowSystemScope=false must still fail-closed with 404 on tenant group
+	if _, err := svc.GetErrorGroupDetailScoped(context.Background(), "", false, sch1GID, 10, 0); err == nil {
+		t.Fatalf("expected 404 for non-whitelisted school-less admin inspecting tenant group")
+	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusNotFound {
+		t.Fatalf("expected 404 AppError, got %v", err)
+	}
+	if _, _, err := svc.UpdateErrorGroupStatus(context.Background(), "", false, sch1GID, repository.ErrorGroupStatusResolved, "usr_ops", "v1.0.1"); err == nil {
+		t.Fatalf("expected 404 for non-whitelisted school-less admin updating tenant group")
+	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusNotFound {
+		t.Fatalf("expected 404 AppError, got %v", err)
+	}
+
+	// Bound-school whitelisted admin (sch_2) must still get 404 on another school's (sch_1) group
+	if _, err := svc.GetErrorGroupDetailScoped(context.Background(), "sch_2", true, sch1GID, 10, 0); err == nil {
+		t.Fatalf("expected 404 for bound-school admin inspecting another school's group")
+	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusNotFound {
+		t.Fatalf("expected 404 AppError, got %v", err)
+	}
+	if _, _, err := svc.UpdateErrorGroupStatus(context.Background(), "sch_2", true, sch1GID, repository.ErrorGroupStatusResolved, "usr_ops", "v1.0.1"); err == nil {
+		t.Fatalf("expected 404 for bound-school admin updating another school's group")
+	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusNotFound {
+		t.Fatalf("expected 404 AppError, got %v", err)
+	}
+
+	// Pure platform super-admin (schoolID="" && allowSystemScope=true) can inspect & update both system and tenant groups
 	if detail, err := svc.GetErrorGroupDetailScoped(context.Background(), "", true, sysGID, 10, 0); err != nil || detail == nil || detail.Group.ID != sysGID {
 		t.Fatalf("expected system group detail for platform admin, got detail=%+v err=%v", detail, err)
 	}
-	if _, err := svc.GetErrorGroupDetailScoped(context.Background(), "", true, sch1GID, 10, 0); err == nil {
-		t.Fatalf("expected 404 for school-less platform admin inspecting tenant group")
-	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusNotFound {
-		t.Fatalf("expected 404 AppError, got %v", err)
+	if detail, err := svc.GetErrorGroupDetailScoped(context.Background(), "", true, sch1GID, 10, 0); err != nil || detail == nil || detail.Group.ID != sch1GID {
+		t.Fatalf("expected tenant group detail for pure platform super-admin, got detail=%+v err=%v", detail, err)
 	}
-	if _, _, err := svc.UpdateErrorGroupStatus(context.Background(), "", true, sch1GID, repository.ErrorGroupStatusResolved, "usr_ops", "v1.0.1"); err == nil {
-		t.Fatalf("expected 404 for school-less platform admin updating tenant group")
-	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusNotFound {
-		t.Fatalf("expected 404 AppError, got %v", err)
+	if _, updated, err := svc.UpdateErrorGroupStatus(context.Background(), "", true, sch1GID, repository.ErrorGroupStatusResolved, "usr_ops", "v1.0.1"); err != nil || updated == nil || updated.Status != repository.ErrorGroupStatusResolved || updated.SchoolID != "sch_1" {
+		t.Fatalf("expected pure platform super-admin to resolve tenant group, got updated=%+v err=%v", updated, err)
 	}
 }
 
@@ -1838,5 +1858,200 @@ func TestObservabilityServiceShutdownBoundedTimeoutNoGoroutineLeak(t *testing.T)
 	case <-time.After(time.Second):
 		t.Fatal("expected in-flight webhook request context to be canceled on shutdown timeout")
 	}
+}
+
+func TestObservabilityAlerterRetryCooldownRollbackStatsAndGuidance(t *testing.T) {
+	restoreLoopback := ai.EnableLoopbackForTest()
+	defer restoreLoopback()
+
+	t.Run("retries twice on 503/429 and delivers on 3rd attempt", func(t *testing.T) {
+		var attempts atomic.Int32
+		var lastPayload ObservabilityAlertPayload
+		var mu sync.Mutex
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := attempts.Add(1)
+			body, _ := io.ReadAll(r.Body)
+			if n == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			if n == 2 {
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			mu.Lock()
+			_ = json.Unmarshal(body, &lastPayload)
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		alerter := newObservabilityAlerter(ObservabilityAlertConfig{
+			WebhookURL:           srv.URL,
+			Cooldown:             10 * time.Minute,
+			ServerErrorWindow:    time.Minute,
+			ServerErrorThreshold: 5,
+			HTTPTimeout:          2 * time.Second,
+			Environment:          "test",
+			AllowLoopbackForTest: true,
+		}, srv.Client(), nil, nil)
+		alerter.retryBackoffs = []time.Duration{5 * time.Millisecond, 10 * time.Millisecond}
+
+		alerter.observeError(repository.RecordErrorInput{
+			SchoolID:    "sch_retry",
+			Fingerprint: "fp_retry_ok",
+			Source:      "backend",
+			ErrorType:   "DatabaseError",
+			Message:     "transient 503/429",
+			Route:       "/api/test",
+		}, repository.RecordErrorResult{GroupID: "grp_retry", IsNew: true})
+
+		payload := <-alerter.backendAlertCh
+		alerter.send(context.Background(), payload)
+
+		if got := attempts.Load(); got != 3 {
+			t.Fatalf("expected 3 attempts (2 retries + 1 success), got %d", got)
+		}
+		stats := alerter.AlertStats()
+		if stats.SentAlerts != 1 || stats.FailedAlerts != 0 || stats.LastFailureAt != nil {
+			t.Fatalf("unexpected alert stats after retry success: %+v", stats)
+		}
+		mu.Lock()
+		guidance := lastPayload.Guidance
+		mu.Unlock()
+		if !strings.Contains(guidance, "/ops/observability") || strings.Contains(guidance, "AI 配额与系统诊断") {
+			t.Fatalf("expected guidance to point to /ops/observability, got %q", guidance)
+		}
+	})
+
+	t.Run("rolls back cooldown and increments failedAlerts when all retries fail", func(t *testing.T) {
+		var attempts atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			attempts.Add(1)
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer srv.Close()
+
+		fixedNow := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+		alerter := newObservabilityAlerter(ObservabilityAlertConfig{
+			WebhookURL:           srv.URL,
+			Cooldown:             15 * time.Minute,
+			ServerErrorWindow:    time.Minute,
+			ServerErrorThreshold: 5,
+			HTTPTimeout:          2 * time.Second,
+			Environment:          "test",
+			AllowLoopbackForTest: true,
+		}, srv.Client(), func() time.Time { return fixedNow }, nil)
+		alerter.retryBackoffs = []time.Duration{5 * time.Millisecond, 10 * time.Millisecond}
+
+		in := repository.RecordErrorInput{
+			SchoolID:    "sch_fail",
+			Fingerprint: "fp_fail_rb",
+			Source:      "backend",
+			ErrorType:   "TimeoutError",
+			Message:     "downstream 500",
+			Route:       "/api/fail",
+		}
+		alerter.observeError(in, repository.RecordErrorResult{GroupID: "grp_fail", IsNew: true})
+		payload := <-alerter.backendAlertCh
+		alerter.send(context.Background(), payload)
+
+		if got := attempts.Load(); got != 3 {
+			t.Fatalf("expected 3 attempts before final failure, got %d", got)
+		}
+		stats := alerter.AlertStats()
+		if stats.SentAlerts != 0 || stats.FailedAlerts != 1 || stats.LastFailureAt == nil {
+			t.Fatalf("expected failedAlerts=1 and non-nil LastFailureAt, got %+v", stats)
+		}
+
+		// Because cooldown was rolled back on final failure, the same alert can be re-enqueued immediately within cooldown.
+		alerter.observeError(in, repository.RecordErrorResult{GroupID: "grp_fail", IsNew: true})
+		select {
+		case requeued := <-alerter.backendAlertCh:
+			if requeued.Fingerprint != "fp_fail_rb" {
+				t.Fatalf("unexpected requeued payload: %+v", requeued)
+			}
+		default:
+			t.Fatal("expected cooldown rollback to allow immediate re-enqueue after delivery failure")
+		}
+	})
+
+	t.Run("aborts retry backoff immediately on context cancellation", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		defer srv.Close()
+
+		alerter := newObservabilityAlerter(ObservabilityAlertConfig{
+			WebhookURL:           srv.URL,
+			Cooldown:             time.Minute,
+			HTTPTimeout:          2 * time.Second,
+			Environment:          "test",
+			AllowLoopbackForTest: true,
+		}, srv.Client(), nil, nil)
+		alerter.retryBackoffs = []time.Duration{5 * time.Second, 10 * time.Second}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		alerter.send(ctx, ObservabilityAlertPayload{
+			AlertType:   "new_error_group",
+			Severity:    "critical",
+			Title:       "cancel test",
+			cooldownKey: "new_error_group|sch_c|fp_c",
+		})
+		if elapsed := time.Since(start); elapsed > 600*time.Millisecond {
+			t.Fatalf("expected send retry backoff to abort promptly on ctx cancel, elapsed=%v", elapsed)
+		}
+		if stats := alerter.AlertStats(); stats.FailedAlerts != 1 {
+			t.Fatalf("expected failedAlerts=1 on canceled retry, got %+v", stats)
+		}
+	})
+
+	t.Run("all 4 alert guidance strings reference /ops/observability", func(t *testing.T) {
+		alerter := newObservabilityAlerter(ObservabilityAlertConfig{
+			WebhookURL:           "https://hooks.example.com/alerts",
+			Cooldown:             time.Minute,
+			ServerErrorWindow:    time.Minute,
+			ServerErrorThreshold: 1,
+			ClientErrorWindow:    time.Minute,
+			ClientErrorThreshold: 1,
+			Environment:          "test",
+		}, nil, nil, nil)
+
+		status500 := 500
+		alerter.observeError(repository.RecordErrorInput{
+			SchoolID: "sch_g", Fingerprint: "fp_new", Source: "backend", ErrorType: "Err1", HTTPStatus: &status500,
+		}, repository.RecordErrorResult{GroupID: "g1", IsNew: true})
+		alerter.observeError(repository.RecordErrorInput{
+			SchoolID: "sch_g", Fingerprint: "fp_reopen", Source: "backend", ErrorType: "Err2",
+		}, repository.RecordErrorResult{GroupID: "g2", Reopened: true})
+		alerter.observeError(repository.RecordErrorInput{
+			SchoolID: "sch_g", Fingerprint: "fp_client", Source: "frontend", ErrorType: "Err3", Role: "teacher",
+		}, repository.RecordErrorResult{GroupID: "g3", IsNew: true})
+
+		seenTypes := map[string]string{}
+		for len(alerter.backendAlertCh) > 0 {
+			p := <-alerter.backendAlertCh
+			seenTypes[p.AlertType] = p.Guidance
+		}
+		for len(alerter.clientAlertCh) > 0 {
+			p := <-alerter.clientAlertCh
+			seenTypes[p.AlertType] = p.Guidance
+		}
+
+		for _, alertType := range []string{"new_error_group", "reopened_error_group", "5xx_spike", "client_error_spike"} {
+			g, ok := seenTypes[alertType]
+			if !ok {
+				t.Fatalf("expected alert type %q to be emitted", alertType)
+			}
+			if !strings.Contains(g, "/ops/observability") || strings.Contains(g, "AI 配额与系统诊断") {
+				t.Fatalf("alert %q guidance should point to /ops/observability, got %q", alertType, g)
+			}
+		}
+	})
 }
 

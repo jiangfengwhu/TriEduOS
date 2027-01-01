@@ -24,11 +24,12 @@ const (
 var (
 	reDSNCredentials    = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]*):([^/\s@]+)@`)
 	reBearerToken       = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9\-._~+/]+=*`)
+	reBasicAuth         = regexp.MustCompile(`(?i)\b((?:proxy[-_])?authorization\s*[:=]\s*)Basic\s+[A-Za-z0-9\-._~+/]+=*`)
 	reJWT               = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b`)
 	reAPIKeyValue       = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{12,}|re_[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z\-_]{20,}|ghp_[A-Za-z0-9_-]{12,}|github_pat_[A-Za-z0-9_-]{12,}|AKIA[0-9A-Z]{16}|xoxb-[A-Za-z0-9_-]{12,})\b`)
 	reSessionToken      = regexp.MustCompile(`(?i)\b(trieduos_session)\s*([:=])\s*([A-Za-z0-9._~+/=-]{6,})`)
-	reJSONKVSecret      = regexp.MustCompile(`(?i)("(?:(?:x[_-])?api[_-]?key|access[_-]?token|refresh[_-]?token|reset[_-]?token|jwt|token|password|passwd|pwd|secret|authorization|cookie|set-cookie|private[_-]?key|student[_-]?name|parent[_-]?name|guardian[_-]?name|real[_-]?name|full[_-]?name|student[_-]?no|student[_-]?id|student[_-]?number|exam[_-]?id|exam[_-]?no|exam[_-]?number)"\s*:\s*")([^"\\]*(?:\\.[^"\\]*)*)(")`)
-	reKVSecret          = regexp.MustCompile(`(?i)\b((?:x[-_])?api[_-]?key|access[_-]?token|refresh[_-]?token|reset[_-]?token|jwt|token|password|passwd|pwd|secret|authorization|cookie|set-cookie)\s*([:=])\s*([^\s&,;"'\]\)]+)`)
+	reJSONKVSecret      = regexp.MustCompile(`(?i)("(?:(?:x[_-])?api[_-]?key|access[_-]?token|refresh[_-]?token|reset[_-]?token|jwt|token|password|passwd|pwd|secret|authorization|cookie|set-cookie|private[_-]?key|claim[_-]?code|student[_-]?name|parent[_-]?name|guardian[_-]?name|real[_-]?name|full[_-]?name|student[_-]?no|student[_-]?id|student[_-]?number|exam[_-]?id|exam[_-]?no|exam[_-]?number)"\s*:\s*")([^"\\]*(?:\\.[^"\\]*)*)(")`)
+	reKVSecret          = regexp.MustCompile(`(?i)\b((?:x[-_])?api[_-]?key|access[_-]?token|refresh[_-]?token|reset[_-]?token|jwt|token|password|passwd|pwd|secret|authorization|cookie|set-cookie|claim[_-]?code)\s*([:=])\s*([^\s&,;"'\]\)]+)`)
 	reLabeledStudentID  = regexp.MustCompile(`(?i)((?:学号|学生编号|考号|准考证号|student[\s_-]*(?:id|no|number)|stu[\s_-]*id|exam[\s_-]*(?:id|no|number))\s*[:：=#]?\s*)([A-Za-z0-9][A-Za-z0-9\-_]{3,23})`)
 	reLabeledPersonName = regexp.MustCompile(`(?i)((?:学生姓名|家长姓名|监护人姓名|真实姓名|姓名|学生|student[_-]?name|parent[_-]?name|guardian[_-]?name|real[_-]?name|full[_-]?name)\s*[:：=]\s*)(?:(?-i:[A-Z][a-zA-Z'-]+(?: [A-Z][a-zA-Z'-]+){1,2})|[^\s,;，；"'\]\)\}]{2,24})`)
 	reEmail             = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
@@ -105,6 +106,9 @@ var sensitiveKeyTokens = []string{
 	"parent_bind_code",
 	"parentbindcode",
 	"parent-bind-code",
+	"claim_code",
+	"claimcode",
+	"claim-code",
 }
 
 // nonSensitiveTokenMetricKeys is a strict exact-match whitelist of known numeric token
@@ -203,6 +207,7 @@ func RedactString(s string, maxBytes int) string {
 	}
 	out := reDSNCredentials.ReplaceAllString(s, "${1}"+RedactedPlaceholder+"@")
 	out = reBearerToken.ReplaceAllString(out, "Bearer "+RedactedPlaceholder)
+	out = reBasicAuth.ReplaceAllString(out, "${1}"+RedactedPlaceholder)
 	out = reJWT.ReplaceAllString(out, "[REDACTED_JWT]")
 	out = reAPIKeyValue.ReplaceAllString(out, "[REDACTED_KEY]")
 	out = reSessionToken.ReplaceAllString(out, "${1}${2}"+RedactedPlaceholder)

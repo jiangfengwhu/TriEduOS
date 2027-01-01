@@ -69,6 +69,9 @@ describe("可扩展学科互动教具插件系统（第一阶段）", () => {
         "physics-mechanics-lab",
         "physics-optics-lab",
         "chemistry-solution-lab",
+        "physics-em-thermo-lab",
+        "biology-lab",
+        "geography-astronomy-lab",
       ]);
 
       for (const id of BUILTIN_SUBJECT_TOOL_IDS) {
@@ -124,6 +127,9 @@ describe("可扩展学科互动教具插件系统（第一阶段）", () => {
         "circuit-lab",
         "physics-mechanics-lab",
         "physics-optics-lab",
+        "physics-em-thermo-lab",
+        "biology-lab",
+        "geography-astronomy-lab",
       ]);
 
       const mathOrdered = listSubjectToolPlugins({ role: "teacher", subject: "数学" });
@@ -155,7 +161,10 @@ describe("可扩展学科互动教具插件系统（第一阶段）", () => {
       try {
         expect(getSubjectToolPlugin("geo-atlas-demo")?.name).toBe("地理等高线演示台");
         const geoPart = partitionSubjectToolPluginsBySubject("地理", "teacher");
-        expect(geoPart.matched.map((p) => p.id)).toEqual(["geo-atlas-demo"]);
+        expect(geoPart.matched.map((p) => p.id)).toEqual([
+          "geography-astronomy-lab",
+          "geo-atlas-demo",
+        ]);
       } finally {
         unregisterSubjectToolPlugin("geo-atlas-demo");
       }

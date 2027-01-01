@@ -756,7 +756,7 @@ export function ShellCommandPalette({
     });
     candidates.push({
       key: "locale-en",
-      searchText: "界面语言：English（Beta 实验版） en english language",
+      searchText: "界面语言：English en english language",
     });
     if (isStaff) {
       candidates.push({
@@ -1268,7 +1268,7 @@ export function ShellCommandPalette({
                 ) : null}
                 {visiblePreferenceKeys?.has("locale-en") ? (
                   <CommandItem
-                    value="界面语言：English（Beta 实验版） en english language"
+                    value="界面语言：English en english language"
                     data-testid="command-palette-locale-en"
                     onSelect={() => {
                       setLocale("en");
@@ -1276,8 +1276,10 @@ export function ShellCommandPalette({
                     }}
                   >
                     <Globe className="size-4" />
-                    <span>界面语言：English（Beta 实验版）</span>
-                    {locale === "en" ? <CommandShortcut>当前</CommandShortcut> : null}
+                    <span>{locale === "en" ? "Language: English" : "界面语言：English"}</span>
+                    {locale === "en" ? (
+                      <CommandShortcut>{locale === "en" ? "Active" : "当前"}</CommandShortcut>
+                    ) : null}
                   </CommandItem>
                 ) : null}
                 {isStaff && visiblePreferenceKeys?.has("personal-ai-settings") ? (

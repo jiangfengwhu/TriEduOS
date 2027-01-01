@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Locale } from "../../shared/types";
+import { isAbortLikeError } from "../lib/abort";
+import { reportClientError } from "../lib/errorReporter";
 import {
   getTinyAsrSupportInfo,
   readSttEnginePreference,
@@ -505,6 +507,17 @@ export function useSpeechRecognition(
           },
           onError: (tinyErr) => {
             if (runToken !== sessionTokenRef.current) return;
+            reportClientError({
+              error: tinyErr,
+              errorType: "TinyAsrSessionError",
+              message: tinyErr.message || `TinyASR recognition error (${tinyErr.code})`,
+              metadata: {
+                scope: "tinyasr",
+                stage: "recognition-session",
+                code: tinyErr.code,
+                fallback: "none",
+              },
+            });
             setError(mapSpeechRecognitionError(tinyErr.code, localeRef.current));
             setStatus("error");
             setInterimTranscript("");
@@ -512,15 +525,29 @@ export function useSpeechRecognition(
           },
         });
       } catch (err) {
-        if (runToken !== sessionTokenRef.current) return;
+        if (runToken !== sessionTokenRef.current || isAbortLikeError(err)) return;
         const code = isTinyAsrErrorLike(err) ? err.code : "worker-init-failed";
         const recoverable = isTinyAsrErrorLike(err)
           ? err.recoverableWithBrowserFallback
           : true;
+        const canFallbackToBrowser =
+          allowBrowserFallback && recoverable && isSpeechRecognitionSupported();
+
+        reportClientError({
+          error: err,
+          errorType: "TinyAsrFallbackError",
+          message: err instanceof Error ? err.message : `TinyASR start failed (${code})`,
+          metadata: {
+            scope: "tinyasr",
+            stage: "start-fallback",
+            code,
+            fallback: canFallbackToBrowser ? "browser-speech" : "none",
+          },
+        });
 
         setLoadProgress(null);
 
-        if (allowBrowserFallback && recoverable && isSpeechRecognitionSupported()) {
+        if (canFallbackToBrowser) {
           const notice =
             localeRef.current === "en"
               ? "Local TinyASR is unavailable right now — automatically switched to Browser Voice."

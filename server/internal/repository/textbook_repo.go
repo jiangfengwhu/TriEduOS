@@ -1000,23 +1000,24 @@ func (r *TextbookRepository) UpsertStudentChapterProgress(
 // ==================== Knowledge Graph & OER ====================
 
 type KnowledgeNodeRow struct {
-	ID          string  `json:"id"`
-	SubjectCode string  `json:"subjectCode"`
-	SubjectZh   string  `json:"subjectZh"`
-	SubjectEn   string  `json:"subjectEn"`
-	NameZh      string  `json:"nameZh"`
-	NameEn      string  `json:"nameEn"`
-	Stage       string  `json:"stage"`
-	GradeLevel  int     `json:"gradeLevel"`
-	TextbookID  *string `json:"textbookId"`
-	ChapterID   *string `json:"chapterId"`
-	Difficulty  string  `json:"difficulty"`
-	Description string  `json:"description"`
-	PKnow       float64 `json:"pKnow"`
-	MasteryBand string  `json:"masteryBand"`
-	Attempts    int     `json:"attempts"`
-	CorrectCnt  int     `json:"correctCount"`
-	LastEventAt *string `json:"lastEventAt"`
+	ID           string  `json:"id"`
+	SubjectCode  string  `json:"subjectCode"`
+	SubjectZh    string  `json:"subjectZh"`
+	SubjectEn    string  `json:"subjectEn"`
+	NameZh       string  `json:"nameZh"`
+	NameEn       string  `json:"nameEn"`
+	Stage        string  `json:"stage"`
+	GradeLevel   int     `json:"gradeLevel"`
+	TextbookID   *string `json:"textbookId"`
+	ChapterID    *string `json:"chapterId"`
+	Difficulty   string  `json:"difficulty"`
+	Description  string  `json:"description"`
+	PKnow        float64 `json:"pKnow"`
+	MasteryBand  string  `json:"masteryBand"`
+	Attempts     int     `json:"attempts"`
+	CorrectCnt   int     `json:"correctCount"`
+	MistakeCount int     `json:"mistakeCount"`
+	LastEventAt  *string `json:"lastEventAt"`
 }
 
 type KnowledgeEdgeRow struct {
@@ -1028,6 +1029,79 @@ type KnowledgeEdgeRow struct {
 	CreatedAt    string  `json:"createdAt"`
 }
 
+func buildKnowledgeNodesQuery(schoolID, studentID, subject string) (string, []any) {
+	sid := strings.TrimSpace(schoolID)
+	subj := strings.TrimSpace(subject)
+
+	args := []any{studentID}
+	nextArg := 2
+
+	subjCond := ""
+	if subj != "" {
+		subjCond = fmt.Sprintf("(kn.subject_code = $%d OR kn.subject_zh = $%d)", nextArg, nextArg)
+		args = append(args, subj)
+		nextArg++
+	}
+
+	schoolCond := "tb.school_id IS NULL"
+	mistakeSchoolCond := ""
+	if sid != "" {
+		schoolCond = fmt.Sprintf("(tb.school_id IS NULL OR tb.school_id = $%d)", nextArg)
+		mistakeSchoolCond = fmt.Sprintf(" AND sm.school_id = $%d", nextArg)
+		args = append(args, sid)
+	}
+
+	whereClause := schoolCond
+	orderBy := "ORDER BY kn.subject_code ASC, kn.grade_level ASC, kn.id ASC"
+	if subjCond != "" {
+		whereClause = subjCond + " AND " + schoolCond
+		orderBy = "ORDER BY kn.grade_level ASC, kn.id ASC"
+	}
+
+	query := `SELECT kn.id, kn.subject_code, kn.subject_zh, kn.subject_en, kn.name_zh, kn.name_en,
+	        kn.stage, kn.grade_level, kn.textbook_id, kn.chapter_id, kn.difficulty, kn.description,
+	        COALESCE(m.p_know, 0.25), COALESCE(m.attempts, 0), COALESCE(m.correct_count, 0),
+	        COALESCE(mc.mistake_count, 0), m.last_event_at
+	 FROM knowledge_nodes kn
+	 LEFT JOIN textbooks tb ON tb.id = kn.textbook_id
+	 LEFT JOIN student_knowledge_mastery m ON m.node_id = kn.id AND m.student_user_id = $1
+	 LEFT JOIN (
+	     SELECT kn_m.id AS node_id, COUNT(sm.id)::int AS mistake_count
+	     FROM knowledge_nodes kn_m
+	     JOIN student_mistakes sm
+	       ON sm.student_user_id = $1
+	      AND sm.mastery_status != 'mastered'` + mistakeSchoolCond + `
+	      AND BTRIM(sm.knowledge_point) != ''
+	      AND (
+	          (BTRIM(kn_m.name_zh) != '' AND LOWER(BTRIM(sm.knowledge_point)) = LOWER(BTRIM(kn_m.name_zh)))
+	          OR (BTRIM(kn_m.name_en) != '' AND LOWER(BTRIM(sm.knowledge_point)) = LOWER(BTRIM(kn_m.name_en)))
+	      )
+	      AND BTRIM(sm.subject) != ''
+	      AND (
+	          (BTRIM(kn_m.subject_zh) != '' AND (
+	              LOWER(BTRIM(sm.subject)) = LOWER(BTRIM(kn_m.subject_zh))
+	              OR LOWER(BTRIM(SPLIT_PART(sm.subject, '/', 1))) = LOWER(BTRIM(kn_m.subject_zh))
+	              OR (STRPOS(sm.subject, '/') > 0 AND LOWER(BTRIM(SPLIT_PART(sm.subject, '/', 2))) = LOWER(BTRIM(kn_m.subject_zh)))
+	          ))
+	          OR (BTRIM(kn_m.subject_en) != '' AND (
+	              LOWER(BTRIM(sm.subject)) = LOWER(BTRIM(kn_m.subject_en))
+	              OR LOWER(BTRIM(SPLIT_PART(sm.subject, '/', 1))) = LOWER(BTRIM(kn_m.subject_en))
+	              OR (STRPOS(sm.subject, '/') > 0 AND LOWER(BTRIM(SPLIT_PART(sm.subject, '/', 2))) = LOWER(BTRIM(kn_m.subject_en)))
+	          ))
+	          OR (BTRIM(kn_m.subject_code) != '' AND (
+	              LOWER(BTRIM(sm.subject)) = LOWER(BTRIM(kn_m.subject_code))
+	              OR LOWER(BTRIM(SPLIT_PART(sm.subject, '/', 1))) = LOWER(BTRIM(kn_m.subject_code))
+	              OR (STRPOS(sm.subject, '/') > 0 AND LOWER(BTRIM(SPLIT_PART(sm.subject, '/', 2))) = LOWER(BTRIM(kn_m.subject_code)))
+	          ))
+	      )
+	     GROUP BY kn_m.id
+	 ) mc ON mc.node_id = kn.id
+	 WHERE ` + whereClause + `
+	 ` + orderBy
+
+	return query, args
+}
+
 func (r *TextbookRepository) ListKnowledgeNodesAndEdges(ctx context.Context, studentID, subject string) ([]KnowledgeNodeRow, []KnowledgeEdgeRow, error) {
 	return r.ListKnowledgeNodesAndEdgesForSchool(ctx, "", studentID, subject)
 }
@@ -1036,72 +1110,8 @@ func (r *TextbookRepository) ListKnowledgeNodesAndEdgesForSchool(ctx context.Con
 	if err := RequirePool(r.pool); err != nil {
 		return nil, nil, err
 	}
-	sid := strings.TrimSpace(schoolID)
-	var (
-		rows pgx.Rows
-		err  error
-	)
-	schoolFilter := "tb.school_id IS NULL"
-	if sid != "" {
-		schoolFilter = "(tb.school_id IS NULL OR tb.school_id = $3)"
-	}
-	if subject != "" {
-		if sid != "" {
-			rows, err = r.pool.Query(
-				ctx,
-				`SELECT kn.id, kn.subject_code, kn.subject_zh, kn.subject_en, kn.name_zh, kn.name_en,
-				        kn.stage, kn.grade_level, kn.textbook_id, kn.chapter_id, kn.difficulty, kn.description,
-				        COALESCE(m.p_know, 0.25), COALESCE(m.attempts, 0), COALESCE(m.correct_count, 0), m.last_event_at
-				 FROM knowledge_nodes kn
-				 LEFT JOIN textbooks tb ON tb.id = kn.textbook_id
-				 LEFT JOIN student_knowledge_mastery m ON m.node_id = kn.id AND m.student_user_id = $1
-				 WHERE (kn.subject_code = $2 OR kn.subject_zh = $2) AND `+schoolFilter+`
-				 ORDER BY kn.grade_level ASC, kn.id ASC`,
-				studentID, subject, sid,
-			)
-		} else {
-			rows, err = r.pool.Query(
-				ctx,
-				`SELECT kn.id, kn.subject_code, kn.subject_zh, kn.subject_en, kn.name_zh, kn.name_en,
-				        kn.stage, kn.grade_level, kn.textbook_id, kn.chapter_id, kn.difficulty, kn.description,
-				        COALESCE(m.p_know, 0.25), COALESCE(m.attempts, 0), COALESCE(m.correct_count, 0), m.last_event_at
-				 FROM knowledge_nodes kn
-				 LEFT JOIN textbooks tb ON tb.id = kn.textbook_id
-				 LEFT JOIN student_knowledge_mastery m ON m.node_id = kn.id AND m.student_user_id = $1
-				 WHERE (kn.subject_code = $2 OR kn.subject_zh = $2) AND tb.school_id IS NULL
-				 ORDER BY kn.grade_level ASC, kn.id ASC`,
-				studentID, subject,
-			)
-		}
-	} else {
-		if sid != "" {
-			rows, err = r.pool.Query(
-				ctx,
-				`SELECT kn.id, kn.subject_code, kn.subject_zh, kn.subject_en, kn.name_zh, kn.name_en,
-				        kn.stage, kn.grade_level, kn.textbook_id, kn.chapter_id, kn.difficulty, kn.description,
-				        COALESCE(m.p_know, 0.25), COALESCE(m.attempts, 0), COALESCE(m.correct_count, 0), m.last_event_at
-				 FROM knowledge_nodes kn
-				 LEFT JOIN textbooks tb ON tb.id = kn.textbook_id
-				 LEFT JOIN student_knowledge_mastery m ON m.node_id = kn.id AND m.student_user_id = $1
-				 WHERE (tb.school_id IS NULL OR tb.school_id = $2)
-				 ORDER BY kn.subject_code ASC, kn.grade_level ASC, kn.id ASC`,
-				studentID, sid,
-			)
-		} else {
-			rows, err = r.pool.Query(
-				ctx,
-				`SELECT kn.id, kn.subject_code, kn.subject_zh, kn.subject_en, kn.name_zh, kn.name_en,
-				        kn.stage, kn.grade_level, kn.textbook_id, kn.chapter_id, kn.difficulty, kn.description,
-				        COALESCE(m.p_know, 0.25), COALESCE(m.attempts, 0), COALESCE(m.correct_count, 0), m.last_event_at
-				 FROM knowledge_nodes kn
-				 LEFT JOIN textbooks tb ON tb.id = kn.textbook_id
-				 LEFT JOIN student_knowledge_mastery m ON m.node_id = kn.id AND m.student_user_id = $1
-				 WHERE tb.school_id IS NULL
-				 ORDER BY kn.subject_code ASC, kn.grade_level ASC, kn.id ASC`,
-				studentID,
-			)
-		}
-	}
+	query, args := buildKnowledgeNodesQuery(schoolID, studentID, subject)
+	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, nil, apierror.Internal("Failed to load knowledge graph nodes")
 	}
@@ -1113,7 +1123,7 @@ func (r *TextbookRepository) ListKnowledgeNodesAndEdgesForSchool(ctx context.Con
 		if err := rows.Scan(
 			&n.ID, &n.SubjectCode, &n.SubjectZh, &n.SubjectEn, &n.NameZh, &n.NameEn,
 			&n.Stage, &n.GradeLevel, &n.TextbookID, &n.ChapterID, &n.Difficulty, &n.Description,
-			&n.PKnow, &n.Attempts, &n.CorrectCnt, &lastAt,
+			&n.PKnow, &n.Attempts, &n.CorrectCnt, &n.MistakeCount, &lastAt,
 		); err != nil {
 			rows.Close()
 			return nil, nil, apierror.Internal("Failed to scan knowledge graph node")

@@ -267,12 +267,26 @@ describe("教材分块按页懒加载与轻量 OCR 客户端模块（textbook-ch
     ]);
   });
 
-  it("准确判断单页 OCR 补识按钮的展示时机", () => {
-    const baseDetail = {
-      document: makeDoc({ scannedPages: [3, 5] }),
+  it("准确判断单页 OCR 补识按钮的权限、考试锁定与页面展示时机", () => {
+    const builtinDetail = {
+      document: makeDoc({
+        r2Key: "builtin-textbooks/tb_math_8a.pdf",
+        uploaderUserId: "teacher_1",
+        scannedPages: [3, 5],
+      }),
       chunks: [],
       annotations: [],
     };
+    const personalDetail = {
+      document: makeDoc({
+        r2Key: "schools/school_1/textbook-docs/student-tb-1/1700000000-scan.pdf",
+        uploaderUserId: "stu_1",
+        scannedPages: [3, 5],
+      }),
+      chunks: [],
+      annotations: [],
+    };
+
     // 无文档时不显示
     expect(
       canTriggerTextbookPageOcr({
@@ -280,42 +294,104 @@ describe("教材分块按页懒加载与轻量 OCR 客户端模块（textbook-ch
         currentPage: 3,
         activeChunk: null,
         chunkLoadingPage: null,
+        userRole: "teacher",
+        currentUserId: "teacher_1",
       }),
     ).toBe(false);
-    // 位于 scannedPages 时显示（即使已有文本也可重新补识）
+
+    // 内置教材一律禁止触发 OCR（即使角色为学生、教师或管理员）
     expect(
       canTriggerTextbookPageOcr({
-        docDetail: baseDetail,
+        docDetail: builtinDetail,
+        currentPage: 3,
+        activeChunk: null,
+        chunkLoadingPage: null,
+        userRole: "student",
+        currentUserId: "stu_1",
+      }),
+    ).toBe(false);
+    expect(
+      canTriggerTextbookPageOcr({
+        docDetail: builtinDetail,
+        currentPage: 3,
+        activeChunk: null,
+        chunkLoadingPage: null,
+        userRole: "admin",
+        currentUserId: "admin_1",
+      }),
+    ).toBe(false);
+
+    // 个人上传扫描件：拥有者在非考试锁定时允许在 scannedPages 或缺失分块页触发
+    expect(
+      canTriggerTextbookPageOcr({
+        docDetail: personalDetail,
         currentPage: 3,
         activeChunk: makeChunk(3, "已有粗略文本"),
         chunkLoadingPage: null,
+        userRole: "student",
+        currentUserId: "stu_1",
+        isExamLocked: false,
       }),
     ).toBe(true);
-    // 非扫描页但正文分块缺失且非加载态时显示
     expect(
       canTriggerTextbookPageOcr({
-        docDetail: baseDetail,
+        docDetail: personalDetail,
         currentPage: 4,
         activeChunk: null,
         chunkLoadingPage: null,
+        userRole: "student",
+        currentUserId: "stu_1",
+        isExamLocked: false,
       }),
     ).toBe(true);
+
+    // 考试锁定态一律禁止触发
+    expect(
+      canTriggerTextbookPageOcr({
+        docDetail: personalDetail,
+        currentPage: 3,
+        activeChunk: null,
+        chunkLoadingPage: null,
+        userRole: "student",
+        currentUserId: "stu_1",
+        isExamLocked: true,
+      }),
+    ).toBe(false);
+
+    // 非文档拥有者的学生禁止触发
+    expect(
+      canTriggerTextbookPageOcr({
+        docDetail: personalDetail,
+        currentPage: 3,
+        activeChunk: null,
+        chunkLoadingPage: null,
+        userRole: "student",
+        currentUserId: "stu_other",
+        isExamLocked: false,
+      }),
+    ).toBe(false);
+
     // 正在加载当前页分块时不闪烁显示
     expect(
       canTriggerTextbookPageOcr({
-        docDetail: baseDetail,
+        docDetail: personalDetail,
         currentPage: 4,
         activeChunk: null,
         chunkLoadingPage: 4,
+        userRole: "student",
+        currentUserId: "stu_1",
       }),
     ).toBe(false);
+
     // 非扫描页且已有正文时不显示
     expect(
       canTriggerTextbookPageOcr({
-        docDetail: baseDetail,
+        docDetail: personalDetail,
         currentPage: 4,
         activeChunk: makeChunk(4, "完整正文内容"),
         chunkLoadingPage: null,
+        userRole: "student",
+        currentUserId: "stu_1",
       }),
     ).toBe(false);
   });
