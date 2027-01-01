@@ -230,3 +230,104 @@ func TestParentConferenceService_PreMeetingReminderClockAndIdempotency(t *testin
 		t.Fatalf("expected clean shutdown, got %v", err)
 	}
 }
+
+func TestParentConferenceNotifications_CategoryTargetChildAndCopy(t *testing.T) {
+	ev := &repository.ParentConferenceEvent{
+		ID:        "pce_notif_01",
+		SchoolID:  "sch_01",
+		ClassID:   "cls_01",
+		Title:     "期中家长一对一面谈",
+		EventDate: "2026-05-15",
+		StartTime: "14:00",
+		EndTime:   "16:00",
+	}
+
+	assertParentConferenceNotif := func(t *testing.T, label string, n repository.NotificationInput, wantUserID, wantChildID string) {
+		t.Helper()
+		if n.Role != "parent" {
+			t.Fatalf("%s: expected role=parent, got %q", label, n.Role)
+		}
+		if n.UserID != wantUserID {
+			t.Fatalf("%s: expected userID=%q, got %q", label, wantUserID, n.UserID)
+		}
+		if n.Category != "conference" {
+			t.Fatalf("%s: expected category=conference, got %q", label, n.Category)
+		}
+		if n.TargetView != "messages" {
+			t.Fatalf("%s: expected targetView=messages, got %q", label, n.TargetView)
+		}
+		if n.TargetEntityID == nil || *n.TargetEntityID != ev.ID {
+			t.Fatalf("%s: expected targetEntityID=%q, got %v", label, ev.ID, n.TargetEntityID)
+		}
+		if n.ChildStudentID == nil || *n.ChildStudentID != wantChildID {
+			t.Fatalf("%s: expected childStudentID=%q, got %v", label, wantChildID, n.ChildStudentID)
+		}
+		if !strings.Contains(n.Body, "家校沟通 · 家长会预约页") {
+			t.Fatalf("%s: expected Chinese body to point to 家校沟通 · 家长会预约页, got %q", label, n.Body)
+		}
+		if strings.Contains(n.Body, "课表与通知页") {
+			t.Fatalf("%s: body must not reference legacy 课表与通知页: %q", label, n.Body)
+		}
+	}
+
+	// 1. 发布家长会（支持同一家长同班多子女各自绑定 ChildStudentID）
+	published := buildConferencePublishedNotifications("sch_01", ev, 6, []repository.ClassLinkedParentStudent{
+		{ParentUserID: "par_1", StudentUserID: "stu_1"},
+		{ParentUserID: "par_1", StudentUserID: "stu_2"},
+	})
+	if len(published) != 2 {
+		t.Fatalf("expected 2 published notifications for 2 linked children, got %d", len(published))
+	}
+	assertParentConferenceNotif(t, "published#1", published[0], "par_1", "stu_1")
+	assertParentConferenceNotif(t, "published#2", published[1], "par_1", "stu_2")
+
+	// 2. 教师取消时段
+	cancelled := buildConferenceSlotCancelledNotifications("sch_01", ev, []repository.CancelledSlotBookingRecord{
+		{
+			BookingID:     "pcb_1",
+			ParentUserID:  "par_2",
+			StudentUserID: "stu_3",
+			StartTime:     "14:00",
+			EndTime:       "14:15",
+		},
+	}, "临时教研调整")
+	if len(cancelled) != 1 {
+		t.Fatalf("expected 1 cancelled notification, got %d", len(cancelled))
+	}
+	assertParentConferenceNotif(t, "cancelled", cancelled[0], "par_2", "stu_3")
+
+	// 3. 未预约提醒
+	unbooked := buildConferenceUnbookedReminderNotifications(
+		"sch_01",
+		ev,
+		[]string{"par_3"},
+		map[string]string{"par_3": "stu_4"},
+	)
+	if len(unbooked) != 1 {
+		t.Fatalf("expected 1 unbooked reminder notification, got %d", len(unbooked))
+	}
+	assertParentConferenceNotif(t, "unbooked", unbooked[0], "par_3", "stu_4")
+
+	// 4. 会前临近提醒（家长端通知升级为 conference + messages，教师端保持发往 messages）
+	preMeeting := BuildPreMeetingNotifications([]repository.UpcomingConferenceReminder{
+		{
+			BookingID:     "pcb_2",
+			SchoolID:      "sch_01",
+			EventID:       ev.ID,
+			EventTitle:    ev.Title,
+			EventDate:     ev.EventDate,
+			StartTime:     "14:15",
+			EndTime:       "14:30",
+			Location:      "301教室",
+			TeacherUserID: "tch_1",
+			TeacherName:   "王老师",
+			ParentUserID:  "par_4",
+			StudentUserID: "stu_5",
+			StudentName:   "周小美",
+		},
+	})
+	if len(preMeeting) != 2 {
+		t.Fatalf("expected 2 pre-meeting notifications (parent+teacher), got %d", len(preMeeting))
+	}
+	assertParentConferenceNotif(t, "preMeeting-parent", preMeeting[0], "par_4", "stu_5")
+}

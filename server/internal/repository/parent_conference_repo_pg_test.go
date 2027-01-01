@@ -78,6 +78,22 @@ func TestParentConferenceBooking_ConcurrencyRescheduleAndPrivacy_PG(t *testing.T
 	}
 
 	repo := NewParentConferenceRepository(pool)
+
+	// 0. 校验班级关联家长-学生配对查询返回精确 (parent_user_id, student_user_id)
+	pairs, err := repo.ListClassLinkedParentStudents(ctx, schoolA, classA)
+	if err != nil {
+		t.Fatalf("ListClassLinkedParentStudents failed: %v", err)
+	}
+	if len(pairs) != 3 {
+		t.Fatalf("expected 3 parent-student pairs in classA, got %d: %+v", len(pairs), pairs)
+	}
+	pairSet := make(map[string]string, len(pairs))
+	for _, p := range pairs {
+		pairSet[p.ParentUserID] = p.StudentUserID
+	}
+	if pairSet[parent1] != student1 || pairSet[parent2] != student2 || pairSet[parent3] != student3 {
+		t.Fatalf("unexpected parent-student pairs: %+v", pairs)
+	}
 	now := time.Now().UTC()
 	slot1Start := now.Add(90 * time.Minute)
 	slot2Start := now.Add(105 * time.Minute)

@@ -1544,7 +1544,7 @@ function AppContent() {
           rawView ||
           (item.category === "attendance" || item.category === "announcement"
             ? "timetable"
-            : item.category === "message"
+            : item.category === "message" || item.category === "conference"
               ? "messages"
               : "overview");
         const navTarget = resolveNotificationNavigation(

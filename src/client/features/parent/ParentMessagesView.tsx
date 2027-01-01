@@ -313,6 +313,8 @@ export function ParentMessagesView({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const threadReqSeqRef = useRef<number>(0);
   const activeStudentIdRef = useRef<string>(activeChild.studentId);
+  const notificationFocusRef = useRef(notificationFocus);
+  notificationFocusRef.current = notificationFocus;
 
   const clearPendingAttachment = useCallback(() => {
     setPendingAttachment((prev) => {
@@ -334,15 +336,23 @@ export function ParentMessagesView({
     };
   }, [pendingAttachment]);
 
-  // 切换子女时清空当前选中的教师会话、子页签状态、高亮与未发送草稿，确保发信对象始终归属当前子女
+  // 切换子女时清空当前选中的教师会话、子页签状态、高亮与未发送草稿，确保发信对象始终归属当前子女；
+  // 若当次切换由家长会通知深链触发，则保留家长会子页签与待消费的高亮场次 ID。
   useEffect(() => {
     threadReqSeqRef.current += 1;
     activeStudentIdRef.current = activeChild.studentId;
-    setActiveSection("letters");
+    const pendingNotifCategory = (notificationFocusRef.current?.category ?? "").trim().toLowerCase();
+    const preserveConferenceFocus =
+      pendingNotifCategory === "conference" || pendingNotifCategory === "parent_conference";
+    setActiveSection(preserveConferenceFocus ? "conference" : "letters");
     setNoticeFilter("all");
     setHighlightedNoticeId(null);
     setOpenConferenceCount(0);
-    setHighlightedConferenceId(null);
+    setHighlightedConferenceId(
+      preserveConferenceFocus
+        ? notificationFocusRef.current?.targetEntityId?.trim() || null
+        : null,
+    );
     setSelectedTeacherId(null);
     setMobileShowDetail(false);
     setMessages([]);
@@ -743,7 +753,7 @@ export function ParentMessagesView({
     const targetId = notificationFocus.targetEntityId?.trim();
     const category = (notificationFocus.category ?? "").trim().toLowerCase();
 
-    if (category === "conference") {
+    if (category === "conference" || category === "parent_conference") {
       setActiveSection("conference");
       setHighlightedConferenceId(targetId || null);
       setHighlightedNoticeId(null);
