@@ -19,8 +19,11 @@ import {
   clearSensitiveClientStorage,
   clearSensitiveClientStorageForUser,
   FEATURE_FLAGS_STORAGE_KEY_PREFIX,
+  RECENT_COMMANDS_STORAGE_PREFIX,
   STUDENT_DRAFT_KEY_PREFIX,
   TEACHER_DRAFT_KEY_PREFIX,
+  TEXTBOOK_RESUME_STORAGE_KEY,
+  TEXTBOOK_RESUME_STORAGE_KEY_PREFIX,
 } from "../src/client/lib/logout-cleanup";
 
 const ROOT = resolve(process.cwd());
@@ -166,13 +169,33 @@ describe("多账号隐私清理、工作台状态重置与组件实例隔离（W
       mockWin.localStorage.setItem(`${TEACHER_DRAFT_KEY_PREFIX}${userA}:plan1`, "教师A教案");
       mockWin.localStorage.setItem(`${CHAT_DRAFT_KEY_PREFIX}agent:${userA}::s1`, "用户A对话");
       mockWin.localStorage.setItem(`${FEATURE_FLAGS_STORAGE_KEY_PREFIX}${userA}`, '{"flag":true}');
+      mockWin.localStorage.setItem(
+        `${RECENT_COMMANDS_STORAGE_PREFIX}:${userA}:student`,
+        '[{"id":"cmd1","label":"语文作业","targetTab":"assignments","visitedAt":1}]',
+      );
+      mockWin.localStorage.setItem(
+        `${TEXTBOOK_RESUME_STORAGE_KEY_PREFIX}${userA}`,
+        '{"book-1":{"lastPage":12,"totalPages":120,"updatedAt":"2026-04-01T00:00:00Z"}}',
+      );
+      mockWin.localStorage.setItem(
+        TEXTBOOK_RESUME_STORAGE_KEY,
+        '{"legacy-book":{"lastPage":8,"totalPages":80,"updatedAt":"2026-03-01T00:00:00Z"}}',
+      );
 
       mockWin.localStorage.setItem(`${STUDENT_DRAFT_KEY_PREFIX}${userB}:hw2`, "学生B草稿");
       mockWin.localStorage.setItem(`${CHAT_DRAFT_KEY_PREFIX}tutor:${userB}::s2`, "用户B对话");
+      mockWin.localStorage.setItem(
+        `${RECENT_COMMANDS_STORAGE_PREFIX}:${userB}:student`,
+        '[{"id":"cmd2","label":"数学作业","targetTab":"assignments","visitedAt":2}]',
+      );
+      mockWin.localStorage.setItem(
+        `${TEXTBOOK_RESUME_STORAGE_KEY_PREFIX}${userB}`,
+        '{"book-2":{"lastPage":24,"totalPages":100,"updatedAt":"2026-04-02T00:00:00Z"}}',
+      );
 
       clearSensitiveClientStorageForUser(userA);
 
-      // 用户 A 敏感数据全部清空
+      // 用户 A 敏感数据全部清空（含最近命令历史、用户隔离教材进度与历史无隔离旧键）
       expect(loadClientAISettings(userA).providers.openai.apiKey).toBe("");
       expect(mockWin.sessionStorage.getItem(buildAISettingsStorageKey(userA))).toBeNull();
       expect(mockWin.localStorage.getItem(`${STUDENT_DRAFT_KEY_PREFIX}${userA}:hw1`)).toBeNull();
@@ -181,6 +204,13 @@ describe("多账号隐私清理、工作台状态重置与组件实例隔离（W
         mockWin.localStorage.getItem(`${CHAT_DRAFT_KEY_PREFIX}agent:${userA}::s1`),
       ).toBeNull();
       expect(mockWin.localStorage.getItem(`${FEATURE_FLAGS_STORAGE_KEY_PREFIX}${userA}`)).toBeNull();
+      expect(
+        mockWin.localStorage.getItem(`${RECENT_COMMANDS_STORAGE_PREFIX}:${userA}:student`),
+      ).toBeNull();
+      expect(
+        mockWin.localStorage.getItem(`${TEXTBOOK_RESUME_STORAGE_KEY_PREFIX}${userA}`),
+      ).toBeNull();
+      expect(mockWin.localStorage.getItem(TEXTBOOK_RESUME_STORAGE_KEY)).toBeNull();
 
       // 用户 B 敏感数据与非敏感 UI 偏好完整保留
       expect(loadClientAISettings(userB).providers.openai.apiKey).toBe("sk-secret-user-b");
@@ -190,6 +220,12 @@ describe("多账号隐私清理、工作台状态重置与组件实例隔离（W
       expect(mockWin.localStorage.getItem(`${CHAT_DRAFT_KEY_PREFIX}tutor:${userB}::s2`)).toBe(
         "用户B对话",
       );
+      expect(
+        mockWin.localStorage.getItem(`${RECENT_COMMANDS_STORAGE_PREFIX}:${userB}:student`),
+      ).toContain("数学作业");
+      expect(
+        mockWin.localStorage.getItem(`${TEXTBOOK_RESUME_STORAGE_KEY_PREFIX}${userB}`),
+      ).toContain("book-2");
       expect(mockWin.localStorage.getItem("trieduos.theme")).toBe("dark");
       expect(mockWin.localStorage.getItem("trieduos.density")).toBe("compact");
       expect(mockWin.localStorage.getItem("trieduos.locale")).toBe("en");
@@ -259,6 +295,7 @@ describe("多账号隐私清理、工作台状态重置与组件实例隔离（W
 
       expect(removeFnBlock).toContain("await removeSavedAccount(userId)");
       expect(removeFnBlock).toContain("clearSensitiveClientStorageForUser(userId)");
+      expect(removeFnBlock).toContain("clearOfflineQueueForUser(userId)");
       expect(removeFnBlock).toContain('type: "ACCOUNT_REMOVED"');
       expect(removeFnBlock).toContain("removedUserId: userId");
       expect(removeFnBlock).toContain("switchedToUser");
@@ -271,6 +308,23 @@ describe("多账号隐私清理、工作台状态重置与组件实例隔离（W
 
       expect(syncBlock).toContain('message.type === "ACCOUNT_REMOVED"');
       expect(syncBlock).toContain("clearSensitiveClientStorageForUser(message.removedUserId)");
+      expect(syncBlock).toContain("clearOfflineQueueForUser(message.removedUserId)");
+
+      const logoutStart = APP_SOURCE.indexOf("const handleLogout = useCallback");
+      const logoutEnd = APP_SOURCE.indexOf("const handleLogoutAll = useCallback", logoutStart);
+      expect(logoutStart).toBeGreaterThan(-1);
+      expect(logoutEnd).toBeGreaterThan(logoutStart);
+      const logoutBlock = APP_SOURCE.slice(logoutStart, logoutEnd);
+      expect(logoutBlock).toContain("clearOfflineQueueForUser(departingUserId)");
+
+      const switchStart = APP_SOURCE.indexOf("const handleSwitchAccount = useCallback");
+      const switchEnd = APP_SOURCE.indexOf("const handleRemoveSavedAccount = useCallback", switchStart);
+      expect(switchStart).toBeGreaterThan(-1);
+      expect(switchEnd).toBeGreaterThan(switchStart);
+      const switchBlock = APP_SOURCE.slice(switchStart, switchEnd);
+      expect(switchBlock).toContain("getOfflineQueueItemsForUser(departingUserId)");
+      expect(switchBlock).toContain("offlineWriteQueue.replayQueue()");
+      expect(switchBlock).toContain("clearOfflineQueueForUser(departingUserId)");
     });
   });
 
@@ -321,6 +375,9 @@ describe("多账号隐私清理、工作台状态重置与组件实例隔离（W
       localStore.setItem("trieduos.locale", "zh-CN");
       localStore.setItem(`${STUDENT_DRAFT_KEY_PREFIX}u1:hw9`, "未提交作业草稿");
       localStore.setItem(`${FEATURE_FLAGS_STORAGE_KEY_PREFIX}u1`, '{"beta":true}');
+      localStore.setItem(`${RECENT_COMMANDS_STORAGE_PREFIX}:u1:student`, '[{"id":"c1"}]');
+      localStore.setItem(`${TEXTBOOK_RESUME_STORAGE_KEY_PREFIX}u1`, '{"b1":{"lastPage":6}}');
+      localStore.setItem(TEXTBOOK_RESUME_STORAGE_KEY, '{"b0":{"lastPage":2}}');
 
       // 受限模式下 BYOK API Key 落入内存 Map
       const settings = createDefaultAISettings();
@@ -356,6 +413,9 @@ describe("多账号隐私清理、工作台状态重置与组件实例隔离（W
       expect(loadClientAISettings("u1").providers.anthropic.apiKey).toBe("");
       expect(localStore.getItem(`${STUDENT_DRAFT_KEY_PREFIX}u1:hw9`)).toBeNull();
       expect(localStore.getItem(`${FEATURE_FLAGS_STORAGE_KEY_PREFIX}u1`)).toBeNull();
+      expect(localStore.getItem(`${RECENT_COMMANDS_STORAGE_PREFIX}:u1:student`)).toBeNull();
+      expect(localStore.getItem(`${TEXTBOOK_RESUME_STORAGE_KEY_PREFIX}u1`)).toBeNull();
+      expect(localStore.getItem(TEXTBOOK_RESUME_STORAGE_KEY)).toBeNull();
 
       // 非敏感 UI 偏好完好保留
       expect(localStore.getItem("trieduos.theme")).toBe("light");

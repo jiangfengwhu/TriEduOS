@@ -631,4 +631,93 @@ describe("OfflineWriteQueueManager", () => {
     // 护栏：抽屉与详情弹窗内严禁放置输入表单控件
     expect(src).not.toMatch(/<(?:input|textarea|form)\b/i);
   });
+
+  it("clearQueueForUser 仅精准清除目标用户离线条目，保留其他已保存账号队列", async () => {
+    stubNavigatorOnline(() => false);
+    const storage = new MemoryOfflineQueueStorage();
+    const manager = new OfflineWriteQueueManager({ storage });
+
+    // 用户 A 在两个学校作用域下各写入一条离线记录
+    await manager.setScope({ userId: "student-a", schoolId: "school-1" });
+    await manager.enqueue({
+      path: "/student/assignments/hw-1/submit",
+      method: "POST",
+      body: JSON.stringify({ content: "学生A作业答案" }),
+      label: "提交数学作业",
+      category: "submission",
+    });
+    await manager.setScope({ userId: "student-a", schoolId: "school-2" });
+    await manager.enqueue({
+      path: "/messages/send",
+      method: "POST",
+      body: JSON.stringify({ body: "学生A私信" }),
+      label: "发送家校留言",
+      category: "message",
+    });
+
+    // 用户 B 写入一条离线记录并保持为当前活跃作用域
+    await manager.setScope({ userId: "student-b", schoolId: "school-1" });
+    await manager.enqueue({
+      path: "/student/assignments/hw-2/submit",
+      method: "POST",
+      body: JSON.stringify({ content: "学生B作业答案" }),
+      label: "提交语文作业",
+      category: "submission",
+    });
+
+    expect(await manager.getItemsForUser("student-a")).toHaveLength(2);
+    expect(await manager.getItemsForUser("student-b")).toHaveLength(1);
+
+    // 移除用户 A 时仅清除用户 A 的所有条目，不影响用户 B 的活跃队列与存储
+    const removed = await manager.clearQueueForUser("student-a");
+    expect(removed).toBe(2);
+    expect(await manager.getItemsForUser("student-a")).toHaveLength(0);
+    expect(await manager.getItemsForUser("student-b")).toHaveLength(1);
+    expect(manager.getSnapshot().items).toHaveLength(1);
+    expect(manager.getSnapshot().items[0].userId).toBe("student-b");
+
+    // 清除当前活跃用户 B 时，同时清空存储与内存快照
+    const removedB = await manager.clearQueueForUser("student-b");
+    expect(removedB).toBe(1);
+    expect(await storage.getAll()).toHaveLength(0);
+    expect(manager.getSnapshot().items).toHaveLength(0);
+  });
+
+  it("clearQueueForUser 清理当前活跃用户时同步终止重试定时器与内存缓存", async () => {
+    vi.useFakeTimers();
+    try {
+      stubNavigatorOnline(() => true);
+      const fetcher = vi.fn(async () => {
+        throw new Error("Simulated offline network error");
+      });
+      const storage = new MemoryOfflineQueueStorage();
+      const manager = new OfflineWriteQueueManager({ storage, fetcher });
+
+      await manager.setScope({ userId: "parent-a", schoolId: "school-1" });
+      await manager.enqueue({
+        path: "/parent/messages/send",
+        method: "POST",
+        body: JSON.stringify({ body: "家长留言明文" }),
+        label: "发送家长留言",
+        category: "message",
+      });
+
+      // 首次重放失败后应调度指数退避重试定时器
+      await manager.replayQueue();
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(manager.getSnapshot().items).toHaveLength(1);
+
+      // 退出登录清理当前用户离线队列后，应终止重试定时器并清空内存缓存
+      const removed = await manager.clearQueueForUser("parent-a");
+      expect(removed).toBe(1);
+      expect(manager.getSnapshot().items).toHaveLength(0);
+      expect(await storage.getAll()).toHaveLength(0);
+
+      // 推进计时器，确认不会再触发任何残留重试请求
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

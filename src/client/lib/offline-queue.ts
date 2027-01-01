@@ -454,6 +454,7 @@ export class IndexedDBOfflineQueueStorage implements OfflineQueueStorageAdapter 
     }
     try {
       await this.runTxWithRetry<undefined>("readwrite", (s) => s.delete(id));
+      await this.fallback.delete(id);
     } catch {
       this.resetConnection();
       this.setFallbackMode(true);
@@ -507,6 +508,7 @@ export class OfflineWriteQueueManager {
   private replayRequested = false;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private initializedListeners = false;
+  private clearRevision = 0;
 
   constructor(opts?: {
     storage?: OfflineQueueStorageAdapter;
@@ -832,10 +834,80 @@ export class OfflineWriteQueueManager {
     return pausedAuthItems.length;
   }
 
+  async getItemsForUser(userId: string): Promise<OfflineQueueItem[]> {
+    const normalizedUserId = userId.trim();
+    if (!normalizedUserId) return [];
+    try {
+      const all = await this.storage.getAll();
+      const nowMs = this.nowFn();
+      const matched: OfflineQueueItem[] = [];
+      for (const item of all) {
+        const expMs = Date.parse(item.expiresAt);
+        if (Number.isFinite(expMs) && expMs <= nowMs) {
+          await this.storage.delete(item.id);
+          continue;
+        }
+        if (item.userId.trim() === normalizedUserId) {
+          matched.push({ ...item });
+        }
+      }
+      matched.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      return matched;
+    } catch {
+      return [];
+    }
+  }
+
+  async clearQueueForUser(userId: string): Promise<number> {
+    const normalizedUserId = userId.trim();
+    if (!normalizedUserId) return 0;
+
+    const matchesCurrentScope = this.scope?.userId.trim() === normalizedUserId;
+    if (matchesCurrentScope) {
+      this.clearRevision += 1;
+      this.clearRetryTimer();
+      this.replayRequested = false;
+      this.items = [];
+      this.isSyncing = false;
+      this.lastSyncedCount = 0;
+      this.lastSyncedAt = null;
+    }
+
+    let removedCount = 0;
+    try {
+      const all = await this.storage.getAll();
+      for (const item of all) {
+        if (item.userId.trim() === normalizedUserId) {
+          await this.storage.delete(item.id);
+          removedCount += 1;
+        }
+      }
+    } catch {
+      // Ignore storage errors (e.g. restricted browsing mode) while preserving memory cleanup
+    }
+
+    if (matchesCurrentScope || this.scope?.userId.trim() === normalizedUserId) {
+      this.clearRetryTimer();
+      this.replayRequested = false;
+      this.items = [];
+      this.isSyncing = false;
+      this.lastSyncedCount = 0;
+      this.lastSyncedAt = null;
+      this.emit();
+    }
+
+    return removedCount;
+  }
+
   async clearAllQueues(): Promise<void> {
+    this.clearRevision += 1;
     this.clearRetryTimer();
     this.replayRequested = false;
-    await this.storage.clearAll();
+    try {
+      await this.storage.clearAll();
+    } catch {
+      // Ignore storage errors while preserving memory cleanup
+    }
     this.items = [];
     this.isSyncing = false;
     this.lastSyncedCount = 0;
@@ -927,6 +999,7 @@ export class OfflineWriteQueueManager {
     }
 
     const scopeKeyAtStart = buildOfflineQueueScopeKey(this.scope);
+    const revisionAtStart = this.clearRevision;
     this.replayRequested = false;
 
     await this.reloadScopedItems();
@@ -958,8 +1031,12 @@ export class OfflineWriteQueueManager {
 
     try {
       while (!aborted) {
-        // Abort immediately if user switched accounts or logged out mid-replay
-        if (!this.scope || buildOfflineQueueScopeKey(this.scope) !== scopeKeyAtStart) {
+        // Abort immediately if user switched accounts, cleared queue, or logged out mid-replay
+        if (
+          !this.scope ||
+          buildOfflineQueueScopeKey(this.scope) !== scopeKeyAtStart ||
+          this.clearRevision !== revisionAtStart
+        ) {
           aborted = true;
           break;
         }
@@ -998,6 +1075,10 @@ export class OfflineWriteQueueManager {
             body: item.body || undefined,
           });
         } catch (err) {
+          if (this.clearRevision !== revisionAtStart) {
+            aborted = true;
+            break;
+          }
           const message = err instanceof Error ? err.message : "网络连接中断，等待恢复后重试";
           item.retryCount += 1;
           item.lastError = `网络暂不可用：${message}`;
@@ -1025,6 +1106,11 @@ export class OfflineWriteQueueManager {
           await this.storage.put(item);
           await this.reloadScopedItems();
           // Preserve strict FIFO ordering on transient network outage
+          aborted = true;
+          break;
+        }
+
+        if (this.clearRevision !== revisionAtStart) {
           aborted = true;
           break;
         }
@@ -1116,7 +1202,14 @@ export class OfflineWriteQueueManager {
       }
       this.emit();
 
-      if (shouldScheduleRetry && this.isBrowserOnline() && typeof setTimeout !== "undefined") {
+      if (
+        shouldScheduleRetry &&
+        this.clearRevision === revisionAtStart &&
+        this.scope &&
+        buildOfflineQueueScopeKey(this.scope) === scopeKeyAtStart &&
+        this.isBrowserOnline() &&
+        typeof setTimeout !== "undefined"
+      ) {
         this.retryTimer = setTimeout(() => {
           this.retryTimer = null;
           void this.replayQueue();
@@ -1348,6 +1441,14 @@ export const offlineWriteQueue = new OfflineWriteQueueManager();
 
 export function setOfflineQueueScope(scope: OfflineQueueScope | null): Promise<void> {
   return offlineWriteQueue.setScope(scope);
+}
+
+export function getOfflineQueueItemsForUser(userId: string): Promise<OfflineQueueItem[]> {
+  return offlineWriteQueue.getItemsForUser(userId);
+}
+
+export function clearOfflineQueueForUser(userId: string): Promise<number> {
+  return offlineWriteQueue.clearQueueForUser(userId);
 }
 
 export function clearAllOfflineQueues(): Promise<void> {

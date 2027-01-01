@@ -6,19 +6,27 @@
 
 import { ACCOUNT_SYNC_STORAGE_KEY } from "./account-sync";
 import { clearMemoryAISettings } from "./ai-settings";
+import { RECENT_COMMANDS_STORAGE_PREFIX } from "./command-recent";
 import {
   clearFeatureFlagRuntimeState,
   FEATURE_FLAGS_STORAGE_KEY,
   FEATURE_FLAGS_STORAGE_KEY_PREFIX,
 } from "./featureFlags";
 
-export { ACCOUNT_SYNC_STORAGE_KEY, FEATURE_FLAGS_STORAGE_KEY, FEATURE_FLAGS_STORAGE_KEY_PREFIX };
+export {
+  ACCOUNT_SYNC_STORAGE_KEY,
+  FEATURE_FLAGS_STORAGE_KEY,
+  FEATURE_FLAGS_STORAGE_KEY_PREFIX,
+  RECENT_COMMANDS_STORAGE_PREFIX,
+};
 
 export const AI_SETTINGS_STORAGE_KEY = "trieduos_ai_settings_v1";
 export const STUDENT_DRAFT_KEY_PREFIX = "triedu:draft:";
 export const TEACHER_DRAFT_KEY_PREFIX = "triedu:teacher-draft:";
 export const CHAT_DRAFT_KEY_PREFIX = "triedu:chat-draft:";
 export const PARENT_WEEKLY_CHECKLIST_KEY_PREFIX = "trieduos:parent-weekly-checklist:";
+export const TEXTBOOK_RESUME_STORAGE_KEY = "trieduos:student:textbook-resume:v1";
+export const TEXTBOOK_RESUME_STORAGE_KEY_PREFIX = `${TEXTBOOK_RESUME_STORAGE_KEY}:`;
 export const PENDING_JOIN_CODE_SESSION_KEY = "triedu:pendingJoinCode";
 
 const SENSITIVE_LOCAL_STORAGE_PREFIXES = [
@@ -26,6 +34,8 @@ const SENSITIVE_LOCAL_STORAGE_PREFIXES = [
   TEACHER_DRAFT_KEY_PREFIX,
   CHAT_DRAFT_KEY_PREFIX,
   PARENT_WEEKLY_CHECKLIST_KEY_PREFIX,
+  RECENT_COMMANDS_STORAGE_PREFIX,
+  TEXTBOOK_RESUME_STORAGE_KEY_PREFIX,
   `${AI_SETTINGS_STORAGE_KEY}:`,
   FEATURE_FLAGS_STORAGE_KEY_PREFIX,
   "trieduos_auth_",
@@ -36,6 +46,7 @@ const SENSITIVE_LOCAL_STORAGE_EXACT_KEYS = new Set<string>([
   AI_SETTINGS_STORAGE_KEY,
   FEATURE_FLAGS_STORAGE_KEY,
   ACCOUNT_SYNC_STORAGE_KEY,
+  TEXTBOOK_RESUME_STORAGE_KEY,
   "trieduos_auth_token",
   PENDING_JOIN_CODE_SESSION_KEY,
 ]);
@@ -85,6 +96,15 @@ export function isSensitiveKeyForUser(
   if (
     key.startsWith(`${CHAT_DRAFT_KEY_PREFIX}agent:${normalizedUserId}::`) ||
     key.startsWith(`${CHAT_DRAFT_KEY_PREFIX}tutor:${normalizedUserId}::`)
+  ) {
+    return true;
+  }
+  if (key.startsWith(`${RECENT_COMMANDS_STORAGE_PREFIX}:${normalizedUserId}:`)) {
+    return true;
+  }
+  if (
+    key === `${TEXTBOOK_RESUME_STORAGE_KEY_PREFIX}${normalizedUserId}` ||
+    key === TEXTBOOK_RESUME_STORAGE_KEY
   ) {
     return true;
   }
@@ -158,6 +178,7 @@ export function clearSensitiveClientStorageForUser(
   const matchOptions = { studentIds: options?.studentIds };
   const scopedAISettingsKey = `${AI_SETTINGS_STORAGE_KEY}:${normalizedUserId}`;
   const scopedFeatureFlagsKey = `${FEATURE_FLAGS_STORAGE_KEY_PREFIX}${normalizedUserId}`;
+  const scopedTextbookResumeKey = `${TEXTBOOK_RESUME_STORAGE_KEY_PREFIX}${normalizedUserId}`;
 
   if (localStore) {
     try {
@@ -172,6 +193,8 @@ export function clearSensitiveClientStorageForUser(
         scopedAISettingsKey,
         scopedFeatureFlagsKey,
         FEATURE_FLAGS_STORAGE_KEY,
+        scopedTextbookResumeKey,
+        TEXTBOOK_RESUME_STORAGE_KEY,
       ]) {
         if (!removedLocalKeys.includes(explicitKey)) {
           try {
