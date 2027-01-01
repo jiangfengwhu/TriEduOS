@@ -923,6 +923,39 @@
   opacity: 0.72;
 }
 
+@keyframes student-goal-celebrate-pulse {
+  0% {
+    transform: scale(0.96);
+    box-shadow: 0 0 0 0 rgb(40 107 71 / 0.3);
+  }
+  55% {
+    transform: scale(1.04);
+    box-shadow: 0 0 0 7px rgb(40 107 71 / 0.08);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgb(40 107 71 / 0);
+  }
+}
+
+.student-goal-celebrate-pulse {
+  animation: student-goal-celebrate-pulse 1.2s ease-out 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .student-goal-celebrate-pulse {
+    animation: none;
+    transform: none;
+    box-shadow: none;
+  }
+}
+
+[data-motion="reduced"] .student-goal-celebrate-pulse {
+  animation: none;
+  transform: none;
+  box-shadow: none;
+}
+
 /* 防止 ll-paper 的 position: relative 覆盖 Sonner 原生定位并导致移动端 Toast 高度膨胀 */
 [data-sonner-toaster] [data-sonner-toast].ll-paper {
   position: absolute;
