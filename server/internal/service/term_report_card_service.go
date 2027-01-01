@@ -541,7 +541,14 @@ func (s *TermReportCardService) DraftReportCardCommentAI(
 	if card == nil || card.SchoolID != user.SchoolID || card.ClassID != classID {
 		return nil, apierror.NotFound("REPORT_CARD_NOT_FOUND", "Term report card not found")
 	}
+	return s.draftReportCardCommentAIWithCard(ctx, user, card)
+}
 
+func (s *TermReportCardService) draftReportCardCommentAIWithCard(
+	ctx context.Context,
+	user *auth.AuthUser,
+	card *repository.TermReportCardRecord,
+) (*DraftTermReportCardCommentResult, error) {
 	var snap TermReportCardSnapshot
 	_ = json.Unmarshal(card.Snapshot, &snap)
 	fallback := buildDeterministicTermComment(card, snap)
@@ -573,6 +580,7 @@ func (s *TermReportCardService) DraftReportCardCommentAI(
 	)
 
 	maskedPrompt := pii.Mask(rawPrompt)
+	ctx = withUserCallMeta(ctx, user, "teacher.report_card.ai_draft")
 	aiCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 

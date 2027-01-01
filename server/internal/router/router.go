@@ -450,6 +450,7 @@ func New(deps Dependencies) *gin.Engine {
 	twHandler := handler.NewTeacherWorkflowHandler(twSvc, deps.Authenticator, isProd)
 	twHandler.SetAuditService(auditSvc)
 	termReportCardHandler := handler.NewTermReportCardHandler(termReportCardSvc, deps.Authenticator, isProd)
+	termReportCardHandler.SetGovernor(aiGovernor)
 	recycleBinHandler := handler.NewRecycleBinHandler(recycleBinSvc, deps.Authenticator, isProd)
 
 	// Phase 3A AI handler
