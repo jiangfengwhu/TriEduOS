@@ -23,6 +23,8 @@ import {
   Clock,
   Copy,
   Download,
+  FileSpreadsheet,
+  FileText,
   History,
   ImagePlus,
   KeyRound,
@@ -168,15 +170,28 @@ import { useSpeechRecognition } from "@/hooks/useSpeechRecognition";
 import {
   appendTranscriptText,
   buildMultimodalRequestFields,
+  buildPromptWithDocumentAttachments,
+  CHAT_ATTACHMENT_ACCEPT_ATTR,
   CHAT_IMAGE_ACCEPT_ATTR,
+  classifyChatAttachmentFile,
+  DEFAULT_MAX_CHAT_DOCUMENT_COUNT,
   DEFAULT_MAX_CHAT_IMAGE_COUNT,
+  DEFAULT_MAX_CHAT_TOTAL_IMAGE_DATA_URL_BYTES,
   extractImageFilesFromDataTransfer,
   formatAttachmentSize,
+  formatDocumentKindLabel,
+  getDefaultDocumentPrompt,
   getDefaultImagePrompt,
   isVisionModelUnsupportedError,
+  mergeChatDocumentAttachments,
+  mergeChatImageAttachments,
+  parsePromptWithDocumentBlocks,
+  prepareChatDocumentAttachment,
   prepareChatImageAttachment,
   requestStopReadAloud,
   toAttachmentPayloads,
+  type ChatDocumentAttachment,
+  type ChatDocumentKind,
   type ChatImageAttachment,
 } from "@/lib/chat-attachments";
 import { AgentExecutionTrace } from "./AgentExecutionTrace";
@@ -278,11 +293,24 @@ export interface GlobalPersonalAssistantProps {
   onActionUpdated?: (action: AgentPendingActionItem) => void;
 }
 
+export interface AssistantDocumentPreviewItem {
+  name: string;
+  kind: ChatDocumentKind;
+  sizeLabel?: string;
+  charCount: number;
+  originalCharCount?: number;
+  truncated?: boolean;
+  pageCount?: number;
+  encoding?: "utf-8" | "gb18030";
+  extractedText: string;
+}
+
 export interface ChatTurn {
   id: string;
   role: "user" | "assistant";
   content: string;
   attachments?: ChatImageAttachmentPayload[];
+  documents?: ChatDocumentAttachment[];
   runId?: string;
   runStatus?: AgentRunItem["status"];
   inputMessage?: string;
@@ -724,7 +752,12 @@ export interface AssistantComposerProps {
   onAttachEntity?: (entity: AgentFocusedEntity) => void;
   onRemoveEntity?: (entityKey: string) => void;
   onPreviewImage?: (img: { dataUrl: string; name?: string }) => void;
-  onSubmitPrompt: (rawText: string, attachments?: ChatImageAttachment[]) => void;
+  onPreviewDocument?: (doc: AssistantDocumentPreviewItem) => void;
+  onSubmitPrompt: (
+    rawText: string,
+    attachments?: ChatImageAttachment[],
+    documents?: ChatDocumentAttachment[],
+  ) => void;
   onStop: () => void;
   onOpenInstructionsManager?: () => void;
   socraticMode?: boolean;
@@ -747,6 +780,7 @@ export const AssistantComposer = memo(function AssistantComposer({
   onAttachEntity,
   onRemoveEntity,
   onPreviewImage,
+  onPreviewDocument,
   onSubmitPrompt,
   onStop,
   onOpenInstructionsManager,
@@ -755,9 +789,17 @@ export const AssistantComposer = memo(function AssistantComposer({
   ref,
 }: AssistantComposerProps) {
     const [draft, setDraft] = useState("");
-    const [attachments, setAttachments] = useState<ChatImageAttachment[]>([]);
-    const attachmentsRef = useRef<ChatImageAttachment[]>(attachments);
-    attachmentsRef.current = attachments;
+    const [imageAttachments, setImageAttachments] = useState<ChatImageAttachment[]>([]);
+    const imageAttachmentsRef = useRef<ChatImageAttachment[]>(imageAttachments);
+    imageAttachmentsRef.current = imageAttachments;
+    const [documentAttachments, setDocumentAttachments] = useState<ChatDocumentAttachment[]>([]);
+    const documentAttachmentsRef = useRef<ChatDocumentAttachment[]>(documentAttachments);
+    documentAttachmentsRef.current = documentAttachments;
+    const [isParsingAttachments, setIsParsingAttachments] = useState(false);
+    const attachments = useMemo(
+      () => [...imageAttachments, ...documentAttachments],
+      [documentAttachments, imageAttachments],
+    );
     const [isDraggingImage, setIsDraggingImage] = useState(false);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
     const cameraInputRef = useRef<HTMLInputElement | null>(null);
@@ -783,48 +825,147 @@ export const AssistantComposer = memo(function AssistantComposer({
       },
     });
 
-    const handleIncomingImageFiles = useCallback(
+    const handleIncomingFiles = useCallback(
       async (files: File[]) => {
         if (isExamLocked) {
           toast.warning(
             locale === "en"
-              ? "Image upload is disabled while a timed exam is in progress."
-              : "限时测验进行中，暂不可上传图片。",
+              ? "Uploading images or documents is disabled while a timed exam is in progress."
+              : "限时测验进行中，暂不可上传图片或文档。",
           );
           return;
         }
         if (!files || files.length === 0) return;
-        if (files.length > DEFAULT_MAX_CHAT_IMAGE_COUNT) {
-          toast.info(
-            locale === "en"
-              ? "Only 1 image can be attached per message. Kept the first image."
-              : "单轮提问最多附带 1 张图片，已为你保留第 1 张。",
-          );
+
+        const incomingImages: File[] = [];
+        const incomingDocs: File[] = [];
+        const unsupportedFiles: File[] = [];
+
+        for (const file of files) {
+          const category = classifyChatAttachmentFile(file);
+          if (category === "image") {
+            incomingImages.push(file);
+          } else if (category === "document") {
+            incomingDocs.push(file);
+          } else {
+            unsupportedFiles.push(file);
+          }
         }
-        const prepared = await prepareChatImageAttachment(files[0], { locale });
-        if (!prepared.ok || !prepared.attachment) {
+
+        if (unsupportedFiles.length > 0) {
+          const names = unsupportedFiles
+            .slice(0, 2)
+            .map((f) => f.name || "未知文件")
+            .join("、");
           toast.error(
-            prepared.errorMessage ||
-              (locale === "en"
-                ? "Unsupported image format or size."
-                : "图片格式或体积不符合要求，请重新选择。"),
-          );
-          return;
-        }
-        setAttachments([prepared.attachment]);
-        if (prepared.compressed) {
-          toast.info(
             locale === "en"
-              ? "High-resolution photo was automatically compressed for faster upload."
-              : "已自动压缩高清照片，方便快速识别。",
+              ? `Unsupported file format (${names}). Supported: PNG, JPEG, WebP, PDF, DOCX, TXT, MD, CSV.`
+              : `不支持的文件格式（${names}），仅支持 PNG/JPEG/WebP 图片及 PDF/DOCX/TXT/MD/CSV 文档。`,
           );
+        }
+
+        if (incomingImages.length === 0 && incomingDocs.length === 0) return;
+
+        setIsParsingAttachments(true);
+        try {
+          if (incomingImages.length > 0) {
+            const preparedImages: ChatImageAttachment[] = [];
+            let compressedCount = 0;
+            for (const imgFile of incomingImages) {
+              const prepared = await prepareChatImageAttachment(imgFile, { locale });
+              if (!prepared.ok || !prepared.attachment) {
+                toast.error(
+                  prepared.errorMessage ||
+                    (locale === "en"
+                      ? "Unsupported image format or size."
+                      : "图片格式或体积不符合要求，请重新选择。"),
+                );
+                continue;
+              }
+              if (prepared.compressed) compressedCount += 1;
+              preparedImages.push(prepared.attachment);
+            }
+
+            if (preparedImages.length > 0) {
+              const merged = mergeChatImageAttachments(
+                imageAttachmentsRef.current,
+                preparedImages,
+                {
+                  maxCount: DEFAULT_MAX_CHAT_IMAGE_COUNT,
+                  maxTotalDataUrlBytes: DEFAULT_MAX_CHAT_TOTAL_IMAGE_DATA_URL_BYTES,
+                  locale,
+                },
+              );
+              imageAttachmentsRef.current = merged.attachments;
+              setImageAttachments(merged.attachments);
+
+              if (merged.warningMessage) {
+                toast.warning(merged.warningMessage);
+              }
+              if (compressedCount > 0 && merged.addedCount > 0) {
+                toast.info(
+                  locale === "en"
+                    ? "High-resolution photo was automatically compressed for faster upload."
+                    : "已自动压缩高清照片，方便快速识别。",
+                );
+              }
+            }
+          }
+
+          if (incomingDocs.length > 0) {
+            const preparedDocs: ChatDocumentAttachment[] = [];
+            let singleTruncatedCount = 0;
+            for (const docFile of incomingDocs) {
+              const prepared = await prepareChatDocumentAttachment(docFile, { locale });
+              if (!prepared.ok || !prepared.attachment) {
+                toast.error(
+                  prepared.errorMessage ||
+                    (locale === "en"
+                      ? `Failed to parse "${docFile.name}".`
+                      : `解析文档「${docFile.name}」失败，请检查文件后重试。`),
+                );
+                continue;
+              }
+              if (prepared.attachment.truncated) singleTruncatedCount += 1;
+              preparedDocs.push(prepared.attachment);
+            }
+
+            if (preparedDocs.length > 0) {
+              const merged = mergeChatDocumentAttachments(
+                documentAttachmentsRef.current,
+                preparedDocs,
+                {
+                  maxCount: DEFAULT_MAX_CHAT_DOCUMENT_COUNT,
+                  locale,
+                },
+              );
+              documentAttachmentsRef.current = merged.documents;
+              setDocumentAttachments(merged.documents);
+
+              if (merged.warningMessage) {
+                toast.warning(merged.warningMessage);
+              } else if (singleTruncatedCount > 0) {
+                toast.info(
+                  locale === "en"
+                    ? "Long document text was trimmed to 12,000 characters to fit context."
+                    : "较长文档已按单文档 12,000 字符上限自动裁剪摘要。",
+                );
+              }
+            }
+          }
+        } finally {
+          setIsParsingAttachments(false);
         }
       },
       [isExamLocked, locale],
     );
 
-    const handleRemoveAttachment = useCallback((id: string) => {
-      setAttachments((prev) => prev.filter((item) => item.id !== id));
+    const handleRemoveImageAttachment = useCallback((id: string) => {
+      setImageAttachments((prev) => prev.filter((item) => item.id !== id));
+    }, []);
+
+    const handleRemoveDocumentAttachment = useCallback((id: string) => {
+      setDocumentAttachments((prev) => prev.filter((item) => item.id !== id));
     }, []);
 
     const abortMentionSearch = useCallback(() => {
@@ -884,10 +1025,14 @@ export const AssistantComposer = memo(function AssistantComposer({
           }
         },
         setAttachments: (nextAttachments: ChatImageAttachment[]) => {
-          setAttachments(nextAttachments);
+          imageAttachmentsRef.current = nextAttachments;
+          setImageAttachments(nextAttachments);
         },
         clearAttachments: () => {
-          setAttachments([]);
+          imageAttachmentsRef.current = [];
+          documentAttachmentsRef.current = [];
+          setImageAttachments([]);
+          setDocumentAttachments([]);
         },
         focus: (moveCaretToEnd = false) => {
           const applyFocus = () => {
@@ -1137,14 +1282,15 @@ export const AssistantComposer = memo(function AssistantComposer({
         <input
           ref={fileInputRef}
           type="file"
-          accept={CHAT_IMAGE_ACCEPT_ATTR}
+          multiple
+          accept={CHAT_ATTACHMENT_ACCEPT_ATTR}
           className="hidden"
           data-testid="assistant-image-file-input"
           disabled={isExamLocked}
           onChange={(e) => {
             const picked = e.target.files ? Array.from(e.target.files) : [];
             e.target.value = "";
-            void handleIncomingImageFiles(picked);
+            void handleIncomingFiles(picked);
           }}
         />
         <input
@@ -1158,7 +1304,7 @@ export const AssistantComposer = memo(function AssistantComposer({
           onChange={(e) => {
             const picked = e.target.files ? Array.from(e.target.files) : [];
             e.target.value = "";
-            void handleIncomingImageFiles(picked);
+            void handleIncomingFiles(picked);
           }}
         />
 
@@ -1182,15 +1328,15 @@ export const AssistantComposer = memo(function AssistantComposer({
               e.preventDefault();
               toast.warning(
                 locale === "en"
-                  ? "Image drag-and-drop is disabled during a timed exam."
-                  : "限时测验进行中，暂不可拖入图片。",
+                  ? "File drag-and-drop is disabled during a timed exam."
+                  : "限时测验进行中，暂不可拖入图片或文档。",
               );
               return;
             }
             const dropped = extractImageFilesFromDataTransfer(e.dataTransfer);
             if (dropped.length > 0) {
               e.preventDefault();
-              void handleIncomingImageFiles(dropped);
+              void handleIncomingFiles(dropped);
             }
           }}
         >
@@ -1201,9 +1347,22 @@ export const AssistantComposer = memo(function AssistantComposer({
           allowEmpty={attachments.length > 0}
           onStop={onStop}
           onSubmit={(val) => {
+            if (isParsingAttachments) {
+              toast.info(
+                locale === "en"
+                  ? "Extracting document text, please wait a moment..."
+                  : "正在解析文档文本，请稍候片刻再发送...",
+              );
+              return;
+            }
             speech.stop();
-            const currentAtts = attachmentsRef.current;
-            onSubmitPrompt(val, currentAtts.length > 0 ? currentAtts : undefined);
+            const currentImages = imageAttachmentsRef.current;
+            const currentDocs = documentAttachmentsRef.current;
+            onSubmitPrompt(
+              val,
+              currentImages.length > 0 ? currentImages : undefined,
+              currentDocs.length > 0 ? currentDocs : undefined,
+            );
           }}
           triggers={["/", "@"]}
           onTriggerChange={handleTriggerChange}
@@ -1483,10 +1642,10 @@ export const AssistantComposer = memo(function AssistantComposer({
             </div>
           </PromptInputSuggestions>
 
-          {attachments.length > 0
+          {attachments.length > 0 || isParsingAttachments
             ? (() => {
                 const AttachmentsSlot = PromptInputPrimitive.PromptInputAttachments;
-                const attachmentNodes = attachments.map((att) => (
+                const imageNodes = imageAttachments.map((att) => (
                   <div
                     key={att.id}
                     data-testid="assistant-pending-attachment"
@@ -1513,12 +1672,98 @@ export const AssistantComposer = memo(function AssistantComposer({
                       className="size-9 shrink-0 text-ink-muted hover:text-red sm:size-6"
                       data-testid="assistant-remove-attachment-btn"
                       aria-label={locale === "en" ? `Remove ${att.name}` : `移除图片 ${att.name}`}
-                      onClick={() => handleRemoveAttachment(att.id)}
+                      onClick={() => handleRemoveImageAttachment(att.id)}
                     >
                       <X className="size-3.5" />
                     </Button>
                   </div>
                 ));
+                const documentNodes = documentAttachments.map((doc) => {
+                  const DocIcon = doc.kind === "csv" ? FileSpreadsheet : FileText;
+                  const kindLabel = formatDocumentKindLabel(doc.kind);
+                  return (
+                    <div
+                      key={doc.id}
+                      data-testid="assistant-pending-doc-attachment"
+                      className="inline-flex max-w-full items-center gap-2 rounded-sm border border-line-soft bg-paper-shade/50 px-2.5 py-1.5 text-xs text-ink"
+                    >
+                      <button
+                        type="button"
+                        data-testid="assistant-pending-doc-preview-btn"
+                        onClick={() =>
+                          onPreviewDocument?.({
+                            name: doc.name,
+                            kind: doc.kind,
+                            sizeLabel: formatAttachmentSize(doc.sizeBytes),
+                            charCount: doc.charCount,
+                            originalCharCount: doc.originalCharCount,
+                            truncated: doc.truncated,
+                            pageCount: doc.pageCount,
+                            encoding: doc.encoding,
+                            extractedText: doc.extractedText,
+                          })
+                        }
+                        aria-label={
+                          locale === "en"
+                            ? `Preview extracted text of ${doc.name}`
+                            : `查看文档提取摘要：${doc.name}`
+                        }
+                        className="flex min-w-0 items-center gap-2 text-left transition-colors hover:text-ink-you focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
+                      >
+                        <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-sm border border-line-soft bg-paper text-ink-you">
+                          <DocIcon className="size-4" />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="max-w-[150px] truncate font-medium text-ink">
+                              {doc.name}
+                            </span>
+                            <Badge variant="outline" className="h-5 px-1.5 text-xs font-medium">
+                              {kindLabel}
+                            </Badge>
+                          </div>
+                          <p className="text-xs tabular-nums text-ink-muted">
+                            {formatAttachmentSize(doc.sizeBytes)} ·{" "}
+                            {locale === "en"
+                              ? `${doc.charCount.toLocaleString()} chars`
+                              : `${doc.charCount.toLocaleString()} 字`}
+                            {doc.truncated
+                              ? locale === "en"
+                                ? " · trimmed"
+                                : " · 已裁剪"
+                              : ""}
+                          </p>
+                        </div>
+                      </button>
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        className="size-9 shrink-0 text-ink-muted hover:text-red sm:size-6"
+                        data-testid="assistant-remove-doc-attachment-btn"
+                        aria-label={
+                          locale === "en" ? `Remove ${doc.name}` : `移除文档 ${doc.name}`
+                        }
+                        onClick={() => handleRemoveDocumentAttachment(doc.id)}
+                      >
+                        <X className="size-3.5" />
+                      </Button>
+                    </div>
+                  );
+                });
+                const parsingNode = isParsingAttachments ? (
+                  <div
+                    key="parsing-indicator"
+                    data-testid="assistant-parsing-attachments-indicator"
+                    role="status"
+                    aria-live="polite"
+                    className="inline-flex items-center gap-1.5 rounded-sm border border-dashed border-line-soft bg-paper-shade/40 px-2.5 py-1.5 text-xs text-ink-muted"
+                  >
+                    <Loader2 className="size-3.5 animate-spin text-ink-you motion-reduce:animate-none" />
+                    <span>{locale === "en" ? "Parsing files..." : "正在解析附件..."}</span>
+                  </div>
+                ) : null;
+                const attachmentNodes = [...imageNodes, ...documentNodes, parsingNode];
                 return AttachmentsSlot ? (
                   <AttachmentsSlot className="pt-1">{attachmentNodes}</AttachmentsSlot>
                 ) : (
@@ -1566,30 +1811,30 @@ export const AssistantComposer = memo(function AssistantComposer({
                     : "限时测验进行中，交卷后恢复提问..."
                   : attachments.length > 0
                     ? locale === "en"
-                      ? "Add a question or send the image directly..."
+                      ? "Add a question or send attached images/documents directly..."
                       : socraticMode
-                        ? "补充你想问的地方，或直接点击发送让助教看图引导..."
-                        : "补充你想问的内容，或直接发送让助手看图解答..."
+                        ? "补充你想问的地方，或直接点击发送让助教结合图片/文档引导..."
+                        : "补充你想问的内容，或直接发送让助手结合图片/文档解答..."
                     : socraticMode
-                      ? "写下你的解题思路、粘贴/拖入题目截图，或点击下方语音口述..."
+                      ? "写下你的解题思路、粘贴/拖入题目截图或文档，或点击下方语音口述..."
                       : locale === "en"
                         ? "Ask assistant, type / for templates..."
                         : "向助教提问，输入 / 调用模板..."
               }
               aria-label={socraticMode ? "向苏格拉底助教输入想法" : "向全局个人助手提问"}
               onPaste={(e) => {
-                const pastedImages = extractImageFilesFromDataTransfer(e.clipboardData);
-                if (pastedImages.length === 0) return;
+                const pastedFiles = extractImageFilesFromDataTransfer(e.clipboardData);
+                if (pastedFiles.length === 0) return;
                 e.preventDefault();
                 if (isExamLocked) {
                   toast.warning(
                     locale === "en"
-                      ? "Pasting images is disabled during a timed exam."
-                      : "限时测验进行中，暂不可粘贴图片。",
+                      ? "Pasting images or documents is disabled during a timed exam."
+                      : "限时测验进行中，暂不可粘贴图片或文档。",
                   );
                   return;
                 }
-                void handleIncomingImageFiles(pastedImages);
+                void handleIncomingFiles(pastedFiles);
               }}
             />
           </PromptInputBody>
@@ -1600,12 +1845,17 @@ export const AssistantComposer = memo(function AssistantComposer({
                 variant="ghost"
                 size="sm"
                 disabled={isExamLocked || status === "streaming"}
+                title={
+                  locale === "en"
+                    ? "Attach up to 4 images (PNG/JPEG/WebP) or up to 3 documents (PDF/DOCX/TXT/MD/CSV)"
+                    : "上传图片（最多 4 张）或教学文档（PDF/DOCX/TXT/MD/CSV，最多 3 份）"
+                }
                 className="min-h-9 h-9 gap-1 px-2 text-xs text-ink-muted hover:text-ink"
                 data-testid="assistant-upload-image-btn"
                 onClick={() => fileInputRef.current?.click()}
               >
                 <ImagePlus className="size-3.5 text-ink-you" />
-                <span>{locale === "en" ? "Image" : "传图"}</span>
+                <span>{locale === "en" ? "Attach" : "传图/文档"}</span>
               </Button>
               <Button
                 type="button"
@@ -1687,7 +1937,7 @@ export const AssistantComposer = memo(function AssistantComposer({
                   className="min-h-9 h-9 gap-1 px-2 text-xs"
                   data-testid="assistant-socratic-hint-btn"
                   onClick={() =>
-                    onRequestSocraticHint?.(draftRef.current, attachmentsRef.current)
+                    onRequestSocraticHint?.(draftRef.current, imageAttachmentsRef.current)
                   }
                 >
                   <Lightbulb className="size-3.5 text-marker" />
@@ -1771,6 +2021,7 @@ export interface AssistantTurnItemProps {
   ) => void;
   onSaveAsTemplate?: (content: string) => void;
   onPreviewImage?: (img: { dataUrl: string; name?: string }) => void;
+  onPreviewDocument?: (doc: AssistantDocumentPreviewItem) => void;
   onFollowUp?: (prompt: string) => void;
   onCardAction?: (
     card: AgentResultCard,
@@ -1802,9 +2053,43 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
   onRegenerate,
   onSaveAsTemplate,
   onPreviewImage,
+  onPreviewDocument,
   onFollowUp,
   onCardAction,
 }: AssistantTurnItemProps) {
+  const parsedUserPrompt = useMemo(
+    () =>
+      turn.role === "user"
+        ? parsePromptWithDocumentBlocks(turn.content)
+        : { displayContent: turn.content, documents: [] },
+    [turn.content, turn.role],
+  );
+  const turnDocuments = useMemo<AssistantDocumentPreviewItem[]>(() => {
+    if (turn.role !== "user") return [];
+    if (turn.documents && turn.documents.length > 0) {
+      return turn.documents.map((doc) => ({
+        name: doc.name,
+        kind: doc.kind,
+        sizeLabel: formatAttachmentSize(doc.sizeBytes),
+        charCount: doc.charCount,
+        originalCharCount: doc.originalCharCount,
+        truncated: doc.truncated,
+        pageCount: doc.pageCount,
+        encoding: doc.encoding,
+        extractedText: doc.extractedText,
+      }));
+    }
+    return parsedUserPrompt.documents.map((doc) => ({
+      name: doc.name,
+      kind: doc.kind,
+      sizeLabel: doc.sizeLabel,
+      charCount: doc.charCount,
+      truncated: doc.truncated,
+      extractedText: doc.extractedText,
+    }));
+  }, [parsedUserPrompt.documents, turn.documents, turn.role]);
+  const renderedUserContent =
+    turn.role === "user" ? parsedUserPrompt.displayContent : turn.content;
   const hasReplyContent = Boolean(turn.content.trim());
   const isRetryableTurn =
     turn.role === "assistant" &&
@@ -1919,11 +2204,59 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
                 ))}
               </div>
             ) : null}
+            {turn.role === "user" && turnDocuments.length > 0 ? (
+              <div
+                className="mb-2 flex flex-wrap gap-2"
+                data-testid={`assistant-turn-documents-${turn.id}`}
+              >
+                {turnDocuments.map((doc, docIdx) => {
+                  const DocIcon = doc.kind === "csv" ? FileSpreadsheet : FileText;
+                  const kindLabel = formatDocumentKindLabel(doc.kind);
+                  return (
+                    <button
+                      key={`${turn.id}-doc-${docIdx}`}
+                      type="button"
+                      data-testid="assistant-message-doc-card"
+                      aria-label={
+                        locale === "en"
+                          ? `View extracted text of ${doc.name}`
+                          : `查看文档摘要：${doc.name}`
+                      }
+                      onClick={() => onPreviewDocument?.(doc)}
+                      className="inline-flex max-w-full items-center gap-2 rounded-sm border border-line-soft bg-paper px-2.5 py-1.5 text-left text-xs text-ink transition-[border-color,transform] hover:border-ink-you active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
+                    >
+                      <DocIcon className="size-4 shrink-0 text-ink-you" />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="max-w-[160px] truncate font-medium text-ink">
+                            {doc.name}
+                          </span>
+                          <Badge variant="outline" className="h-5 px-1.5 text-xs font-medium">
+                            {kindLabel}
+                          </Badge>
+                        </div>
+                        <p className="text-xs tabular-nums text-ink-muted">
+                          {doc.sizeLabel ? `${doc.sizeLabel} · ` : ""}
+                          {locale === "en"
+                            ? `${doc.charCount.toLocaleString()} chars`
+                            : `${doc.charCount.toLocaleString()} 字`}
+                          {doc.truncated
+                            ? locale === "en"
+                              ? " · trimmed"
+                              : " · 已裁剪"
+                            : ""}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
             {turn.role === "assistant" && turn.content.trim().length > 0 ? (
               <RichMarkdownMath content={turn.content} isStreaming={isStreaming} />
             ) : (
               <div className="whitespace-pre-wrap">
-                {turn.content || "正在结合当前活页上下文思考..."}
+                {renderedUserContent || "正在结合当前活页上下文思考..."}
               </div>
             )}
             {turn.role === "assistant" && turnSources.length > 0 ? (
@@ -2327,7 +2660,17 @@ export function GlobalPersonalAssistant({
     }
   }, [previewImage]);
   const activePreviewImage = previewImage ?? lastPreviewImage;
+  const [previewDocument, setPreviewDocument] = useState<AssistantDocumentPreviewItem | null>(null);
+  const [lastPreviewDocument, setLastPreviewDocument] =
+    useState<AssistantDocumentPreviewItem | null>(null);
+  useEffect(() => {
+    if (previewDocument) {
+      setLastPreviewDocument(previewDocument);
+    }
+  }, [previewDocument]);
+  const activePreviewDocument = previewDocument ?? lastPreviewDocument;
   const lastAttachmentsRef = useRef<ChatImageAttachment[]>([]);
+  const lastDocumentsRef = useRef<ChatDocumentAttachment[]>([]);
   const manualEntitiesRef = useRef<AgentFocusedEntity[]>(manualEntities);
   manualEntitiesRef.current = manualEntities;
 
@@ -2728,12 +3071,22 @@ export function GlobalPersonalAssistant({
   ]);
 
   const handleSend = useCallback(
-    async (rawText: string, attachedImages?: ChatImageAttachment[]) => {
+    async (
+      rawText: string,
+      attachedImages?: ChatImageAttachment[],
+      attachedDocuments?: ChatDocumentAttachment[],
+    ) => {
       const activeAttachments = attachedImages ?? [];
+      const activeDocuments = attachedDocuments ?? [];
       const rawTrimmed = rawText.trim();
-      if (!rawTrimmed && activeAttachments.length === 0) return;
+      if (!rawTrimmed && activeAttachments.length === 0 && activeDocuments.length === 0) return;
 
-      const prompt = rawTrimmed || getDefaultImagePrompt("agent", locale);
+      const prompt =
+        rawTrimmed ||
+        (activeAttachments.length > 0
+          ? getDefaultImagePrompt("agent", locale)
+          : getDefaultDocumentPrompt("agent", locale));
+      const requestMessage = buildPromptWithDocumentAttachments(prompt, activeDocuments);
 
       if (isExamLocked) {
         setErrorState({
@@ -2772,6 +3125,7 @@ export function GlobalPersonalAssistant({
         role: "user",
         content: prompt,
         attachments: optimisticAttachments,
+        documents: activeDocuments.length > 0 ? activeDocuments : undefined,
         createdAt: nowIso,
       };
       const assistantId = `a-${Date.now() + 1}`;
@@ -2782,11 +3136,12 @@ export function GlobalPersonalAssistant({
 
       const historyForApi = [
         ...turnsRef.current.slice(-6).map((t) => ({ role: t.role, content: t.content })),
-        { role: "user" as const, content: prompt },
+        { role: "user" as const, content: requestMessage },
       ];
 
       setLastPrompt(prompt);
       lastAttachmentsRef.current = activeAttachments;
+      lastDocumentsRef.current = activeDocuments;
       setRetryableRunId(null);
       setTraceSteps([]);
       setResultCards([]);
@@ -2922,7 +3277,7 @@ export function GlobalPersonalAssistant({
             const created = await createAgentRunApi({
               sessionId,
               studentId,
-              message: prompt,
+              message: requestMessage,
               locale,
               allowFallback: true,
               agentContext,
@@ -3783,7 +4138,7 @@ export function GlobalPersonalAssistant({
           keyCode: legacyKeyCode,
           isComposing: event.isComposing,
           defaultPrevented: event.defaultPrevented,
-          previewImageOpen: previewImage !== null,
+          previewImageOpen: previewImage !== null || previewDocument !== null,
           hasOpenPopup,
           targetInsideAside,
           targetIsBody,
@@ -3796,7 +4151,7 @@ export function GlobalPersonalAssistant({
 
     window.addEventListener("keydown", handleDesktopEscape);
     return () => window.removeEventListener("keydown", handleDesktopEscape);
-  }, [isMobileViewport, onClose, open, previewImage]);
+  }, [isMobileViewport, onClose, open, previewDocument, previewImage]);
 
   // 桌面宽屏专注工作区焦点陷阱与关闭时焦点归还（Tab / Shift+Tab 限制在工作区容器内）
   useEffect(() => {
@@ -3814,7 +4169,7 @@ export function GlobalPersonalAssistant({
 
       const handleWorkspaceFocusTrap = (event: KeyboardEvent) => {
         if (event.key !== "Tab" || event.defaultPrevented) return;
-        if (previewImage !== null) return;
+        if (previewImage !== null || previewDocument !== null) return;
         const container = desktopAsideRef.current;
         const hasOpenPopup = hasOpenAssistantNestedPopup(document, container);
         if (hasOpenPopup) return;
@@ -3846,7 +4201,7 @@ export function GlobalPersonalAssistant({
       restoreTarget?.focus?.();
       workspaceTriggerFocusRef.current = null;
     }
-  }, [isMobileViewport, open, previewImage]);
+  }, [isMobileViewport, open, previewDocument, previewImage]);
 
   // 响应后台完成/审批提醒 Toast 点击：一键定位至目标会话、运行记录或 HITL 审批卡片
   useEffect(() => {
@@ -4705,14 +5060,26 @@ export function GlobalPersonalAssistant({
   );
 
   const handleComposerSubmit = useCallback(
-    (val: string, attachedImages?: ChatImageAttachment[]) => {
+    (
+      val: string,
+      attachedImages?: ChatImageAttachment[],
+      attachedDocuments?: ChatDocumentAttachment[],
+    ) => {
       if (isSocraticMode) {
-        void handleSocraticSend(val, false, attachedImages ?? []);
+        const docs = attachedDocuments ?? [];
+        const basePrompt =
+          val.trim() ||
+          (docs.length > 0 && (!attachedImages || attachedImages.length === 0)
+            ? getDefaultDocumentPrompt("tutor", locale)
+            : val);
+        const socraticMessage =
+          docs.length > 0 ? buildPromptWithDocumentAttachments(basePrompt, docs) : basePrompt;
+        void handleSocraticSend(socraticMessage, false, attachedImages ?? []);
         return;
       }
-      void handleSend(val, attachedImages);
+      void handleSend(val, attachedImages, attachedDocuments);
     },
-    [handleSend, handleSocraticSend, isSocraticMode],
+    [handleSend, handleSocraticSend, isSocraticMode, locale],
   );
 
   const handleRequestSocraticHint = useCallback(
@@ -5670,6 +6037,7 @@ export function GlobalPersonalAssistant({
                     onRegenerate={handleRegenerateTurn}
                     onSaveAsTemplate={canUseStaffHub ? handleSaveMessageAsTemplate : undefined}
                     onPreviewImage={setPreviewImage}
+                    onPreviewDocument={setPreviewDocument}
                     onFollowUp={handleFollowUp}
                     onCardAction={handleGenUICardAction}
                   />
@@ -5920,7 +6288,7 @@ export function GlobalPersonalAssistant({
                             data-testid="assistant-remove-image-retry-btn"
                             onClick={() => {
                               lastAttachmentsRef.current = [];
-                              void handleSend(lastPrompt, []);
+                              void handleSend(lastPrompt, [], lastDocumentsRef.current);
                             }}
                           >
                             <X className="size-3.5" />
@@ -5946,7 +6314,11 @@ export function GlobalPersonalAssistant({
                                   lastAttachmentsRef.current,
                                 );
                               } else if (lastPrompt) {
-                                void handleSend(lastPrompt, lastAttachmentsRef.current);
+                                void handleSend(
+                                  lastPrompt,
+                                  lastAttachmentsRef.current,
+                                  lastDocumentsRef.current,
+                                );
                               }
                             }}
                           >
@@ -5999,6 +6371,7 @@ export function GlobalPersonalAssistant({
         onAttachEntity={handleAttachManualEntity}
         onRemoveEntity={handleRemoveManualEntity}
         onPreviewImage={setPreviewImage}
+        onPreviewDocument={setPreviewDocument}
         onSubmitPrompt={handleComposerSubmit}
         onStop={isSocraticMode ? handleSocraticStop : handleStop}
         onOpenInstructionsManager={canUseStaffHub ? openInstructionsManager : undefined}
@@ -6035,6 +6408,71 @@ export function GlobalPersonalAssistant({
                 }
                 className="max-h-[75vh] max-w-full rounded-sm object-contain"
               />
+            </div>
+          ) : null}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(previewDocument)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setPreviewDocument(null);
+        }}
+      >
+        <DialogContent
+          data-testid="assistant-document-preview-dialog"
+          className="max-w-3xl p-4 sm:p-5"
+        >
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 pr-6 font-hand text-base text-ink">
+              <span className="truncate">
+                {activePreviewDocument?.name ||
+                  (locale === "en" ? "Document preview" : "教学文档提取摘要")}
+              </span>
+              {activePreviewDocument ? (
+                <Badge variant="outline" className="shrink-0 text-xs font-medium">
+                  {formatDocumentKindLabel(activePreviewDocument.kind)}
+                </Badge>
+              ) : null}
+            </DialogTitle>
+            <DialogDescription className="text-xs text-ink-muted">
+              {activePreviewDocument ? (
+                <>
+                  {activePreviewDocument.sizeLabel ? `${activePreviewDocument.sizeLabel} · ` : ""}
+                  {locale === "en"
+                    ? `${activePreviewDocument.charCount.toLocaleString()} extracted characters`
+                    : `已提取 ${activePreviewDocument.charCount.toLocaleString()} 字符`}
+                  {activePreviewDocument.pageCount
+                    ? locale === "en"
+                      ? ` · ${activePreviewDocument.pageCount} page(s)`
+                      : ` · 共 ${activePreviewDocument.pageCount} 页`
+                    : ""}
+                  {activePreviewDocument.encoding === "gb18030"
+                    ? locale === "en"
+                      ? " · GB18030 decoded"
+                      : " · GB18030 自动解码"
+                    : ""}
+                  {activePreviewDocument.truncated
+                    ? locale === "en"
+                      ? " · Trimmed to fit chat context budget"
+                      : " · 已按对话上下文预算自动裁剪"
+                    : ""}
+                </>
+              ) : locale === "en" ? (
+                "Extracted text summary from attached document"
+              ) : (
+                "查看从教学文档中提取的文本摘要"
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          {activePreviewDocument ? (
+            <div className="mt-2 max-h-[65vh] overflow-y-auto rounded-sm border border-line-soft bg-paper-shade/40 p-3.5">
+              <pre
+                data-testid="assistant-document-preview-text"
+                className="whitespace-pre-wrap break-words font-sans text-xs leading-6 text-ink sm:text-sm"
+              >
+                {activePreviewDocument.extractedText}
+              </pre>
             </div>
           ) : null}
         </DialogContent>
