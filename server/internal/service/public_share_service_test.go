@@ -419,18 +419,35 @@ func (g *fakeWeeklyReportGen) GenerateParentWeeklyReport(
 func TestWeeklyReportScheduler_IdempotentQuotaFallbackAndShutdown(t *testing.T) {
 	store := &fakeWeeklyReportStore{
 		candidates: []WeeklyReportCandidate{
-			{SchoolID: "sch_1", ParentUserID: "usr_p1", ParentName: "林妈妈", StudentUserID: "usr_s1", PreferredLocale: "zh-CN"},
-			{SchoolID: "sch_1", ParentUserID: "usr_p2", ParentName: "王爸爸", StudentUserID: "usr_s2", PreferredLocale: "zh-CN"},
+			{
+				SchoolID:        "sch_1",
+				ParentUserID:    "usr_p1",
+				ParentName:      "林妈妈",
+				StudentUserID:   "usr_s1",
+				PreferredLocale: "zh-CN",
+				CronExpr:        "0 19 * * 5",
+				Timezone:        "Asia/Shanghai",
+			},
+			{
+				SchoolID:        "sch_1",
+				ParentUserID:    "usr_p2",
+				ParentName:      "王爸爸",
+				StudentUserID:   "usr_s2",
+				PreferredLocale: "zh-CN",
+				CronExpr:        "0 19 * * 5",
+				Timezone:        "Asia/Shanghai",
+			},
 		},
 		generated: make(map[string]bool),
 	}
 	gen := &fakeWeeklyReportGen{store: store, failNonMock: true}
 
+	fridayDue := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC) // 2027-01-01 20:00 Asia/Shanghai
 	sched := &WeeklyReportSchedulerService{
 		store:      store,
 		generator:  gen,
 		batchLimit: 10,
-		now:        func() time.Time { return time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC) },
+		now:        func() time.Time { return fridayDue },
 	}
 	// First student hits quota -> immediate forceMock; second student external AI fails -> auto fallback to forceMock.
 	sched.SetQuotaChecker(func(_ context.Context, user *auth.AuthUser, _ string) error {
@@ -440,8 +457,17 @@ func TestWeeklyReportScheduler_IdempotentQuotaFallbackAndShutdown(t *testing.T) 
 		return nil
 	})
 
-	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
-	res1, err := sched.RunOnce(context.Background(), now)
+	// Monday early morning run must skip Friday-scheduled candidates without generating or notifying.
+	mondayEarly := time.Date(2026, 12, 27, 16, 5, 0, 0, time.UTC) // 2026-12-28 00:05 Asia/Shanghai
+	resMon, err := sched.RunOnce(context.Background(), mondayEarly)
+	if err != nil {
+		t.Fatalf("Monday RunOnce failed: %v", err)
+	}
+	if resMon.Scanned != 0 || resMon.Generated != 0 || store.notifiedCnt != 0 {
+		t.Fatalf("expected Monday early morning to skip Friday candidates, got %+v notified=%d", resMon, store.notifiedCnt)
+	}
+
+	res1, err := sched.RunOnce(context.Background(), fridayDue)
 	if err != nil {
 		t.Fatalf("first RunOnce failed: %v", err)
 	}
@@ -450,7 +476,7 @@ func TestWeeklyReportScheduler_IdempotentQuotaFallbackAndShutdown(t *testing.T) 
 	}
 
 	// Second run in same week must be idempotent (0 generated).
-	res2, err := sched.RunOnce(context.Background(), now)
+	res2, err := sched.RunOnce(context.Background(), fridayDue)
 	if err != nil {
 		t.Fatalf("second RunOnce failed: %v", err)
 	}
