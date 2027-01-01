@@ -14,6 +14,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"sort"
@@ -27,6 +28,127 @@ import (
 )
 
 // ==================== 可插拔真实支付网关适配层 ====================
+
+const (
+	// DefaultWebhookTimestampTolerance 定义支付回调签名时间戳的默认容忍窗口（前后 5 分钟 / 300 秒）。
+	DefaultWebhookTimestampTolerance = 5 * time.Minute
+)
+
+func resolveWebhookTolerance(d time.Duration) time.Duration {
+	if d <= 0 {
+		return DefaultWebhookTimestampTolerance
+	}
+	return d
+}
+
+func resolveGatewayNow(nowFn func() time.Time) time.Time {
+	if nowFn == nil {
+		return time.Now().UTC()
+	}
+	return nowFn().UTC()
+}
+
+func webhookSignedPayload(tsRaw, orderNo, tradeNo string, amountCents int) string {
+	return fmt.Sprintf("%s.%s|%s|%d", strings.TrimSpace(tsRaw), strings.TrimSpace(orderNo), strings.TrimSpace(tradeNo), amountCents)
+}
+
+func formatTimestampedSignature(ts int64, sig string) string {
+	return fmt.Sprintf("t=%d,v1=%s", ts, sig)
+}
+
+// parseTimestampedSignature 解析标准带时间戳签名格式（t=<unix_seconds>,v1=<signature>）。
+// 严格要求存在唯一的正整数时间戳 t 与至少一个非空 v1 签名值。
+func parseTimestampedSignature(signature string) (tsRaw string, ts int64, v1Values []string, ok bool) {
+	sig := strings.TrimSpace(signature)
+	if sig == "" {
+		return "", 0, nil, false
+	}
+	parts := strings.Split(sig, ",")
+	for _, p := range parts {
+		kv := strings.SplitN(strings.TrimSpace(p), "=", 2)
+		if len(kv) != 2 {
+			continue
+		}
+		key := strings.TrimSpace(kv[0])
+		val := strings.TrimSpace(kv[1])
+		switch key {
+		case "t":
+			if tsRaw != "" || val == "" {
+				return "", 0, nil, false
+			}
+			parsed, err := strconv.ParseInt(val, 10, 64)
+			if err != nil || parsed <= 0 {
+				return "", 0, nil, false
+			}
+			tsRaw = val
+			ts = parsed
+		case "v1":
+			if val != "" {
+				v1Values = append(v1Values, val)
+			}
+		}
+	}
+	if tsRaw == "" || len(v1Values) == 0 {
+		return "", 0, nil, false
+	}
+	return tsRaw, ts, v1Values, true
+}
+
+func isWebhookTimestampFresh(ts int64, now time.Time, tolerance time.Duration) bool {
+	if ts <= 0 {
+		return false
+	}
+	tol := resolveWebhookTolerance(tolerance)
+	maxSkewSeconds := int64(tol / time.Second)
+	if maxSkewSeconds <= 0 {
+		maxSkewSeconds = int64(DefaultWebhookTimestampTolerance / time.Second)
+	}
+	delta := now.UTC().Unix() - ts
+	if delta < 0 {
+		delta = -delta
+	}
+	return delta <= maxSkewSeconds
+}
+
+func parseAlipayPKIXPublicKey(rawPEM string) (*rsa.PublicKey, error) {
+	trimmed := strings.TrimSpace(rawPEM)
+	if trimmed == "" {
+		return nil, fmt.Errorf("empty alipay public key")
+	}
+	block, _ := pem.Decode([]byte(trimmed))
+	if block == nil {
+		return nil, fmt.Errorf("invalid PEM block")
+	}
+	pubAny, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("parse PKIX public key: %w", err)
+	}
+	rsaPub, ok := pubAny.(*rsa.PublicKey)
+	if !ok || rsaPub == nil {
+		return nil, fmt.Errorf("public key is not RSA")
+	}
+	return rsaPub, nil
+}
+
+func parseAlipayRSAPrivateKey(rawPEM string) (*rsa.PrivateKey, error) {
+	trimmed := strings.TrimSpace(rawPEM)
+	if trimmed == "" {
+		return nil, fmt.Errorf("empty alipay private key")
+	}
+	block, _ := pem.Decode([]byte(trimmed))
+	if block == nil {
+		return nil, fmt.Errorf("invalid PEM block")
+	}
+	if k, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
+		return k, nil
+	}
+	if kAny, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
+		if k2, ok := kAny.(*rsa.PrivateKey); ok && k2 != nil {
+			return k2, nil
+		}
+	}
+	return nil, fmt.Errorf("private key is not a valid RSA PKCS1/PKCS8 key")
+}
 
 type PaymentCheckoutSession struct {
 	Provider        string `json:"provider"`
@@ -72,18 +194,21 @@ type PaymentGateway interface {
 // NewPaymentGatewayFromConfig 根据环境配置注入真实支付网关或沙盒网关。
 // 生产环境若未配置真实支付密钥且未显式允许沙盒，则返回 UnconfiguredProductionGateway，
 // 拒绝自动成单并引导管理员通过「对公采购报价单」流程完成采购。
-func NewPaymentGatewayFromConfig(cfg config.BillingConfig, jwtSecret string, isProd bool) PaymentGateway {
+// 安全失败约束：绝不将空的 WebhookSecret 回退至 jwtSecret 或任何硬编码默认密钥。
+func NewPaymentGatewayFromConfig(cfg config.BillingConfig, _ string, isProd bool) PaymentGateway {
 	provider := strings.ToLower(strings.TrimSpace(cfg.Provider))
 	returnBase := strings.TrimRight(strings.TrimSpace(cfg.ReturnBaseURL), "/")
+	tolerance := resolveWebhookTolerance(cfg.WebhookTolerance)
 
 	switch provider {
 	case "stripe":
 		if strings.TrimSpace(cfg.StripeSecretKey) != "" && strings.TrimSpace(cfg.StripeWebhookSecret) != "" {
 			return NewStripePaymentGateway(StripeGatewayConfig{
-				SecretKey:     cfg.StripeSecretKey,
-				WebhookSecret: cfg.StripeWebhookSecret,
-				APIBaseURL:    cfg.StripeAPIBaseURL,
-				ReturnBaseURL: returnBase,
+				SecretKey:        cfg.StripeSecretKey,
+				WebhookSecret:    cfg.StripeWebhookSecret,
+				APIBaseURL:       cfg.StripeAPIBaseURL,
+				ReturnBaseURL:    returnBase,
+				WebhookTolerance: tolerance,
 			})
 		}
 		if isProd && !cfg.AllowSandboxGateway {
@@ -92,11 +217,12 @@ func NewPaymentGatewayFromConfig(cfg config.BillingConfig, jwtSecret string, isP
 	case "alipay":
 		if strings.TrimSpace(cfg.AlipayAppID) != "" && strings.TrimSpace(cfg.AlipayPrivateKey) != "" {
 			return NewAlipayPaymentGateway(AlipayGatewayConfig{
-				AppID:         cfg.AlipayAppID,
-				PrivateKey:    cfg.AlipayPrivateKey,
-				PublicKey:     cfg.AlipayPublicKey,
-				GatewayURL:    cfg.AlipayGatewayURL,
-				ReturnBaseURL: returnBase,
+				AppID:            cfg.AlipayAppID,
+				PrivateKey:       cfg.AlipayPrivateKey,
+				PublicKey:        cfg.AlipayPublicKey,
+				GatewayURL:       cfg.AlipayGatewayURL,
+				ReturnBaseURL:    returnBase,
+				WebhookTolerance: tolerance,
 			})
 		}
 		if isProd && !cfg.AllowSandboxGateway {
@@ -106,19 +232,21 @@ func NewPaymentGatewayFromConfig(cfg config.BillingConfig, jwtSecret string, isP
 		// 未显式指定 provider 时，若配置了 Stripe 或 Alipay 真实密钥则优先启用
 		if strings.TrimSpace(cfg.StripeSecretKey) != "" && strings.TrimSpace(cfg.StripeWebhookSecret) != "" {
 			return NewStripePaymentGateway(StripeGatewayConfig{
-				SecretKey:     cfg.StripeSecretKey,
-				WebhookSecret: cfg.StripeWebhookSecret,
-				APIBaseURL:    cfg.StripeAPIBaseURL,
-				ReturnBaseURL: returnBase,
+				SecretKey:        cfg.StripeSecretKey,
+				WebhookSecret:    cfg.StripeWebhookSecret,
+				APIBaseURL:       cfg.StripeAPIBaseURL,
+				ReturnBaseURL:    returnBase,
+				WebhookTolerance: tolerance,
 			})
 		}
 		if strings.TrimSpace(cfg.AlipayAppID) != "" && strings.TrimSpace(cfg.AlipayPrivateKey) != "" {
 			return NewAlipayPaymentGateway(AlipayGatewayConfig{
-				AppID:         cfg.AlipayAppID,
-				PrivateKey:    cfg.AlipayPrivateKey,
-				PublicKey:     cfg.AlipayPublicKey,
-				GatewayURL:    cfg.AlipayGatewayURL,
-				ReturnBaseURL: returnBase,
+				AppID:            cfg.AlipayAppID,
+				PrivateKey:       cfg.AlipayPrivateKey,
+				PublicKey:        cfg.AlipayPublicKey,
+				GatewayURL:       cfg.AlipayGatewayURL,
+				ReturnBaseURL:    returnBase,
+				WebhookTolerance: tolerance,
 			})
 		}
 	}
@@ -128,10 +256,8 @@ func NewPaymentGatewayFromConfig(cfg config.BillingConfig, jwtSecret string, isP
 	}
 
 	secret := strings.TrimSpace(cfg.WebhookSecret)
-	if secret == "" {
-		secret = strings.TrimSpace(jwtSecret)
-	}
 	gw := NewMockSignedPaymentGateway(secret)
+	gw.SetWebhookTolerance(tolerance)
 	if returnBase != "" {
 		gw.returnBaseURL = returnBase
 	}
@@ -144,17 +270,35 @@ type MockSignedPaymentGateway struct {
 	provider      string
 	secret        string
 	returnBaseURL string
+	tolerance     time.Duration
+	now           func() time.Time
 }
 
 func NewMockSignedPaymentGateway(secret string) *MockSignedPaymentGateway {
 	sec := strings.TrimSpace(secret)
 	if sec == "" {
-		sec = "trieduos-billing-webhook-dev-secret"
+		slog.Warn("sandbox payment gateway webhook secret (BILLING_WEBHOOK_SECRET) is not configured; external webhook verification will fail closed")
 	}
 	return &MockSignedPaymentGateway{
 		provider:      "mock_gateway",
 		secret:        sec,
 		returnBaseURL: "",
+		tolerance:     DefaultWebhookTimestampTolerance,
+		now:           func() time.Time { return time.Now().UTC() },
+	}
+}
+
+// SetClock 注入自定义时钟函数，用于确定性单测时间窗校验。
+func (g *MockSignedPaymentGateway) SetClock(fn func() time.Time) {
+	if g != nil && fn != nil {
+		g.now = fn
+	}
+}
+
+// SetWebhookTolerance 配置回调时间戳容忍窗口。
+func (g *MockSignedPaymentGateway) SetWebhookTolerance(d time.Duration) {
+	if g != nil && d > 0 {
+		g.tolerance = d
 	}
 }
 
@@ -162,15 +306,39 @@ func (g *MockSignedPaymentGateway) ProviderName() string { return g.provider }
 func (g *MockSignedPaymentGateway) IsSandbox() bool      { return true }
 func (g *MockSignedPaymentGateway) IsConfigured() bool   { return true }
 
-func (g *MockSignedPaymentGateway) SignWebhook(orderNo, tradeNo string, amountCents int) string {
+func (g *MockSignedPaymentGateway) signPayload(tsRaw, orderNo, tradeNo string, amountCents int) string {
 	mac := hmac.New(sha256.New, []byte(g.secret))
-	_, _ = fmt.Fprintf(mac, "%s|%s|%d", strings.TrimSpace(orderNo), strings.TrimSpace(tradeNo), amountCents)
+	_, _ = io.WriteString(mac, webhookSignedPayload(tsRaw, orderNo, tradeNo, amountCents))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+func (g *MockSignedPaymentGateway) SignWebhook(orderNo, tradeNo string, amountCents int) string {
+	if g == nil || strings.TrimSpace(g.secret) == "" {
+		return ""
+	}
+	ts := resolveGatewayNow(g.now).Unix()
+	sig := g.signPayload(strconv.FormatInt(ts, 10), orderNo, tradeNo, amountCents)
+	return formatTimestampedSignature(ts, sig)
+}
+
 func (g *MockSignedPaymentGateway) VerifyWebhookSignature(orderNo, tradeNo string, amountCents int, signature string) bool {
-	expected := g.SignWebhook(orderNo, tradeNo, amountCents)
-	return hmac.Equal([]byte(expected), []byte(strings.TrimSpace(signature)))
+	if g == nil || strings.TrimSpace(g.secret) == "" {
+		return false
+	}
+	tsRaw, ts, v1Values, ok := parseTimestampedSignature(signature)
+	if !ok {
+		return false
+	}
+	if !isWebhookTimestampFresh(ts, resolveGatewayNow(g.now), g.tolerance) {
+		return false
+	}
+	expected := g.signPayload(tsRaw, orderNo, tradeNo, amountCents)
+	for _, v1 := range v1Values {
+		if hmac.Equal([]byte(expected), []byte(v1)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (g *MockSignedPaymentGateway) CreateCheckout(_ context.Context, orderNo string, amountCents int, _, _ string) (*PaymentCheckoutSession, error) {
@@ -247,11 +415,13 @@ func (g *UnconfiguredProductionGateway) QueryOrderStatus(_ context.Context, _, _
 // ==================== 3. Stripe 托管收银台适配器 ====================
 
 type StripeGatewayConfig struct {
-	SecretKey     string
-	WebhookSecret string
-	APIBaseURL    string
-	ReturnBaseURL string
-	HTTPClient    *http.Client
+	SecretKey        string
+	WebhookSecret    string
+	APIBaseURL       string
+	ReturnBaseURL    string
+	HTTPClient       *http.Client
+	WebhookTolerance time.Duration
+	Now              func() time.Time
 }
 
 type StripePaymentGateway struct {
@@ -260,6 +430,8 @@ type StripePaymentGateway struct {
 	apiBaseURL    string
 	returnBaseURL string
 	httpClient    *http.Client
+	tolerance     time.Duration
+	now           func() time.Time
 }
 
 func NewStripePaymentGateway(cfg StripeGatewayConfig) *StripePaymentGateway {
@@ -275,12 +447,32 @@ func NewStripePaymentGateway(cfg StripeGatewayConfig) *StripePaymentGateway {
 	if client == nil {
 		client = &http.Client{Timeout: 12 * time.Second}
 	}
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
+	}
 	return &StripePaymentGateway{
 		secretKey:     strings.TrimSpace(cfg.SecretKey),
 		webhookSecret: strings.TrimSpace(cfg.WebhookSecret),
 		apiBaseURL:    baseURL,
 		returnBaseURL: returnBase,
 		httpClient:    client,
+		tolerance:     resolveWebhookTolerance(cfg.WebhookTolerance),
+		now:           nowFn,
+	}
+}
+
+// SetClock 注入自定义时钟函数，用于确定性单测时间窗校验。
+func (g *StripePaymentGateway) SetClock(fn func() time.Time) {
+	if g != nil && fn != nil {
+		g.now = fn
+	}
+}
+
+// SetWebhookTolerance 配置回调时间戳容忍窗口。
+func (g *StripePaymentGateway) SetWebhookTolerance(d time.Duration) {
+	if g != nil && d > 0 {
+		g.tolerance = d
 	}
 }
 
@@ -290,47 +482,40 @@ func (g *StripePaymentGateway) IsConfigured() bool {
 	return g.secretKey != "" && g.webhookSecret != ""
 }
 
-func (g *StripePaymentGateway) SignWebhook(orderNo, tradeNo string, amountCents int) string {
+func (g *StripePaymentGateway) signPayload(tsRaw, orderNo, tradeNo string, amountCents int) string {
 	mac := hmac.New(sha256.New, []byte(g.webhookSecret))
-	_, _ = fmt.Fprintf(mac, "%s|%s|%d", strings.TrimSpace(orderNo), strings.TrimSpace(tradeNo), amountCents)
+	_, _ = io.WriteString(mac, webhookSignedPayload(tsRaw, orderNo, tradeNo, amountCents))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+func (g *StripePaymentGateway) SignWebhook(orderNo, tradeNo string, amountCents int) string {
+	if g == nil || strings.TrimSpace(g.webhookSecret) == "" {
+		return ""
+	}
+	ts := resolveGatewayNow(g.now).Unix()
+	sig := g.signPayload(strconv.FormatInt(ts, 10), orderNo, tradeNo, amountCents)
+	return formatTimestampedSignature(ts, sig)
+}
+
 func (g *StripePaymentGateway) VerifyWebhookSignature(orderNo, tradeNo string, amountCents int, signature string) bool {
-	if g.webhookSecret == "" {
+	if g == nil || strings.TrimSpace(g.webhookSecret) == "" {
 		return false
 	}
-	sig := strings.TrimSpace(signature)
-	if sig == "" {
+	// 严格要求 Stripe-Signature 标准带时间戳格式 (t=...,v1=...) 并校验时间窗，禁止无时间戳静态 HMAC 回退
+	tsRaw, ts, v1Values, ok := parseTimestampedSignature(signature)
+	if !ok {
 		return false
 	}
-	// 支持 Stripe-Signature 头格式 (t=...,v1=...) 或标准 HMAC-SHA256 签名
-	if strings.Contains(sig, "v1=") {
-		parts := strings.Split(sig, ",")
-		var ts, v1 string
-		for _, p := range parts {
-			kv := strings.SplitN(strings.TrimSpace(p), "=", 2)
-			if len(kv) != 2 {
-				continue
-			}
-			switch kv[0] {
-			case "t":
-				ts = kv[1]
-			case "v1":
-				v1 = kv[1]
-			}
-		}
-		if ts != "" && v1 != "" {
-			mac := hmac.New(sha256.New, []byte(g.webhookSecret))
-			_, _ = fmt.Fprintf(mac, "%s.%s|%s|%d", ts, strings.TrimSpace(orderNo), strings.TrimSpace(tradeNo), amountCents)
-			expected := hex.EncodeToString(mac.Sum(nil))
-			if hmac.Equal([]byte(expected), []byte(v1)) {
-				return true
-			}
+	if !isWebhookTimestampFresh(ts, resolveGatewayNow(g.now), g.tolerance) {
+		return false
+	}
+	expected := g.signPayload(tsRaw, orderNo, tradeNo, amountCents)
+	for _, v1 := range v1Values {
+		if hmac.Equal([]byte(expected), []byte(v1)) {
+			return true
 		}
 	}
-	expected := g.SignWebhook(orderNo, tradeNo, amountCents)
-	return hmac.Equal([]byte(expected), []byte(sig))
+	return false
 }
 
 func (g *StripePaymentGateway) CreateCheckout(ctx context.Context, orderNo string, amountCents int, currency, subject string) (*PaymentCheckoutSession, error) {
@@ -499,21 +684,26 @@ func (g *StripePaymentGateway) QueryOrderStatus(ctx context.Context, orderNo, tr
 // ==================== 4. Alipay（支付宝）托管收银台适配器 ====================
 
 type AlipayGatewayConfig struct {
-	AppID         string
-	PrivateKey    string
-	PublicKey     string
-	GatewayURL    string
-	ReturnBaseURL string
-	HTTPClient    *http.Client
+	AppID            string
+	PrivateKey       string
+	PublicKey        string
+	GatewayURL       string
+	ReturnBaseURL    string
+	HTTPClient       *http.Client
+	WebhookTolerance time.Duration
+	Now              func() time.Time
 }
 
 type AlipayPaymentGateway struct {
-	appID         string
-	privateKey    string
-	publicKey     string
-	gatewayURL    string
-	returnBaseURL string
-	httpClient    *http.Client
+	appID           string
+	privateKey      string
+	publicKey       string
+	parsedPublicKey *rsa.PublicKey
+	gatewayURL      string
+	returnBaseURL   string
+	httpClient      *http.Client
+	tolerance       time.Duration
+	now             func() time.Time
 }
 
 func NewAlipayPaymentGateway(cfg AlipayGatewayConfig) *AlipayPaymentGateway {
@@ -529,17 +719,48 @@ func NewAlipayPaymentGateway(cfg AlipayGatewayConfig) *AlipayPaymentGateway {
 	if client == nil {
 		client = &http.Client{Timeout: 12 * time.Second}
 	}
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
+	}
+	// 严格安全失败：严禁在 PublicKey 缺失时回退为 PrivateKey
 	pub := strings.TrimSpace(cfg.PublicKey)
+	var parsedPub *rsa.PublicKey
 	if pub == "" {
-		pub = strings.TrimSpace(cfg.PrivateKey)
+		slog.Warn("Alipay webhook public key (ALIPAY_PUBLIC_KEY) is not configured; webhook signature verification will fail closed")
+	} else {
+		var err error
+		parsedPub, err = parseAlipayPKIXPublicKey(pub)
+		if err != nil {
+			slog.Warn("Alipay webhook public key (ALIPAY_PUBLIC_KEY) is not a valid PKIX RSA PEM; webhook signature verification will fail closed",
+				slog.String("error", err.Error()),
+			)
+		}
 	}
 	return &AlipayPaymentGateway{
-		appID:         strings.TrimSpace(cfg.AppID),
-		privateKey:    strings.TrimSpace(cfg.PrivateKey),
-		publicKey:     pub,
-		gatewayURL:    gwURL,
-		returnBaseURL: returnBase,
-		httpClient:    client,
+		appID:           strings.TrimSpace(cfg.AppID),
+		privateKey:      strings.TrimSpace(cfg.PrivateKey),
+		publicKey:       pub,
+		parsedPublicKey: parsedPub,
+		gatewayURL:      gwURL,
+		returnBaseURL:   returnBase,
+		httpClient:      client,
+		tolerance:       resolveWebhookTolerance(cfg.WebhookTolerance),
+		now:             nowFn,
+	}
+}
+
+// SetClock 注入自定义时钟函数，用于确定性单测时间窗校验。
+func (g *AlipayPaymentGateway) SetClock(fn func() time.Time) {
+	if g != nil && fn != nil {
+		g.now = fn
+	}
+}
+
+// SetWebhookTolerance 配置回调时间戳容忍窗口。
+func (g *AlipayPaymentGateway) SetWebhookTolerance(d time.Duration) {
+	if g != nil && d > 0 {
+		g.tolerance = d
 	}
 }
 
@@ -549,23 +770,23 @@ func (g *AlipayPaymentGateway) IsConfigured() bool {
 	return g.appID != "" && g.privateKey != ""
 }
 
+func (g *AlipayPaymentGateway) signContentRSA2(content string) (string, bool) {
+	rsaKey, err := parseAlipayRSAPrivateKey(g.privateKey)
+	if err != nil {
+		return "", false
+	}
+	sum := sha256.Sum256([]byte(content))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, rsaKey, crypto.SHA256, sum[:])
+	if err != nil {
+		return "", false
+	}
+	return base64.StdEncoding.EncodeToString(sig), true
+}
+
 func (g *AlipayPaymentGateway) signContent(content string) string {
-	// 若配置了标准 RSA PEM 私钥则使用 RSA-SHA256，否则使用 HMAC-SHA256 兼容签名
-	if block, _ := pem.Decode([]byte(g.privateKey)); block != nil {
-		var rsaKey *rsa.PrivateKey
-		if k, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
-			rsaKey = k
-		} else if kAny, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
-			if k2, ok := kAny.(*rsa.PrivateKey); ok {
-				rsaKey = k2
-			}
-		}
-		if rsaKey != nil {
-			sum := sha256.Sum256([]byte(content))
-			if sig, err := rsa.SignPKCS1v15(rand.Reader, rsaKey, crypto.SHA256, sum[:]); err == nil {
-				return base64.StdEncoding.EncodeToString(sig)
-			}
-		}
+	// 若配置了标准 RSA PEM 私钥则使用 RSA-SHA256，否则使用 HMAC-SHA256 兼容网关出站请求签名
+	if sig, ok := g.signContentRSA2(content); ok {
+		return sig
 	}
 	mac := hmac.New(sha256.New, []byte(g.privateKey))
 	_, _ = mac.Write([]byte(content))
@@ -573,33 +794,52 @@ func (g *AlipayPaymentGateway) signContent(content string) string {
 }
 
 func (g *AlipayPaymentGateway) SignWebhook(orderNo, tradeNo string, amountCents int) string {
-	payload := fmt.Sprintf("%s|%s|%d", strings.TrimSpace(orderNo), strings.TrimSpace(tradeNo), amountCents)
-	if block, _ := pem.Decode([]byte(g.publicKey)); block != nil {
-		return g.signContent(payload)
+	if g == nil {
+		return ""
 	}
-	mac := hmac.New(sha256.New, []byte(g.publicKey))
-	_, _ = mac.Write([]byte(payload))
-	return hex.EncodeToString(mac.Sum(nil))
+	ts := resolveGatewayNow(g.now).Unix()
+	payload := webhookSignedPayload(strconv.FormatInt(ts, 10), orderNo, tradeNo, amountCents)
+	sig, ok := g.signContentRSA2(payload)
+	if !ok {
+		return ""
+	}
+	return formatTimestampedSignature(ts, sig)
 }
 
 func (g *AlipayPaymentGateway) VerifyWebhookSignature(orderNo, tradeNo string, amountCents int, signature string) bool {
-	if g.publicKey == "" || strings.TrimSpace(signature) == "" {
+	if g == nil {
 		return false
 	}
-	payload := fmt.Sprintf("%s|%s|%d", strings.TrimSpace(orderNo), strings.TrimSpace(tradeNo), amountCents)
-	if block, _ := pem.Decode([]byte(g.publicKey)); block != nil {
-		if pubAny, err := x509.ParsePKIXPublicKey(block.Bytes); err == nil {
-			if rsaPub, ok := pubAny.(*rsa.PublicKey); ok {
-				sigBytes, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(signature))
-				if decErr == nil {
-					sum := sha256.Sum256([]byte(payload))
-					return rsa.VerifyPKCS1v15(rsaPub, crypto.SHA256, sum[:], sigBytes) == nil
-				}
-			}
+	rsaPub := g.parsedPublicKey
+	if rsaPub == nil {
+		var err error
+		rsaPub, err = parseAlipayPKIXPublicKey(g.publicKey)
+		if err != nil {
+			slog.Warn("Alipay webhook signature rejected: missing or invalid PKIX RSA public key",
+				slog.String("error", err.Error()),
+			)
+			return false
 		}
 	}
-	expected := g.SignWebhook(orderNo, tradeNo, amountCents)
-	return hmac.Equal([]byte(expected), []byte(strings.TrimSpace(signature)))
+	tsRaw, ts, v1Values, ok := parseTimestampedSignature(signature)
+	if !ok {
+		return false
+	}
+	if !isWebhookTimestampFresh(ts, resolveGatewayNow(g.now), g.tolerance) {
+		return false
+	}
+	payload := webhookSignedPayload(tsRaw, orderNo, tradeNo, amountCents)
+	sum := sha256.Sum256([]byte(payload))
+	for _, v1 := range v1Values {
+		sigBytes, decErr := base64.StdEncoding.DecodeString(v1)
+		if decErr != nil {
+			continue
+		}
+		if rsa.VerifyPKCS1v15(rsaPub, crypto.SHA256, sum[:], sigBytes) == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func buildSortedAlipaySignString(params url.Values) string {

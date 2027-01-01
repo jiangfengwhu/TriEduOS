@@ -319,6 +319,7 @@ type PaymentWebhookInput struct {
 	OrderNo         string `json:"orderNo"`
 	ProviderTradeNo string `json:"providerTradeNo"`
 	AmountCents     int    `json:"amountCents"`
+	Timestamp       string `json:"timestamp,omitempty"`
 	Signature       string `json:"signature"`
 }
 
@@ -963,6 +964,33 @@ func (s *BillingService) CompleteOnlineOrder(
 	return s.completeOrder(ctx, schoolID, order.ID, tradeNo, admin.ID, admin.Role, "billing.online_order_paid")
 }
 
+// normalizeWebhookSignature 将独立的 timestamp 字段/请求头与签名规范化为带时间戳签名格式。
+// 若签名中已包含 t= 且与显式 timestamp 不一致，直接拒绝以防止时间戳篡改。
+func normalizeWebhookSignature(signature, timestamp string) (string, bool) {
+	sig := strings.TrimSpace(signature)
+	if sig == "" {
+		return "", false
+	}
+	ts := strings.TrimSpace(timestamp)
+	if ts == "" {
+		return sig, true
+	}
+	if strings.Contains(sig, "v1=") || strings.Contains(sig, "t=") {
+		tsRaw, _, _, ok := parseTimestampedSignature(sig)
+		if ok {
+			if tsRaw != ts {
+				return "", false
+			}
+			return sig, true
+		}
+		if strings.Contains(sig, "v1=") && !strings.Contains(sig, "t=") {
+			return fmt.Sprintf("t=%s,%s", ts, sig), true
+		}
+		return "", false
+	}
+	return fmt.Sprintf("t=%s,v1=%s", ts, sig), true
+}
+
 // HandlePaymentWebhook 校验支付通道签名与金额一致性后幂等激活学校套餐或家庭 AI 加量包。
 func (s *BillingService) HandlePaymentWebhook(
 	ctx context.Context,
@@ -975,7 +1003,8 @@ func (s *BillingService) HandlePaymentWebhook(
 	if strings.TrimSpace(provider) != "" && strings.TrimSpace(provider) != s.gateway.ProviderName() {
 		return nil, apierror.BadRequest("INVALID_PROVIDER", "不支持的支付通道")
 	}
-	if !s.gateway.VerifyWebhookSignature(in.OrderNo, in.ProviderTradeNo, in.AmountCents, in.Signature) {
+	normalizedSig, sigOK := normalizeWebhookSignature(in.Signature, in.Timestamp)
+	if !sigOK || !s.gateway.VerifyWebhookSignature(in.OrderNo, in.ProviderTradeNo, in.AmountCents, normalizedSig) {
 		return nil, apierror.Forbidden("INVALID_WEBHOOK_SIGNATURE", "支付回调签名验证失败")
 	}
 

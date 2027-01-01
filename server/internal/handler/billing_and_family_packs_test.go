@@ -3,6 +3,9 @@ package handler
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -1215,3 +1218,205 @@ func TestSchoolBillingDualTrackAndFamilyAIPacksClosedLoop(t *testing.T) {
 		t.Fatalf("POST parent family pack refund status=%d body=%s", wParRefund.Code, wParRefund.Body.String())
 	}
 }
+
+func TestPaymentWebhookRateLimitingByIPAndProvider(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	planStore := newMemSchoolPlanQuotaStore()
+	billingStore := newMemBillingStore(planStore)
+	gateway := service.NewMockSignedPaymentGateway("webhook-rl-secret")
+	billingSvc := service.NewBillingService(billingStore, gateway)
+
+	meteringStore := newQuotaMeStubStore()
+	meteringSvc := service.NewAIMeteringService(meteringStore)
+	defer func() { _ = meteringSvc.Shutdown(context.Background()) }()
+	authenticator := auth.NewAuthenticator(auth.DefaultSessionCookieName, &multiSchoolStubSessionStore{})
+
+	// 1. 验证客户端 IP 维度限流（2 req/min）触发 429 RATE_LIMITED 并返回 Retry-After
+	adminHandler := NewAIAdminHandler(meteringSvc, authenticator, false)
+	adminHandler.SetBillingService(billingSvc)
+	adminHandler.SetWebhookRateLimiters(
+		middleware.NewBoundedRateLimiter(2, time.Minute, 100),
+		middleware.NewBoundedRateLimiter(10, time.Minute, 100),
+	)
+
+	r := gin.New()
+	adminHandler.RegisterRoutes(r.Group("/api"))
+
+	body := []byte(`{"orderNo":"ORD-RL-1","providerTradeNo":"trd_rl_1","amountCents":100,"signature":"bad"}`)
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/api/billing/webhook/mock_gateway", bytes.NewReader(body))
+		req.RemoteAddr = "203.0.113.10:12345"
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("request %d expected 403 before rate limit, got %d body=%s", i+1, w.Code, w.Body.String())
+		}
+	}
+
+	reqLimited := httptest.NewRequest(http.MethodPost, "/api/billing/webhook/mock_gateway", bytes.NewReader(body))
+	reqLimited.RemoteAddr = "203.0.113.10:12345"
+	reqLimited.Header.Set("Content-Type", "application/json")
+	wLimited := httptest.NewRecorder()
+	r.ServeHTTP(wLimited, reqLimited)
+	if wLimited.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 RATE_LIMITED on 3rd request from same IP, got %d body=%s", wLimited.Code, wLimited.Body.String())
+	}
+	if !bytes.Contains(wLimited.Body.Bytes(), []byte("RATE_LIMITED")) {
+		t.Fatalf("expected RATE_LIMITED error code in response body, got %s", wLimited.Body.String())
+	}
+	if wLimited.Header().Get("Retry-After") == "" {
+		t.Fatalf("expected Retry-After header on 429 response")
+	}
+
+	// 不同客户端 IP 不应被前一个 IP 的限流桶拦截
+	reqOtherIP := httptest.NewRequest(http.MethodPost, "/api/billing/webhook/mock_gateway", bytes.NewReader(body))
+	reqOtherIP.RemoteAddr = "203.0.113.11:12345"
+	reqOtherIP.Header.Set("Content-Type", "application/json")
+	wOtherIP := httptest.NewRecorder()
+	r.ServeHTTP(wOtherIP, reqOtherIP)
+	if wOtherIP.Code != http.StatusForbidden {
+		t.Fatalf("expected different IP to bypass first IP bucket (403 invalid sig), got %d body=%s", wOtherIP.Code, wOtherIP.Body.String())
+	}
+
+	// 2. 验证 provider 维度独立限流（2 req/min）
+	adminHandler2 := NewAIAdminHandler(meteringSvc, authenticator, false)
+	adminHandler2.SetBillingService(billingSvc)
+	adminHandler2.SetWebhookRateLimiters(
+		middleware.NewBoundedRateLimiter(10, time.Minute, 100),
+		middleware.NewBoundedRateLimiter(2, time.Minute, 100),
+	)
+	r2 := gin.New()
+	adminHandler2.RegisterRoutes(r2.Group("/api"))
+
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/api/billing/webhook/stripe", bytes.NewReader(body))
+		req.RemoteAddr = fmt.Sprintf("198.51.100.%d:12345", i+1)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r2.ServeHTTP(w, req)
+		if w.Code == http.StatusTooManyRequests {
+			t.Fatalf("provider request %d unexpectedly rate limited: %s", i+1, w.Body.String())
+		}
+	}
+	reqProvLimited := httptest.NewRequest(http.MethodPost, "/api/billing/webhook/stripe", bytes.NewReader(body))
+	reqProvLimited.RemoteAddr = "198.51.100.99:12345"
+	reqProvLimited.Header.Set("Content-Type", "application/json")
+	wProvLimited := httptest.NewRecorder()
+	r2.ServeHTTP(wProvLimited, reqProvLimited)
+	if wProvLimited.Code != http.StatusTooManyRequests || wProvLimited.Header().Get("Retry-After") == "" {
+		t.Fatalf("expected 429 RATE_LIMITED with Retry-After for stripe provider bucket, got %d retry=%q body=%s",
+			wProvLimited.Code, wProvLimited.Header().Get("Retry-After"), wProvLimited.Body.String())
+	}
+
+	// 另一支付通道（alipay）不受 stripe 限流桶影响
+	reqOtherProv := httptest.NewRequest(http.MethodPost, "/api/billing/webhook/alipay", bytes.NewReader(body))
+	reqOtherProv.RemoteAddr = "198.51.100.100:12345"
+	reqOtherProv.Header.Set("Content-Type", "application/json")
+	wOtherProv := httptest.NewRecorder()
+	r2.ServeHTTP(wOtherProv, reqOtherProv)
+	if wOtherProv.Code == http.StatusTooManyRequests {
+		t.Fatalf("expected alipay provider bucket to remain independent of stripe, got 429")
+	}
+}
+
+func TestStripeWebhookRouteRejectsExpiredAndStaticSignaturesAndAcceptsValidTimestampedHeader(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	baseTime := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	currentTime := baseTime
+
+	planStore := newMemSchoolPlanQuotaStore()
+	billingStore := newMemBillingStore(planStore)
+	_, err := billingStore.CreateBillingOrder(context.Background(), repository.CreateBillingOrderInput{
+		SchoolID:        "sch_stripe",
+		OrderNo:         "ORD-STRIPE-HTTP-1",
+		PlanCode:        "campus_standard",
+		PlanName:        "校园标准版",
+		BillingCycle:    "annual",
+		SeatCount:       500,
+		DailyTokenLimit: 1000000,
+		TotalCents:      9900,
+		Currency:        "CNY",
+		PaymentMethod:   "online",
+		PaymentProvider: "stripe",
+		ProviderTradeNo: "cs_http_1",
+		Status:          "pending_payment",
+		BuyerUserID:     "adm_s",
+		BuyerName:       "王校长",
+	})
+	if err != nil {
+		t.Fatalf("CreateBillingOrder failed: %v", err)
+	}
+
+	stripeGW := service.NewStripePaymentGateway(service.StripeGatewayConfig{
+		SecretKey:        "sk_test_http",
+		WebhookSecret:    "whsec_http_strict",
+		WebhookTolerance: 5 * time.Minute,
+		Now:              func() time.Time { return currentTime },
+	})
+	billingSvc := service.NewBillingService(billingStore, stripeGW)
+
+	meteringStore := newQuotaMeStubStore()
+	meteringSvc := service.NewAIMeteringService(meteringStore)
+	defer func() { _ = meteringSvc.Shutdown(context.Background()) }()
+	authenticator := auth.NewAuthenticator(auth.DefaultSessionCookieName, &multiSchoolStubSessionStore{})
+
+	adminHandler := NewAIAdminHandler(meteringSvc, authenticator, false)
+	adminHandler.SetBillingService(billingSvc)
+
+	r := gin.New()
+	adminHandler.RegisterRoutes(r.Group("/api"))
+
+	// 1. 无时间戳静态 HMAC -> 403 INVALID_WEBHOOK_SIGNATURE
+	mac := hmac.New(sha256.New, []byte("whsec_http_strict"))
+	_, _ = mac.Write([]byte("ORD-STRIPE-HTTP-1|cs_http_1|9900"))
+	staticSig := hex.EncodeToString(mac.Sum(nil))
+	staticBody, _ := json.Marshal(service.PaymentWebhookInput{
+		OrderNo:         "ORD-STRIPE-HTTP-1",
+		ProviderTradeNo: "cs_http_1",
+		AmountCents:     9900,
+		Signature:       staticSig,
+	})
+	reqStatic := httptest.NewRequest(http.MethodPost, "/api/billing/webhook/stripe", bytes.NewReader(staticBody))
+	reqStatic.Header.Set("Content-Type", "application/json")
+	wStatic := httptest.NewRecorder()
+	r.ServeHTTP(wStatic, reqStatic)
+	if wStatic.Code != http.StatusForbidden || !bytes.Contains(wStatic.Body.Bytes(), []byte("INVALID_WEBHOOK_SIGNATURE")) {
+		t.Fatalf("expected 403 INVALID_WEBHOOK_SIGNATURE for static Stripe HMAC, got %d body=%s", wStatic.Code, wStatic.Body.String())
+	}
+
+	// 2. 超过 5 分钟时间窗的过期 t=...,v1=... 签名 -> 403 INVALID_WEBHOOK_SIGNATURE
+	validSigAtBase := stripeGW.SignWebhook("ORD-STRIPE-HTTP-1", "cs_http_1", 9900)
+	currentTime = baseTime.Add(6 * time.Minute)
+	expiredBody, _ := json.Marshal(service.PaymentWebhookInput{
+		OrderNo:         "ORD-STRIPE-HTTP-1",
+		ProviderTradeNo: "cs_http_1",
+		AmountCents:     9900,
+	})
+	reqExpired := httptest.NewRequest(http.MethodPost, "/api/billing/webhook/stripe", bytes.NewReader(expiredBody))
+	reqExpired.Header.Set("Content-Type", "application/json")
+	reqExpired.Header.Set("Stripe-Signature", validSigAtBase)
+	wExpired := httptest.NewRecorder()
+	r.ServeHTTP(wExpired, reqExpired)
+	if wExpired.Code != http.StatusForbidden || !bytes.Contains(wExpired.Body.Bytes(), []byte("INVALID_WEBHOOK_SIGNATURE")) {
+		t.Fatalf("expected 403 INVALID_WEBHOOK_SIGNATURE for expired Stripe signature, got %d body=%s", wExpired.Code, wExpired.Body.String())
+	}
+
+	// 3. 合法时间窗内的 Stripe-Signature 头 -> 200 OK 并激活学校套餐
+	currentTime = baseTime.Add(2 * time.Minute)
+	reqValid := httptest.NewRequest(http.MethodPost, "/api/billing/webhook/stripe", bytes.NewReader(expiredBody))
+	reqValid.Header.Set("Content-Type", "application/json")
+	reqValid.Header.Set("Stripe-Signature", validSigAtBase)
+	wValid := httptest.NewRecorder()
+	r.ServeHTTP(wValid, reqValid)
+	if wValid.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for valid timestamped Stripe webhook, got %d body=%s", wValid.Code, wValid.Body.String())
+	}
+	planAfter, _ := planStore.GetSchoolPlan(context.Background(), "sch_stripe")
+	if planAfter == nil || planAfter.PlanCode != "campus_standard" || planAfter.Status != "active" {
+		t.Fatalf("expected school plan activated after valid Stripe webhook, got %+v", planAfter)
+	}
+}
+
