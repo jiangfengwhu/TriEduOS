@@ -381,6 +381,37 @@ export function evaluateTimetableSchedule(
   };
 }
 
+/**
+ * 基于当前实时课表状态计算学习书桌「今日课表摘要」展示窗口（默认最多 4 节）：
+ * - 当日总节数不超过 maxVisible 时完整返回；
+ * - 存在正在上课或下一节时，以其所在索引为锚点向后展示，尾部不足时向前补齐；
+ * - 当日课程全部结束后，展示最后 maxVisible 节。
+ */
+export function selectTodayTimetableWindow(
+  schedule: Pick<EvaluatedTimetableSchedule, "todaySlots" | "ongoingSlot" | "nextSlot">,
+  maxVisible = 4,
+): StudentTimetableSlot[] {
+  const { todaySlots, ongoingSlot, nextSlot } = schedule;
+  const limit = Math.max(1, Math.floor(maxVisible));
+  if (todaySlots.length <= limit) {
+    return todaySlots;
+  }
+
+  const anchorSlot = ongoingSlot ?? nextSlot;
+  if (!anchorSlot) {
+    return todaySlots.slice(-limit);
+  }
+
+  const anchorIndex = todaySlots.findIndex((slot) => slot.id === anchorSlot.id);
+  if (anchorIndex === -1) {
+    return todaySlots.slice(-limit);
+  }
+
+  const maxStart = Math.max(0, todaySlots.length - limit);
+  const startIndex = Math.min(anchorIndex, maxStart);
+  return todaySlots.slice(startIndex, startIndex + limit);
+}
+
 /** 按分钟边界平滑刷新当前本地时间，避免每秒高频重渲染 */
 export function useMinuteClock(): Date {
   const [now, setNow] = useState<Date>(() => new Date());
