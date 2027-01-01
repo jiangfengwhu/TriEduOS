@@ -15,6 +15,16 @@ import { useIsSandbox } from "@/core";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -45,6 +55,34 @@ export interface FamilyAIPackDialogProps {
   studentId?: string | null;
   isSandbox?: boolean;
   onPurchased?: (pack: FamilyAIPackRecord) => void;
+}
+
+export const FAMILY_PACK_REFUND_WINDOW_DAYS = 7;
+const FAMILY_PACK_REFUND_WINDOW_MS = FAMILY_PACK_REFUND_WINDOW_DAYS * 24 * 60 * 60 * 1000;
+
+export interface FamilyPackRefundEligibility {
+  canRefund: boolean;
+  expiredWindow: boolean;
+}
+
+export function evaluateFamilyPackRefundEligibility(
+  pack: Pick<FamilyAIPackRecord, "status" | "usedTokens" | "paidAt" | "createdAt">,
+  nowMs: number = Date.now(),
+): FamilyPackRefundEligibility {
+  if (pack.status !== "active" || pack.usedTokens !== 0) {
+    return { canRefund: false, expiredWindow: false };
+  }
+  const paidMs = pack.paidAt ? Date.parse(pack.paidAt) : Number.NaN;
+  const createdMs = pack.createdAt ? Date.parse(pack.createdAt) : Number.NaN;
+  const referenceMs = Number.isFinite(paidMs) ? paidMs : createdMs;
+  if (Number.isFinite(referenceMs) && nowMs - referenceMs > FAMILY_PACK_REFUND_WINDOW_MS) {
+    return { canRefund: false, expiredWindow: true };
+  }
+  return { canRefund: true, expiredWindow: false };
+}
+
+function formatPriceYuan(priceCents: number): string {
+  return `¥${(priceCents / 100).toFixed(priceCents % 100 === 0 ? 0 : 2)}`;
 }
 
 function familyPackStatusLabel(status: FamilyAIPackRecord["status"]): string {
@@ -80,6 +118,7 @@ export function FamilyAIPackPanel({
   const [myPacks, setMyPacks] = useState<FamilyAIPackRecord[]>([]);
   const [purchasingPackCode, setPurchasingPackCode] = useState<string | null>(null);
   const [busyPackId, setBusyPackId] = useState<string | null>(null);
+  const [pendingRefundPack, setPendingRefundPack] = useState<FamilyAIPackRecord | null>(null);
   const [pendingCheckout, setPendingCheckout] = useState<{
     pack: FamilyAIPackRecord;
     checkoutUrl?: string;
@@ -125,6 +164,7 @@ export function FamilyAIPackPanel({
   useEffect(() => {
     if (!active || role !== "parent") {
       stopPolling();
+      setPendingRefundPack(null);
       return;
     }
     void loadFamilyPacks();
@@ -251,6 +291,13 @@ export function FamilyAIPackPanel({
     },
     [role],
   );
+
+  const handleConfirmRefundPack = useCallback(() => {
+    if (!pendingRefundPack) return;
+    const targetPack = pendingRefundPack;
+    setPendingRefundPack(null);
+    void handleRefundPack(targetPack);
+  }, [handleRefundPack, pendingRefundPack]);
 
   // K-12 支付合规红线：绝对禁止在非家长角色界面渲染任何加量包支付面板
   if (role !== "parent") {
@@ -394,7 +441,7 @@ export function FamilyAIPackPanel({
           >
             {myPacks.map((pack) => {
               const packBusy = busyPackId === pack.id;
-              const canRefund = pack.status === "active" && pack.usedTokens === 0;
+              const { canRefund, expiredWindow } = evaluateFamilyPackRefundEligibility(pack);
               return (
                 <div
                   key={pack.id}
@@ -407,8 +454,8 @@ export function FamilyAIPackPanel({
                     </p>
                     <p className="font-mono text-ink-muted tabular-nums">
                       剩余 {pack.remainingTokens.toLocaleString()} /{" "}
-                      {pack.totalTokens.toLocaleString()} Tokens · 实付 ¥
-                      {(pack.priceCents / 100).toFixed(pack.priceCents % 100 === 0 ? 0 : 2)}
+                      {pack.totalTokens.toLocaleString()} Tokens · 实付{" "}
+                      {formatPriceYuan(pack.priceCents)}
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -430,11 +477,18 @@ export function FamilyAIPackPanel({
                         variant="outline"
                         disabled={packBusy}
                         data-testid={`refund-family-pack-btn-${pack.id}`}
-                        onClick={() => void handleRefundPack(pack)}
+                        onClick={() => setPendingRefundPack(pack)}
                       >
                         <RotateCcw className="size-3.5" />
                         <span>申请退款</span>
                       </Button>
+                    ) : expiredWindow ? (
+                      <span
+                        data-testid={`refund-window-expired-tag-${pack.id}`}
+                        className="inline-flex items-center rounded-sm border border-line-soft bg-paper-shade/50 px-2 py-0.5 text-xs text-ink-muted"
+                      >
+                        已超 {FAMILY_PACK_REFUND_WINDOW_DAYS} 天自助退款窗口
+                      </span>
                     ) : null}
                     <Badge
                       variant={
@@ -454,6 +508,64 @@ export function FamilyAIPackPanel({
           </ScrollCueContainer>
         </div>
       ) : null}
+
+      <AlertDialog
+        open={Boolean(pendingRefundPack)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) {
+            setPendingRefundPack(null);
+          }
+        }}
+      >
+        {pendingRefundPack ? (
+          <AlertDialogContent
+            tone="danger"
+            data-testid="family-pack-refund-confirm-dialog"
+          >
+            <AlertDialogHeader>
+              <AlertDialogTitle>确认申请家庭 AI 加量包退款？</AlertDialogTitle>
+              <AlertDialogDescription asChild>
+                <div className="space-y-2 text-xs leading-relaxed text-ink-muted">
+                  <p>
+                    即将对以下未消耗家庭 AI 加量包发起原路退款，请核对订单信息：
+                  </p>
+                  <div className="space-y-1 rounded-sm border border-line-soft bg-paper-shade/40 px-3 py-2 text-ink">
+                    <p>
+                      加量包名称：<span className="font-semibold">{pendingRefundPack.packName}</span>
+                    </p>
+                    <p>
+                      订单号：
+                      <span className="font-mono font-semibold">{pendingRefundPack.orderNo}</span>
+                    </p>
+                    <p>
+                      实付退款金额：
+                      <span className="font-mono font-semibold tabular-nums">
+                        {formatPriceYuan(pendingRefundPack.priceCents)}
+                      </span>
+                    </p>
+                  </div>
+                  <p className="text-stamp">
+                    确认退款后，该加量包内 {pendingRefundPack.totalTokens.toLocaleString()} Tokens
+                    的子女共享额度将立即作废且不可恢复。
+                  </p>
+                </div>
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel data-testid="family-pack-refund-cancel-btn">
+                取消
+              </AlertDialogCancel>
+              <AlertDialogAction
+                variant="destructive"
+                data-testid="family-pack-refund-confirm-btn"
+                onClick={handleConfirmRefundPack}
+              >
+                确认退款
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        ) : null}
+      </AlertDialog>
     </div>
   );
 }
