@@ -68,6 +68,7 @@ export const ALLOWED_SUBVIEWS_BY_ROLE: Record<WorkspaceRole, ReadonlySet<string>
     "substitute-handover",
     "term-report-card",
     "conference-detail",
+    "tutor-review",
     "help-feedback",
     "preferences",
     "ai-automation-hub",
@@ -78,6 +79,7 @@ export const ALLOWED_SUBVIEWS_BY_ROLE: Record<WorkspaceRole, ReadonlySet<string>
     "ai-automation-hub",
   ]),
   parent: new Set([
+    "tutor-review",
     "help-feedback",
     "preferences",
     "ai-automation-hub",
