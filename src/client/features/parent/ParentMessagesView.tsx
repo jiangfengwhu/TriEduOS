@@ -37,7 +37,6 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Paper } from "@/components/ui/paper";
-import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -1096,57 +1095,64 @@ export function ParentMessagesView({
         data-testid="parent-messages-section-tabs"
         className="flex flex-col gap-5"
       >
-        <ScrollCueContainer
-          direction="horizontal"
-          className="w-full sm:w-fit sm:max-w-full print:hidden"
-          viewportClassName="py-0.5"
+        <TabsList
+          layout="wrap"
+          className="grid w-full grid-cols-3 gap-1.5 overflow-x-visible sm:inline-flex sm:w-fit sm:gap-1 print:hidden"
         >
-          <TabsList layout="scroll" className="w-max max-w-none overflow-x-visible">
-            <TabsTrigger value="letters" data-testid="parent-messages-tab-letters" className="gap-1.5">
-              <Mail className="size-4" />
-              <span>家校书信</span>
-              {totalUnreadMessages > 0 ? (
-                <Badge
-                  variant="secondary"
-                  className="ll-num ml-0.5 px-1.5 py-0 text-xs tabular-nums"
-                  data-testid="parent-messages-badge-unread-letters"
-                >
-                  {totalUnreadMessages}
-                </Badge>
-              ) : null}
-            </TabsTrigger>
-            <TabsTrigger value="notices" data-testid="parent-messages-tab-notices" className="gap-1.5">
-              <Bell className="size-4" />
-              <span>班级通知回执</span>
-              {unreadAnnouncements.length > 0 ? (
-                <Badge
-                  variant="secondary"
-                  className="ll-num ml-0.5 px-1.5 py-0 text-xs tabular-nums"
-                  data-testid="parent-messages-badge-unread-notices"
-                >
-                  {unreadAnnouncements.length}
-                </Badge>
-              ) : null}
-            </TabsTrigger>
-            <TabsTrigger
-              value="conference"
-              data-testid="parent-messages-tab-conference"
-              className="gap-1.5"
-            >
-              <CalendarClock className="size-4" />
-              <span>家长会预约</span>
-              {openConferenceCount > 0 ? (
-                <Badge
-                  variant="secondary"
-                  className="ll-num ml-0.5 px-1.5 py-0 text-xs tabular-nums"
-                  data-testid="parent-messages-badge-open-conferences"
-                >
-                  {openConferenceCount}
-                </Badge>
-              ) : null}
-            </TabsTrigger>
-          </TabsList>
-        </ScrollCueContainer>
+          <TabsTrigger
+            value="letters"
+            data-testid="parent-messages-tab-letters"
+            className="min-h-11 w-full justify-center gap-1 px-1.5 text-sm sm:min-h-9 sm:w-auto sm:gap-1.5 sm:px-4 sm:text-[15px]"
+          >
+            <Mail className="size-4" />
+            <span>家校书信</span>
+            {totalUnreadMessages > 0 ? (
+              <Badge
+                variant="secondary"
+                className="ll-num ml-0.5 px-1.5 py-0 text-xs tabular-nums"
+                data-testid="parent-messages-badge-unread-letters"
+              >
+                {totalUnreadMessages}
+              </Badge>
+            ) : null}
+          </TabsTrigger>
+          <TabsTrigger
+            value="notices"
+            data-testid="parent-messages-tab-notices"
+            className="min-h-11 w-full justify-center gap-1 px-1.5 text-sm sm:min-h-9 sm:w-auto sm:gap-1.5 sm:px-4 sm:text-[15px]"
+          >
+            <Bell className="size-4" />
+            <span className="sm:hidden">通知回执</span>
+            <span className="hidden sm:inline">班级通知回执</span>
+            {unreadAnnouncements.length > 0 ? (
+              <Badge
+                variant="secondary"
+                className="ll-num ml-0.5 px-1.5 py-0 text-xs tabular-nums"
+                data-testid="parent-messages-badge-unread-notices"
+              >
+                {unreadAnnouncements.length}
+              </Badge>
+            ) : null}
+          </TabsTrigger>
+          <TabsTrigger
+            value="conference"
+            data-testid="parent-messages-tab-conference"
+            className="min-h-11 w-full justify-center gap-1 px-1.5 text-sm sm:min-h-9 sm:w-auto sm:gap-1.5 sm:px-4 sm:text-[15px]"
+          >
+            <CalendarClock className="size-4" />
+            <span className="sm:hidden">家长会</span>
+            <span className="hidden sm:inline">家长会预约</span>
+            {openConferenceCount > 0 ? (
+              <Badge
+                variant="secondary"
+                className="ll-num ml-0.5 px-1.5 py-0 text-xs tabular-nums"
+                data-testid="parent-messages-badge-open-conferences"
+              >
+                {openConferenceCount}
+              </Badge>
+            ) : null}
+          </TabsTrigger>
+        </TabsList>
 
         <TabsContent value="letters" className="mt-0 flex flex-col gap-5">
       {teachers.length === 0 ? (

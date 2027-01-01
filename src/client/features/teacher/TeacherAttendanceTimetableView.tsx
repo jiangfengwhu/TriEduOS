@@ -1,6 +1,10 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18nNamespace } from "@/i18n/context";
 import {
+  normalizeTimetablePeriod,
+  type NormalizedTimetablePeriod,
+} from "@/lib/timetable-format";
+import {
   AlertTriangle,
   ArrowLeftRight,
   BookOpen,
@@ -240,12 +244,6 @@ function buildAttendanceDraftFromEntries(
   return draft;
 }
 
-export interface NormalizedTimetablePeriod {
-  key: string;
-  label: string;
-  periodNumber: number | null;
-}
-
 export interface DisplayTimetablePeriod {
   key: string;
   label: string;
@@ -254,39 +252,7 @@ export interface DisplayTimetablePeriod {
   periodNumber: number | null;
 }
 
-/**
- * 规范化课表节次标签：
- * - 解析 `第N节`、`PN`、`Period N`（含 `第1节 / P1` 等双语格式）为统一键 `period:N` 与纯中文展示标签 `第N节`；
- * - 非序号自定义节次（如 `早读`、`晚自习`）按去空格原文保留为独立键。
- */
-export function normalizeTimetablePeriod(rawLabel: string): NormalizedTimetablePeriod {
-  const trimmed = rawLabel.trim();
-  if (!trimmed) {
-    return { key: "", label: "", periodNumber: null };
-  }
-
-  const zhMatch = trimmed.match(/第\s*(\d+)\s*节/);
-  if (zhMatch) {
-    const num = Number(zhMatch[1]);
-    if (Number.isInteger(num) && num > 0) {
-      return { key: `period:${num}`, label: `第${num}节`, periodNumber: num };
-    }
-  }
-
-  const enMatch = trimmed.match(/(?:^|[\s/()·-])(?:period\s*|p)(\d+)(?:$|[\s/()·-])/i);
-  if (enMatch) {
-    const num = Number(enMatch[1]);
-    if (Number.isInteger(num) && num > 0) {
-      return { key: `period:${num}`, label: `第${num}节`, periodNumber: num };
-    }
-  }
-
-  return {
-    key: `custom:${trimmed}`,
-    label: trimmed,
-    periodNumber: null,
-  };
-}
+export { normalizeTimetablePeriod, type NormalizedTimetablePeriod };
 
 export function buildTimetableCellKey(dayOfWeek: DayOfWeek, periodLabel: string): string {
   const normalized = normalizeTimetablePeriod(periodLabel);

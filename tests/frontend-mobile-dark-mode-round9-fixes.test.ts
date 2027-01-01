@@ -114,18 +114,21 @@ describe("第 9 轮移动端与暗色模式 UX 修复回归验证", () => {
     expect(studentSchedSrc).toContain('stock="index-card" rules="none" seed="student-schedule-highlights"');
   });
 
-  it("【P1】3 处横向标签栏均接入 ScrollCueContainer 横向滚动提示", () => {
-    const files = [
+  it("【P1】横向标签栏防裁切：学生/教师使用 ScrollCueContainer，家长信箱 3 页签采用移动端三列等宽网格", () => {
+    const scrollCueFiles = [
       "src/client/features/student/StudentTextbooksView.tsx",
       "src/client/features/teacher/TeacherMessagesView.tsx",
-      "src/client/features/parent/ParentMessagesView.tsx",
     ];
-    for (const file of files) {
+    for (const file of scrollCueFiles) {
       const src = readClientFile(file);
       expect(src).toContain("ScrollCueContainer");
       expect(src).toContain('direction="horizontal"');
       expect(src).toContain('className="w-max max-w-none overflow-x-visible"');
     }
+
+    const parentMsgSrc = readClientFile("src/client/features/parent/ParentMessagesView.tsx");
+    expect(parentMsgSrc).toContain("grid w-full grid-cols-3");
+    expect(parentMsgSrc).not.toContain("w-max");
   });
 
   it("【P1】班级花名册分层分组列使用语义化 12px Badge，明暗主题高对比度", () => {

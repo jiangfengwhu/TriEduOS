@@ -91,6 +91,7 @@ import {
 } from "@/components/ui/sticky-note";
 import { Textarea } from "@/components/ui/textarea";
 import { formatShortMonthDayTime } from "@/lib/datetime";
+import { formatTimetablePeriod, formatTimetableSubject } from "@/lib/timetable-format";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 import {
   ParentNoticeAckCardList,
@@ -592,14 +593,14 @@ export function ParentOverviewView({
       ) : null}
 
       {/* 顶部素纸欢迎纸眉 */}
-      <Paper stock="paper" rules="none" seed={`parent-hero-${activeChild.studentId}`} className="p-5 sm:p-6">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-1.5">
-            <p className="text-sm text-ink-muted">
+      <Paper stock="paper" rules="none" seed={`parent-hero-${activeChild.studentId}`} className="p-3.5 sm:p-6">
+        <div className="flex flex-wrap items-start justify-between gap-3 sm:gap-4">
+          <div className="space-y-1 sm:space-y-1.5">
+            <p className="text-xs text-ink-muted sm:text-sm">
               {workspace?.school.name ?? "三元示范学校"} ·{" "}
               {relationshipLabel(activeChild.relationship)}的伴学手账
             </p>
-            <h2 className="font-hand text-2xl font-bold text-ink sm:text-3xl">
+            <h2 className="font-hand text-xl font-bold text-ink sm:text-3xl">
               {workspace?.currentUser.displayName ?? "家长"}，看看{" "}
               <Highlight
                 tone="yellow"
@@ -611,7 +612,7 @@ export function ParentOverviewView({
               </Highlight>{" "}
               这周的闪光足迹
             </h2>
-            <p className="text-sm text-ink-soft">
+            <p className="text-xs text-ink-soft sm:text-sm">
               {activeChild.className || "所在班级"} · 专注记录日常进步、习惯养成与课堂高光时刻
             </p>
           </div>
@@ -632,24 +633,26 @@ export function ParentOverviewView({
                   : "家庭 AI 额度与加量包"}
               </span>
             </Button>
-            <Seal
-              variant="scallop"
-              text="温暖"
-              tone="green"
-              textColor="paper"
-              size={44}
-              seed="parent-overview-seal"
-              decorative
-            />
-            <Stamp
-              text="温暖陪伴"
-              shape="rect"
-              ink="green"
-              w={88}
-              h={30}
-              tilt={-2}
-              seed="parent-overview-stamp"
-            />
+            <div className="hidden items-center gap-2.5 sm:flex">
+              <Seal
+                variant="scallop"
+                text="温暖"
+                tone="green"
+                textColor="paper"
+                size={44}
+                seed="parent-overview-seal"
+                decorative
+              />
+              <Stamp
+                text="温暖陪伴"
+                shape="rect"
+                ink="green"
+                w={88}
+                h={30}
+                tilt={-2}
+                seed="parent-overview-stamp"
+              />
+            </div>
           </div>
         </div>
       </Paper>
@@ -690,7 +693,7 @@ export function ParentOverviewView({
                 size="sm"
                 variant="outline"
                 disableInk
-                className="h-7 px-2.5 text-xs print:hidden"
+                className="min-h-10 px-3 text-xs sm:min-h-0 sm:h-7 sm:px-2.5 print:hidden"
                 data-testid="parent-today-full-timetable-btn"
                 onClick={() => navigateToTimetableSection("schedule")}
               >
@@ -764,6 +767,7 @@ export function ParentOverviewView({
                         type="button"
                         size="xs"
                         variant="outline"
+                        className="min-h-10 px-3 sm:min-h-0 sm:h-6 sm:px-2"
                         data-testid="parent-today-attendance-leave-btn"
                         onClick={() =>
                           navigateToTimetableSection("schedule", { openLeaveDialog: true })
@@ -829,7 +833,7 @@ export function ParentOverviewView({
                                   slot.isCancelled ? "text-ink-muted line-through" : "text-ink"
                                 }`}
                               >
-                                {slot.subject}
+                                {formatTimetableSubject(slot.subject, locale)}
                               </span>
                               {slot.isCancelled ? (
                                 <Badge variant="outline" disableInk className="px-1.5 py-0 text-xs">
@@ -846,7 +850,7 @@ export function ParentOverviewView({
                               ) : null}
                             </div>
                             <p className="truncate text-ink-muted">
-                              {slot.periodLabel}
+                              {formatTimetablePeriod(slot.periodLabel, locale)}
                               {slot.room ? ` · ${slot.room}` : ""}
                             </p>
                           </div>
@@ -866,6 +870,7 @@ export function ParentOverviewView({
                     type="button"
                     size="xs"
                     variant="outline"
+                    className="min-h-10 px-3 sm:min-h-0 sm:h-6 sm:px-2"
                     disabled={loadingChildMistakes}
                     data-testid="parent-print-mistakes-worksheet-btn"
                     onClick={() => void handleOpenChildMistakeWorksheet()}
@@ -877,6 +882,7 @@ export function ParentOverviewView({
                     type="button"
                     size="xs"
                     variant="ghost"
+                    className="min-h-10 px-3 sm:min-h-0 sm:h-6 sm:px-2"
                     data-testid="parent-backfill-worksheet-btn"
                     onClick={() => setBackfillDialogOpen(true)}
                   >
