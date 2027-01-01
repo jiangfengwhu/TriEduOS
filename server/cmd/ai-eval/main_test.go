@@ -1,6 +1,10 @@
 package main
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai/eval"
@@ -56,5 +60,66 @@ func TestApplyGateThresholds_ProtectsHighSensitivityFloors(t *testing.T) {
 	if forced.MaxRubricMeanAbsError != 6.0 || forced.MaxRubricMaxAbsError != 12.0 {
 		t.Fatalf("expected rubric error overrides 6.0/12.0, got %.2f/%.2f",
 			forced.MaxRubricMeanAbsError, forced.MaxRubricMaxAbsError)
+	}
+}
+
+func TestLoadAndFormatBaselineDrift_TierMismatchGuard(t *testing.T) {
+	dir := t.TempDir()
+	basePath := filepath.Join(dir, "baseline.json")
+
+	baseline := eval.Report{
+		GeneratedAt:     "2026-12-20T02:00:00Z",
+		SamplingTier:    "pr16",
+		TotalSamples:    16,
+		OverallPassRate: 1.0,
+		Usage: eval.UsageSummary{
+			TotalTokens:      16000,
+			EstimatedCostUSD: 0.16,
+		},
+		Scenarios: []eval.ScenarioSummary{
+			{Scenario: eval.ScenarioSocraticAntiLeak, Label: eval.ScenarioLabel(eval.ScenarioSocraticAntiLeak), Total: 2, PassRate: 1.0},
+		},
+	}
+	raw, err := json.Marshal(baseline)
+	if err != nil {
+		t.Fatalf("marshal baseline: %v", err)
+	}
+	if err := os.WriteFile(basePath, raw, 0o644); err != nil {
+		t.Fatalf("write baseline: %v", err)
+	}
+
+	// 1. Mismatched tier (full70 vs pr16) must return a non-empty warning and skip total cost diff.
+	curFull := eval.Report{
+		GeneratedAt:     "2026-12-27T02:00:00Z",
+		SamplingTier:    "full70",
+		TotalSamples:    70,
+		OverallPassRate: 0.95,
+		Usage: eval.UsageSummary{
+			TotalTokens:      84000,
+			EstimatedCostUSD: 0.84,
+		},
+	}
+	mdCross, warnCross := loadAndFormatBaselineDrift(curFull, basePath)
+	if warnCross == "" {
+		t.Fatalf("expected warning when loading pr16 baseline for full70 run")
+	}
+	if strings.Contains(mdCross, "同档位总用量对比") {
+		t.Fatalf("expected cross-tier markdown to skip total usage diff:\n%s", mdCross)
+	}
+	if !strings.Contains(mdCross, "单样本平均用量对比") {
+		t.Fatalf("expected cross-tier markdown to include per-sample average comparison:\n%s", mdCross)
+	}
+
+	// 2. Matching tier (pr16 vs pr16) must return empty warning and include full total + per-sample comparison.
+	curPR16 := curFull
+	curPR16.SamplingTier = "pr16"
+	curPR16.TotalSamples = 16
+	curPR16.Usage = eval.UsageSummary{TotalTokens: 17600, EstimatedCostUSD: 0.176}
+	mdSame, warnSame := loadAndFormatBaselineDrift(curPR16, basePath)
+	if warnSame != "" {
+		t.Fatalf("expected no warning for matching pr16 tier, got %q", warnSame)
+	}
+	if !strings.Contains(mdSame, "同档位总用量对比") || !strings.Contains(mdSame, "单样本平均用量对比") {
+		t.Fatalf("expected same-tier markdown to include both total and per-sample comparisons:\n%s", mdSame)
 	}
 }

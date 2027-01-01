@@ -63,10 +63,16 @@ on:
       - "server/internal/service/paper_scan_service.go"
       - "server/internal/service/parent_grade_notification.go"
       - "server/internal/service/textbook_custom.go"
+      - "server/internal/service/textbook_service.go"
+      - "server/internal/service/voice_transcription_service.go"
+      - "server/internal/subjecttool/**"
       - "server/internal/agent/**"
       - "server/cmd/ai-eval/**"
       - "src/client/lib/inline-ai-polish.ts"
+      - "src/client/lib/prompt-registry.ts"
       - "src/client/features/student/TextbookInlineAnalysisCard.tsx"
+      - "src/client/features/agent/InlineTextAssistTrigger.tsx"
+      - "src/client/features/agent/useStudentSocraticTutor.ts"
       - ".github/workflows/ai-eval-online.yml"
   push:
     branches: [main]
@@ -79,10 +85,16 @@ on:
       - "server/internal/service/paper_scan_service.go"
       - "server/internal/service/parent_grade_notification.go"
       - "server/internal/service/textbook_custom.go"
+      - "server/internal/service/textbook_service.go"
+      - "server/internal/service/voice_transcription_service.go"
+      - "server/internal/subjecttool/**"
       - "server/internal/agent/**"
       - "server/cmd/ai-eval/**"
       - "src/client/lib/inline-ai-polish.ts"
+      - "src/client/lib/prompt-registry.ts"
       - "src/client/features/student/TextbookInlineAnalysisCard.tsx"
+      - "src/client/features/agent/InlineTextAssistTrigger.tsx"
+      - "src/client/features/agent/useStudentSocraticTutor.ts"
       - ".github/workflows/ai-eval-online.yml"
 
 concurrency:
@@ -107,26 +119,81 @@ jobs:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
 
+      - name: Resolve Eval Tier & Budget
+        id: tier
+        env:
+          INPUT_MAX_SAMPLES: ${{ inputs.max_samples || '' }}
+          INPUT_MAX_TOKENS: ${{ inputs.max_tokens || '' }}
+          INPUT_MAX_COST_USD: ${{ inputs.max_cost_usd || '' }}
+          PR_HAS_FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'run-online-ai-eval') && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          # Select sampling tier, budget & mode by trigger event:
+          # - schedule: full-patrol mode (tier=full70, max_samples=0, independent higher budget cap)
+          # - pull_request: 32-sample rotating run (tier=push32) if labeled 'run-online-ai-eval', else 16-sample subset (tier=pr16)
+          # - push / workflow_dispatch: 32-sample rotating stratified run (tier=push32) or custom-{max_samples}
+          ENFORCE_STAT_VALID="true"
+          MIN_PER_SCENARIO="4"
+          if [ "${GITHUB_EVENT_NAME}" = "schedule" ]; then
+            EVAL_MAX_SAMPLES="${INPUT_MAX_SAMPLES:-0}"
+            EVAL_MAX_TOKENS="${INPUT_MAX_TOKENS:-180000}"
+            EVAL_MAX_COST_USD="${INPUT_MAX_COST_USD:-1.50}"
+            TIER="full70"
+          elif [ "${GITHUB_EVENT_NAME}" = "pull_request" ] && [ "${PR_HAS_FULL_LABEL}" != "true" ]; then
+            EVAL_MAX_SAMPLES="${INPUT_MAX_SAMPLES:-16}"
+            EVAL_MAX_TOKENS="${INPUT_MAX_TOKENS:-45000}"
+            EVAL_MAX_COST_USD="${INPUT_MAX_COST_USD:-0.40}"
+            MIN_PER_SCENARIO="2"
+            ENFORCE_STAT_VALID="false"
+            TIER="pr16"
+          else
+            EVAL_MAX_SAMPLES="${INPUT_MAX_SAMPLES:-32}"
+            EVAL_MAX_TOKENS="${INPUT_MAX_TOKENS:-120000}"
+            EVAL_MAX_COST_USD="${INPUT_MAX_COST_USD:-1.00}"
+            TIER="push32"
+          fi
+
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${INPUT_MAX_SAMPLES}" ]; then
+            case "${EVAL_MAX_SAMPLES}" in
+              0)  TIER="full70" ;;
+              16) TIER="pr16" ;;
+              32) TIER="push32" ;;
+              *)  TIER="custom-${EVAL_MAX_SAMPLES}" ;;
+            esac
+          fi
+
+          {
+            echo "tier=${TIER}"
+            echo "max_samples=${EVAL_MAX_SAMPLES}"
+            echo "max_tokens=${EVAL_MAX_TOKENS}"
+            echo "max_cost_usd=${EVAL_MAX_COST_USD}"
+            echo "min_per_scenario=${MIN_PER_SCENARIO}"
+            echo "enforce_stat_valid=${ENFORCE_STAT_VALID}"
+          } >> "${GITHUB_OUTPUT}"
+
       - name: Restore Previous Online Eval Baseline
         uses: actions/cache@v4
         with:
-          path: k12-ai-eval-online-baseline.json
-          key: ai-eval-online-baseline-${{ inputs.provider || 'openai' }}-${{ github.run_id }}
+          path: k12-ai-eval-online-baseline-${{ steps.tier.outputs.tier }}.json
+          key: ai-eval-online-baseline-${{ inputs.provider || 'openai' }}-${{ steps.tier.outputs.tier }}-${{ github.run_id }}
           restore-keys: |
-            ai-eval-online-baseline-${{ inputs.provider || 'openai' }}-
+            ai-eval-online-baseline-${{ inputs.provider || 'openai' }}-${{ steps.tier.outputs.tier }}-
 
       - name: Run Online K12 AI Sampling Evaluation (Budget-Guarded)
         env:
           TRIEDUOS_EVAL_ONLINE: "1"
           EVAL_PROVIDER: ${{ inputs.provider || 'openai' }}
           EVAL_MODEL: ${{ inputs.model || '' }}
-          EVAL_MAX_SAMPLES: ${{ inputs.max_samples || '' }}
+          EVAL_TIER: ${{ steps.tier.outputs.tier }}
+          EVAL_MAX_SAMPLES: ${{ steps.tier.outputs.max_samples }}
           EVAL_MIN_PASS_RATE: ${{ inputs.min_pass_rate || '0.80' }}
           EVAL_OVERRIDE_SCENARIO_THRESHOLDS: ${{ inputs.override_scenario_thresholds && 'true' || 'false' }}
-          EVAL_MAX_TOKENS: ${{ inputs.max_tokens || '' }}
-          EVAL_MAX_COST_USD: ${{ inputs.max_cost_usd || '' }}
+          EVAL_MAX_TOKENS: ${{ steps.tier.outputs.max_tokens }}
+          EVAL_MAX_COST_USD: ${{ steps.tier.outputs.max_cost_usd }}
           EVAL_CONCURRENCY: ${{ inputs.concurrency || '2' }}
-          PR_HAS_FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'run-online-ai-eval') && 'true' || 'false' }}
+          MIN_PER_SCENARIO: ${{ steps.tier.outputs.min_per_scenario }}
+          ENFORCE_STAT_VALID: ${{ steps.tier.outputs.enforce_stat_valid }}
+          ALLOW_MISSING_SECRETS: ${{ vars.AI_EVAL_ALLOW_MISSING_SECRETS == 'true' && 'true' || 'false' }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -144,45 +211,34 @@ jobs:
           esac
 
           if [ "${HAS_KEY}" -eq 0 ]; then
-            if [ "${GITHUB_EVENT_NAME}" = "schedule" ] || [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
-              echo "::error title=在线 AI 评测缺少 API 密钥::定时或手动在线评测未配置提供方 '${EVAL_PROVIDER}' 所需的 Repository Secrets，已阻断以避免虚假绿灯。"
+            if [ "${ALLOW_MISSING_SECRETS}" = "true" ]; then
+              echo "::warning title=显式放行缺密钥跳过在线 AI 评测::未配置提供方 '${EVAL_PROVIDER}' 密钥，因仓库变量 AI_EVAL_ALLOW_MISSING_SECRETS=true 已显式放行，本次 ${GITHUB_EVENT_NAME}（档位 ${EVAL_TIER}）评测跳过。"
               {
-                echo "## ❌ 在线 K12 AI 评测告警：缺少 API 密钥"
+                echo "## ⚠️ 已显式放行跳过在线 K12 AI 评测（缺少 API 密钥）"
                 echo ""
                 echo "- **触发事件**：\`${GITHUB_EVENT_NAME}\`"
+                echo "- **抽样档位**：\`${EVAL_TIER}\`"
                 echo "- **目标提供方**：\`${EVAL_PROVIDER}\`"
-                echo "- **处理结果**：门禁失败（禁止定时巡检在缺密钥时静默通过）"
+                echo "- **放行原因**：仓库变量 \`AI_EVAL_ALLOW_MISSING_SECRETS=true\`"
               } >> "$GITHUB_STEP_SUMMARY"
-              exit 1
+              exit 0
             fi
-            echo "::warning title=跳过在线 AI 评测::未配置提供方 '${EVAL_PROVIDER}' 密钥，本次 ${GITHUB_EVENT_NAME} 评测已跳过。"
-            echo "⚠️ 跳过 \`${GITHUB_EVENT_NAME}\` 触发的在线 AI 评测：未在仓库 Secrets 中配置提供方 \`${EVAL_PROVIDER}\` 密钥。" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+            echo "::error title=在线 AI 评测缺少 API 密钥::事件 '${GITHUB_EVENT_NAME}'（档位 '${EVAL_TIER}'）未配置提供方 '${EVAL_PROVIDER}' 所需的 Repository Secrets，已阻断以避免虚假绿灯。"
+            {
+              echo "## ❌ 在线 K12 AI 评测阻断：缺少 API 密钥"
+              echo ""
+              echo "- **触发事件**：\`${GITHUB_EVENT_NAME}\`"
+              echo "- **抽样档位**：\`${EVAL_TIER}\`"
+              echo "- **目标提供方**：\`${EVAL_PROVIDER}\`"
+              echo "- **处理结果**：门禁失败（禁止在缺密钥时静默绿灯放行；如需临时跳过请显式配置仓库变量 \`AI_EVAL_ALLOW_MISSING_SECRETS=true\`）"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
 
-          # Select sampling budget & mode by trigger event:
-          # - schedule: full-patrol mode (max_samples=0, independent higher budget cap)
-          # - pull_request: 32-sample rotating run if labeled 'run-online-ai-eval', else 16-sample high-risk critical subset
-          # - push / workflow_dispatch: 32-sample rotating stratified run (or explicit workflow_dispatch input)
-          ENFORCE_STAT_VALID="true"
-          MIN_PER_SCENARIO="4"
-          if [ "${GITHUB_EVENT_NAME}" = "schedule" ]; then
-            EVAL_MAX_SAMPLES="${EVAL_MAX_SAMPLES:-0}"
-            EVAL_MAX_TOKENS="${EVAL_MAX_TOKENS:-180000}"
-            EVAL_MAX_COST_USD="${EVAL_MAX_COST_USD:-1.50}"
-          elif [ "${GITHUB_EVENT_NAME}" = "pull_request" ] && [ "${PR_HAS_FULL_LABEL}" != "true" ]; then
-            EVAL_MAX_SAMPLES="${EVAL_MAX_SAMPLES:-16}"
-            EVAL_MAX_TOKENS="${EVAL_MAX_TOKENS:-45000}"
-            EVAL_MAX_COST_USD="${EVAL_MAX_COST_USD:-0.40}"
-            MIN_PER_SCENARIO="2"
-            ENFORCE_STAT_VALID="false"
-          else
-            EVAL_MAX_SAMPLES="${EVAL_MAX_SAMPLES:-32}"
-            EVAL_MAX_TOKENS="${EVAL_MAX_TOKENS:-120000}"
-            EVAL_MAX_COST_USD="${EVAL_MAX_COST_USD:-1.00}"
-          fi
+          BASELINE_FILE="k12-ai-eval-online-baseline-${EVAL_TIER}.json"
 
           EXTRA_ARGS=(
+            "-sampling-tier=${EVAL_TIER}"
             "-rotate-by-date=true"
             "-high-risk-priority=true"
             "-min-samples-per-scenario=${MIN_PER_SCENARIO}"
@@ -193,8 +249,8 @@ jobs:
           if [ "${EVAL_OVERRIDE_SCENARIO_THRESHOLDS}" = "true" ]; then
             EXTRA_ARGS+=("-override-scenario-thresholds=true")
           fi
-          if [ -f "k12-ai-eval-online-baseline.json" ]; then
-            EXTRA_ARGS+=("-baseline-json=../k12-ai-eval-online-baseline.json")
+          if [ -f "${BASELINE_FILE}" ]; then
+            EXTRA_ARGS+=("-baseline-json=../${BASELINE_FILE}")
           fi
 
           set +e
@@ -217,7 +273,7 @@ jobs:
           set -e
 
           if [ -f "k12-ai-eval-online-report.json" ]; then
-            cp k12-ai-eval-online-report.json k12-ai-eval-online-baseline.json
+            cp k12-ai-eval-online-report.json "${BASELINE_FILE}"
           fi
 
           exit "${EVAL_EXIT}"
@@ -226,7 +282,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: k12-ai-eval-online-report-${{ inputs.provider || 'openai' }}
+          name: k12-ai-eval-online-report-${{ inputs.provider || 'openai' }}-${{ steps.tier.outputs.tier }}
           retention-days: 14
           if-no-files-found: ignore
           path: k12-ai-eval-online-report.json

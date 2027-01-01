@@ -491,7 +491,8 @@ func Run(ctx context.Context, opts RunOptions) (Report, error) {
 	}
 
 	usageSummary, budgetStatus := budget.Snapshot(skippedSamples)
-	report := aggregateReport(ds.Version, mode, providerName, scenarios, allResults, gate, usageSummary, budgetStatus, effectiveOffset, availableByScenario, totalDatasetSamples, startedAt)
+	samplingTier := ResolveSamplingTier(opts.SamplingTier, maxSamples)
+	report := aggregateReport(ds.Version, mode, providerName, scenarios, allResults, gate, usageSummary, budgetStatus, samplingTier, effectiveOffset, availableByScenario, totalDatasetSamples, startedAt)
 	return report, nil
 }
 
@@ -1908,6 +1909,7 @@ func aggregateReport(
 	gate GateConfig,
 	usage UsageSummary,
 	budget BudgetStatus,
+	samplingTier string,
 	samplingOffset int,
 	availableByScenario map[ScenarioID]int,
 	totalDatasetSamples int,
@@ -2102,6 +2104,7 @@ func aggregateReport(
 		GeneratedAt:         time.Now().UTC().Format(time.RFC3339),
 		DurationMs:          durMs,
 		Status:              status,
+		SamplingTier:        samplingTier,
 		SamplingOffset:      samplingOffset,
 		TotalDatasetSamples: totalDatasetSamples,
 		CoverageRate:        coverageRate,
