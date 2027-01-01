@@ -246,8 +246,9 @@ export function ParentOverviewView({
   const parentCalendarItems = useMemo<CalendarAssignmentItem[]>(() => {
     const items = scopedHub?.assignments ?? [];
     return items
-      .filter((a) => Boolean(a.dueAt))
+      .filter((a) => Boolean(a.effectiveDueAt || a.dueAt))
       .map((a) => {
+        const effectiveDue = a.effectiveDueAt || a.dueAt;
         const isCompleted = a.submissionStatus === "submitted" || a.submissionStatus === "graded";
         const statusMap: Record<string, { zh: string; en: string }> = {
           pending: { zh: "待完成", en: "Pending" },
@@ -262,7 +263,7 @@ export function ParentOverviewView({
           titleEn: a.titleEn,
           subject: a.className || "学科",
           className: a.className,
-          dueAt: a.dueAt,
+          dueAt: effectiveDue,
           status: a.submissionStatus,
           statusLabelZh: labels.zh,
           statusLabelEn: labels.en,
@@ -1070,8 +1071,25 @@ export function ParentOverviewView({
                                   <p className="font-hand text-sm font-bold text-ink">
                                     {asg.titleZh || asg.titleEn}
                                   </p>
-                                  <p className="ll-num text-xs tabular-nums text-ink-muted">
-                                    截止：{formatShortMonthDayTime(asg.dueAt, "近期")}
+                                  <p className="ll-num flex flex-wrap items-center gap-1.5 text-xs tabular-nums text-ink-muted">
+                                    <span>
+                                      截止：{formatShortMonthDayTime(asg.effectiveDueAt || asg.dueAt, "近期")}
+                                    </span>
+                                    {asg.isExtended ? (
+                                      <Badge
+                                        variant="outline"
+                                        disableInk
+                                        data-testid={`parent-assignment-extended-badge-${asg.id}`}
+                                        className="border-ink-you/50 bg-ink-you/10 px-1.5 py-0 text-xs text-ink-you"
+                                        title={
+                                          asg.originalDueAt
+                                            ? `原截止：${formatShortMonthDayTime(asg.originalDueAt)}${asg.extensionReason ? ` · ${asg.extensionReason}` : ""}`
+                                            : asg.extensionReason || "老师已延期"
+                                        }
+                                      >
+                                        已延期
+                                      </Badge>
+                                    ) : null}
                                   </p>
                                 </div>
                                 <div className="flex shrink-0 flex-wrap items-center gap-1.5 print:hidden">
@@ -1178,8 +1196,25 @@ export function ParentOverviewView({
                                     <p className="font-hand text-sm font-bold text-ink">
                                       {asg.titleZh || asg.titleEn}
                                     </p>
-                                    <p className="ll-num text-xs tabular-nums text-ink-muted">
-                                      截止：{formatShortMonthDayTime(asg.dueAt, "近期")}
+                                    <p className="ll-num flex flex-wrap items-center gap-1.5 text-xs tabular-nums text-ink-muted">
+                                      <span>
+                                        截止：{formatShortMonthDayTime(asg.effectiveDueAt || asg.dueAt, "近期")}
+                                      </span>
+                                      {asg.isExtended ? (
+                                        <Badge
+                                          variant="outline"
+                                          disableInk
+                                          data-testid={`parent-assignment-returned-extended-badge-${asg.id}`}
+                                          className="border-ink-you/50 bg-ink-you/10 px-1.5 py-0 text-xs text-ink-you"
+                                          title={
+                                            asg.originalDueAt
+                                              ? `原截止：${formatShortMonthDayTime(asg.originalDueAt)}${asg.extensionReason ? ` · ${asg.extensionReason}` : ""}`
+                                              : asg.extensionReason || "老师已延期"
+                                          }
+                                        >
+                                          已延期
+                                        </Badge>
+                                      ) : null}
                                     </p>
                                   </div>
                                   <div className="flex shrink-0 flex-wrap items-center gap-1.5 print:hidden">

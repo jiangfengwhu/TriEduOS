@@ -16,6 +16,7 @@ import {
   ArrowUp,
   ArrowUpDown,
   BookOpen,
+  CalendarClock,
   ChevronDown,
   Download,
   FileCheck2,
@@ -146,6 +147,11 @@ const LazyTermReportCardDrawer = lazy(() =>
 const LazyGradebookBatchMessageDialog = lazy(() =>
   import("./GradebookBatchMessageDialog").then((mod) => ({
     default: mod.GradebookBatchMessageDialog,
+  })),
+);
+const LazyAssignmentExtensionsDialog = lazy(() =>
+  import("./AssignmentExtensionsDialog").then((mod) => ({
+    default: mod.AssignmentExtensionsDialog,
   })),
 );
 import type { GradebookMessageCondition } from "./gradebook-batch-messaging";
@@ -649,7 +655,11 @@ function areGradebookCellsEqual(
     a.latePenaltyApplied === b.latePenaltyApplied &&
     a.submittedAt === b.submittedAt &&
     a.returnedAt === b.returnedAt &&
-    a.revisionCount === b.revisionCount
+    a.revisionCount === b.revisionCount &&
+    a.isExtended === b.isExtended &&
+    a.effectiveDueAt === b.effectiveDueAt &&
+    a.extensionReason === b.extensionReason &&
+    a.isOverdue === b.isOverdue
   );
 }
 
@@ -1060,6 +1070,7 @@ interface GradebookCellProps {
     nextDirection?: GradebookNavDirection,
   ) => Promise<void>;
   onOpenGradingCell?: (assignmentId: string, studentId: string, classId?: string) => void;
+  onOpenExtensionCell?: (assignmentId: string, studentId: string) => void;
 }
 
 const GradebookCell = memo(function GradebookCell({
@@ -1080,6 +1091,7 @@ const GradebookCell = memo(function GradebookCell({
   onCancelEdit,
   onCommitEdit,
   onOpenGradingCell,
+  onOpenExtensionCell,
 }: GradebookCellProps) {
   const cellKey = makeGradebookCellKey(studentId, assignmentId);
   const isNotAssigned = cell?.status === "not_assigned";
@@ -1264,6 +1276,17 @@ const GradebookCell = memo(function GradebookCell({
                   : "迟交"}
               </Badge>
             ) : null}
+            {cell?.isExtended && cell.status !== "not_assigned" ? (
+              <Badge
+                variant="outline"
+                disableInk
+                data-testid={`gradebook-extended-badge-${studentId}-${assignmentId}`}
+                className="border-ink-you/45 px-1 py-0 text-xs text-ink-you"
+                title={`已延期至 ${cell.effectiveDueAt ? cell.effectiveDueAt.slice(0, 16).replace("T", " ") : ""}${cell.extensionReason ? `（${cell.extensionReason}）` : ""}`}
+              >
+                已延期
+              </Badge>
+            ) : null}
             {isSaving ? (
               <Loader2 className="size-3 animate-spin text-ink-muted" aria-label="单元格保存中" />
             ) : null}
@@ -1279,6 +1302,38 @@ const GradebookCell = memo(function GradebookCell({
             >
               <FilePenLine className="size-3.5" />
             </button>
+          ) : null}
+          {!isNotAssigned && onOpenExtensionCell ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  title="单元格操作菜单（延期 / 批改）"
+                  aria-label={`${studentName}，《${assignmentTitleZh}》单元格操作菜单`}
+                  data-testid={`gradebook-cell-menu-${studentId}-${assignmentId}`}
+                  className="inline-flex size-7 items-center justify-center rounded-sm p-1 text-ink-muted transition-[color,background-color,transform] hover:bg-paper-shade hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-you focus-visible:ring-offset-1"
+                >
+                  <MoreVertical className="size-3.5" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem
+                  data-testid={`gradebook-open-extension-${studentId}-${assignmentId}`}
+                  onClick={() => onOpenExtensionCell(assignmentId, studentId)}
+                >
+                  <CalendarClock className="size-4 text-ink-you" />
+                  <span>{cell?.isExtended ? "修改/撤销个人延期" : "设置个人延期"}</span>
+                </DropdownMenuItem>
+                {onOpenGradingCell ? (
+                  <DropdownMenuItem
+                    onClick={() => onOpenGradingCell(assignmentId, studentId, activeClassId)}
+                  >
+                    <FilePenLine className="size-4 text-red" />
+                    <span>查看并红笔批改</span>
+                  </DropdownMenuItem>
+                ) : null}
+              </DropdownMenuContent>
+            </DropdownMenu>
           ) : null}
         </div>
       )}
@@ -1308,6 +1363,7 @@ interface GradebookRowProps {
     nextDirection?: GradebookNavDirection,
   ) => Promise<void>;
   onOpenGradingCell?: (assignmentId: string, studentId: string, classId?: string) => void;
+  onOpenExtensionCell?: (assignmentId: string, studentId: string) => void;
 }
 
 const GradebookRow = memo(function GradebookRow({
@@ -1327,6 +1383,7 @@ const GradebookRow = memo(function GradebookRow({
   onCancelEdit,
   onCommitEdit,
   onOpenGradingCell,
+  onOpenExtensionCell,
 }: GradebookRowProps) {
   const displayScore = useMemo(
     () => resolveStudentDisplayScore(student, assignments, useWeightedTotal),
@@ -1398,6 +1455,7 @@ const GradebookRow = memo(function GradebookRow({
           onCancelEdit={onCancelEdit}
           onCommitEdit={onCommitEdit}
           onOpenGradingCell={onOpenGradingCell}
+          onOpenExtensionCell={onOpenExtensionCell}
         />
       ))}
       <TableCell
@@ -1526,6 +1584,10 @@ export function TeacherGradebookView({
   const [batchMessageTrigger, setBatchMessageTrigger] = useState<{
     condition: GradebookMessageCondition;
     assignmentId: string | null;
+  } | null>(null);
+  const [extensionDialogTarget, setExtensionDialogTarget] = useState<{
+    assignmentId: string;
+    studentId: string;
   } | null>(null);
 
   const gradebookRef = useRef<GradebookResponse | null>(null);
@@ -3203,6 +3265,9 @@ export function TeacherGradebookView({
                     onCancelEdit={handleCancelCellEdit}
                     onCommitEdit={commitCellEdit}
                     onOpenGradingCell={onOpenGradingCell}
+                    onOpenExtensionCell={(assignmentId, studentId) =>
+                      setExtensionDialogTarget({ assignmentId, studentId })
+                    }
                   />
                 ))}
               </TableBody>
@@ -3478,6 +3543,47 @@ export function TeacherGradebookView({
             activeStatusFilter={statusFilter}
             initialCondition={batchMessageTrigger.condition}
             initialAssignmentId={batchMessageTrigger.assignmentId}
+          />
+        </Suspense>
+      ) : null}
+
+      {activeClass?.id && gradebook && extensionDialogTarget ? (
+        <Suspense fallback={null}>
+          <LazyAssignmentExtensionsDialog
+            open={true}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) setExtensionDialogTarget(null);
+            }}
+            assignment={(() => {
+              const asg = gradebook.assignments.find(
+                (item) => item.id === extensionDialogTarget.assignmentId,
+              );
+              return asg
+                ? {
+                    id: asg.id,
+                    titleZh: asg.titleZh,
+                    titleEn: asg.titleEn,
+                    dueAt: asg.dueAt,
+                  }
+                : null;
+            })()}
+            students={gradebook.students.map((stu) => {
+              const c = stu.scores?.[extensionDialogTarget.assignmentId];
+              return {
+                studentId: stu.studentId,
+                studentNo: stu.studentNo,
+                displayName: stu.displayName,
+                displayNameEn: stu.displayNameEn,
+                submissionStatus: c?.status,
+                isLate: c?.isLate,
+                latePenaltyApplied: c?.latePenaltyApplied,
+                score: c?.score ?? null,
+              };
+            })}
+            initialSelectedStudentId={extensionDialogTarget.studentId}
+            onChanged={() => {
+              void loadGradebook(activeClass.id, { silent: true });
+            }}
           />
         </Suspense>
       ) : null}

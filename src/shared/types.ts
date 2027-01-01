@@ -517,6 +517,11 @@ export interface AssignmentItem {
   questions?: AssignmentQuestion[];
   rubric?: AssignmentRubricItem[];
   dueAt: string;
+  effectiveDueAt?: string;
+  originalDueAt?: string;
+  isExtended?: boolean;
+  extensionReason?: string | null;
+  waiveLatePenalty?: boolean;
   publishAt?: string | null;
   isScheduled?: boolean;
   timeLimitMinutes?: number | null;
@@ -1330,8 +1335,64 @@ export interface GradebookAssignmentSummary {
   submittedCount: number;
   returnedCount?: number;
   excusedCount?: number;
+  extendedCount?: number;
   targetStudentCount?: number;
   completionRate: number;
+}
+
+export interface AssignmentExtensionItem {
+  id: string;
+  assignmentId: string;
+  studentId: string;
+  studentNo?: string;
+  displayName: string;
+  displayNameEn: string;
+  extendedDueAt: string;
+  waiveLatePenalty: boolean;
+  reason: string;
+  grantedBy: string;
+  grantedByName?: string;
+  submissionStatus: SubmissionStatus;
+  isLate: boolean;
+  latePenaltyApplied: number;
+  submittedAt?: string | null;
+  score: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AssignmentExtensionsResponse {
+  assignmentId: string;
+  classId: string;
+  titleZh: string;
+  titleEn: string;
+  dueAt: string;
+  publishAt?: string | null;
+  latePolicy?: AssignmentLatePolicy;
+  lateWindowMinutes?: number;
+  lateDeductPercent?: number;
+  extensions: AssignmentExtensionItem[];
+}
+
+export interface UpsertAssignmentExtensionsPayload {
+  studentIds: string[];
+  extendedDueAt: string;
+  waiveLatePenalty?: boolean;
+  reason?: string;
+  recalculateSubmitted?: boolean;
+  allowEarlierThanDueAt?: boolean;
+}
+
+export interface UpsertAssignmentExtensionsResponse extends AssignmentExtensionsResponse {
+  updatedCount: number;
+  recalculatedCount: number;
+  recalculatedStudentIds: string[];
+  restoredPenaltyTotal: number;
+}
+
+export interface RevokeAssignmentExtensionsResponse extends AssignmentExtensionsResponse {
+  revokedCount: number;
+  preservedGradedCount: number;
 }
 
 export interface GradebookStudentRow {
@@ -1357,6 +1418,12 @@ export interface GradebookStudentRow {
       submittedAt?: string | null;
       returnedAt?: string | null;
       revisionCount?: number;
+      isExtended?: boolean;
+      effectiveDueAt?: string | null;
+      originalDueAt?: string | null;
+      extensionReason?: string | null;
+      waiveLatePenalty?: boolean;
+      isOverdue?: boolean;
     }
   >;
   averageScore: number | null;
@@ -2757,6 +2824,11 @@ export interface ParentChildAssignmentItem {
   titleEn: string;
   assignmentType: "homework" | "quiz";
   dueAt: string;
+  effectiveDueAt?: string;
+  originalDueAt?: string;
+  isExtended?: boolean;
+  extensionReason?: string | null;
+  waiveLatePenalty?: boolean;
   maxScore: number;
   status: "draft" | "published" | "closed";
   latePolicy?: AssignmentLatePolicy;
