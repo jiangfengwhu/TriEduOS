@@ -3566,6 +3566,8 @@ export interface NotificationListResponse {
   total: number;
 }
 
+export type WeeklyEmailSummaryFrequency = "off" | "weekly";
+
 export interface NotificationPreferences {
   userId: string;
   enableGradeAlerts: boolean;
@@ -3575,6 +3577,8 @@ export interface NotificationPreferences {
   enableAttendanceAlerts: boolean;
   enableMessageAlerts: boolean;
   enableAgentAlerts: boolean;
+  enableWeeklyEmailSummary?: boolean;
+  weeklyEmailFrequency?: WeeklyEmailSummaryFrequency;
   quietHoursStart: string | null;
   quietHoursEnd: string | null;
   updatedAt: string;
@@ -3588,8 +3592,44 @@ export interface UpdateNotificationPreferencesRequest {
   enableAttendanceAlerts?: boolean;
   enableMessageAlerts?: boolean;
   enableAgentAlerts?: boolean;
+  enableWeeklyEmailSummary?: boolean;
+  weeklyEmailFrequency?: WeeklyEmailSummaryFrequency;
   quietHoursStart?: string | null;
   quietHoursEnd?: string | null;
+}
+
+export interface ParentWeeklyEmailSummaryPreview {
+  subject: string;
+  periodLabel: string;
+  locale: string;
+  childName: string;
+  schoolName: string;
+  summary: string;
+  highlights: string[];
+  attentionItems: string[];
+  parentTips: string[];
+  attendanceRate?: number;
+  completedAssignments?: number;
+  totalAssignments?: number;
+  reportUrl: string;
+  reportId?: string | null;
+  isSample: boolean;
+}
+
+export interface ParentWeeklyEmailSummaryPreviewResponse {
+  mailConfigured: boolean;
+  recipientEmail: string;
+  maskedEmail: string;
+  hasValidEmail: boolean;
+  subscriptionEnabled: boolean;
+  frequency: WeeklyEmailSummaryFrequency;
+  preview: ParentWeeklyEmailSummaryPreview;
+}
+
+export interface SendTestParentWeeklyEmailSummaryResponse {
+  sent: boolean;
+  maskedEmail: string;
+  subject: string;
 }
 
 // -------------------- Loop 10: BYOD Textbook Documents, Courseware Parsing & Annotations --------------------

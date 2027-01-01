@@ -106,6 +106,8 @@ func (h *CommunicationHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/parent/children/:studentId/reports/:reportId", parentOnly, h.getWeeklyReport)
 	api.PATCH("/parent/children/:studentId/reports/:reportId", parentOnly, h.updateWeeklyReport)
 	api.PATCH("/parent/children/:studentId/reports/:reportId/checklist", parentOnly, h.updateWeeklyReportChecklist)
+	api.GET("/parent/children/:studentId/weekly-email-summary/preview", parentOnly, h.getParentWeeklyEmailSummaryPreview)
+	api.POST("/parent/children/:studentId/weekly-email-summary/test", parentOnly, h.sendTestParentWeeklyEmailSummary)
 }
 
 func (h *CommunicationHandler) getBadgeSummary(c *gin.Context) {
@@ -654,4 +656,16 @@ func (h *CommunicationHandler) updateWeeklyReportChecklist(c *gin.Context) {
 		"reportId":       reportID,
 		"checklistState": checklistState,
 	}, err)
+}
+
+func (h *CommunicationHandler) getParentWeeklyEmailSummaryPreview(c *gin.Context) {
+	user := h.currentUser(c)
+	res, err := h.svc.GetParentWeeklyEmailSummaryPreview(c.Request.Context(), user, c.Param("studentId"))
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *CommunicationHandler) sendTestParentWeeklyEmailSummary(c *gin.Context) {
+	user := h.currentUser(c)
+	res, err := h.svc.SendTestParentWeeklyEmailSummary(c.Request.Context(), user, c.Param("studentId"))
+	h.writeJSON(c, http.StatusOK, res, err)
 }
