@@ -35,6 +35,7 @@ import {
 } from "@/api";
 import {
   clearPendingCodeFromBrowser,
+  readPendingJoinCodeFromStorage,
   readPendingLinkCodeFromStorage,
 } from "@/lib/invite-codes";
 import { useI18nNamespace, useTheme } from "@/core";
@@ -133,6 +134,7 @@ export function AuthScreen({
   const [registerEmail, setRegisterEmail] = useState("");
   const [registerPassword, setRegisterPassword] = useState("");
   const [pendingParentLinkCode, setPendingParentLinkCode] = useState<string | null>(null);
+  const [pendingClassJoinCode, setPendingClassJoinCode] = useState<string | null>(null);
   const [parentLinkRelationship, setParentLinkRelationship] = useState<
     "mother" | "father" | "guardian"
   >("mother");
@@ -200,6 +202,7 @@ export function AuthScreen({
       const entry = resolveAuthEntryDeepLink(
         window.location,
         hashOnly ? null : readPendingLinkCodeFromStorage(),
+        hashOnly ? null : readPendingJoinCodeFromStorage(),
       );
       if (entry.kind === "activate") {
         if (entry.cleanedUrl) {
@@ -229,6 +232,11 @@ export function AuthScreen({
           fromLink: Boolean(entry.joinCode || entry.studentNo),
         });
         setPanelMode("claim");
+        return;
+      }
+      if (entry.kind === "class-join") {
+        setPendingClassJoinCode(entry.joinCode);
+        setRegisterRole("student");
         return;
       }
       if (entry.kind === "parent-link") {
@@ -760,6 +768,37 @@ export function AuthScreen({
                       <span>{tn("tabRegister", "新用户注册")}</span>
                     </TabsTrigger>
                   </TabsList>
+
+                  {pendingClassJoinCode ? (
+                    <Alert className="mb-3" data-testid="auth-class-join-banner">
+                      <Link2 className="size-4" />
+                      <AlertTitle>
+                        {tn("classJoinLockTitlePrefix", "已识别班级邀请码：")}
+                        {pendingClassJoinCode}
+                      </AlertTitle>
+                      <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                        <span>
+                          {tn(
+                            "classJoinLockDesc",
+                            "请使用学生账号登录或注册，进入工作台后将自动弹出入班确认窗口。",
+                          )}
+                        </span>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          className="min-h-9 sm:min-h-0"
+                          data-testid="auth-clear-class-join-btn"
+                          onClick={() => {
+                            clearPendingCodeFromBrowser("join");
+                            setPendingClassJoinCode(null);
+                          }}
+                        >
+                          {tn("clearJoinCodeBtn", "清除邀请码")}
+                        </Button>
+                      </AlertDescription>
+                    </Alert>
+                  ) : null}
 
                   <TabsContent value="login">
                     <form className="flex flex-col gap-3" onSubmit={(e) => void handleLoginSubmit(e)}>

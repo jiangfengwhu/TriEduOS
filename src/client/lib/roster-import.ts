@@ -3,10 +3,12 @@ import { unzipSync } from "fflate";
 import type { BatchImportStudentRowInput } from "../../shared/types";
 
 export {
+  buildClassInviteUrl,
   clearPendingCodeFromBrowser,
   localDatetimeInputToUtcIso,
   PENDING_JOIN_CODE_KEY,
   PENDING_LINK_CODE_KEY,
+  readPendingJoinCodeFromStorage,
   readPendingLinkCodeFromStorage,
   resolveAuthDeepLinkLock,
   utcIsoToLocalDatetimeInput,
