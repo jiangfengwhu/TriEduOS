@@ -1168,7 +1168,7 @@ export function ParentMessagesView({
                               <Badge
                                 variant="outline"
                                 data-testid={`teacher-quiet-hours-badge-${teacher.teacherId}`}
-                                className="h-5 gap-1 border-amber-300/80 bg-amber-50/90 px-1.5 text-xs font-normal text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/50 dark:text-amber-200"
+                                className="h-5 gap-1 border-hi-deep/45 bg-sticky-yellow/45 px-1.5 text-xs font-normal text-ink"
                               >
                                 <Moon className="size-2.5 shrink-0" />
                                 <span>免打扰中</span>
@@ -1235,7 +1235,7 @@ export function ParentMessagesView({
                           <Badge
                             variant="outline"
                             data-testid="thread-header-quiet-hours-badge"
-                            className="h-5 gap-1 border-amber-300/80 bg-amber-50/90 px-2 text-xs font-normal text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/50 dark:text-amber-200"
+                            className="h-5 gap-1 border-hi-deep/45 bg-sticky-yellow/45 px-2 text-xs font-normal text-ink"
                           >
                             <Moon className="size-3 shrink-0" />
                             <span>
@@ -1371,17 +1371,17 @@ export function ParentMessagesView({
                 {selectedTeacherInQuietHours ? (
                   <div
                     data-testid="parent-quiet-hours-banner"
-                    className="flex flex-col gap-2.5 rounded-sm border border-amber-300/80 bg-amber-50/80 px-3.5 py-2.5 text-xs text-amber-950 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-100"
+                    className="flex flex-col gap-2.5 rounded-sm border border-hi-deep/45 bg-sticky-yellow/35 px-3.5 py-2.5 text-xs text-ink"
                   >
                     <div className="flex items-start gap-2">
-                      <Moon className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-300" />
+                      <Moon className="mt-0.5 size-4 shrink-0 text-orange-text" />
                       <div className="min-w-0 space-y-0.5">
                         <p className="font-medium">
                           {selectedTeacherSalutation}当前处于免打扰时段
                           {selectedTeacherQuietWindow ? `（${selectedTeacherQuietWindow}）` : ""}
                           ，预计 {selectedTeacherNextAvailableLabel} 恢复办公
                         </p>
-                        <p className="text-amber-900/80 dark:text-amber-200/80">
+                        <p className="text-ink-soft">
                           默认将定时至办公时段送达，不打扰老师休息；如遇紧急情况也可选择立即发送。
                         </p>
                       </div>

@@ -637,12 +637,13 @@ export function ParentTimetableNoticesView({
       {leaveFormOpen ? (
         <div ref={leaveFormRef} className="print:hidden">
           <Paper
-            stock="index-card"
+            stock="paper"
+            rules="none"
             seed={`parent-inline-leave-form-${activeChild.studentId}`}
             data-testid="parent-inline-leave-form"
             className="space-y-4 p-5 sm:p-6"
           >
-            <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="flex flex-wrap items-start justify-between gap-2 border-b border-line-soft pb-3">
               <div className="space-y-0.5">
                 <h3 className="font-hand text-lg font-bold text-ink">
                   为 {activeChild.displayName} 填写请假条
@@ -1033,8 +1034,8 @@ export function ParentTimetableNoticesView({
                                   }
                                   className={`h-5 w-fit shrink-0 px-1.5 font-sans text-xs font-semibold leading-none ${
                                     slot.overrideType === "cancelled"
-                                      ? "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-700 dark:bg-rose-950/80 dark:text-rose-200"
-                                      : "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950/80 dark:text-amber-200"
+                                      ? "border-red/45 bg-sticky-pink/45 text-red"
+                                      : "border-hi-deep/45 bg-sticky-yellow/45 text-ink"
                                   }`}
                                 >
                                   {slot.overrideType === "cancelled"
