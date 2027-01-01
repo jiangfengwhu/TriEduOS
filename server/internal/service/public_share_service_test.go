@@ -153,11 +153,15 @@ func (f *fakePublicShareStore) UpsertPublicAnnouncementReceipt(
 
 type fakeClassChecker struct {
 	owns           bool
+	ownsMap        map[string]bool
 	teachesStudent bool
 	teachesMap     map[string]bool
 }
 
-func (f fakeClassChecker) IsTeacherOfClass(_ context.Context, _ *auth.AuthUser, _ string) (bool, error) {
+func (f fakeClassChecker) IsTeacherOfClass(_ context.Context, user *auth.AuthUser, classID string) (bool, error) {
+	if f.ownsMap != nil && user != nil {
+		return f.ownsMap[user.ID+":"+classID], nil
+	}
 	return f.owns, nil
 }
 
@@ -168,9 +172,15 @@ func (f fakeClassChecker) IsTeacherOfStudent(_ context.Context, user *auth.AuthU
 	return f.teachesStudent, nil
 }
 
-type fakeParentChecker struct{ linked bool }
+type fakeParentChecker struct {
+	linked    bool
+	linkedMap map[string]bool
+}
 
-func (f fakeParentChecker) IsParentLinkedToStudent(_ context.Context, _, _ string) (bool, error) {
+func (f fakeParentChecker) IsParentLinkedToStudent(_ context.Context, parentUserID, studentUserID string) (bool, error) {
+	if f.linkedMap != nil {
+		return f.linkedMap[parentUserID+":"+studentUserID], nil
+	}
 	return f.linked, nil
 }
 
@@ -582,6 +592,254 @@ func TestPublicShareService_WeeklyReportCrossClassAuth(t *testing.T) {
 			if !errors.As(err, &appErr) || appErr.Status != 403 {
 				t.Fatalf("expected 403 AppError, got %v", err)
 			}
+		}
+	})
+}
+
+func TestPublicShareService_ListShareLinksAuthAndParamValidation(t *testing.T) {
+	store := newFakePublicShareStore()
+	clsA := "cls_a"
+	clsB := "cls_b"
+
+	store.meta["announcement:ann_a"] = &repository.PublicShareResourceMeta{
+		ResourceType: repository.ShareResourceAnnouncement,
+		ResourceID:   "ann_a",
+		SchoolID:     "sch_1",
+		ClassID:      &clsA,
+		Title:        "A班公告",
+	}
+	store.meta["announcement:ann_b"] = &repository.PublicShareResourceMeta{
+		ResourceType: repository.ShareResourceAnnouncement,
+		ResourceID:   "ann_b",
+		SchoolID:     "sch_1",
+		ClassID:      &clsB,
+		Title:        "B班公告",
+	}
+	store.meta["assignment:asg_b"] = &repository.PublicShareResourceMeta{
+		ResourceType: repository.ShareResourceAssignment,
+		ResourceID:   "asg_b",
+		SchoolID:     "sch_1",
+		ClassID:      &clsB,
+		Title:        "B班作业",
+	}
+	store.meta["weekly_report:pwr_child_a"] = &repository.PublicShareResourceMeta{
+		ResourceType:  repository.ShareResourceWeeklyReport,
+		ResourceID:    "pwr_child_a",
+		SchoolID:      "sch_1",
+		StudentUserID: "usr_stu_a",
+		ParentUserID:  "usr_parent_a",
+		Title:         "A同学周报",
+	}
+	store.meta["weekly_report:pwr_child_b"] = &repository.PublicShareResourceMeta{
+		ResourceType:  repository.ShareResourceWeeklyReport,
+		ResourceID:    "pwr_child_b",
+		SchoolID:      "sch_1",
+		StudentUserID: "usr_stu_b",
+		ParentUserID:  "usr_parent_b",
+		Title:         "B同学周报",
+	}
+
+	now := time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
+	expires := now.Add(7 * 24 * time.Hour)
+	seedLink := func(id, token, resType, resID, schoolID string, classID *string, createdBy string) {
+		_, _ = store.CreateShareLink(context.Background(), repository.PublicShareLink{
+			ID:           id,
+			Token:        token,
+			ResourceType: resType,
+			ResourceID:   resID,
+			SchoolID:     schoolID,
+			ClassID:      classID,
+			CreatedBy:    createdBy,
+			ExpiresAt:    expires,
+		})
+	}
+	seedLink("shl_ann_a_t1", "tok_ann_a_t1", repository.ShareResourceAnnouncement, "ann_a", "sch_1", &clsA, "usr_teacher_a")
+	seedLink("shl_ann_a_co", "tok_ann_a_co", repository.ShareResourceAnnouncement, "ann_a", "sch_1", &clsA, "usr_teacher_a2")
+	seedLink("shl_ann_b_t2", "tok_ann_b_t2", repository.ShareResourceAnnouncement, "ann_b", "sch_1", &clsB, "usr_teacher_b")
+	seedLink("shl_asg_b_t2", "tok_asg_b_t2", repository.ShareResourceAssignment, "asg_b", "sch_1", &clsB, "usr_teacher_b")
+	seedLink("shl_pwr_a_p1", "tok_pwr_a_p1", repository.ShareResourceWeeklyReport, "pwr_child_a", "sch_1", nil, "usr_parent_a")
+	seedLink("shl_pwr_a_t1", "tok_pwr_a_t1", repository.ShareResourceWeeklyReport, "pwr_child_a", "sch_1", nil, "usr_teacher_a")
+	seedLink("shl_pwr_b_p2", "tok_pwr_b_p2", repository.ShareResourceWeeklyReport, "pwr_child_b", "sch_1", nil, "usr_parent_b")
+	seedLink("shl_other_school", "tok_other_school", repository.ShareResourceAnnouncement, "ann_other", "sch_2", nil, "usr_other_sch")
+
+	classChecker := fakeClassChecker{
+		ownsMap: map[string]bool{
+			"usr_teacher_a:cls_a":  true,
+			"usr_teacher_a2:cls_a": true,
+			"usr_teacher_b:cls_b":  true,
+		},
+		teachesMap: map[string]bool{
+			"usr_teacher_a:usr_stu_a": true,
+			"usr_teacher_b:usr_stu_b": true,
+		},
+	}
+	parentChecker := fakeParentChecker{
+		linkedMap: map[string]bool{
+			"usr_parent_a:usr_stu_a": true,
+			"usr_parent_b:usr_stu_b": true,
+		},
+	}
+
+	svc := NewPublicShareService(store, classChecker, parentChecker)
+	svc.now = func() time.Time { return now }
+
+	teacherA := &auth.AuthUser{ID: "usr_teacher_a", SchoolID: "sch_1", Role: "teacher"}
+	parentA := &auth.AuthUser{ID: "usr_parent_a", SchoolID: "sch_1", Role: "parent"}
+	admin := &auth.AuthUser{ID: "usr_admin", SchoolID: "sch_1", Role: "admin"}
+	student := &auth.AuthUser{ID: "usr_stu_a", SchoolID: "sch_1", Role: "student"}
+
+	assertAppErr := func(t *testing.T, err error, wantStatus int, wantCode string) {
+		t.Helper()
+		if err == nil {
+			t.Fatalf("expected error status=%d code=%s, got nil", wantStatus, wantCode)
+		}
+		var appErr *apierror.AppError
+		if !errors.As(err, &appErr) {
+			t.Fatalf("expected *apierror.AppError, got %T: %v", err, err)
+		}
+		if appErr.Status != wantStatus {
+			t.Fatalf("expected status %d, got %d (code=%s msg=%s)", wantStatus, appErr.Status, appErr.Code, appErr.Message)
+		}
+		if wantCode != "" && appErr.Code != wantCode {
+			t.Fatalf("expected code %q, got %q (msg=%s)", wantCode, appErr.Code, appErr.Message)
+		}
+	}
+
+	t.Run("omitting resourceType with resourceId returns 400 for teacher, parent, and admin", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			actor *auth.AuthUser
+			resID string
+		}{
+			{"teacher targeting other class announcement", teacherA, "ann_b"},
+			{"teacher targeting other class assignment", teacherA, "asg_b"},
+			{"parent targeting other child weekly report", parentA, "pwr_child_b"},
+			{"admin omitting resourceType", admin, "ann_b"},
+		} {
+			links, err := svc.ListShareLinks(context.Background(), tc.actor, "", tc.resID, false)
+			if len(links) != 0 {
+				t.Fatalf("%s: expected no links leaked, got %d", tc.name, len(links))
+			}
+			assertAppErr(t, err, 400, "VALIDATION_ERROR")
+		}
+	})
+
+	t.Run("invalid resourceType returns 400 INVALID_RESOURCE_TYPE with or without resourceId", func(t *testing.T) {
+		for _, actor := range []*auth.AuthUser{teacherA, parentA, admin} {
+			_, err := svc.ListShareLinks(context.Background(), actor, "invalid", "ann_b", false)
+			assertAppErr(t, err, 400, "INVALID_RESOURCE_TYPE")
+
+			_, err = svc.ListShareLinks(context.Background(), actor, "invalid", "", false)
+			assertAppErr(t, err, 400, "INVALID_RESOURCE_TYPE")
+		}
+	})
+
+	t.Run("unknown role is rejected fail-closed with 403", func(t *testing.T) {
+		_, err := svc.ListShareLinks(context.Background(), student, "", "", false)
+		assertAppErr(t, err, 403, "FORBIDDEN")
+	})
+
+	t.Run("teacher cross-class and parent cross-child paired queries return 403", func(t *testing.T) {
+		_, err := svc.ListShareLinks(context.Background(), teacherA, repository.ShareResourceAnnouncement, "ann_b", false)
+		assertAppErr(t, err, 403, "FORBIDDEN")
+
+		_, err = svc.ListShareLinks(context.Background(), teacherA, repository.ShareResourceAssignment, "asg_b", false)
+		assertAppErr(t, err, 403, "FORBIDDEN")
+
+		_, err = svc.ListShareLinks(context.Background(), teacherA, repository.ShareResourceWeeklyReport, "pwr_child_b", false)
+		assertAppErr(t, err, 403, "FORBIDDEN")
+
+		_, err = svc.ListShareLinks(context.Background(), parentA, repository.ShareResourceWeeklyReport, "pwr_child_b", false)
+		assertAppErr(t, err, 403, "FORBIDDEN")
+
+		_, err = svc.ListShareLinks(context.Background(), parentA, repository.ShareResourceAnnouncement, "ann_a", false)
+		assertAppErr(t, err, 403, "FORBIDDEN")
+	})
+
+	t.Run("non-admin without resourceId only sees own links in same school", func(t *testing.T) {
+		// Teacher A with no filters -> only links created by teacher A (shl_ann_a_t1, shl_pwr_a_t1)
+		tLinks, err := svc.ListShareLinks(context.Background(), teacherA, "", "", false)
+		if err != nil {
+			t.Fatalf("teacherA unfiltered list failed: %v", err)
+		}
+		if len(tLinks) != 2 {
+			t.Fatalf("expected 2 links created by teacherA, got %d: %+v", len(tLinks), tLinks)
+		}
+		for _, l := range tLinks {
+			if l.ID != "shl_ann_a_t1" && l.ID != "shl_pwr_a_t1" {
+				t.Fatalf("teacherA leaked foreign link: %+v", l)
+			}
+		}
+
+		// Teacher A with valid resourceType only -> only own announcements
+		tAnnLinks, err := svc.ListShareLinks(context.Background(), teacherA, repository.ShareResourceAnnouncement, "", false)
+		if err != nil {
+			t.Fatalf("teacherA announcement-only list failed: %v", err)
+		}
+		if len(tAnnLinks) != 1 || tAnnLinks[0].ID != "shl_ann_a_t1" {
+			t.Fatalf("expected only teacherA's announcement link, got %+v", tAnnLinks)
+		}
+
+		// Parent A with no filters -> only own weekly report link (shl_pwr_a_p1)
+		pLinks, err := svc.ListShareLinks(context.Background(), parentA, "", "", false)
+		if err != nil {
+			t.Fatalf("parentA unfiltered list failed: %v", err)
+		}
+		if len(pLinks) != 1 || pLinks[0].ID != "shl_pwr_a_p1" {
+			t.Fatalf("expected only parentA's link, got %+v", pLinks)
+		}
+
+		// Parent A with valid resourceType=weekly_report only -> still only own link
+		pRepLinks, err := svc.ListShareLinks(context.Background(), parentA, repository.ShareResourceWeeklyReport, "", false)
+		if err != nil {
+			t.Fatalf("parentA weekly_report-only list failed: %v", err)
+		}
+		if len(pRepLinks) != 1 || pRepLinks[0].ID != "shl_pwr_a_p1" {
+			t.Fatalf("expected only parentA's weekly_report link, got %+v", pRepLinks)
+		}
+	})
+
+	t.Run("authorized paired query relaxes creator filter to show co-authorized links on same resource", func(t *testing.T) {
+		// Teacher A querying own class announcement sees both own link and co-teacher's link
+		annLinks, err := svc.ListShareLinks(context.Background(), teacherA, repository.ShareResourceAnnouncement, "ann_a", false)
+		if err != nil {
+			t.Fatalf("teacherA authorized paired query failed: %v", err)
+		}
+		if len(annLinks) != 2 {
+			t.Fatalf("expected 2 links for ann_a (teacherA + co-teacher), got %d: %+v", len(annLinks), annLinks)
+		}
+
+		// Parent A querying own child's weekly report sees both own link and teacher's link for that report
+		repLinks, err := svc.ListShareLinks(context.Background(), parentA, repository.ShareResourceWeeklyReport, "pwr_child_a", false)
+		if err != nil {
+			t.Fatalf("parentA authorized paired query failed: %v", err)
+		}
+		if len(repLinks) != 2 {
+			t.Fatalf("expected 2 links for pwr_child_a (parentA + teacherA), got %d: %+v", len(repLinks), repLinks)
+		}
+	})
+
+	t.Run("admin keeps same-school query capability with valid filters", func(t *testing.T) {
+		allLinks, err := svc.ListShareLinks(context.Background(), admin, "", "", false)
+		if err != nil {
+			t.Fatalf("admin unfiltered list failed: %v", err)
+		}
+		// 7 links in sch_1, must NOT include shl_other_school from sch_2
+		if len(allLinks) != 7 {
+			t.Fatalf("expected 7 same-school links for admin, got %d", len(allLinks))
+		}
+		for _, l := range allLinks {
+			if l.ID == "shl_other_school" {
+				t.Fatalf("admin leaked cross-school link")
+			}
+		}
+
+		pairedLinks, err := svc.ListShareLinks(context.Background(), admin, repository.ShareResourceAnnouncement, "ann_b", false)
+		if err != nil {
+			t.Fatalf("admin paired list failed: %v", err)
+		}
+		if len(pairedLinks) != 1 || pairedLinks[0].ID != "shl_ann_b_t2" {
+			t.Fatalf("expected ann_b link for admin, got %+v", pairedLinks)
 		}
 	})
 }
