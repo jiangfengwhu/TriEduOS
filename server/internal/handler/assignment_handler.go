@@ -72,6 +72,7 @@ func (h *AssignmentHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/assignments/:assignmentId/submit", h.withIdempotency(studentOnly, h.submitAssignment)...)
 	api.POST("/student/assignments/:assignmentId/unsubmit", studentOnly, h.unsubmitAssignment)
 	api.PUT("/submissions/:submissionId/grade", h.withIdempotency(teacherOrAdmin, h.gradeSubmission)...)
+	api.PUT("/assignments/:assignmentId/questions/:questionId/scores", h.withIdempotency(teacherOrAdmin, h.batchGradeQuestionScores)...)
 	api.PUT("/submissions/:submissionId/release", teacherOrAdmin, h.setSubmissionGradeRelease)
 	api.GET("/submissions/:submissionId/versions", anyAuth, h.listSubmissionVersions)
 	api.POST("/submissions/:submissionId/return", teacherOrAdmin, h.returnSubmission)
@@ -287,6 +288,22 @@ func (h *AssignmentHandler) gradeSubmission(c *gin.Context) {
 	}
 	sub, err := h.svc.GradeSubmission(c.Request.Context(), user, c.Param("submissionId"), in)
 	h.writeJSON(c, http.StatusOK, gin.H{"submission": sub}, err)
+}
+
+func (h *AssignmentHandler) batchGradeQuestionScores(c *gin.Context) {
+	user := h.currentUser(c)
+	var in service.BatchGradeQuestionScoresInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	res, err := h.svc.BatchGradeQuestionScores(
+		c.Request.Context(),
+		user,
+		c.Param("assignmentId"),
+		c.Param("questionId"),
+		in,
+	)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func resolveSubmissionGradeReleaseInput(release *bool, status *string) (bool, error) {

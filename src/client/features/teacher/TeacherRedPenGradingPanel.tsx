@@ -13,6 +13,8 @@ import {
   BookmarkPlus,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Layers,
   Loader2,
   MessageSquareQuote,
@@ -62,6 +64,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Paper } from "@/components/ui/paper";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Slider } from "@/components/ui/slider";
@@ -84,8 +87,10 @@ import {
   buildInitialQuestionScoresMap,
   buildQuestionScoresPayload,
   computeQuestionScoresTotal,
+  getQuestionScoreEntry,
   hasAnyQuestionScoreEntry,
   type GradingDraftSnapshot,
+  type GradingViewMode,
 } from "./teacherAssignmentHelpers";
 import { useI18nNamespace } from "@/i18n/context";
 
@@ -119,6 +124,25 @@ export interface RedPenGradingPanelProps {
   onAllowCommentsChanged: (assignmentId: string, next: boolean) => void;
   onOpenCommentLibrary?: () => void;
   commentDraftSlot?: ReactNode;
+  gradingMode?: GradingViewMode;
+  blindMode?: boolean;
+  displayStudentName?: string | null;
+  activeQuestion?: AssignmentQuestion | null;
+  activeQuestionIndex?: number;
+  questionProgress?: { graded: number; total: number };
+  onSaveQuestionGrade?: (payload: {
+    submissionId: string;
+    questionId: string;
+    score: number;
+    comment: string;
+  }) => Promise<boolean>;
+  saveQuestionGradeActionRef?: RefObject<(() => Promise<void>) | null>;
+  questionScoreInputRef?: RefObject<HTMLInputElement | null>;
+  seedQuestionScoreDigitRef?: RefObject<((digit: string) => void) | null>;
+  onPrevQuestion?: () => void;
+  onNextQuestion?: () => void;
+  onPrevStudent?: () => void;
+  onNextStudent?: () => void;
 }
 
 export function buildInitialGradingDraft(
@@ -1167,6 +1191,250 @@ const RedPenCommentThreadsSection = memo(function RedPenCommentThreadsSection({
   );
 });
 
+interface RedPenSingleQuestionCardProps {
+  question: AssignmentQuestion;
+  questionIndex: number;
+  studentLabel: string;
+  blindMode: boolean;
+  progress?: { graded: number; total: number };
+  scoreInput: string;
+  commentInput: string;
+  saving: boolean;
+  disabled: boolean;
+  scoreInputRef?: RefObject<HTMLInputElement | null>;
+  onScoreInputChange: (val: string) => void;
+  onCommentInputChange: (val: string) => void;
+  onQuickScore: (val: number) => void;
+  onSaveAndNext: () => void;
+  onPrevQuestion?: () => void;
+  onNextQuestion?: () => void;
+  onPrevStudent?: () => void;
+  onNextStudent?: () => void;
+}
+
+const RedPenSingleQuestionCard = memo(function RedPenSingleQuestionCard({
+  question,
+  questionIndex,
+  studentLabel,
+  blindMode,
+  progress,
+  scoreInput,
+  commentInput,
+  saving,
+  disabled,
+  scoreInputRef,
+  onScoreInputChange,
+  onCommentInputChange,
+  onQuickScore,
+  onSaveAndNext,
+  onPrevQuestion,
+  onNextQuestion,
+  onPrevStudent,
+  onNextStudent,
+}: RedPenSingleQuestionCardProps) {
+  const qMax = Number(question.points) > 0 ? Number(question.points) : 10;
+  const halfScore = Math.round((qMax / 2) * 10) / 10;
+
+  return (
+    <Paper
+      stock="slip"
+      edge="cut"
+      rules="none"
+      tilt={false}
+      seed={`single-q-grade-${question.id}`}
+      data-testid="grading-single-question-card"
+      className="space-y-3 border border-red/25 p-4"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-hand text-base font-bold text-red">
+              第 {questionIndex + 1} 题单题评分
+            </span>
+            <Badge variant="outline" className="text-xs tabular-nums">
+              满分 {qMax} 分
+            </Badge>
+            {progress ? (
+              <Badge
+                variant="secondary"
+                data-testid="grading-single-question-progress"
+                className="text-xs tabular-nums"
+              >
+                已批 {progress.graded}/{progress.total}
+              </Badge>
+            ) : null}
+          </div>
+          <p className="mt-0.5 truncate text-xs text-ink-muted">
+            当前答卷：{studentLabel || "未选择答卷"}
+            {blindMode ? "（盲评保护中）" : ""}
+          </p>
+        </div>
+        <div className="flex items-center gap-1">
+          {onPrevQuestion ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-7 px-2 text-xs"
+              data-testid="grading-single-q-prev-btn"
+              onClick={onPrevQuestion}
+              title="上一题 ([ 或 ←)"
+            >
+              <ChevronLeft className="size-3.5" />
+              <span>上一题</span>
+            </Button>
+          ) : null}
+          {onNextQuestion ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-7 px-2 text-xs"
+              data-testid="grading-single-q-next-btn"
+              onClick={onNextQuestion}
+              title="下一题 (] 或 →)"
+            >
+              <span>下一题</span>
+              <ChevronRight className="size-3.5" />
+            </Button>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <Label htmlFor="single-question-score-input" className="text-xs font-bold text-ink">
+            本题得分（0 – {qMax}）
+          </Label>
+          <div className="flex items-center gap-1">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={disabled || saving}
+              data-testid="grading-single-q-quick-zero"
+              onClick={() => onQuickScore(0)}
+              className="h-7 px-2 text-xs tabular-nums"
+            >
+              零分 (0)
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={disabled || saving}
+              data-testid="grading-single-q-quick-half"
+              onClick={() => onQuickScore(halfScore)}
+              className="h-7 px-2 text-xs tabular-nums"
+            >
+              半分 ({halfScore})
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={disabled || saving}
+              data-testid="grading-single-q-quick-full"
+              onClick={() => onQuickScore(qMax)}
+              className="h-7 px-2 text-xs tabular-nums"
+            >
+              满分 ({qMax})
+            </Button>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <Input
+            ref={scoreInputRef}
+            id="single-question-score-input"
+            type="number"
+            min={0}
+            max={qMax}
+            step={0.5}
+            disabled={disabled || saving}
+            data-testid="grading-single-question-score-input"
+            value={scoreInput}
+            placeholder={`输入 0-${qMax} 分，按 Enter 保存并下一位`}
+            onChange={(e) => onScoreInputChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                onSaveAndNext();
+              }
+            }}
+            className="h-10 flex-1 text-right font-mono text-base font-bold tabular-nums"
+          />
+          <span className="shrink-0 font-mono text-sm text-ink-muted tabular-nums">/ {qMax}</span>
+        </div>
+      </div>
+
+      <div className="space-y-1">
+        <Label htmlFor="single-question-comment-input" className="text-xs font-medium text-ink-soft">
+          本题单题评语（选填，不影响整卷总评语与语音批注）
+        </Label>
+        <Input
+          id="single-question-comment-input"
+          type="text"
+          disabled={disabled || saving}
+          data-testid="grading-single-question-comment-input"
+          value={commentInput}
+          placeholder="如：公式正确、符号漏写扣1分（Enter 直接保存）"
+          onChange={(e) => onCommentInputChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              onSaveAndNext();
+            }
+          }}
+          className="h-8 text-xs"
+        />
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <div className="flex items-center gap-1">
+          {onPrevStudent ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={disabled || saving}
+              data-testid="grading-single-q-prev-student-btn"
+              onClick={onPrevStudent}
+              className="h-8 px-2.5 text-xs"
+            >
+              上一位 (K)
+            </Button>
+          ) : null}
+          {onNextStudent ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={disabled || saving}
+              data-testid="grading-single-q-next-student-btn"
+              onClick={onNextStudent}
+              className="h-8 px-2.5 text-xs"
+            >
+              下一位 (J)
+            </Button>
+          ) : null}
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          disabled={disabled || saving || scoreInput.trim() === ""}
+          data-testid="grading-single-question-save-btn"
+          onClick={onSaveAndNext}
+          className="h-8 gap-1.5"
+        >
+          {saving ? <Loader2 className="size-3.5 animate-spin" /> : <CheckCircle2 className="size-3.5" />}
+          <span>{saving ? "保存中..." : "保存本题并下一位 (Enter)"}</span>
+        </Button>
+      </div>
+    </Paper>
+  );
+});
+
 const RedPenGradingPanel = memo(function RedPenGradingPanel({
   gradingAssignment,
   activeSubmission,
@@ -1183,6 +1451,20 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
   onAllowCommentsChanged,
   onOpenCommentLibrary,
   commentDraftSlot,
+  gradingMode = "by_student",
+  blindMode = false,
+  displayStudentName,
+  activeQuestion = null,
+  activeQuestionIndex = 0,
+  questionProgress,
+  onSaveQuestionGrade,
+  saveQuestionGradeActionRef,
+  questionScoreInputRef,
+  seedQuestionScoreDigitRef,
+  onPrevQuestion,
+  onNextQuestion,
+  onPrevStudent,
+  onNextStudent,
 }: RedPenGradingPanelProps) {
   const { tn } = useI18nNamespace("teacher");
   const [returnPopoverOpen, setReturnPopoverOpen] = useState(false);
@@ -1192,6 +1474,34 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
   const [returningSubmission, setReturningSubmission] = useState(false);
   const maxScore = gradingAssignment.maxScore || 100;
   const subId = activeSubmission?.id ?? null;
+  const effectiveStudentName = displayStudentName ?? activeSubmission?.studentName ?? null;
+  const activeQuestionId = activeQuestion?.id ?? null;
+
+  const initialSingleQEntry = getQuestionScoreEntry(activeSubmission, activeQuestionId);
+  const [singleQScoreInput, setSingleQScoreInput] = useState<string>(
+    initialSingleQEntry ? String(initialSingleQEntry.score) : "",
+  );
+  const [singleQCommentInput, setSingleQCommentInput] = useState<string>(
+    initialSingleQEntry?.comment ?? "",
+  );
+  const [savingQuestionGrade, setSavingQuestionGrade] = useState(false);
+
+  // Sync single-question score/comment inputs when submission or active question changes
+  const activeQEntryScore = initialSingleQEntry?.score ?? null;
+  const activeQEntryComment = initialSingleQEntry?.comment ?? "";
+  useEffect(() => {
+    setSingleQScoreInput(activeQEntryScore !== null ? String(activeQEntryScore) : "");
+    setSingleQCommentInput(activeQEntryComment);
+  }, [subId, activeQuestionId, activeQEntryScore, activeQEntryComment]);
+
+  // Keep per-question score map and total score synced when external single-question saves update activeSubmission
+  const activeSubmissionQScoresSig = useMemo(
+    () =>
+      (activeSubmission?.questionScores ?? [])
+        .map((item) => `${item.questionId}:${item.score}:${item.comment ?? ""}`)
+        .join("|"),
+    [activeSubmission?.questionScores],
+  );
 
   const getInitialSnapshot = (): GradingDraftSnapshot => {
     if (subId) {
@@ -1252,6 +1562,80 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
       Boolean(activeSubmission?.questionScores && activeSubmission.questionScores.length > 0),
     );
   }, [subId, activeSubmission, gradingAssignment.questions, maxScore, gradingDraftCacheRef]);
+
+  // Reflect incremental single-question score updates into the full-paper grading state immediately
+  useEffect(() => {
+    if (!activeSubmission || prevSubIdRef.current !== subId) return;
+    if (activeSubmission.questionScores && activeSubmission.questionScores.length > 0) {
+      const nextMap = buildInitialQuestionScoresMap(gradingAssignment.questions, activeSubmission);
+      questionScoresMapRef.current = nextMap;
+      setQuestionScoresMap(nextMap);
+      setQuestionScoresTouched(true);
+      if (typeof activeSubmission.score === "number" && Number.isFinite(activeSubmission.score)) {
+        setScoreInput(activeSubmission.score);
+        setScoreTouched(true);
+      }
+    }
+  }, [activeSubmission, activeSubmissionQScoresSig, gradingAssignment.questions, subId]);
+
+  const handleSaveSingleQuestion = useCallback(async () => {
+    if (!activeSubmission || !activeQuestion || !onSaveQuestionGrade) return;
+    const raw = singleQScoreInput.trim();
+    if (raw === "") {
+      toast.error("请先输入本题得分");
+      questionScoreInputRef?.current?.focus();
+      return;
+    }
+    const qMax = Number(activeQuestion.points) > 0 ? Number(activeQuestion.points) : 10;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > qMax) {
+      toast.error(`本题得分需在 0 至 ${qMax} 分之间`);
+      questionScoreInputRef?.current?.focus();
+      return;
+    }
+    setSavingQuestionGrade(true);
+    try {
+      await onSaveQuestionGrade({
+        submissionId: activeSubmission.id,
+        questionId: activeQuestion.id,
+        score: parsed,
+        comment: singleQCommentInput.trim(),
+      });
+    } finally {
+      setSavingQuestionGrade(false);
+    }
+  }, [
+    activeQuestion,
+    activeSubmission,
+    onSaveQuestionGrade,
+    questionScoreInputRef,
+    singleQCommentInput,
+    singleQScoreInput,
+  ]);
+
+  useEffect(() => {
+    if (!saveQuestionGradeActionRef) return;
+    saveQuestionGradeActionRef.current = handleSaveSingleQuestion;
+    return () => {
+      if (saveQuestionGradeActionRef.current === handleSaveSingleQuestion) {
+        saveQuestionGradeActionRef.current = null;
+      }
+    };
+  }, [handleSaveSingleQuestion, saveQuestionGradeActionRef]);
+
+  useEffect(() => {
+    if (!seedQuestionScoreDigitRef) return;
+    const seedDigit = (digit: string) => {
+      setSingleQScoreInput(digit);
+      questionScoreInputRef?.current?.focus();
+    };
+    seedQuestionScoreDigitRef.current = seedDigit;
+    return () => {
+      if (seedQuestionScoreDigitRef.current === seedDigit) {
+        seedQuestionScoreDigitRef.current = null;
+      }
+    };
+  }, [questionScoreInputRef, seedQuestionScoreDigitRef]);
 
   // Keep lightweight ref cache in sync so crossing 1024px breakpoint never loses unsaved draft
   useEffect(() => {
@@ -1327,7 +1711,7 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
           questionScores: questionScoresPayload,
           wrongQuestionIds: wrongQuestionIds.length > 0 ? wrongQuestionIds : undefined,
         },
-        { offlineLabel: `批改「${activeSubmission.studentName}」作业（${scoreInput} 分）` },
+        { offlineLabel: `批改「${effectiveStudentName || "学生"}」作业（${scoreInput} 分）` },
       );
       const nextVoiceKey =
         gradedRes.submission?.voiceFeedbackKey !== undefined
@@ -1363,7 +1747,7 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
         ...(questionScoresPayload ? { questionScores: questionScoresPayload } : {}),
         status: "graded",
       });
-      toast.success(`已用红笔批改「${activeSubmission.studentName}」：${scoreInput} 分`);
+      toast.success(`已用红笔批改「${effectiveStudentName || "学生"}」：${scoreInput} 分`);
     } catch (err) {
       if (isOfflineQueuedError(err)) {
         toast.info(err.message);
@@ -1377,6 +1761,7 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
     activeSubmission,
     clearSavedVoice,
     currentUserId,
+    effectiveStudentName,
     feedbackInput,
     gradingAssignment,
     gradingDraftCacheRef,
@@ -1532,6 +1917,32 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
 
   return (
     <div className="flex h-full flex-col gap-4 pl-1">
+      {gradingMode === "by_question" && activeQuestion ? (
+        <RedPenSingleQuestionCard
+          question={activeQuestion}
+          questionIndex={activeQuestionIndex}
+          studentLabel={effectiveStudentName ?? ""}
+          blindMode={blindMode}
+          progress={questionProgress}
+          scoreInput={singleQScoreInput}
+          commentInput={singleQCommentInput}
+          saving={savingQuestionGrade}
+          disabled={!activeSubmission}
+          scoreInputRef={questionScoreInputRef}
+          onScoreInputChange={setSingleQScoreInput}
+          onCommentInputChange={setSingleQCommentInput}
+          onQuickScore={(val) => {
+            setSingleQScoreInput(String(val));
+            questionScoreInputRef?.current?.focus();
+          }}
+          onSaveAndNext={() => void handleSaveSingleQuestion()}
+          onPrevQuestion={onPrevQuestion}
+          onNextQuestion={onNextQuestion}
+          onPrevStudent={onPrevStudent}
+          onNextStudent={onNextStudent}
+        />
+      ) : null}
+
       <StickyNote color="pink" seed="redpen-grading-note" tilt={false} className="w-full max-w-none space-y-4">
         <StickyNoteTitle className="flex items-center justify-between gap-2">
           <span className="font-hand text-lg font-bold text-red">
@@ -1619,7 +2030,7 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
           <div className="space-y-1.5">
             <RedPenFeedbackSection
               activeSubmissionId={subId}
-              activeSubmissionStudentName={activeSubmission?.studentName ?? null}
+              activeSubmissionStudentName={effectiveStudentName}
               assignmentTitleZh={gradingAssignment.titleZh}
               currentUserId={currentUserId}
               maxScore={maxScore}
@@ -1703,7 +2114,7 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
               >
                 <div className="space-y-0.5">
                   <p className="font-hand text-sm font-bold text-ink">
-                    退回重做 · {activeSubmission?.studentName}
+                    退回重做 · {effectiveStudentName}
                   </p>
                   <p className="text-xs text-ink-muted">
                     已自动带入当前红笔评语，点选下方标签可快速追加订正要求。
@@ -1797,7 +2208,7 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
         assignmentId={gradingAssignment.id}
         allowComments={gradingAssignment.allowComments ?? true}
         submissionId={activeSubmission?.id ?? null}
-        submissionStudentName={activeSubmission?.studentName ?? null}
+        submissionStudentName={effectiveStudentName}
         guardWrite={guardWrite}
         onAssignmentAllowCommentsChanged={handlePublicAllowCommentsChanged}
       />

@@ -163,8 +163,10 @@ import type {
   ParentWeeklyReportItem,
   PracticeAnswerResult,
   PracticeQuestionItem,
+  GradeReleaseStatus,
   QuestionScoreItem,
   QuizAnswerItem,
+  SubmissionStatus,
   RegisterParseDocumentRequest,
   RemindAnnouncementUnreadResponse,
   RemindMissingSubmissionsResponse,
@@ -2175,6 +2177,57 @@ export function gradeSubmission(
       offlineQueue: {
         enabled: true,
         label: options?.offlineLabel || "作业批改打分",
+        category: "grading",
+      },
+    },
+  );
+}
+
+export interface BatchGradeQuestionScoreItemInput {
+  submissionId: string;
+  score: number;
+  comment?: string;
+}
+
+export interface BatchGradeQuestionScoreUpdatedSubmission {
+  id: string;
+  assignmentId: string;
+  studentId: string;
+  studentUserId: string;
+  score: number;
+  status: SubmissionStatus;
+  gradedAt?: string | null;
+  gradeReleaseStatus?: GradeReleaseStatus;
+  gradeReleasedAt?: string | null;
+  questionScores: QuestionScoreItem[];
+  allQuestionsGraded?: boolean;
+}
+
+export interface BatchGradeQuestionScoresResponse {
+  assignmentId: string;
+  questionId: string;
+  titleZh?: string;
+  updatedCount: number;
+  submissions: BatchGradeQuestionScoreUpdatedSubmission[];
+}
+
+export function batchGradeQuestionScores(
+  assignmentId: string,
+  questionId: string,
+  payload: {
+    items: BatchGradeQuestionScoreItemInput[];
+    markAsGraded?: boolean;
+  },
+  options?: { offlineLabel?: string },
+): Promise<BatchGradeQuestionScoresResponse> {
+  return requestJson<BatchGradeQuestionScoresResponse>(
+    `/assignments/${encodeURIComponent(assignmentId)}/questions/${encodeURIComponent(questionId)}/scores`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+      offlineQueue: {
+        enabled: true,
+        label: options?.offlineLabel || "按题批改打分",
         category: "grading",
       },
     },
