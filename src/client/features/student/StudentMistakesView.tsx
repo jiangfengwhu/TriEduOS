@@ -118,7 +118,7 @@ import {
   useRoleSandboxWriteGuard,
   WorkbenchSectionSkeleton,
 } from "@/features/shared/workbench-primitives";
-import type { StudentTabId, TutorLaunchContext } from "./shared";
+import type { MistakeNavigationFilter, StudentTabId, TutorLaunchContext } from "./shared";
 import {
   useGlobalAssistantExamLocked,
   useRegisterAssistantContext,
@@ -236,6 +236,67 @@ const QuickPasteStemBar = memo(function QuickPasteStemBar({
   );
 });
 
+const SUBJECT_CODE_ALIASES: Record<string, string[]> = {
+  math: ["数学", "mathematics", "math"],
+  physics: ["物理", "physics"],
+  chemistry: ["化学", "chemistry"],
+  chinese: ["语文", "chinese"],
+  english: ["英语", "english"],
+  biology: ["生物", "biology"],
+  history: ["历史", "history"],
+  geography: ["地理", "geography"],
+  politics: ["道德与法治", "政治", "道法", "politics", "morality and law"],
+};
+
+function extractNormalizedSubjectTokens(raw: string): Set<string> {
+  const tokens = new Set<string>();
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return tokens;
+  tokens.add(trimmed);
+  for (const part of trimmed.split("/")) {
+    const seg = part.trim();
+    if (seg) tokens.add(seg);
+  }
+  for (const [code, aliases] of Object.entries(SUBJECT_CODE_ALIASES)) {
+    if (tokens.has(code) || aliases.some((alias) => tokens.has(alias))) {
+      tokens.add(code);
+      for (const alias of aliases) tokens.add(alias);
+    }
+  }
+  return tokens;
+}
+
+export function matchesBilingualSubject(mistakeSubject: string, filterSubject: string): boolean {
+  const trimmedFilter = filterSubject.trim();
+  if (!trimmedFilter || trimmedFilter === "all") return true;
+  const filterTokens = extractNormalizedSubjectTokens(trimmedFilter);
+  const mistakeTokens = extractNormalizedSubjectTokens(mistakeSubject);
+  for (const tok of filterTokens) {
+    if (mistakeTokens.has(tok)) return true;
+  }
+  return false;
+}
+
+export function matchesKnowledgePointFilter(
+  mistakeKnowledgePoint: string,
+  filterKnowledgePoint: string,
+): boolean {
+  const trimmedFilter = filterKnowledgePoint.trim().toLowerCase();
+  if (!trimmedFilter) return true;
+  const trimmedMistake = mistakeKnowledgePoint.trim().toLowerCase();
+  if (!trimmedMistake) return false;
+  if (trimmedMistake === trimmedFilter) return true;
+  const mistakeParts = trimmedMistake
+    .split("/")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const filterParts = trimmedFilter
+    .split("/")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  return filterParts.some((fp) => mistakeParts.includes(fp));
+}
+
 export interface StudentMistakesViewProps {
   userId?: string | null;
   studentId?: string | null;
@@ -243,6 +304,8 @@ export interface StudentMistakesViewProps {
   isExamLocked?: boolean;
   initialMode?: "catalog" | "review" | "knowledge";
   onClearInitialMode?: () => void;
+  initialFilter?: MistakeNavigationFilter | null;
+  onClearInitialFilter?: () => void;
   pendingAgentPrefill?: PendingAgentPrefill | null;
   onClearPendingPrefill?: () => void;
   pendingEntityFocus?: PendingEntityFocus | null;
@@ -1848,6 +1911,8 @@ export function StudentMistakesView({
   isExamLocked,
   initialMode,
   onClearInitialMode,
+  initialFilter,
+  onClearInitialFilter,
   pendingAgentPrefill,
   onClearPendingPrefill,
   pendingEntityFocus,
@@ -1869,6 +1934,8 @@ export function StudentMistakesView({
   // Filters
   const [filterOpen, setFilterOpen] = useState(false);
   const [subjectFilter, setSubjectFilter] = useState("all");
+  const [knowledgePointFilter, setKnowledgePointFilter] = useState("");
+  const [activeKnowledgeNodeId, setActiveKnowledgeNodeId] = useState<string | null>(null);
   const [masteryFilter, setMasteryFilter] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
   const deferredSearchQuery = useDeferredValue(searchQuery);
@@ -1968,12 +2035,38 @@ export function StudentMistakesView({
     };
   }, [inlineDraftScrollNonce, mode]);
 
+  const applyMistakeNavigationFilter = useCallback((filter?: MistakeNavigationFilter) => {
+    setMode("catalog");
+    if (!filter) return;
+    const nextSubject = filter.subject?.trim();
+    const nextKnowledgePoint = filter.knowledgePoint?.trim();
+    setSubjectFilter(nextSubject || "all");
+    setKnowledgePointFilter(nextKnowledgePoint ?? "");
+    setActiveKnowledgeNodeId(filter.nodeId?.trim() || null);
+    setMasteryFilter("all");
+    setSearchQuery("");
+  }, []);
+
+  const handleClearAllFilters = useCallback(() => {
+    setSubjectFilter("all");
+    setMasteryFilter("all");
+    setSearchQuery("");
+    setKnowledgePointFilter("");
+    setActiveKnowledgeNodeId(null);
+  }, []);
+
   useEffect(() => {
     if (initialMode) {
       setMode(initialMode);
       onClearInitialMode?.();
     }
   }, [initialMode, onClearInitialMode]);
+
+  useEffect(() => {
+    if (!initialFilter) return;
+    applyMistakeNavigationFilter(initialFilter);
+    onClearInitialFilter?.();
+  }, [applyMistakeNavigationFilter, initialFilter, onClearInitialFilter]);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -2759,10 +2852,20 @@ export function StudentMistakesView({
     return Array.from(set);
   }, [mistakes]);
 
+  const subjectSelectOptions = useMemo(() => {
+    if (subjectFilter === "all" || subjects.includes(subjectFilter)) {
+      return subjects;
+    }
+    return [subjectFilter, ...subjects];
+  }, [subjectFilter, subjects]);
+
   const filteredMistakes = useMemo(() => {
     const q = deferredSearchQuery.trim().toLowerCase();
     return mistakes.filter((m) => {
-      if (subjectFilter !== "all" && m.subject !== subjectFilter) return false;
+      if (subjectFilter !== "all" && !matchesBilingualSubject(m.subject, subjectFilter)) return false;
+      if (knowledgePointFilter && !matchesKnowledgePointFilter(m.knowledgePoint, knowledgePointFilter)) {
+        return false;
+      }
       if (masteryFilter !== "all" && m.masteryStatus !== masteryFilter) return false;
       if (q) {
         const hay = `${m.subject} ${m.knowledgePoint} ${m.questionText} ${m.errorReason}`.toLowerCase();
@@ -2770,11 +2873,18 @@ export function StudentMistakesView({
       }
       return true;
     });
-  }, [deferredSearchQuery, masteryFilter, mistakes, subjectFilter]);
+  }, [deferredSearchQuery, knowledgePointFilter, masteryFilter, mistakes, subjectFilter]);
+
+  const hasKnowledgeFilterContext = Boolean(knowledgePointFilter.trim()) || Boolean(activeKnowledgeNodeId);
+  const hasAnyActiveFilter =
+    subjectFilter !== "all" ||
+    masteryFilter !== "all" ||
+    searchQuery.trim() !== "" ||
+    hasKnowledgeFilterContext;
 
   useEffect(() => {
     setVisibleCount(CATALOG_PAGE_SIZE);
-  }, [deferredSearchQuery, subjectFilter, masteryFilter]);
+  }, [deferredSearchQuery, knowledgePointFilter, subjectFilter, masteryFilter]);
 
   const visibleMistakes = useMemo(
     () => filteredMistakes.slice(0, visibleCount),
@@ -3413,6 +3523,40 @@ export function StudentMistakesView({
                 </CollapsibleTrigger>
               </div>
 
+              {hasKnowledgeFilterContext ? (
+                <div
+                  data-testid="mistakes-knowledge-filter-pill"
+                  className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-ink-you/30 bg-ink-you/5 px-3 py-2 text-xs text-ink"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <BookMarked className="size-3.5 shrink-0 text-ink-you" />
+                    <span className="font-medium text-ink-muted">当前知识点筛选：</span>
+                    {subjectFilter !== "all" ? (
+                      <Badge variant="outline" className="text-xs">
+                        {subjectFilter}
+                      </Badge>
+                    ) : null}
+                    {knowledgePointFilter ? (
+                      <span className="font-semibold text-ink">{knowledgePointFilter}</span>
+                    ) : null}
+                    <span className="ll-num text-ink-muted tabular-nums">
+                      命中 {filteredMistakes.length} 道错题
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    data-testid="mistakes-clear-knowledge-filter-btn"
+                    className="h-7 gap-1 px-2 text-xs text-ink-muted hover:text-ink"
+                    onClick={handleClearAllFilters}
+                  >
+                    <X className="size-3.5" />
+                    <span>清除筛选</span>
+                  </Button>
+                </div>
+              ) : null}
+
               <CollapsibleContent className="mt-3">
                 <Paper stock="slip" seed="mistakes-filter-bar" className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-3">
                   <div className="space-y-1">
@@ -3423,7 +3567,7 @@ export function StudentMistakesView({
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem value="all">全部学科</SelectItem>
-                        {subjects.map((sub) => (
+                        {subjectSelectOptions.map((sub) => (
                           <SelectItem key={sub} value={sub}>
                             {sub}
                           </SelectItem>
@@ -3452,11 +3596,7 @@ export function StudentMistakesView({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      onClick={() => {
-                        setSubjectFilter("all");
-                        setMasteryFilter("all");
-                        setSearchQuery("");
-                      }}
+                      onClick={handleClearAllFilters}
                     >
                       <RotateCcw className="size-3.5" />
                       <span>重置筛选</span>
@@ -3473,11 +3613,31 @@ export function StudentMistakesView({
                 <Empty>
                   <EmptyMedia pose="celebrate" size={84} seed="mistakes-empty-mascot" />
                   <EmptyHeader>
-                    <EmptyTitle>活页错题本还是空的</EmptyTitle>
+                    <EmptyTitle>
+                      {hasAnyActiveFilter
+                        ? knowledgePointFilter
+                          ? `「${knowledgePointFilter}」暂无匹配错题`
+                          : "当前筛选条件下暂无匹配错题"
+                        : "活页错题本还是空的"}
+                    </EmptyTitle>
                     <EmptyDescription>
-                      点击右上角「新增错题卡」手动记录，或在批改后的作业页一键收录错题。
+                      {hasAnyActiveFilter
+                        ? "该筛选条件下目前没有符合条件的错题记录，可以清除筛选查看全部错题。"
+                        : "点击右上角「新增错题卡」手动记录，或在批改后的作业页一键收录错题。"}
                     </EmptyDescription>
                   </EmptyHeader>
+                  {hasAnyActiveFilter ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      data-testid="mistakes-empty-clear-filter-btn"
+                      onClick={handleClearAllFilters}
+                    >
+                      <RotateCcw className="size-3.5" />
+                      <span>清除筛选，查看全部错题</span>
+                    </Button>
+                  ) : null}
                 </Empty>
               </Paper>
             ) : (
@@ -3832,7 +3992,7 @@ export function StudentMistakesView({
                 <StudentKnowledgeGraphView
                   embedded
                   isExamLocked={effectiveExamLocked}
-                  onNavigateMistakes={() => setMode("catalog")}
+                  onNavigateMistakes={applyMistakeNavigationFilter}
                   onLaunchTutor={onLaunchTutor}
                   onFocusContextChange={setKnowledgeFocusContext}
                 />

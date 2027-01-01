@@ -40,6 +40,12 @@ export interface StudentScheduleSectionFocus {
   nonce: number;
 }
 
+export interface MistakeNavigationFilter {
+  subject?: string;
+  knowledgePoint?: string;
+  nodeId?: string;
+}
+
 const VALID_STUDENT_TABS: ReadonlySet<string> = new Set<StudentTabId>([
   "overview",
   "assignments",

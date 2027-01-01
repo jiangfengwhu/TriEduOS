@@ -50,6 +50,7 @@ import {
   STUDENT_FOCUS_MODE_EVENT,
   STUDENT_FOCUS_MODE_STORAGE_KEY,
   writeStudentFocusMode,
+  type MistakeNavigationFilter,
   type StudentNotificationFocus,
   type StudentScheduleSection,
   type StudentScheduleSectionFocus,
@@ -372,6 +373,8 @@ export function StudentWorkbench({
   const [pendingMistakeMode, setPendingMistakeMode] = useState<
     "catalog" | "review" | "knowledge" | undefined
   >(undefined);
+  const [pendingMistakeFilter, setPendingMistakeFilter] =
+    useState<MistakeNavigationFilter | null>(null);
   const [pendingScheduleSection, setPendingScheduleSection] =
     useState<StudentScheduleSectionFocus | null>(null);
   const [viewExamLocked, setViewExamLocked] = useState(false);
@@ -586,9 +589,16 @@ export function StudentWorkbench({
     setPendingAssignmentId(null);
   }, []);
 
-  const handleNavigateMistakes = useCallback(() => {
-    onSelectTab("mistakes");
-  }, [onSelectTab]);
+  const handleNavigateMistakes = useCallback(
+    (filter?: MistakeNavigationFilter) => {
+      if (filter && (filter.subject || filter.knowledgePoint || filter.nodeId)) {
+        setPendingMistakeFilter(filter);
+        setPendingMistakeMode("catalog");
+      }
+      onSelectTab("mistakes");
+    },
+    [onSelectTab],
+  );
 
   const handleOpenMistakeReview = useCallback(() => {
     setPendingMistakeMode("review");
@@ -970,6 +980,8 @@ export function StudentWorkbench({
               isExamLocked={examLocked}
               initialMode={pendingMistakeMode}
               onClearInitialMode={() => setPendingMistakeMode(undefined)}
+              initialFilter={pendingMistakeFilter}
+              onClearInitialFilter={() => setPendingMistakeFilter(null)}
               pendingAgentPrefill={pendingAgentPrefill}
               onClearPendingPrefill={onClearPendingPrefill}
               pendingEntityFocus={pendingEntityFocus}
