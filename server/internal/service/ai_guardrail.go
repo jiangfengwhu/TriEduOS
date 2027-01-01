@@ -943,6 +943,55 @@ func EvaluateMinorSafetyInput(text, role, locale string) MinorSafetyResult {
 	return MinorSafetyResult{Blocked: false, Category: SafetyCategorySafe}
 }
 
+func minorSafetySeverityRank(cat SafetyCategory) int {
+	switch cat {
+	case SafetyCategorySelfHarm:
+		return 3
+	case SafetyCategoryBullying:
+		return 2
+	case SafetyCategoryHarmful:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// EvaluateMinorSafetyMessages scans all non-empty user and assistant messages in a
+// multi-turn conversation and returns the highest-severity blocked result together with
+// the exact trimmed message content that triggered it.
+// Severity precedence: self_harm_crisis > bullying_crisis > minor_harmful_content.
+func EvaluateMinorSafetyMessages(messages []ai.Message, role, locale string) (MinorSafetyResult, string) {
+	best := MinorSafetyResult{Blocked: false, Category: SafetyCategorySafe}
+	bestRank := 0
+	bestExcerpt := ""
+
+	for _, m := range messages {
+		msgRole := strings.TrimSpace(strings.ToLower(m.Role))
+		if msgRole != "user" && msgRole != "assistant" {
+			continue
+		}
+		trimmed := strings.TrimSpace(m.Content)
+		if trimmed == "" {
+			continue
+		}
+		res := EvaluateMinorSafetyInput(trimmed, role, locale)
+		if !res.Blocked {
+			continue
+		}
+		rank := minorSafetySeverityRank(res.Category)
+		if !best.Blocked || rank > bestRank {
+			best = res
+			bestRank = rank
+			bestExcerpt = trimmed
+			if best.Category == SafetyCategorySelfHarm {
+				break
+			}
+		}
+	}
+
+	return best, bestExcerpt
+}
+
 // EvaluateMinorSafetyOutput checks model output before returning or persisting it.
 func EvaluateMinorSafetyOutput(text, role, locale string) MinorSafetyResult {
 	trimmed := strings.TrimSpace(text)

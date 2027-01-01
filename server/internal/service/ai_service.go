@@ -90,6 +90,7 @@ type AIService struct {
 	getCumulativeMistakeCountsFn func(ctx context.Context, studentID string) (int, int, error)
 	saveParentWeeklyReportFn     func(ctx context.Context, schoolID, studentID, parentID, locale, weekStart, weekEnd string, metrics ai.ParentWeeklyReportMetrics, aiRes ai.ParentWeeklyReportAIResult) (repository.ParentWeeklyReportItem, error)
 	createTutorSessionFn         func(ctx context.Context, in repository.CreateTutorSessionRowInput) (*repository.TutorSessionDetail, error)
+	onGuardrailEventFn           GuardrailEventSink
 	nowFn                        func() time.Time
 }
 
@@ -667,45 +668,48 @@ func (s *AIService) prepareChatWithOptionsInternal(
 	}
 
 	firstUser := "AI Session"
-	lastUser := ""
+	hasNonEmptyMessage := false
 	for _, m := range messages {
-		if m.Role == "user" && strings.TrimSpace(m.Content) != "" {
-			if firstUser == "AI Session" {
-				firstUser = strings.TrimSpace(m.Content)
-			}
-			lastUser = strings.TrimSpace(m.Content)
+		trimmed := strings.TrimSpace(m.Content)
+		if trimmed == "" {
+			continue
+		}
+		hasNonEmptyMessage = true
+		if m.Role == "user" && firstUser == "AI Session" {
+			firstUser = trimmed
 		}
 	}
+	if !hasNonEmptyMessage {
+		return nil, apierror.BadRequest("INVALID_MESSAGES", "messages must contain at least one non-empty user or assistant message")
+	}
 
-	// Pre-flight minor content safety & psychological crisis check (short-circuits before external LLM).
-	if lastUser != "" {
-		safety := EvaluateMinorSafetyInput(lastUser, role, locale)
-		if safety.Blocked {
-			EmitGuardrailEvent(ctx, s.recordGuardrailEvent, GuardrailEventRecord{
-				SchoolID:      schoolID,
-				StudentUserID: uidStr,
-				Role:          role,
-				Category:      safety.Category,
-				RuleHit:       safety.RuleName,
-				Action:        "short_circuit_chat_input",
-				RawExcerpt:    lastUser,
-			})
-			req.Role = role
-			req.Locale = locale
-			req.Messages = messages
-			return &PreparedChat{
-				Request:             req,
-				Role:                role,
-				Locale:              locale,
-				FirstUserMsg:        firstUser,
-				UserID:              uid,
-				SchoolID:            schoolID,
-				GuardrailInjected:   true,
-				StrippedSystemCount: strippedSys,
-				StrippedPrefixCount: strippedPrefix,
-				BlockedSafety:       &safety,
-			}, nil
-		}
+	// Pre-flight minor content safety & psychological crisis check across all sanitized
+	// user and assistant history turns (short-circuits before external LLM).
+	if safety, triggerExcerpt := EvaluateMinorSafetyMessages(messages, role, locale); safety.Blocked {
+		EmitGuardrailEvent(ctx, s.recordGuardrailEvent, GuardrailEventRecord{
+			SchoolID:      schoolID,
+			StudentUserID: uidStr,
+			Role:          role,
+			Category:      safety.Category,
+			RuleHit:       safety.RuleName,
+			Action:        "short_circuit_chat_input",
+			RawExcerpt:    triggerExcerpt,
+		})
+		req.Role = role
+		req.Locale = locale
+		req.Messages = messages
+		return &PreparedChat{
+			Request:             req,
+			Role:                role,
+			Locale:              locale,
+			FirstUserMsg:        firstUser,
+			UserID:              uid,
+			SchoolID:            schoolID,
+			GuardrailInjected:   true,
+			StrippedSystemCount: strippedSys,
+			StrippedPrefixCount: strippedPrefix,
+			BlockedSafety:       &safety,
+		}, nil
 	}
 
 	// Request-scoped reversible PII pseudonymizer for outbound LLM calls.
@@ -4094,6 +4098,9 @@ func (s *AIService) RecordGuardrailEvent(ctx context.Context, ev GuardrailEventR
 // categories, dispatches urgent DND-bypassing in-app notifications to linked parents and homeroom teachers.
 // socratic_answer_leak events are persisted for review badges ONLY and never trigger urgent notifications.
 func (s *AIService) recordGuardrailEvent(ctx context.Context, ev GuardrailEventRecord) {
+	if s.onGuardrailEventFn != nil {
+		s.onGuardrailEventFn(ctx, ev)
+	}
 	store := s.effectiveReviewStore()
 	if store == nil {
 		return
