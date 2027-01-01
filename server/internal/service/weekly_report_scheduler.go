@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +26,9 @@ const (
 	defaultWeeklyReportWorkerConcurrency = 6
 	defaultWeeklyReportItemTimeout       = 18 * time.Second
 	defaultWeeklyReportFailureCooldown   = 2 * time.Hour
+	defaultWeeklyReportTimezone          = "Asia/Shanghai"
+	defaultWeeklyReportCronExpr          = "0 19 * * 5"
+	defaultWeeklyReportGraceWait         = 30 * time.Minute
 )
 
 // WeeklyReportCandidate represents a linked (parent, student) pair eligible for weekly report generation.
@@ -36,6 +40,8 @@ type WeeklyReportCandidate struct {
 	PreferredLocale string
 	IsDemo          bool
 	StudentUserID   string
+	CronExpr        string
+	Timezone        string
 }
 
 type weeklyReportCursor struct {
@@ -104,16 +110,35 @@ func (s *pgWeeklyReportStore) ListMissingWeeklyReportCandidatesAfter(
 		limit = defaultWeeklyReportBatchLimit
 	}
 
+	demoUserIDs := weeklyReportDemoUserIDs()
+
 	const baseSelect = `SELECT p.school_id, p.id, p.display_name, COALESCE(p.display_name_en, ''),
-		        COALESCE(p.preferred_locale, 'zh-CN'), COALESCE(p.is_demo, FALSE), psl.student_user_id
+		        COALESCE(p.preferred_locale, 'zh-CN'), COALESCE(p.is_demo, FALSE), psl.student_user_id,
+		        COALESCE(aw.cron_expr, ''), COALESCE(aw.timezone, '')
 		 FROM parent_student_links psl
 		 JOIN users p ON p.id = psl.parent_user_id
 		 JOIN users stu ON stu.id = psl.student_user_id
-		 LEFT JOIN notification_preferences np ON np.user_id = p.id
+		 JOIN schools sch ON sch.id = p.school_id
+		 JOIN LATERAL (
+		   SELECT aw_inner.enabled, aw_inner.cron_expr, aw_inner.timezone
+		   FROM agent_workflows aw_inner
+		   WHERE aw_inner.school_id = p.school_id
+		     AND aw_inner.user_id = p.id
+		     AND aw_inner.student_id = psl.student_user_id
+		     AND aw_inner.template_type = $3
+		   ORDER BY aw_inner.updated_at DESC, aw_inner.id DESC
+		   LIMIT 1
+		 ) aw ON TRUE
 		 WHERE p.role = 'parent'
 		   AND p.status = 'active'
 		   AND stu.status = 'active'
-		   AND COALESCE(np.enable_announcement_alerts, 1) = 1
+		   AND p.school_id = stu.school_id
+		   AND aw.enabled = TRUE
+		   AND COALESCE(sch.is_demo, FALSE) = FALSE
+		   AND COALESCE(p.is_demo, FALSE) = FALSE
+		   AND COALESCE(stu.is_demo, FALSE) = FALSE
+		   AND NOT (p.id = ANY($4::text[]))
+		   AND NOT (stu.id = ANY($4::text[]))
 		   AND NOT EXISTS (
 		     SELECT 1 FROM parent_weekly_reports r
 		     WHERE r.student_user_id = psl.student_user_id
@@ -130,6 +155,7 @@ func (s *pgWeeklyReportStore) ListMissingWeeklyReportCandidatesAfter(
 			if scanErr := rows.Scan(
 				&c.SchoolID, &c.ParentUserID, &c.ParentName, &c.ParentNameEn,
 				&c.PreferredLocale, &c.IsDemo, &c.StudentUserID,
+				&c.CronExpr, &c.Timezone,
 			); scanErr != nil {
 				continue
 			}
@@ -143,8 +169,8 @@ func (s *pgWeeklyReportStore) ListMissingWeeklyReportCandidatesAfter(
 			ctx,
 			baseSelect+`
 		 ORDER BY p.school_id ASC, p.id ASC, psl.student_user_id ASC
-		 LIMIT $3`,
-			weekStart, weekEnd, limit,
+		 LIMIT $5`,
+			weekStart, weekEnd, repository.DefaultParentWeeklyReportTemplate, demoUserIDs, limit,
 		)
 		if err != nil {
 			return nil, err
@@ -156,10 +182,11 @@ func (s *pgWeeklyReportStore) ListMissingWeeklyReportCandidatesAfter(
 	rowsAfter, err := s.pool.Query(
 		ctx,
 		baseSelect+`
-		   AND (p.school_id, p.id, psl.student_user_id) > ($3, $4, $5)
+		   AND (p.school_id, p.id, psl.student_user_id) > ($5, $6, $7)
 		 ORDER BY p.school_id ASC, p.id ASC, psl.student_user_id ASC
-		 LIMIT $6`,
-		weekStart, weekEnd, cursor.SchoolID, cursor.ParentUserID, cursor.StudentUserID, limit,
+		 LIMIT $8`,
+		weekStart, weekEnd, repository.DefaultParentWeeklyReportTemplate, demoUserIDs,
+		cursor.SchoolID, cursor.ParentUserID, cursor.StudentUserID, limit,
 	)
 	if err != nil {
 		return nil, err
@@ -174,10 +201,11 @@ func (s *pgWeeklyReportStore) ListMissingWeeklyReportCandidatesAfter(
 	rowsWrap, err := s.pool.Query(
 		ctx,
 		baseSelect+`
-		   AND (p.school_id, p.id, psl.student_user_id) <= ($3, $4, $5)
+		   AND (p.school_id, p.id, psl.student_user_id) <= ($5, $6, $7)
 		 ORDER BY p.school_id ASC, p.id ASC, psl.student_user_id ASC
-		 LIMIT $6`,
-		weekStart, weekEnd, cursor.SchoolID, cursor.ParentUserID, cursor.StudentUserID, remaining,
+		 LIMIT $8`,
+		weekStart, weekEnd, repository.DefaultParentWeeklyReportTemplate, demoUserIDs,
+		cursor.SchoolID, cursor.ParentUserID, cursor.StudentUserID, remaining,
 	)
 	if err != nil {
 		if len(out) > 0 {
@@ -187,6 +215,15 @@ func (s *pgWeeklyReportStore) ListMissingWeeklyReportCandidatesAfter(
 	}
 	out = append(out, scanCandidates(rowsWrap)...)
 	return out, nil
+}
+
+func weeklyReportDemoUserIDs() []string {
+	ids := make([]string, 0, len(auth.DemoUserIDs))
+	for id := range auth.DemoUserIDs {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
 }
 
 func (s *pgWeeklyReportStore) DispatchWeeklyReportReadyNotification(
@@ -531,19 +568,251 @@ func (s *WeeklyReportSchedulerService) selectCandidatesForRun(
 		if len(selected) >= batchLimit {
 			break
 		}
+		if !isWeeklyReportScheduleDue(cand.CronExpr, cand.Timezone, now, defaultWeeklyReportGraceWait) {
+			continue
+		}
 		if s.isCandidateInCooldown(weekStart, weekEnd, cand, now) {
 			continue
 		}
 		selected = append(selected, cand)
 	}
 
-	// If every returned candidate was skipped due to cooldown, remember the tail of raw so the cursor still advances.
+	// If every returned candidate was skipped due to schedule gating or cooldown, remember the tail of raw so the cursor still advances.
 	var fallbackCursorTail *WeeklyReportCandidate
 	if len(selected) == 0 && len(ordered) > 0 {
 		tail := ordered[len(ordered)-1]
 		fallbackCursorTail = &tail
 	}
 	return selected, fallbackCursorTail, nil
+}
+
+type weeklyCronSchedule struct {
+	minutes [60]bool
+	hours   [24]bool
+	doms    [32]bool // 1..31
+	months  [13]bool // 1..12
+	dows    [7]bool  // 0..6 (Sunday=0)
+	domWild bool
+	dowWild bool
+}
+
+func (s *weeklyCronSchedule) matchesDay(t time.Time) bool {
+	domMatch := s.doms[t.Day()]
+	dowMatch := s.dows[int(t.Weekday())]
+	if !s.domWild && !s.dowWild {
+		return domMatch || dowMatch
+	}
+	return domMatch && dowMatch
+}
+
+func parseWeeklyCronExpr(expr string) (*weeklyCronSchedule, error) {
+	fields := strings.Fields(strings.TrimSpace(expr))
+	if len(fields) != 5 {
+		return nil, fmt.Errorf("invalid cron expression %q: expected 5 fields", expr)
+	}
+	s := &weeklyCronSchedule{}
+
+	minVals, _, err := parseWeeklyCronField(fields[0], 0, 59, false)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range minVals {
+		s.minutes[v] = true
+	}
+
+	hourVals, _, err := parseWeeklyCronField(fields[1], 0, 23, false)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range hourVals {
+		s.hours[v] = true
+	}
+
+	domVals, domWild, err := parseWeeklyCronField(fields[2], 1, 31, false)
+	if err != nil {
+		return nil, err
+	}
+	s.domWild = domWild
+	for _, v := range domVals {
+		s.doms[v] = true
+	}
+
+	monthVals, _, err := parseWeeklyCronField(fields[3], 1, 12, false)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range monthVals {
+		s.months[v] = true
+	}
+
+	dowVals, dowWild, err := parseWeeklyCronField(fields[4], 0, 7, true)
+	if err != nil {
+		return nil, err
+	}
+	s.dowWild = dowWild
+	for _, v := range dowVals {
+		s.dows[v%7] = true
+	}
+
+	return s, nil
+}
+
+func parseWeeklyCronField(field string, minVal, maxVal int, isDOW bool) ([]int, bool, error) {
+	if field == "" {
+		return nil, false, fmt.Errorf("empty cron field")
+	}
+	isWild := field == "*"
+	seen := make(map[int]struct{})
+	var out []int
+
+	for part := range strings.SplitSeq(field, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			return nil, false, fmt.Errorf("empty list element")
+		}
+		step := 1
+		rangePart := part
+		if strings.Contains(part, "/") {
+			pieces := strings.Split(part, "/")
+			if len(pieces) != 2 {
+				return nil, false, fmt.Errorf("invalid step syntax %q", part)
+			}
+			parsedStep, err := strconv.Atoi(strings.TrimSpace(pieces[1]))
+			if err != nil || parsedStep <= 0 {
+				return nil, false, fmt.Errorf("invalid step value %q", pieces[1])
+			}
+			step = parsedStep
+			rangePart = strings.TrimSpace(pieces[0])
+		}
+
+		var start, end int
+		switch {
+		case rangePart == "*":
+			start = minVal
+			end = maxVal
+			if isDOW {
+				end = 6
+			}
+		case strings.Contains(rangePart, "-"):
+			bounds := strings.Split(rangePart, "-")
+			if len(bounds) != 2 {
+				return nil, false, fmt.Errorf("invalid range %q", rangePart)
+			}
+			sVal, err := strconv.Atoi(strings.TrimSpace(bounds[0]))
+			if err != nil {
+				return nil, false, fmt.Errorf("invalid range start %q", bounds[0])
+			}
+			eVal, err := strconv.Atoi(strings.TrimSpace(bounds[1]))
+			if err != nil {
+				return nil, false, fmt.Errorf("invalid range end %q", bounds[1])
+			}
+			if sVal < minVal || sVal > maxVal || eVal < minVal || eVal > maxVal || sVal > eVal {
+				return nil, false, fmt.Errorf("range %q out of bounds [%d..%d]", rangePart, minVal, maxVal)
+			}
+			start, end = sVal, eVal
+		default:
+			val, err := strconv.Atoi(rangePart)
+			if err != nil || val < minVal || val > maxVal {
+				return nil, false, fmt.Errorf("value %q out of bounds [%d..%d]", rangePart, minVal, maxVal)
+			}
+			start, end = val, val
+		}
+
+		for v := start; v <= end; v += step {
+			norm := v
+			if isDOW {
+				norm = v % 7
+			}
+			if _, ok := seen[norm]; !ok {
+				seen[norm] = struct{}{}
+				out = append(out, norm)
+			}
+		}
+	}
+
+	if len(out) == 0 {
+		return nil, false, fmt.Errorf("cron field %q matched no values", field)
+	}
+	return out, isWild, nil
+}
+
+func defaultShanghaiLocation() *time.Location {
+	loc, err := time.LoadLocation(defaultWeeklyReportTimezone)
+	if err != nil {
+		return time.FixedZone("CST", 8*3600)
+	}
+	return loc
+}
+
+func loadWeeklyReportLocation(raw string) (string, *time.Location, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return defaultWeeklyReportTimezone, defaultShanghaiLocation(), true
+	}
+	loc, err := time.LoadLocation(trimmed)
+	if err != nil {
+		return defaultWeeklyReportTimezone, defaultShanghaiLocation(), false
+	}
+	return trimmed, loc, true
+}
+
+func resolveWeeklyReportTimezone(raw string) (string, *time.Location) {
+	name, loc, _ := loadWeeklyReportLocation(raw)
+	return name, loc
+}
+
+// isWeeklyReportScheduleDue reports whether `now` has reached the candidate's scheduled weekly
+// trigger time for the current Monday..Sunday week plus `grace` (to avoid racing the primary
+// agent workflow scheduler loop). Invalid cron_expr or timezone safely falls back to
+// Asia/Shanghai every Friday 19:00 (+ grace).
+func isWeeklyReportScheduleDue(cronExpr, timezone string, now time.Time, grace time.Duration) bool {
+	if grace < 0 {
+		grace = 0
+	}
+	_, loc, tzValid := loadWeeklyReportLocation(timezone)
+	sched, cronErr := parseWeeklyCronExpr(cronExpr)
+	if !tzValid || cronErr != nil {
+		loc = defaultShanghaiLocation()
+		sched, _ = parseWeeklyCronExpr(defaultWeeklyReportCronExpr)
+	}
+
+	localNow := now.In(loc)
+	weekday := int(localNow.Weekday())
+	if weekday == 0 {
+		weekday = 7 // Sunday -> 7
+	}
+	weekStartLocal := time.Date(localNow.Year(), localNow.Month(), localNow.Day()-(weekday-1), 0, 0, 0, 0, loc)
+
+	firstHour := -1
+	for h := 0; h < 24; h++ {
+		if sched.hours[h] {
+			firstHour = h
+			break
+		}
+	}
+	firstMinute := -1
+	for m := 0; m < 60; m++ {
+		if sched.minutes[m] {
+			firstMinute = m
+			break
+		}
+	}
+	if firstHour < 0 || firstMinute < 0 {
+		return false
+	}
+
+	for d := 0; d < 7; d++ {
+		day := weekStartLocal.AddDate(0, 0, d)
+		if !sched.months[int(day.Month())] {
+			continue
+		}
+		if !sched.matchesDay(day) {
+			continue
+		}
+		target := time.Date(day.Year(), day.Month(), day.Day(), firstHour, firstMinute, 0, 0, loc)
+		return !localNow.Before(target.Add(grace))
+	}
+	return false
 }
 
 // ComputeWeeklyReportWindow returns the Monday..Sunday YYYY-MM-DD window for the given UTC timestamp
@@ -662,11 +931,12 @@ func (s *WeeklyReportSchedulerService) RunOnce(ctx context.Context, now time.Tim
 				Endpoint: "parent.weekly_report.scheduled",
 				IsDemo:   cand.IsDemo,
 			}
+			resolvedTZ, _ := resolveWeeklyReportTimezone(cand.Timezone)
 			in := GenerateWeeklyReportInput{
 				RequestProviderConfig: ai.RequestProviderConfig{Locale: locale},
 				WeekStart:             weekStart,
 				WeekEnd:               weekEnd,
-				Timezone:              "Asia/Shanghai",
+				Timezone:              resolvedTZ,
 			}
 
 			attemptCtx, attemptCancel := context.WithTimeout(ctx, itemTimeout)
