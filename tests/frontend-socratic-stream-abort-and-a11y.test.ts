@@ -802,4 +802,21 @@ describe("苏格拉底流式中止校验、显式上下文透传与宽屏无障�
       }
     });
   });
+
+  describe("6. MessageScrollerButton 右下角默认定位与助手消息列表 pb-12 底部避让", () => {
+    it("MessageScrollerButton 默认采用右下角定位且移除居中位移，GlobalPersonalAssistant 两处列表均预留 pb-12", () => {
+      const scrollerSrc = readClient("components/ui/message-scroller.tsx");
+      expect(scrollerSrc).toContain("end-3");
+      expect(scrollerSrc).toContain("data-[direction=end]:bottom-3");
+      expect(scrollerSrc).toContain("data-[direction=start]:top-3");
+      expect(scrollerSrc).not.toContain("inset-s-1/2");
+      expect(scrollerSrc).not.toContain("-translate-x-1/2");
+      expect(scrollerSrc).not.toContain("rtl:translate-x-1/2");
+
+      const assistantSrc = readClient("features/agent/GlobalPersonalAssistant.tsx");
+      const pb12Matches = assistantSrc.match(/className="flex flex-col gap-3 p-0 pb-12"/g) ?? [];
+      expect(pb12Matches).toHaveLength(2);
+      expect(assistantSrc).not.toContain('className="flex flex-col gap-3 p-0"');
+    });
+  });
 });

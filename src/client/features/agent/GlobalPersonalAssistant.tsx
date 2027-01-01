@@ -5438,7 +5438,7 @@ export function GlobalPersonalAssistant({
                 aria-live="polite"
                 aria-relevant="additions text"
                 aria-busy={socratic.status === "streaming"}
-                className="flex flex-col gap-3 p-0"
+                className="flex flex-col gap-3 p-0 pb-12"
               >
                 {effectiveExamLocked ? (
                   <div
@@ -5566,7 +5566,7 @@ export function GlobalPersonalAssistant({
               aria-live="polite"
               aria-relevant="additions text"
               aria-busy={status === "streaming"}
-              className="flex flex-col gap-3 p-0"
+              className="flex flex-col gap-3 p-0 pb-12"
             >
               {isExamLocked ? (
                 <div

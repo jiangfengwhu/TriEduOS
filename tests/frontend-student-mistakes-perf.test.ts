@@ -888,4 +888,49 @@ describe("StudentMistakesView 渲染性能优化（React.memo 卡片、编辑态
     expect(src).toContain("{worksheetDialogOpen ? (");
     expect(src).toContain("{backfillDialogOpen ? (");
   });
+
+  it("390px 移动端下错题页签采用三列等分紧凑布局与防折行短文案，且快速粘贴占位文案精简至 15 字以内", async () => {
+    const items = makeMistakeFixtures(128);
+    mockListStudentMistakes.mockResolvedValue({ mistakes: items });
+    mockListDueStudentMistakes.mockResolvedValue({ items: items.slice(0, 105) });
+
+    await act(async () => {
+      root?.render(createElement(StudentMistakesView, {}));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const catalogTab = container.findByAttr("data-testid", "mistakes-tab-catalog");
+    const reviewTab = container.findByAttr("data-testid", "mistakes-tab-review");
+    const knowledgeTab = container.findByAttr("data-testid", "mistakes-tab-knowledge");
+    expect(catalogTab).not.toBeNull();
+    expect(reviewTab).not.toBeNull();
+    expect(knowledgeTab).not.toBeNull();
+
+    const tabsList = catalogTab?.parentNode as MiniElement | null;
+    const tabsListClass = tabsList?.getAttribute("class") ?? "";
+    expect(tabsListClass).toContain("grid");
+    expect(tabsListClass).toContain("w-full");
+    expect(tabsListClass).toContain("grid-cols-3");
+    expect(tabsListClass).toContain("sm:inline-flex");
+    expect(tabsListClass).toContain("sm:w-fit");
+
+    for (const tab of [catalogTab, reviewTab, knowledgeTab]) {
+      const cls = tab?.getAttribute("class") ?? "";
+      expect(cls).toContain("min-w-0");
+      expect(cls).toContain("whitespace-nowrap");
+    }
+
+    expect(catalogTab?.textContent).toContain("错题(128)");
+    expect(catalogTab?.textContent).toContain("错题本 (128)");
+    expect(reviewTab?.textContent).toContain("复习(105)");
+    expect(reviewTab?.textContent).toContain("间隔复习 (105 道到期)");
+    expect(knowledgeTab?.textContent).toContain("掌握");
+    expect(knowledgeTab?.textContent).toContain("知识掌握");
+
+    const quickInput = container.findByAttr("data-testid", "quick-paste-stem-input");
+    const placeholder = quickInput?.getAttribute("placeholder") ?? "";
+    expect(placeholder).toBe("粘贴或输入题干，快速生成草稿卡");
+    expect(placeholder.length).toBeLessThanOrEqual(15);
+  });
 });
