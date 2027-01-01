@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"math"
 	"os"
 	"strings"
 	"sync"
@@ -23,9 +24,10 @@ type ModelPricingRule struct {
 	ModelPattern               string `json:"modelPattern"`               // exact model name or prefix ending with "*" (e.g. "gpt-4o-mini*")
 	InputMicrosPer1M           int64  `json:"inputMicrosPer1M"`           // uncached input tokens
 	OutputMicrosPer1M          int64  `json:"outputMicrosPer1M"`          // standard output tokens
-	CachedInputMicrosPer1M     int64  `json:"cachedInputMicrosPer1M"`     // cache read input tokens (defaults to InputMicrosPer1M if 0)
-	CacheCreationMicrosPer1M   int64  `json:"cacheCreationMicrosPer1M"`   // cache write/creation tokens (defaults to InputMicrosPer1M if 0)
-	ReasoningOutputMicrosPer1M int64  `json:"reasoningOutputMicrosPer1M"` // reasoning/thought tokens (defaults to OutputMicrosPer1M if 0)
+	CachedInputMicrosPer1M     int64  `json:"cachedInputMicrosPer1M"`             // cache read input tokens (defaults to InputMicrosPer1M if 0)
+	CacheCreationMicrosPer1M   int64  `json:"cacheCreationMicrosPer1M"`           // cache write/creation tokens (defaults to InputMicrosPer1M if 0)
+	ReasoningOutputMicrosPer1M int64  `json:"reasoningOutputMicrosPer1M"`         // reasoning/thought tokens (defaults to OutputMicrosPer1M if 0)
+	AudioMicrosPerMinute       int64  `json:"audioMicrosPerMinute,omitempty"`     // speech-to-text audio duration rate in micro-USD per minute
 }
 
 // PricingCatalog resolves model unit pricing rules and computes integer micro-USD cost estimates.
@@ -102,6 +104,12 @@ var DefaultModelPricingRules = []ModelPricingRule{
 	{Provider: "*", ModelPattern: "doubao-lite*", InputMicrosPer1M: 42_000, OutputMicrosPer1M: 84_000},
 	{Provider: "*", ModelPattern: "doubao-seed*", InputMicrosPer1M: 110_000, OutputMicrosPer1M: 280_000},
 	{Provider: "*", ModelPattern: "doubao-*", InputMicrosPer1M: 110_000, OutputMicrosPer1M: 280_000},
+
+	// Speech-to-Text (Audio)
+	{Provider: "openai", ModelPattern: "whisper-1*", AudioMicrosPerMinute: 6_000},
+	{Provider: "openai", ModelPattern: "gpt-4o-mini-transcribe*", AudioMicrosPerMinute: 3_000},
+	{Provider: "openai", ModelPattern: "gpt-4o-transcribe*", AudioMicrosPerMinute: 6_000},
+	{Provider: "*", ModelPattern: "whisper*", AudioMicrosPerMinute: 6_000},
 }
 
 // NormalizeModelName 规范化模型名称：去首尾空白并转小写，剥离代理网关或官方路径中的厂商前缀
@@ -542,6 +550,49 @@ func EstimateUsageCostMicrosContext(
 		cacheCreationTokens,
 		reasoningTokens,
 	)
+}
+
+// EstimateAudioCostMicros calculates the estimated micro-USD cost for an audio transcription call
+// by ceiling durationSeconds to whole seconds (minimum 1 second) and computing integer ceiling micro-USD.
+// Returns (0, false) when no audio pricing rule matches the provider/model.
+func (c *PricingCatalog) EstimateAudioCostMicros(
+	provider ProviderID,
+	model string,
+	durationSeconds float64,
+) (int64, bool) {
+	return c.EstimateAudioCostMicrosContext(context.Background(), provider, model, durationSeconds)
+}
+
+// EstimateAudioCostMicrosContext calculates the estimated micro-USD cost for an audio transcription call,
+// propagating ctx to pricing miss logs.
+func (c *PricingCatalog) EstimateAudioCostMicrosContext(
+	ctx context.Context,
+	provider ProviderID,
+	model string,
+	durationSeconds float64,
+) (int64, bool) {
+	if provider == ProviderMock {
+		return 0, true
+	}
+	rule, ok := c.LookupContext(ctx, provider, model)
+	if !ok || rule.AudioMicrosPerMinute <= 0 {
+		return 0, false
+	}
+
+	billedSeconds := int64(1)
+	if !math.IsNaN(durationSeconds) && !math.IsInf(durationSeconds, 0) && durationSeconds > 0 {
+		if ceiled := int64(math.Ceil(durationSeconds)); ceiled > billedSeconds {
+			billedSeconds = ceiled
+		}
+	}
+
+	// Pure integer ceiling division: ceil(billedSeconds * AudioMicrosPerMinute / 60).
+	return (billedSeconds*rule.AudioMicrosPerMinute + 59) / 60, true
+}
+
+// EstimateAudioCostMicros computes micro-USD audio transcription cost using the default pricing catalog.
+func EstimateAudioCostMicros(provider ProviderID, model string, durationSeconds float64) (int64, bool) {
+	return defaultPricingCatalog.EstimateAudioCostMicros(provider, model, durationSeconds)
 }
 
 // HasModelPricing reports whether the default pricing catalog has a configured rate for provider/model.

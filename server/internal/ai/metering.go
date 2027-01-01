@@ -196,6 +196,11 @@ type UsageEvent struct {
 // UsageHook receives normalized UsageEvent records from ai.Registry.
 type UsageHook func(ctx context.Context, ev UsageEvent)
 
+// ClassifyErrorCode derives a stable, non-sensitive error code for AI metering logs.
+func ClassifyErrorCode(ctx context.Context, err error) string {
+	return classifyAIErrorCode(ctx, err)
+}
+
 // classifyAIErrorCode derives a stable, non-sensitive error code for metering logs.
 func classifyAIErrorCode(ctx context.Context, err error) string {
 	if err == nil {

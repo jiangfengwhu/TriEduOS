@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -275,5 +276,138 @@ func TestPricingCatalog_CustomGatewayBareModelsAndEnvOverridePrecedence(t *testi
 	}
 	if rule.InputMicrosPer1M != 999_000 || rule.OutputMicrosPer1M != 1_999_000 {
 		t.Fatalf("expected AI_MODEL_PRICING_JSON custom override to win, got %+v", rule)
+	}
+}
+
+func TestPricingCatalog_EstimateAudioCostMicros(t *testing.T) {
+	cat := NewPricingCatalog(DefaultModelPricingRules)
+
+	cases := []struct {
+		name       string
+		provider   ProviderID
+		model      string
+		duration   float64
+		wantCost   int64
+		wantPriced bool
+	}{
+		{
+			name:       "openai whisper-1 30s exact",
+			provider:   ProviderOpenAI,
+			model:      "whisper-1",
+			duration:   30.0,
+			wantCost:   3_000,
+			wantPriced: true,
+		},
+		{
+			name:       "openai whisper-1 sub-second rounds up to min 1s",
+			provider:   ProviderOpenAI,
+			model:      "whisper-1",
+			duration:   0.2,
+			wantCost:   100,
+			wantPriced: true,
+		},
+		{
+			name:       "openai whisper-1 60.1s ceils to 61s",
+			provider:   ProviderOpenAI,
+			model:      "whisper-1",
+			duration:   60.1,
+			wantCost:   6_100,
+			wantPriced: true,
+		},
+		{
+			name:       "openai whisper-1 zero or negative duration falls back to 1s",
+			provider:   ProviderOpenAI,
+			model:      "whisper-1",
+			duration:   0,
+			wantCost:   100,
+			wantPriced: true,
+		},
+		{
+			name:       "openai whisper-1 NaN falls back to 1s",
+			provider:   ProviderOpenAI,
+			model:      "whisper-1",
+			duration:   math.NaN(),
+			wantCost:   100,
+			wantPriced: true,
+		},
+		{
+			name:       "openai gpt-4o-mini-transcribe 30s",
+			provider:   ProviderOpenAI,
+			model:      "gpt-4o-mini-transcribe",
+			duration:   30.0,
+			wantCost:   1_500,
+			wantPriced: true,
+		},
+		{
+			name:       "openai gpt-4o-transcribe 60s",
+			provider:   ProviderOpenAI,
+			model:      "gpt-4o-transcribe-2025-03-20",
+			duration:   60.0,
+			wantCost:   6_000,
+			wantPriced: true,
+		},
+		{
+			name:       "wildcard whisper under custom gateway 45s",
+			provider:   ProviderCustom,
+			model:      "whisper-large-v3",
+			duration:   45.0,
+			wantCost:   4_500,
+			wantPriced: true,
+		},
+		{
+			name:       "custom gateway bare gpt-4o-mini-transcribe infers openai",
+			provider:   ProviderCustom,
+			model:      "gpt-4o-mini-transcribe",
+			duration:   20.0,
+			wantCost:   1_000,
+			wantPriced: true,
+		},
+		{
+			name:       "mock provider is intentionally free",
+			provider:   ProviderMock,
+			model:      "mock-voice-stt",
+			duration:   30.0,
+			wantCost:   0,
+			wantPriced: true,
+		},
+		{
+			name:       "text-only model has no audio rate",
+			provider:   ProviderOpenAI,
+			model:      "gpt-4o-mini",
+			duration:   30.0,
+			wantCost:   0,
+			wantPriced: false,
+		},
+		{
+			name:       "unlisted custom model returns false",
+			provider:   ProviderCustom,
+			model:      "unlisted-stt-v1",
+			duration:   30.0,
+			wantCost:   0,
+			wantPriced: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotCost, gotPriced := cat.EstimateAudioCostMicros(tc.provider, tc.model, tc.duration)
+			if gotPriced != tc.wantPriced || gotCost != tc.wantCost {
+				t.Fatalf("EstimateAudioCostMicros(%q, %q, %v) = (%d, %v), want (%d, %v)",
+					tc.provider, tc.model, tc.duration, gotCost, gotPriced, tc.wantCost, tc.wantPriced)
+			}
+		})
+	}
+
+	// Verify integer ceiling division for non-divisible per-minute rates (1000 / 60 = 16.666... -> 17).
+	customCat := NewPricingCatalog([]ModelPricingRule{
+		{Provider: "*", ModelPattern: "custom-stt*", AudioMicrosPerMinute: 1_000},
+	})
+	if cost, ok := customCat.EstimateAudioCostMicros(ProviderCustom, "custom-stt-v1", 1.0); !ok || cost != 17 {
+		t.Fatalf("expected integer ceil(1000/60)=17, got (%d, %v)", cost, ok)
+	}
+
+	// Verify package-level convenience helper delegates to default catalog.
+	if cost, ok := EstimateAudioCostMicros(ProviderOpenAI, "whisper-1", 30.0); !ok || cost != 3_000 {
+		t.Fatalf("expected top-level EstimateAudioCostMicros=3000, got (%d, %v)", cost, ok)
 	}
 }

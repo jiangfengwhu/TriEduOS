@@ -84,11 +84,12 @@ type BillingConfig struct {
 
 // VoiceTranscriptionConfig holds optional async speech-to-text transcription settings.
 type VoiceTranscriptionConfig struct {
-	Enabled  bool
-	Endpoint string
-	APIKey   string
-	Model    string
-	Timeout  time.Duration
+	Enabled        bool
+	Endpoint       string
+	APIKey         string
+	Model          string
+	ResponseFormat string
+	Timeout        time.Duration
 }
 
 // IsConfigured reports whether async voice transcription is enabled and has an endpoint and API key.
@@ -381,11 +382,12 @@ func Load() Config {
 		voiceEndpoint = strings.TrimRight(aiCfg.OpenAIBaseURL, "/") + "/audio/transcriptions"
 	}
 	voiceCfg := VoiceTranscriptionConfig{
-		Enabled:  parseBool(os.Getenv("VOICE_TRANSCRIPTION_ENABLED"), false),
-		Endpoint: voiceEndpoint,
-		APIKey:   voiceAPIKey,
-		Model:    firstNonEmpty(os.Getenv("VOICE_TRANSCRIPTION_MODEL"), DefaultVoiceTranscriptionModel),
-		Timeout:  parsePositiveDuration(os.Getenv("VOICE_TRANSCRIPTION_TIMEOUT"), DefaultVoiceTranscriptionTimeout),
+		Enabled:        parseBool(os.Getenv("VOICE_TRANSCRIPTION_ENABLED"), false),
+		Endpoint:       voiceEndpoint,
+		APIKey:         voiceAPIKey,
+		Model:          firstNonEmpty(os.Getenv("VOICE_TRANSCRIPTION_MODEL"), DefaultVoiceTranscriptionModel),
+		ResponseFormat: firstNonEmpty(os.Getenv("VOICE_TRANSCRIPTION_RESPONSE_FORMAT"), "verbose_json"),
+		Timeout:        parsePositiveDuration(os.Getenv("VOICE_TRANSCRIPTION_TIMEOUT"), DefaultVoiceTranscriptionTimeout),
 	}
 
 	billingReturnBase := firstNonEmpty(os.Getenv("BILLING_RETURN_BASE_URL"), normalizeBaseURL(mailCfg.AppBaseURL, appDomain))
