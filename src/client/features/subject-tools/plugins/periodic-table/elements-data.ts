@@ -1,4 +1,5 @@
 import type { ElementCategoryKey } from "../../types";
+import { ELEMENT_EXTENDED_PROPS } from "./elements-extended-data";
 import {
   ELEMENT_PHYSICAL_PROPS,
   type ElementPhase,
@@ -27,6 +28,9 @@ export interface ChemicalElementInfo {
   electronConfig: string;
   electronegativity: number | null;
   atomicRadiusPm: number | null;
+  firstIonizationKjMol: number | null;
+  densityGCm3: number | null;
+  discoveryYear: number | null;
   meltingPointC: number | null;
   boilingPointC: number | null;
   phase: ElementPhase;
@@ -299,6 +303,11 @@ export const PERIODIC_ELEMENTS: readonly ChemicalElementInfo[] = RAW_ELEMENTS.ma
     electronConfig: "",
     applications: "",
   };
+  const ext = ELEMENT_EXTENDED_PROPS[idx] ?? {
+    firstIonizationKjMol: null,
+    densityGCm3: null,
+    discoveryYear: null,
+  };
   return {
     atomicNumber,
     symbol,
@@ -315,6 +324,9 @@ export const PERIODIC_ELEMENTS: readonly ChemicalElementInfo[] = RAW_ELEMENTS.ma
     electronConfig: phys.electronConfig,
     electronegativity: phys.electronegativity,
     atomicRadiusPm: phys.atomicRadiusPm,
+    firstIonizationKjMol: ext.firstIonizationKjMol,
+    densityGCm3: ext.densityGCm3,
+    discoveryYear: ext.discoveryYear,
     meltingPointC: phys.meltingPointC,
     boilingPointC: phys.boilingPointC,
     phase: phys.phase,
