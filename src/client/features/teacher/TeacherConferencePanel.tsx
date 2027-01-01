@@ -441,7 +441,7 @@ export function TeacherConferencePanel({
       </Paper>
 
       {events.length === 0 ? (
-        <Paper stock="index-card" seed="teacher-conference-empty" className="p-6">
+        <Paper stock="index-card" rules="none" seed="teacher-conference-empty" className="p-6">
           <Empty seed="conference-empty-doodle">
             <EmptyHeader>
               <EmptyMedia doodle="calendar" size={64} />

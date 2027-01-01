@@ -61,7 +61,7 @@ export function SubstituteAccessGuardPanel({
   return (
     <Paper
       stock="paper"
-      rules="ruled"
+      rules="none"
       seed={`substitute-guard-${blockedTab}`}
       data-testid="substitute-access-guard-panel"
       data-blocked-tab={blockedTab}

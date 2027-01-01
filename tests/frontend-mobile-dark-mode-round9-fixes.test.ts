@@ -134,18 +134,21 @@ describe("第 9 轮移动端与暗色模式 UX 修复回归验证", () => {
   it("【P1】班级花名册分层分组列使用语义化 12px Badge，明暗主题高对比度", () => {
     const sprintCls = getRosterTierGroupBadgeClassName("冲刺提高组");
     expect(sprintCls).toContain("text-xs");
-    expect(sprintCls).toContain("text-blue-800");
-    expect(sprintCls).toContain("dark:text-blue-200");
+    expect(sprintCls).toContain("text-ink-you");
+    expect(sprintCls).toContain("bg-ink-you/10");
+    expect(sprintCls).toContain("dark:text-ink-you");
 
     const baseCls = getRosterTierGroupBadgeClassName("基础巩固组");
     expect(baseCls).toContain("text-xs");
-    expect(baseCls).toContain("text-amber-900");
-    expect(baseCls).toContain("dark:text-amber-200");
+    expect(baseCls).toContain("text-orange-text");
+    expect(baseCls).toContain("bg-orange-text/10");
+    expect(baseCls).toContain("dark:text-orange-text");
 
     const expCls = getRosterTierGroupBadgeClassName("进阶拓展组");
     expect(expCls).toContain("text-xs");
-    expect(expCls).toContain("text-emerald-900");
-    expect(expCls).toContain("dark:text-emerald-200");
+    expect(expCls).toContain("text-check-ink");
+    expect(expCls).toContain("bg-green/10");
+    expect(expCls).toContain("dark:text-green");
 
     const defaultCls = getRosterTierGroupBadgeClassName("A组");
     expect(defaultCls).toContain("text-xs");

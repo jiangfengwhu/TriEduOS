@@ -2834,8 +2834,8 @@ export function TeacherAttendanceTimetableView({
                                   data-testid={`timetable-slot-override-badge-${slot.id}`}
                                   className={`h-5 w-fit px-1.5 font-sans text-xs font-semibold leading-none ${
                                     ovSummary.isCancelled
-                                      ? "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-700 dark:bg-rose-950/80 dark:text-rose-200"
-                                      : "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950/80 dark:text-amber-200"
+                                      ? "border-check-no/45 bg-red/10 text-check-no dark:border-red/55 dark:bg-red/15 dark:text-red"
+                                      : "border-orange-text/45 bg-orange-text/10 text-orange-text dark:border-orange-text/55 dark:bg-orange-text/15 dark:text-orange-text"
                                   }`}
                                 >
                                   {ovSummary.label}
@@ -3222,10 +3222,10 @@ export function TeacherAttendanceTimetableView({
                             data-testid={`leave-status-badge-${req.id}`}
                             className={`h-6 shrink-0 px-2.5 font-sans text-xs font-semibold leading-none ${
                               req.status === "approved"
-                                ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/80 dark:text-emerald-200"
+                                ? "border-check-ink/45 bg-green/10 text-check-ink dark:border-green/55 dark:bg-green/15 dark:text-green"
                                 : req.status === "rejected"
-                                  ? "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-700 dark:bg-rose-950/80 dark:text-rose-200"
-                                  : "border-sky-300 bg-sky-50 text-sky-900 dark:border-sky-700 dark:bg-sky-950/80 dark:text-sky-200"
+                                  ? "border-check-no/45 bg-red/10 text-check-no dark:border-red/55 dark:bg-red/15 dark:text-red"
+                                  : "border-ink-you/45 bg-ink-you/10 text-ink-you dark:border-ink-you/55 dark:bg-ink-you/15 dark:text-ink-you"
                             }`}
                           >
                             {req.status === "approved"
