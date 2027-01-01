@@ -99,6 +99,7 @@
 | `PUT /api/assignments/:assignmentId/draft` | student | 自动保存云端草稿 |
 | `POST /api/student/assignments/:assignmentId/unsubmit` | student | 撤回提交 |
 | `PUT /api/submissions/:submissionId/{grade,release}` | teacher/admin | 评分/发布单个成绩 |
+| `PUT /api/assignments/:assignmentId/questions/:questionId/scores` | teacher/admin | 按题号单题增量合并与批量评分（幂等） |
 | `GET /api/submissions/:submissionId/versions` | AnyAuth | 提交历史版本 |
 | `POST /api/submissions/:submissionId/return` | teacher/admin | 退回重做 |
 | `GET /api/classes/:classId/gradebook` | teacher/admin | 班级成绩册 |
