@@ -1487,14 +1487,18 @@ func (s *RuntimeService) getOrInitRunPIISanitizer(
 	return pii
 }
 
+const maxToolOutputSummaryRunes = 4000
+
 // maskToolExecutionSummary 先将工具返回的显式 PII 声明与兜底提取实体注册到 PIISanitizer，
-// 再对即将进入外部大模型上下文的 LLMSummary 执行确定性假名化。
+// 再对即将进入外部大模型上下文的 LLMSummary 先执行确定性假名化，再统一施加不可信数据定界封装、
+// 控制字符清洗、保留前缀中和及闭合标签转义，确保自动工具循环与人工确认续跑全路径隔离且不污染前端卡片。
 func maskToolExecutionSummary(pii *service.PIISanitizer, res ToolExecutionResult) string {
 	registerToolResultPII(pii, res)
-	if pii == nil {
-		return res.LLMSummary
+	masked := res.LLMSummary
+	if pii != nil {
+		masked = pii.Mask(masked)
 	}
-	return pii.Mask(res.LLMSummary)
+	return textutil.WrapUntrustedData("tool_output", masked, maxToolOutputSummaryRunes)
 }
 
 // registerToolResultPII 将工具显式声明的 PIIEntities 与从 Data 中兜底提取的人名/班级名注册到 PIISanitizer。
