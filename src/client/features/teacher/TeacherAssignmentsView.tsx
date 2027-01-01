@@ -69,7 +69,6 @@ import {
   listSubmissionVersions,
   loadClientAISettings,
   releaseAssignmentGrades,
-  remindMissingSubmissions,
   requestAIGradeSuggestion,
   restoreRecycleBinItem,
   returnSubmissionForRevision,
@@ -193,6 +192,8 @@ export {
   formatAssignmentProgressBadge,
   formatDateTimeLocalInput,
   formatGradingVersionTriggerLabel,
+  formatRemindMissingReceipt,
+  groupRemindMissingCandidates,
   hasAnyQuestionScoreEntry,
   isAssignmentDraftDirty,
   normalizeQuestionOptionAnalytics,
@@ -214,6 +215,12 @@ const LazyPrintableWorksheetDialog = lazy(() =>
 const LazyPaperScanArchiveDialog = lazy(() =>
   import("./PaperScanArchiveDialog").then((m) => ({
     default: m.PaperScanArchiveDialog,
+  })),
+);
+
+const LazyRemindMissingDialog = lazy(() =>
+  import("./TeacherRemindMissingDialog").then((m) => ({
+    default: m.TeacherRemindMissingDialog,
   })),
 );
 
@@ -884,6 +891,7 @@ export function TeacherAssignmentsView({
 
   // Delete Assignment AlertDialog
   const [deleteTarget, setDeleteTarget] = useState<AssignmentItem | null>(null);
+  const [remindTarget, setRemindTarget] = useState<AssignmentItem | null>(null);
 
   // Split-Screen Red-Pen Grading State (high-frequency inputs isolated in RedPenGradingPanel)
   const [gradingAssignment, setGradingAssignment] = useState<AssignmentItem | null>(null);
@@ -1612,14 +1620,9 @@ export function TeacherAssignmentsView({
   }, []);
 
   const handleRemindMissing = useCallback(
-    async (asg: AssignmentItem) => {
+    (asg: AssignmentItem) => {
       if (!guardWrite("一键催交未交作业")) return;
-      try {
-        const res = await remindMissingSubmissions(asg.id);
-        toast.success(`已向 ${res.remindedCount ?? 0} 位未交学生发送温和提醒`);
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : "催交失败");
-      }
+      setRemindTarget(asg);
     },
     [guardWrite],
   );
@@ -3475,6 +3478,30 @@ export function TeacherAssignmentsView({
                 if (!nextOpen) setShareTarget(null);
               }}
               target={shareTarget}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      ) : null}
+
+      {/* 定向催交宽居中确认弹窗 */}
+      {!isSubstituteReadOnly && remindTarget ? (
+        <ErrorBoundary
+          scope="teacher-assignments-remind-missing"
+          variant="section"
+          title="定向催交弹窗加载失败"
+          description="请关闭后重试打开。"
+          resetKeys={[remindTarget.id]}
+        >
+          <Suspense
+            fallback={<AssignmentLazyOverlayFallback label="正在按需加载定向催交确认弹窗..." />}
+          >
+            <LazyRemindMissingDialog
+              open={Boolean(remindTarget)}
+              onOpenChange={(nextOpen) => {
+                if (!nextOpen) setRemindTarget(null);
+              }}
+              assignment={remindTarget}
+              classId={remindTarget.classId || activeClass?.id || selectedClassId}
             />
           </Suspense>
         </ErrorBoundary>

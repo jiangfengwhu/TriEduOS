@@ -2044,10 +2044,25 @@ export function cloneAssignment(
 
 export function remindMissingSubmissions(
   assignmentId: string,
+  options?: { studentIds?: string[] },
 ): Promise<RemindMissingSubmissionsResponse> {
+  const normalizedStudentIds = Array.from(
+    new Set(
+      (options?.studentIds ?? [])
+        .map((id) => id.trim())
+        .filter((id) => id.length > 0),
+    ),
+  );
+  const init: RequestInit =
+    normalizedStudentIds.length > 0
+      ? {
+          method: "POST",
+          body: JSON.stringify({ studentIds: normalizedStudentIds }),
+        }
+      : { method: "POST" };
   return requestJson<RemindMissingSubmissionsResponse>(
     `/assignments/${encodeURIComponent(assignmentId)}/remind-missing`,
-    { method: "POST" },
+    init,
   );
 }
 
