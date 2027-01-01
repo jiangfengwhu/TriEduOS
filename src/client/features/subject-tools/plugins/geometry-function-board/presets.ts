@@ -1,9 +1,12 @@
 import type { GeometryFunctionBoardState, GeometryPresetId } from "../../types";
 import {
   createCircumcirclePresetScene,
+  createEllipseLocusPresetScene,
+  createEulerLinePresetScene,
   createIncirclePresetScene,
   createInscribedAnglePresetScene,
   createPythagoreanPresetScene,
+  createVectorParallelogramPresetScene,
 } from "./geometry-engine";
 
 export interface GeometryPresetSpec {
@@ -161,3 +164,57 @@ export function getGeometryPresetState(id: GeometryPresetId): GeometryFunctionBo
   const found = GEOMETRY_BOARD_PRESETS.find((p) => p.id === id);
   return found ? found.buildState() : GEOMETRY_BOARD_PRESETS[0].buildState();
 }
+
+export type ExtendedGeometryPresetId = "euler-line" | "ellipse-locus" | "vector-parallelogram";
+
+export interface ExtendedGeometryPresetSpec {
+  id: ExtendedGeometryPresetId;
+  labelZh: string;
+  descriptionZh: string;
+  buildState: () => GeometryFunctionBoardState;
+}
+
+/**
+ * 进阶经典 K12 动态几何预设（保持 GEOMETRY_BOARD_PRESETS 原 7 项契约完全向后兼容）。
+ */
+export const EXTENDED_GEOMETRY_PRESETS: readonly ExtendedGeometryPresetSpec[] = [
+  {
+    id: "euler-line",
+    labelZh: "欧拉线（重心/垂心/外心）",
+    descriptionZh: "拖动顶点 A/B/C，探究三角形外心 O、重心 G、垂心 H 始终共线且 GH = 2·OG",
+    buildState: () => ({
+      presetId: "custom",
+      viewport: { xMin: -7, xMax: 7, yMin: -5, yMax: 5.5 },
+      functions: [],
+      parameters: [],
+      shapes: [],
+      dynamicScene: createEulerLinePresetScene() as unknown as Record<string, unknown>,
+    }),
+  },
+  {
+    id: "ellipse-locus",
+    labelZh: "椭圆定义与焦点轨迹",
+    descriptionZh: "拖动动点 P 或焦点 F₁/F₂，动态观察 |PF₁| + |PF₂| = 2a 与准线联动",
+    buildState: () => ({
+      presetId: "custom",
+      viewport: { xMin: -7, xMax: 7, yMin: -5, yMax: 5 },
+      functions: [],
+      parameters: [],
+      shapes: [],
+      dynamicScene: createEllipseLocusPresetScene() as unknown as Record<string, unknown>,
+    }),
+  },
+  {
+    id: "vector-parallelogram",
+    labelZh: "向量平行四边形法则",
+    descriptionZh: "拖动终点 A/B，实时验证向量和 u+v、向量差 u-v 与数量积 u·v",
+    buildState: () => ({
+      presetId: "custom",
+      viewport: { xMin: -5, xMax: 8, yMin: -4, yMax: 6 },
+      functions: [],
+      parameters: [],
+      shapes: [],
+      dynamicScene: createVectorParallelogramPresetScene() as unknown as Record<string, unknown>,
+    }),
+  },
+];
