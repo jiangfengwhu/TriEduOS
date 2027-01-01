@@ -23,6 +23,7 @@ export interface ClassifyAIErrorOptions {
 export interface AIErrorPresentation {
   message: string;
   offerPersonalKey: boolean;
+  offerFamilyPack?: boolean;
   actionLabel?: string;
   isQuotaExceeded: boolean;
   isAuthError: boolean;
@@ -115,6 +116,20 @@ export function classifyAIError(
           : `今日学校 AI 公共额度已用尽，可配置个人 AI Key 继续使用；${preservedClause}`,
         offerPersonalKey: true,
         actionLabel,
+        isQuotaExceeded: true,
+        isAuthError: false,
+        isRateLimited: false,
+      };
+    }
+
+    if (normalizedRole === "parent") {
+      return {
+        message: isEn
+          ? `Daily school AI quota reached. You can buy a Family AI Pack to continue. ${preservedClause}`
+          : `今日学校 AI 公共额度已用尽，可购买家庭 AI 加量包继续使用；${preservedClause}`,
+        offerPersonalKey: false,
+        offerFamilyPack: true,
+        actionLabel: isEn ? "Buy Family AI Pack" : "购买家庭 AI 加量包",
         isQuotaExceeded: true,
         isAuthError: false,
         isRateLimited: false,

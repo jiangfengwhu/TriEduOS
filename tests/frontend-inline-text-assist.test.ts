@@ -109,9 +109,13 @@ vi.mock("@/components/ui/sonner", () => ({
     info: mockToastInfo,
   },
 }));
-vi.mock("@/lib/ai-error-presenter", () => ({
-  classifyAIError: vi.fn(() => ({ message: "AI 调用失败", offerPersonalKey: false })),
-}));
+vi.mock("@/lib/ai-error-presenter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/client/lib/ai-error-presenter")>();
+  return {
+    ...actual,
+    classifyAIError: vi.fn(actual.classifyAIError),
+  };
+});
 
 vi.mock("../src/client/features/agent/inlineTextAssistUtils", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/client/features/agent/inlineTextAssistUtils")>();
@@ -121,6 +125,8 @@ vi.mock("../src/client/features/agent/inlineTextAssistUtils", async (importOrigi
   };
 });
 
+import { ApiError } from "../src/client/lib/api";
+import { OPEN_FAMILY_AI_PACK_EVENT } from "../src/client/features/agent/family-ai-pack-events";
 import {
   INLINE_TEXT_ASSIST_PRESETS,
   InlineTextAssistTrigger,
@@ -636,14 +642,30 @@ describe("InlineTextAssistTrigger 选区改写、自定义指令、差异对比�
       origCAF = globalThis.cancelAnimationFrame;
 
       doc = new MiniDocument();
+      const winListeners = new Map<string, Set<(ev: Event) => void>>();
       const fakeWin = {
         document: doc,
         Node: MiniNode,
         Element: MiniElement,
         HTMLElement: MiniElement,
         HTMLIFrameElement: class MiniIFrameElement extends MiniElement {},
-        addEventListener: () => {},
-        removeEventListener: () => {},
+        addEventListener: (type: string, cb: (ev: Event) => void) => {
+          let set = winListeners.get(type);
+          if (!set) {
+            set = new Set();
+            winListeners.set(type, set);
+          }
+          set.add(cb);
+        },
+        removeEventListener: (type: string, cb: (ev: Event) => void) => {
+          winListeners.get(type)?.delete(cb);
+        },
+        dispatchEvent: vi.fn((event: Event) => {
+          for (const cb of winListeners.get(event.type) ?? []) {
+            cb(event);
+          }
+          return true;
+        }),
       };
       doc.defaultView = fakeWin;
       (globalThis as Record<string, unknown>).window = fakeWin;
@@ -929,6 +951,58 @@ describe("InlineTextAssistTrigger 选区改写、自定义指令、差异对比�
 
       expect(diffSpy).toHaveBeenCalledTimes(1);
       expect(diffSpy).toHaveBeenCalledWith("请按时提交本周实践作业。", "新请求精简正文。");
+    });
+
+    it("家长角色行内 AI 辅助触发每日额度耗尽时，Toast 渲染家庭 AI 加量包按钮且点击后派发 OPEN_FAMILY_AI_PACK_EVENT", async () => {
+      mockStreamAIInlinePolish.mockRejectedValueOnce(
+        new ApiError(429, "今日 AI 调用次数已达上限", "AI_DAILY_QUOTA_EXCEEDED"),
+      );
+
+      const dispatchedEvents: Event[] = [];
+      const handleOpenFamilyPack = (ev: Event) => {
+        dispatchedEvents.push(ev);
+      };
+      window.addEventListener(OPEN_FAMILY_AI_PACK_EVENT, handleOpenFamilyPack);
+
+      try {
+        root = createRoot(container as unknown as Element);
+        await act(async () => {
+          root?.render(
+            createElement(InlineTextAssistTrigger, {
+              role: "parent",
+              scenario: "parent_message",
+              value: "老师您好，想了解孩子近期数学作业完成情况。",
+              onChange: vi.fn(),
+              testIdPrefix: "parent-quota-assist",
+            }),
+          );
+        });
+
+        const presetId = INLINE_TEXT_ASSIST_PRESETS.parent_message[0]?.id;
+        expect(presetId).toBeTruthy();
+
+        await act(async () => {
+          triggerClick(
+            container.querySelector(`[data-testid="parent-quota-assist-preset-${presetId}"]`),
+          );
+        });
+
+        expect(mockToastError).toHaveBeenCalledTimes(1);
+        const [message, options] = mockToastError.mock.calls[0] as [
+          string,
+          { action?: { label: string; onClick: () => void } } | undefined,
+        ];
+        expect(message).toContain("购买家庭 AI 加量包");
+        expect(message).toContain("当前消息内容已完整保留");
+        expect(options?.action?.label).toBe("购买家庭 AI 加量包");
+        expect(typeof options?.action?.onClick).toBe("function");
+
+        options?.action?.onClick();
+        expect(dispatchedEvents).toHaveLength(1);
+        expect(dispatchedEvents[0]?.type).toBe(OPEN_FAMILY_AI_PACK_EVENT);
+      } finally {
+        window.removeEventListener(OPEN_FAMILY_AI_PACK_EVENT, handleOpenFamilyPack);
+      }
     });
   });
 });
