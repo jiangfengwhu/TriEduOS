@@ -59,6 +59,53 @@ export interface OfflineQueueSyncedDetail {
   path: string;
 }
 
+export type OfflineQueueStorageMode = "indexeddb" | "memory_fallback";
+
+export interface OfflineQueueStorageStatus {
+  mode: OfflineQueueStorageMode;
+  warning: string | null;
+}
+
+export const OFFLINE_STORAGE_MEMORY_FALLBACK_WARNING =
+  "本地持久化存储暂不可用，当前仅暂存于内存，请勿刷新页面，联网后将自动同步";
+
+export interface OfflineReplayResult {
+  dispatched: boolean;
+  joinedInFlight: boolean;
+  syncedCount: number;
+  failedCount: number;
+  pausedAuthCount: number;
+  pausedConflictCount: number;
+  remainingQueuedCount: number;
+  skippedReason?: "no_scope" | "offline" | "empty";
+}
+
+export type OfflineRetryItemOutcome =
+  | "synced"
+  | "queued_offline"
+  | "queued_retry_scheduled"
+  | "paused_auth"
+  | "paused_conflict"
+  | "failed"
+  | "not_found"
+  | "no_scope";
+
+export interface OfflineRetryItemResult {
+  itemId: string;
+  dispatched: boolean;
+  outcome: OfflineRetryItemOutcome;
+  lastError?: string;
+  lastStatus?: number;
+  replay: OfflineReplayResult | null;
+}
+
+export interface FormattedOfflinePayload {
+  copyText: string;
+  fields: Array<{ label: string; value: string }>;
+  rawFormatted: string;
+  parsedStructured: boolean;
+}
+
 export interface OfflineQueueSnapshot {
   scope: OfflineQueueScope | null;
   items: OfflineQueueItem[];
@@ -69,6 +116,8 @@ export interface OfflineQueueSnapshot {
   isSyncing: boolean;
   lastSyncedCount: number;
   lastSyncedAt: string | null;
+  storageMode: OfflineQueueStorageMode;
+  storageWarning: string | null;
 }
 
 export interface OfflineQueueStorageAdapter {
@@ -76,6 +125,7 @@ export interface OfflineQueueStorageAdapter {
   put(item: OfflineQueueItem): Promise<void>;
   delete(id: string): Promise<void>;
   clearAll(): Promise<void>;
+  getStorageStatus?(): OfflineQueueStorageStatus;
 }
 
 export class OfflineQueuedError extends Error {
@@ -156,14 +206,75 @@ export class MemoryOfflineQueueStorage implements OfflineQueueStorageAdapter {
   }
 }
 
-class IndexedDBOfflineQueueStorage implements OfflineQueueStorageAdapter {
+export const OFFLINE_IDB_RECOVERY_PROBE_COOLDOWN_MS = 5_000;
+
+export class IndexedDBOfflineQueueStorage implements OfflineQueueStorageAdapter {
   private dbPromise: Promise<IDBDatabase> | null = null;
   private fallback = new MemoryOfflineQueueStorage();
   private useFallback = false;
+  private lastProbeAt = 0;
+  private probeCooldownMs: number;
+  private nowFn: () => number;
+  private onStatusChange?: (status: OfflineQueueStorageStatus) => void;
+
+  constructor(opts?: {
+    probeCooldownMs?: number;
+    nowFn?: () => number;
+    onStatusChange?: (status: OfflineQueueStorageStatus) => void;
+  }) {
+    this.probeCooldownMs = opts?.probeCooldownMs ?? OFFLINE_IDB_RECOVERY_PROBE_COOLDOWN_MS;
+    this.nowFn = opts?.nowFn ?? (() => Date.now());
+    this.onStatusChange = opts?.onStatusChange;
+  }
+
+  getStorageStatus(): OfflineQueueStorageStatus {
+    return this.useFallback
+      ? {
+          mode: "memory_fallback",
+          warning: OFFLINE_STORAGE_MEMORY_FALLBACK_WARNING,
+        }
+      : {
+          mode: "indexeddb",
+          warning: null,
+        };
+  }
+
+  private setFallbackMode(next: boolean): void {
+    const changed = this.useFallback !== next;
+    this.useFallback = next;
+    if (next) {
+      this.lastProbeAt = this.nowFn();
+    }
+    if (changed) {
+      try {
+        this.onStatusChange?.(this.getStorageStatus());
+      } catch {
+        // isolate listener errors
+      }
+    }
+  }
+
+  private resetConnection(): void {
+    const prev = this.dbPromise;
+    this.dbPromise = null;
+    if (prev) {
+      void prev
+        .then((db) => {
+          try {
+            db.close();
+          } catch {
+            // ignore close errors
+          }
+        })
+        .catch(() => {
+          // ignore previously rejected open promises
+        });
+    }
+  }
 
   private openDB(): Promise<IDBDatabase> {
     if (this.dbPromise) return this.dbPromise;
-    this.dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
+    const pending = new Promise<IDBDatabase>((resolve, reject) => {
       if (typeof indexedDB === "undefined") {
         reject(new Error("IndexedDB is unavailable"));
         return;
@@ -178,13 +289,39 @@ class IndexedDBOfflineQueueStorage implements OfflineQueueStorageAdapter {
             store.createIndex("createdAt", "createdAt", { unique: false });
           }
         };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error ?? new Error("Failed to open IndexedDB"));
+        req.onsuccess = () => {
+          const db = req.result;
+          db.onversionchange = () => {
+            this.resetConnection();
+          };
+          db.onclose = () => {
+            if (this.dbPromise === pending) {
+              this.dbPromise = null;
+            }
+          };
+          resolve(db);
+        };
+        req.onerror = () => {
+          if (this.dbPromise === pending) {
+            this.dbPromise = null;
+          }
+          reject(req.error ?? new Error("Failed to open IndexedDB"));
+        };
+        req.onblocked = () => {
+          if (this.dbPromise === pending) {
+            this.dbPromise = null;
+          }
+          reject(new Error("IndexedDB open request was blocked"));
+        };
       } catch (err) {
+        if (this.dbPromise === pending) {
+          this.dbPromise = null;
+        }
         reject(err);
       }
     });
-    return this.dbPromise;
+    this.dbPromise = pending;
+    return pending;
   }
 
   private async runTx<T>(
@@ -193,51 +330,156 @@ class IndexedDBOfflineQueueStorage implements OfflineQueueStorageAdapter {
   ): Promise<T> {
     const db = await this.openDB();
     return new Promise<T>((resolve, reject) => {
-      const tx = db.transaction(OFFLINE_QUEUE_STORE_NAME, mode);
-      const store = tx.objectStore(OFFLINE_QUEUE_STORE_NAME);
-      const req = fn(store);
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error ?? new Error("IndexedDB transaction failed"));
+      let settled = false;
+      const finishResolve = (value: T) => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      };
+      const finishReject = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      };
+      try {
+        const tx = db.transaction(OFFLINE_QUEUE_STORE_NAME, mode);
+        const store = tx.objectStore(OFFLINE_QUEUE_STORE_NAME);
+        const req = fn(store);
+        req.onsuccess = () => finishResolve(req.result);
+        req.onerror = () => finishReject(req.error ?? new Error("IndexedDB transaction failed"));
+        tx.onabort = () => finishReject(tx.error ?? new Error("IndexedDB transaction aborted"));
+        tx.onerror = () => finishReject(tx.error ?? new Error("IndexedDB transaction error"));
+      } catch (err) {
+        finishReject(err);
+      }
     });
   }
 
-  async getAll(): Promise<OfflineQueueItem[]> {
-    if (this.useFallback) return this.fallback.getAll();
+  private async runTxWithRetry<T>(
+    mode: IDBTransactionMode,
+    fn: (store: IDBObjectStore) => IDBRequest<T>,
+  ): Promise<T> {
     try {
-      const rows = await this.runTx<OfflineQueueItem[]>("readonly", (s) => s.getAll());
+      return await this.runTx(mode, fn);
+    } catch {
+      this.resetConnection();
+      return await this.runTx(mode, fn);
+    }
+  }
+
+  private shouldProbeRecovery(forceProbe: boolean): boolean {
+    if (!this.useFallback) return false;
+    if (forceProbe) return true;
+    return this.nowFn() - this.lastProbeAt >= this.probeCooldownMs;
+  }
+
+  private async tryRecover(options?: { migrateFallback?: boolean }): Promise<boolean> {
+    this.lastProbeAt = this.nowFn();
+    this.resetConnection();
+    try {
+      // Probe read transaction to verify IndexedDB is healthy again
+      await this.runTx<OfflineQueueItem[]>("readonly", (s) => s.getAll());
+      if (options?.migrateFallback !== false) {
+        const buffered = await this.fallback.getAll();
+        for (const item of buffered) {
+          await this.runTx<IDBValidKey>("readwrite", (s) => s.put(item));
+        }
+        await this.fallback.clearAll();
+      } else {
+        await this.fallback.clearAll();
+      }
+      this.setFallbackMode(false);
+      return true;
+    } catch {
+      this.resetConnection();
+      return false;
+    }
+  }
+
+  async getAll(): Promise<OfflineQueueItem[]> {
+    if (this.useFallback) {
+      if (this.shouldProbeRecovery(false)) {
+        const recovered = await this.tryRecover();
+        if (!recovered) {
+          return this.fallback.getAll();
+        }
+      } else {
+        return this.fallback.getAll();
+      }
+    }
+    try {
+      const rows = await this.runTxWithRetry<OfflineQueueItem[]>("readonly", (s) => s.getAll());
       return Array.isArray(rows) ? rows : [];
     } catch {
-      this.useFallback = true;
+      this.resetConnection();
+      this.setFallbackMode(true);
       return this.fallback.getAll();
     }
   }
 
   async put(item: OfflineQueueItem): Promise<void> {
-    if (this.useFallback) return this.fallback.put(item);
+    if (this.useFallback) {
+      if (this.shouldProbeRecovery(false)) {
+        const recovered = await this.tryRecover();
+        if (!recovered) {
+          await this.fallback.put(item);
+          return;
+        }
+      } else {
+        await this.fallback.put(item);
+        return;
+      }
+    }
     try {
-      await this.runTx<IDBValidKey>("readwrite", (s) => s.put(item));
+      await this.runTxWithRetry<IDBValidKey>("readwrite", (s) => s.put(item));
     } catch {
-      this.useFallback = true;
+      this.resetConnection();
+      this.setFallbackMode(true);
       await this.fallback.put(item);
     }
   }
 
   async delete(id: string): Promise<void> {
-    if (this.useFallback) return this.fallback.delete(id);
+    if (this.useFallback) {
+      if (this.shouldProbeRecovery(false)) {
+        const recovered = await this.tryRecover();
+        if (!recovered) {
+          await this.fallback.delete(id);
+          return;
+        }
+      } else {
+        await this.fallback.delete(id);
+        return;
+      }
+    }
     try {
-      await this.runTx<undefined>("readwrite", (s) => s.delete(id));
+      await this.runTxWithRetry<undefined>("readwrite", (s) => s.delete(id));
     } catch {
-      this.useFallback = true;
+      this.resetConnection();
+      this.setFallbackMode(true);
       await this.fallback.delete(id);
     }
   }
 
   async clearAll(): Promise<void> {
-    if (this.useFallback) return this.fallback.clearAll();
+    if (this.useFallback) {
+      if (this.shouldProbeRecovery(false)) {
+        const recovered = await this.tryRecover({ migrateFallback: false });
+        if (!recovered) {
+          await this.fallback.clearAll();
+          return;
+        }
+      } else {
+        await this.fallback.clearAll();
+        return;
+      }
+    }
     try {
-      await this.runTx<undefined>("readwrite", (s) => s.clear());
+      await this.runTxWithRetry<undefined>("readwrite", (s) => s.clear());
+      await this.fallback.clearAll();
     } catch {
-      this.useFallback = true;
+      this.resetConnection();
+      this.setFallbackMode(true);
       await this.fallback.clearAll();
     }
   }
@@ -261,7 +503,8 @@ export class OfflineWriteQueueManager {
   private lastSyncedCount = 0;
   private lastSyncedAt: string | null = null;
   private listeners = new Set<QueueListener>();
-  private replayPromise: Promise<void> | null = null;
+  private replayPromise: Promise<OfflineReplayResult> | null = null;
+  private replayRequested = false;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private initializedListeners = false;
 
@@ -271,10 +514,17 @@ export class OfflineWriteQueueManager {
     nowFn?: () => number;
     sleepFn?: (ms: number) => Promise<void>;
   }) {
-    this.storage = opts?.storage ?? new IndexedDBOfflineQueueStorage();
+    this.nowFn = opts?.nowFn ?? (() => Date.now());
+    this.storage =
+      opts?.storage ??
+      new IndexedDBOfflineQueueStorage({
+        nowFn: this.nowFn,
+        onStatusChange: () => {
+          this.emit();
+        },
+      });
     this.fetcher =
       opts?.fetcher ?? ((input, init) => fetch(input, init));
-    this.nowFn = opts?.nowFn ?? (() => Date.now());
     this.sleepFn =
       opts?.sleepFn ??
       ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -316,6 +566,10 @@ export class OfflineWriteQueueManager {
         pausedAuthCount++;
       } else if (item.status === "paused_conflict") pausedCount++;
     }
+    const storageStatus = this.storage.getStorageStatus?.() ?? {
+      mode: "indexeddb" as const,
+      warning: null,
+    };
     return {
       scope: this.scope ? { ...this.scope } : null,
       items: this.items.map((item) => ({ ...item })),
@@ -326,6 +580,8 @@ export class OfflineWriteQueueManager {
       isSyncing: this.isSyncing,
       lastSyncedCount: this.lastSyncedCount,
       lastSyncedAt: this.lastSyncedAt,
+      storageMode: storageStatus.mode,
+      storageWarning: storageStatus.warning,
     };
   }
 
@@ -451,6 +707,9 @@ export class OfflineWriteQueueManager {
 
     await this.storage.put(entry);
     await this.reloadScopedItems();
+    if (this.replayPromise) {
+      this.replayRequested = true;
+    }
     return entry;
   }
 
@@ -459,17 +718,92 @@ export class OfflineWriteQueueManager {
     await this.reloadScopedItems();
   }
 
-  async retryItem(id: string): Promise<void> {
+  async retryItem(id: string): Promise<OfflineRetryItemResult> {
+    if (!this.scope) {
+      return {
+        itemId: id,
+        dispatched: false,
+        outcome: "no_scope",
+        replay: null,
+      };
+    }
     const target = this.items.find((item) => item.id === id);
-    if (!target) return;
-    target.status = "queued";
-    target.retryCount = 0;
-    target.lastError = undefined;
-    target.lastStatus = undefined;
-    target.updatedAt = new Date(this.nowFn()).toISOString();
-    await this.storage.put(target);
-    await this.reloadScopedItems();
-    await this.replayQueue();
+    if (!target) {
+      return {
+        itemId: id,
+        dispatched: false,
+        outcome: "not_found",
+        replay: null,
+      };
+    }
+
+    if (target.status !== "syncing") {
+      target.status = "queued";
+      target.retryCount = 0;
+      target.lastError = undefined;
+      target.lastStatus = undefined;
+      target.updatedAt = new Date(this.nowFn()).toISOString();
+      await this.storage.put(target);
+      await this.reloadScopedItems();
+    }
+
+    if (!this.isBrowserOnline()) {
+      return {
+        itemId: id,
+        dispatched: false,
+        outcome: "queued_offline",
+        replay: null,
+      };
+    }
+
+    const replay = await this.replayQueue();
+    const after = this.items.find((item) => item.id === id);
+    if (!after) {
+      return {
+        itemId: id,
+        dispatched: true,
+        outcome: "synced",
+        replay,
+      };
+    }
+    if (after.status === "paused_auth") {
+      return {
+        itemId: id,
+        dispatched: true,
+        outcome: "paused_auth",
+        lastError: after.lastError,
+        lastStatus: after.lastStatus,
+        replay,
+      };
+    }
+    if (after.status === "paused_conflict") {
+      return {
+        itemId: id,
+        dispatched: true,
+        outcome: "paused_conflict",
+        lastError: after.lastError,
+        lastStatus: after.lastStatus,
+        replay,
+      };
+    }
+    if (after.status === "failed") {
+      return {
+        itemId: id,
+        dispatched: true,
+        outcome: "failed",
+        lastError: after.lastError,
+        lastStatus: after.lastStatus,
+        replay,
+      };
+    }
+    return {
+      itemId: id,
+      dispatched: replay.dispatched,
+      outcome: "queued_retry_scheduled",
+      lastError: after.lastError,
+      lastStatus: after.lastStatus,
+      replay,
+    };
   }
 
   /**
@@ -500,6 +834,7 @@ export class OfflineWriteQueueManager {
 
   async clearAllQueues(): Promise<void> {
     this.clearRetryTimer();
+    this.replayRequested = false;
     await this.storage.clearAll();
     this.items = [];
     this.isSyncing = false;
@@ -508,9 +843,56 @@ export class OfflineWriteQueueManager {
     this.emit();
   }
 
-  async replayQueue(): Promise<void> {
-    if (!this.scope) return;
-    if (this.replayPromise) return this.replayPromise;
+  async replayQueue(): Promise<OfflineReplayResult> {
+    if (!this.scope) {
+      return {
+        dispatched: false,
+        joinedInFlight: false,
+        syncedCount: 0,
+        failedCount: 0,
+        pausedAuthCount: 0,
+        pausedConflictCount: 0,
+        remainingQueuedCount: 0,
+        skippedReason: "no_scope",
+      };
+    }
+    if (!this.isBrowserOnline()) {
+      return {
+        dispatched: false,
+        joinedInFlight: false,
+        syncedCount: 0,
+        failedCount: 0,
+        pausedAuthCount: 0,
+        pausedConflictCount: 0,
+        remainingQueuedCount: this.items.filter((i) => i.status === "queued").length,
+        skippedReason: "offline",
+      };
+    }
+    if (this.replayPromise) {
+      this.replayRequested = true;
+      const joinedResult = await this.replayPromise;
+      if (
+        this.replayRequested &&
+        this.scope &&
+        this.isBrowserOnline() &&
+        this.items.some((entry) => entry.status === "queued")
+      ) {
+        const followUp = await this.replayQueue();
+        return {
+          dispatched: joinedResult.dispatched || followUp.dispatched,
+          joinedInFlight: true,
+          syncedCount: joinedResult.syncedCount + followUp.syncedCount,
+          failedCount: joinedResult.failedCount + followUp.failedCount,
+          pausedAuthCount: joinedResult.pausedAuthCount + followUp.pausedAuthCount,
+          pausedConflictCount: joinedResult.pausedConflictCount + followUp.pausedConflictCount,
+          remainingQueuedCount: followUp.remainingQueuedCount,
+        };
+      }
+      return {
+        ...joinedResult,
+        joinedInFlight: true,
+      };
+    }
 
     this.replayPromise = this.runReplayLoop().finally(() => {
       this.replayPromise = null;
@@ -518,32 +900,87 @@ export class OfflineWriteQueueManager {
     return this.replayPromise;
   }
 
-  private async runReplayLoop(): Promise<void> {
-    if (!this.scope) return;
+  private async runReplayLoop(): Promise<OfflineReplayResult> {
+    if (!this.scope) {
+      return {
+        dispatched: false,
+        joinedInFlight: false,
+        syncedCount: 0,
+        failedCount: 0,
+        pausedAuthCount: 0,
+        pausedConflictCount: 0,
+        remainingQueuedCount: 0,
+        skippedReason: "no_scope",
+      };
+    }
+    if (!this.isBrowserOnline()) {
+      return {
+        dispatched: false,
+        joinedInFlight: false,
+        syncedCount: 0,
+        failedCount: 0,
+        pausedAuthCount: 0,
+        pausedConflictCount: 0,
+        remainingQueuedCount: this.items.filter((i) => i.status === "queued").length,
+        skippedReason: "offline",
+      };
+    }
+
     const scopeKeyAtStart = buildOfflineQueueScopeKey(this.scope);
+    this.replayRequested = false;
 
     await this.reloadScopedItems();
-    const queued = this.items.filter((item) => item.status === "queued");
-    if (queued.length === 0) return;
+    if (!this.items.some((item) => item.status === "queued")) {
+      return {
+        dispatched: false,
+        joinedInFlight: false,
+        syncedCount: 0,
+        failedCount: 0,
+        pausedAuthCount: 0,
+        pausedConflictCount: 0,
+        remainingQueuedCount: 0,
+        skippedReason: "empty",
+      };
+    }
 
     this.clearRetryTimer();
     this.isSyncing = true;
     this.emit();
 
+    let attemptedCount = 0;
     let syncedThisRun = 0;
+    let failedThisRun = 0;
+    let pausedAuthThisRun = 0;
+    let pausedConflictThisRun = 0;
     let shouldScheduleRetry = false;
     let nextDelayMs = OFFLINE_RETRY_BASE_DELAY_MS;
+    let aborted = false;
 
     try {
-      for (const item of queued) {
+      while (!aborted) {
         // Abort immediately if user switched accounts or logged out mid-replay
         if (!this.scope || buildOfflineQueueScopeKey(this.scope) !== scopeKeyAtStart) {
+          aborted = true;
           break;
         }
         if (!this.isBrowserOnline()) {
+          aborted = true;
           break;
         }
 
+        // Dynamically read the next earliest queued item instead of using a stale snapshot
+        await this.reloadScopedItems();
+        const item = this.items.find((entry) => entry.status === "queued");
+        if (!item) {
+          if (this.replayRequested) {
+            this.replayRequested = false;
+            continue;
+          }
+          break;
+        }
+        this.replayRequested = false;
+
+        attemptedCount += 1;
         item.status = "syncing";
         item.updatedAt = new Date(this.nowFn()).toISOString();
         await this.storage.put(item);
@@ -567,6 +1004,7 @@ export class OfflineWriteQueueManager {
           item.updatedAt = new Date(this.nowFn()).toISOString();
           if (item.retryCount >= MAX_OFFLINE_AUTO_RETRIES) {
             item.status = "failed";
+            failedThisRun += 1;
             if (!isAbortLikeError(err)) {
               reportApiError({
                 path: `${API_BASE}${item.path}`,
@@ -587,6 +1025,7 @@ export class OfflineWriteQueueManager {
           await this.storage.put(item);
           await this.reloadScopedItems();
           // Preserve strict FIFO ordering on transient network outage
+          aborted = true;
           break;
         }
 
@@ -603,18 +1042,21 @@ export class OfflineWriteQueueManager {
         item.updatedAt = new Date(this.nowFn()).toISOString();
 
         if (response.status === 401) {
-          // Pause item without dropping user input; user must re-authenticate and retry
+          // Pause item without dropping user input and short-circuit remaining queued items
           item.status = "paused_auth";
           item.lastError = "登录态已失效（401），请原位重新登录后自动续传，已为您保留本地内容";
+          pausedAuthThisRun += 1;
           await this.storage.put(item);
           await this.reloadScopedItems();
-          continue;
+          aborted = true;
+          break;
         }
 
         if (response.status === 409) {
           // Pause item on server conflict without silently discarding
           item.status = "paused_conflict";
           item.lastError = errorText || "服务端数据已变更产生冲突（409），请核对后重试或取消";
+          pausedConflictThisRun += 1;
           await this.storage.put(item);
           await this.reloadScopedItems();
           continue;
@@ -625,6 +1067,7 @@ export class OfflineWriteQueueManager {
           item.lastError = errorText || `服务端暂时繁忙（HTTP ${response.status}）`;
           if (item.retryCount >= MAX_OFFLINE_AUTO_RETRIES) {
             item.status = "failed";
+            failedThisRun += 1;
           } else {
             item.status = "queued";
             shouldScheduleRetry = true;
@@ -651,17 +1094,22 @@ export class OfflineWriteQueueManager {
           if (item.status === "queued") {
             await this.sleepFn(Math.min(nextDelayMs, 50));
           }
+          aborted = true;
           break;
         }
 
         // Other 4xx client errors: preserve item as failed for user inspection
         item.status = "failed";
         item.lastError = errorText || `同步失败（HTTP ${response.status}）`;
+        failedThisRun += 1;
         await this.storage.put(item);
         await this.reloadScopedItems();
       }
     } finally {
       this.isSyncing = false;
+      if (aborted) {
+        this.replayRequested = false;
+      }
       if (syncedThisRun > 0) {
         this.lastSyncedCount = syncedThisRun;
         this.lastSyncedAt = new Date(this.nowFn()).toISOString();
@@ -675,6 +1123,16 @@ export class OfflineWriteQueueManager {
         }, nextDelayMs);
       }
     }
+
+    return {
+      dispatched: attemptedCount > 0,
+      joinedInFlight: false,
+      syncedCount: syncedThisRun,
+      failedCount: failedThisRun,
+      pausedAuthCount: pausedAuthThisRun,
+      pausedConflictCount: pausedConflictThisRun,
+      remainingQueuedCount: this.items.filter((entry) => entry.status === "queued").length,
+    };
   }
 
   private dispatchSyncedEvent(item: OfflineQueueItem): void {
@@ -717,6 +1175,173 @@ async function extractResponseErrorMessage(response: Response): Promise<string> 
   } catch {
     return "";
   }
+}
+
+export function formatOfflineQueuePayload(
+  item: Pick<OfflineQueueItem, "category" | "body" | "label">,
+): FormattedOfflinePayload {
+  const rawBody = (item.body ?? "").trim();
+  if (!rawBody) {
+    return {
+      copyText: "",
+      fields: [],
+      rawFormatted: "（无暂存正文）",
+      parsedStructured: false,
+    };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawBody);
+  } catch {
+    return {
+      copyText: rawBody,
+      fields: [{ label: "原始内容", value: rawBody }],
+      rawFormatted: rawBody,
+      parsedStructured: false,
+    };
+  }
+
+  const rawFormatted = JSON.stringify(parsed, null, 2);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return {
+      copyText: rawFormatted,
+      fields: [{ label: "原始内容", value: rawFormatted }],
+      rawFormatted,
+      parsedStructured: false,
+    };
+  }
+
+  const data = parsed as Record<string, unknown>;
+  const fields: Array<{ label: string; value: string }> = [];
+
+  if (item.category === "grading") {
+    if (typeof data.score === "number" && Number.isFinite(data.score)) {
+      fields.push({ label: "分数", value: String(data.score) });
+    }
+    if (typeof data.status === "string" && data.status.trim()) {
+      const statusMap: Record<string, string> = {
+        graded: "已批改",
+        excused: "免考/请假",
+        pending: "待批改",
+      };
+      fields.push({
+        label: "状态",
+        value: statusMap[data.status] ?? data.status.trim(),
+      });
+    } else if (data.excused === true) {
+      fields.push({ label: "状态", value: "免考/请假" });
+    }
+    if (typeof data.feedback === "string" && data.feedback.trim()) {
+      fields.push({ label: "批改评语", value: data.feedback.trim() });
+    }
+    if (typeof data.gradeNote === "string" && data.gradeNote.trim()) {
+      fields.push({ label: "成绩备注", value: data.gradeNote.trim() });
+    }
+    if (Array.isArray(data.rubricScores) && data.rubricScores.length > 0) {
+      const lines = data.rubricScores
+        .map((entry, idx) => {
+          if (!entry || typeof entry !== "object") return null;
+          const r = entry as Record<string, unknown>;
+          const name =
+            (typeof r.criterion === "string" && r.criterion.trim()) ||
+            (typeof r.criterionId === "string" && r.criterionId.trim()) ||
+            `评分项 ${idx + 1}`;
+          const score = typeof r.score === "number" ? `${r.score} 分` : "";
+          const note = typeof r.comment === "string" && r.comment.trim() ? `（${r.comment.trim()}）` : "";
+          return `${name}${score ? `：${score}` : ""}${note}`;
+        })
+        .filter((line): line is string => Boolean(line));
+      if (lines.length > 0) {
+        fields.push({ label: "评分细则", value: lines.join("\n") });
+      }
+    }
+    if (Array.isArray(data.questionScores) && data.questionScores.length > 0) {
+      const lines = data.questionScores
+        .map((entry, idx) => {
+          if (!entry || typeof entry !== "object") return null;
+          const q = entry as Record<string, unknown>;
+          const qid =
+            (typeof q.questionId === "string" && q.questionId.trim()) || `第 ${idx + 1} 题`;
+          const score = typeof q.score === "number" ? `${q.score} 分` : "";
+          const comment =
+            typeof q.comment === "string" && q.comment.trim() ? `（${q.comment.trim()}）` : "";
+          return `${qid}${score ? `：${score}` : ""}${comment}`;
+        })
+        .filter((line): line is string => Boolean(line));
+      if (lines.length > 0) {
+        fields.push({ label: "分题得分", value: lines.join("\n") });
+      }
+    }
+  } else if (item.category === "submission") {
+    if (typeof data.content === "string" && data.content.trim()) {
+      fields.push({ label: "作业正文", value: data.content.trim() });
+    }
+    if (Array.isArray(data.quizAnswers) && data.quizAnswers.length > 0) {
+      const lines = data.quizAnswers
+        .map((entry, idx) => {
+          if (!entry || typeof entry !== "object") return null;
+          const a = entry as Record<string, unknown>;
+          const qid =
+            (typeof a.questionId === "string" && a.questionId.trim()) || `第 ${idx + 1} 题`;
+          const ans = typeof a.answer === "string" ? a.answer.trim() : String(a.answer ?? "");
+          return ans ? `${qid}：${ans}` : null;
+        })
+        .filter((line): line is string => Boolean(line));
+      if (lines.length > 0) {
+        fields.push({ label: "分题作答", value: lines.join("\n") });
+      }
+    }
+    const attachmentCount = Array.isArray(data.attachmentKeys)
+      ? data.attachmentKeys.length
+      : typeof data.attachmentKey === "string" && data.attachmentKey.trim()
+        ? 1
+        : 0;
+    if (attachmentCount > 0) {
+      fields.push({ label: "附件", value: `已附带 ${attachmentCount} 个附件` });
+    }
+  } else if (item.category === "message") {
+    if (typeof data.subject === "string" && data.subject.trim()) {
+      fields.push({ label: "消息主题", value: data.subject.trim() });
+    }
+    const bodyText =
+      (typeof data.body === "string" && data.body.trim()) ||
+      (typeof data.content === "string" && data.content.trim()) ||
+      "";
+    if (bodyText) {
+      fields.push({ label: "消息正文", value: bodyText });
+    }
+    if (typeof data.scheduledAt === "string" && data.scheduledAt.trim()) {
+      fields.push({ label: "定时发送", value: data.scheduledAt.trim() });
+    }
+    if (typeof data.attachmentName === "string" && data.attachmentName.trim()) {
+      fields.push({ label: "附件名称", value: data.attachmentName.trim() });
+    }
+  }
+
+  if (fields.length === 0) {
+    return {
+      copyText: rawFormatted,
+      fields: [{ label: "暂存内容", value: rawFormatted }],
+      rawFormatted,
+      parsedStructured: false,
+    };
+  }
+
+  const copyText =
+    fields.length === 1 &&
+    (fields[0].label === "作业正文" ||
+      fields[0].label === "消息正文" ||
+      fields[0].label === "批改评语")
+      ? fields[0].value
+      : fields.map((f) => `${f.label}：${f.value}`).join("\n");
+
+  return {
+    copyText,
+    fields,
+    rawFormatted,
+    parsedStructured: true,
+  };
 }
 
 export const offlineWriteQueue = new OfflineWriteQueueManager();
