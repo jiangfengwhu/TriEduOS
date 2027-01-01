@@ -544,6 +544,9 @@ func (s *BillingService) StartScheduledPlanSettlementLoop(ctx context.Context, i
 		}
 	}), func() {
 		defer close(done)
+		if _, err := s.SanitizeInvalidScheduledPlanChanges(loopCtx); err != nil {
+			slog.WarnContext(loopCtx, "billing_invalid_scheduled_plan_sanitize_failed", slog.String("error", err.Error()))
+		}
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
@@ -1616,26 +1619,24 @@ func (s *BillingService) SchedulePlanChange(
 		if !ok {
 			return nil, apierror.BadRequest("INVALID_PLAN_CODE", "不支持的目标套餐档位")
 		}
-		if planTierRank(code) > planTierRank(currentPlan.PlanCode) {
-			return nil, apierror.BadRequest("PLAN_UPGRADE_REQUIRES_CHECKOUT", "升级至更高档位请通过结账流程立即按日折算生效")
-		}
 		targetTierPtr = &code
 		if code == "free" {
 			freeSeats := tier.MaxAllowedSeats
 			targetSeatPtr = &freeSeats
-		} else if req.TargetSeatLimit != nil {
-			seats := *req.TargetSeatLimit
-			if seats < tier.MinSeats || seats > tier.MaxAllowedSeats {
-				return nil, apierror.BadRequest("INVALID_SEAT_COUNT", fmt.Sprintf("%s 席位数需在 %d 至 %d 之间", tier.PlanName, tier.MinSeats, tier.MaxAllowedSeats))
+		} else {
+			effectiveSeats, effectiveCycle, verr := repository.ValidateScheduledPaidDowngrade(
+				currentPlan.PlanCode,
+				currentPlan.MaxSeats,
+				currentPlan.BillingCycle,
+				code,
+				req.TargetSeatLimit,
+				req.TargetBillingCycle,
+			)
+			if verr != nil {
+				return nil, apierror.BadRequest(verr.Code, verr.Message)
 			}
-			targetSeatPtr = &seats
-		}
-		if req.TargetBillingCycle != nil && strings.TrimSpace(*req.TargetBillingCycle) != "" {
-			c := strings.TrimSpace(*req.TargetBillingCycle)
-			if c != "annual" {
-				c = "monthly"
-			}
-			targetCyclePtr = &c
+			targetSeatPtr = &effectiveSeats
+			targetCyclePtr = &effectiveCycle
 		}
 	}
 
@@ -1664,10 +1665,11 @@ func (s *BillingService) SchedulePlanChange(
 			ResourceType: "school_plan",
 			ResourceID:   schoolID,
 			AfterSnapshot: map[string]any{
-				"cancelAtPeriodEnd":  updated.CancelAtPeriodEnd,
-				"scheduledPlanTier":  updated.ScheduledPlanTier,
-				"scheduledSeatLimit": updated.ScheduledSeatLimit,
-				"currentPeriodEnd":   updated.CurrentPeriodEnd,
+				"cancelAtPeriodEnd":     updated.CancelAtPeriodEnd,
+				"scheduledPlanTier":     updated.ScheduledPlanTier,
+				"scheduledSeatLimit":    updated.ScheduledSeatLimit,
+				"scheduledBillingCycle": updated.ScheduledBillingCycle,
+				"currentPeriodEnd":      updated.CurrentPeriodEnd,
 			},
 		})
 	}
@@ -1707,7 +1709,40 @@ func (s *BillingService) RevokeScheduledPlanChange(
 	return updated, nil
 }
 
-// ProcessDueScheduledPlanChanges 执行到期预约变更结算（降级后不破坏存量师生登录与只读教学）。
+// SanitizeInvalidScheduledPlanChanges 清理存量非法预约变更记录（保留当前已付费周期权益）并写入审计日志。
+func (s *BillingService) SanitizeInvalidScheduledPlanChanges(ctx context.Context) ([]repository.SanitizedScheduledPlanChange, error) {
+	if s == nil || s.store == nil {
+		return nil, nil
+	}
+	sanitized, err := s.store.SanitizeInvalidScheduledPlanChanges(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range sanitized {
+		if s.auditSvc != nil {
+			_ = s.auditSvc.Record(ctx, AuditRecordInput{
+				SchoolID:     item.SchoolID,
+				ActorID:      "billing_scheduler",
+				ActorRole:    "system",
+				Action:       "billing.invalid_scheduled_plan_change_cleared",
+				ResourceType: "school_plan",
+				ResourceID:   item.SchoolID,
+				AfterSnapshot: map[string]any{
+					"currentPlanCode":       item.CurrentPlanCode,
+					"currentMaxSeats":       item.CurrentMaxSeats,
+					"currentBillingCycle":   item.CurrentBillingCycle,
+					"invalidTargetPlanCode": item.InvalidTargetPlanCode,
+					"invalidTargetSeats":    item.InvalidTargetSeats,
+					"invalidTargetCycle":    item.InvalidTargetCycle,
+					"reason":                item.Reason,
+				},
+			})
+		}
+	}
+	return sanitized, nil
+}
+
+// ProcessDueScheduledPlanChanges 执行到期预约变更结算（降级后不破坏存量师生登录与只读教学，严禁无订单免费续期）。
 func (s *BillingService) ProcessDueScheduledPlanChanges(ctx context.Context) ([]repository.AppliedScheduledPlanChange, error) {
 	if s == nil || s.store == nil {
 		return nil, nil
@@ -1721,18 +1756,38 @@ func (s *BillingService) ProcessDueScheduledPlanChanges(ctx context.Context) ([]
 			s.onQuotaChanged(item.SchoolID)
 		}
 		if s.auditSvc != nil {
+			action := "billing.scheduled_plan_change_applied"
+			switch item.Outcome {
+			case "pending_renewal_order_created":
+				action = "billing.scheduled_plan_renewal_order_created"
+			case "invalid_schedule_rejected":
+				action = "billing.scheduled_plan_invalid_rejected"
+			}
+			snapshot := map[string]any{
+				"fromPlanCode": item.FromPlanCode,
+				"toPlanCode":   item.ToPlanCode,
+				"maxSeats":     item.MaxSeats,
+				"outcome":      item.Outcome,
+			}
+			if item.RenewalOrderID != "" {
+				snapshot["renewalOrderId"] = item.RenewalOrderID
+				snapshot["renewalOrderNo"] = item.RenewalOrderNo
+				snapshot["renewalPlanCode"] = item.RenewalPlanCode
+				snapshot["renewalSeatCount"] = item.RenewalSeatCount
+				snapshot["renewalBillingCycle"] = item.RenewalBillingCycle
+				snapshot["renewalTotalCents"] = item.RenewalTotalCents
+			}
+			if item.RejectionReason != "" {
+				snapshot["rejectionReason"] = item.RejectionReason
+			}
 			_ = s.auditSvc.Record(ctx, AuditRecordInput{
-				SchoolID:     item.SchoolID,
-				ActorID:      "billing_scheduler",
-				ActorRole:    "system",
-				Action:       "billing.scheduled_plan_change_applied",
-				ResourceType: "school_plan",
-				ResourceID:   item.SchoolID,
-				AfterSnapshot: map[string]any{
-					"fromPlanCode": item.FromPlanCode,
-					"toPlanCode":   item.ToPlanCode,
-					"maxSeats":     item.MaxSeats,
-				},
+				SchoolID:      item.SchoolID,
+				ActorID:       "billing_scheduler",
+				ActorRole:     "system",
+				Action:        action,
+				ResourceType:  "school_plan",
+				ResourceID:    item.SchoolID,
+				AfterSnapshot: snapshot,
 			})
 		}
 	}

@@ -523,6 +523,10 @@ func (m *memBillingStore) ApplyDueScheduledPlanChanges(_ context.Context, now ti
 	return applied, nil
 }
 
+func (m *memBillingStore) SanitizeInvalidScheduledPlanChanges(_ context.Context) ([]repository.SanitizedScheduledPlanChange, error) {
+	return nil, nil
+}
+
 func (m *memBillingStore) UpdateOrderCheckoutSession(_ context.Context, schoolID, orderID, provider, providerTradeNo, checkoutURL string) (*repository.SchoolBillingOrder, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1125,6 +1129,21 @@ func TestSchoolBillingDualTrackAndFamilyAIPacksClosedLoop(t *testing.T) {
 	r.ServeHTTP(wPreview, reqPreview)
 	if wPreview.Code != http.StatusOK || !bytes.Contains(wPreview.Body.Bytes(), []byte("prorationCreditCents")) {
 		t.Fatalf("POST preview status=%d body=%s", wPreview.Code, wPreview.Body.String())
+	}
+
+	// 预约期末变更拦截非法扩容与同档位免费续期（400）
+	for _, payload := range []string{
+		`{"cancelAtPeriodEnd":true,"targetPlanCode":"campus_pro","targetSeatLimit":50000}`,
+		`{"cancelAtPeriodEnd":true,"targetPlanCode":"campus_pro","targetSeatLimit":1000}`,
+	} {
+		reqBad := httptest.NewRequest(http.MethodPost, "/api/admin/ai/plan/schedule-change", bytes.NewBufferString(payload))
+		reqBad.Header.Set("Authorization", adminABearer)
+		reqBad.Header.Set("Content-Type", "application/json")
+		wBad := httptest.NewRecorder()
+		r.ServeHTTP(wBad, reqBad)
+		if wBad.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for invalid schedule-change payload %s, got status=%d body=%s", payload, wBad.Code, wBad.Body.String())
+		}
 	}
 
 	// 预约期末降级 + 撤销
