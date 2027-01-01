@@ -1,12 +1,31 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { act, createElement, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   computePdfTextHighlightRects,
   computeScaledImageLayoutSize,
   findAllPdfPageMatches,
 } from "@/features/shared/document-preview-utils";
-import { WEB_PREVIEW_LOAD_TIMEOUT_MS } from "@/features/shared/InAppWebPreviewDialog";
+
+vi.mock("@/components/ui/dialog", () => ({
+  Dialog: ({ open, children }: { open?: boolean; children?: ReactNode }) =>
+    open ? createElement("div", { "data-mock-dialog": "open" }, children) : null,
+  DialogContent: ({ children, ...rest }: Record<string, unknown> & { children?: ReactNode }) =>
+    createElement("div", { role: "dialog", ...rest }, children),
+  DialogHeader: ({ children, ...rest }: Record<string, unknown> & { children?: ReactNode }) =>
+    createElement("div", rest, children),
+  DialogTitle: ({ children, ...rest }: Record<string, unknown> & { children?: ReactNode }) =>
+    createElement("h2", rest, children),
+  DialogDescription: ({ children, ...rest }: Record<string, unknown> & { children?: ReactNode }) =>
+    createElement("p", rest, children),
+}));
+
+import {
+  InAppWebPreviewDialog,
+  WEB_PREVIEW_LOAD_TIMEOUT_MS,
+} from "@/features/shared/InAppWebPreviewDialog";
 
 const ROOT = resolve(import.meta.dirname, "..");
 
@@ -118,6 +137,252 @@ describe("放宽 HTTPS 内嵌策略并全面加固站内预览与 PDF 阅读器"
   });
 
   describe("2. 站内网页预览弹窗 8 秒超时诊断与零外跳守卫", () => {
+    class MiniNode {
+      nodeType: number;
+      parentNode: MiniNode | null = null;
+      childNodes: MiniNode[] = [];
+      ownerDocument: MiniDocument;
+      constructor(nodeType: number, ownerDocument: MiniDocument) {
+        this.nodeType = nodeType;
+        this.ownerDocument = ownerDocument;
+      }
+      get firstChild(): MiniNode | null {
+        return this.childNodes[0] ?? null;
+      }
+      get nextSibling(): MiniNode | null {
+        if (!this.parentNode) return null;
+        const idx = this.parentNode.childNodes.indexOf(this);
+        return idx >= 0 && idx + 1 < this.parentNode.childNodes.length
+          ? this.parentNode.childNodes[idx + 1]
+          : null;
+      }
+      appendChild(child: MiniNode): MiniNode {
+        if (child.parentNode) child.parentNode.removeChild(child);
+        child.parentNode = this;
+        this.childNodes.push(child);
+        return child;
+      }
+      insertBefore(newNode: MiniNode, refNode: MiniNode | null): MiniNode {
+        if (!refNode) return this.appendChild(newNode);
+        if (newNode.parentNode) newNode.parentNode.removeChild(newNode);
+        const idx = this.childNodes.indexOf(refNode);
+        newNode.parentNode = this;
+        if (idx === -1) this.childNodes.push(newNode);
+        else this.childNodes.splice(idx, 0, newNode);
+        return newNode;
+      }
+      removeChild(child: MiniNode): MiniNode {
+        const idx = this.childNodes.indexOf(child);
+        if (idx >= 0) {
+          this.childNodes.splice(idx, 1);
+          child.parentNode = null;
+        }
+        return child;
+      }
+    }
+
+    class MiniText extends MiniNode {
+      private _text: string;
+      constructor(text: string, ownerDocument: MiniDocument) {
+        super(3, ownerDocument);
+        this._text = text;
+      }
+      get nodeValue(): string {
+        return this._text;
+      }
+      set nodeValue(val: string) {
+        this._text = String(val ?? "");
+      }
+      get textContent(): string {
+        return this._text;
+      }
+      set textContent(val: string) {
+        this._text = String(val ?? "");
+      }
+    }
+
+    class MiniElement extends MiniNode {
+      tagName: string;
+      nodeName: string;
+      namespaceURI: string;
+      attributes = new Map<string, string>();
+      style: Record<string, unknown> = { setProperty: () => {}, removeProperty: () => {} };
+      constructor(tag: string, ownerDocument: MiniDocument, ns = "http://www.w3.org/1999/xhtml") {
+        super(1, ownerDocument);
+        this.tagName = tag.toUpperCase();
+        this.nodeName = this.tagName;
+        this.namespaceURI = ns;
+      }
+      get children(): MiniElement[] {
+        return this.childNodes.filter((c): c is MiniElement => c instanceof MiniElement);
+      }
+      get textContent(): string {
+        return this.childNodes
+          .map((c) => (c instanceof MiniText || c instanceof MiniElement ? c.textContent : ""))
+          .join("");
+      }
+      set textContent(val: string) {
+        this.childNodes = [];
+        if (val) this.appendChild(new MiniText(String(val), this.ownerDocument));
+      }
+      setAttribute(name: string, value: string): void {
+        this.attributes.set(name, String(value));
+      }
+      getAttribute(name: string): string | null {
+        return this.attributes.get(name) ?? null;
+      }
+      removeAttribute(name: string): void {
+        this.attributes.delete(name);
+      }
+      getBoundingClientRect() {
+        return { width: 800, height: 600, top: 0, left: 0, right: 800, bottom: 600, x: 0, y: 0 };
+      }
+      closest(): MiniElement | null {
+        return null;
+      }
+      contains(other: MiniNode | null): boolean {
+        let cur = other;
+        while (cur) {
+          if (cur === this) return true;
+          cur = cur.parentNode;
+        }
+        return false;
+      }
+      addEventListener(): void {}
+      removeEventListener(): void {}
+    }
+
+    class MiniDocument {
+      nodeType = 9;
+      documentElement: MiniElement;
+      body: MiniElement;
+      head: MiniElement;
+      defaultView: unknown;
+      constructor() {
+        this.documentElement = new MiniElement("html", this);
+        this.head = new MiniElement("head", this);
+        this.body = new MiniElement("body", this);
+        this.documentElement.appendChild(this.head);
+        this.documentElement.appendChild(this.body);
+      }
+      createElement(tag: string): MiniElement {
+        return new MiniElement(tag, this);
+      }
+      createElementNS(ns: string, tag: string): MiniElement {
+        return new MiniElement(tag, this, ns);
+      }
+      createTextNode(text: string): MiniText {
+        return new MiniText(text, this);
+      }
+      createComment(text: string): MiniText {
+        const node = new MiniText(text, this);
+        node.nodeType = 8;
+        return node;
+      }
+      addEventListener(): void {}
+      removeEventListener(): void {}
+      querySelector(): MiniElement | null {
+        return null;
+      }
+      querySelectorAll(): MiniElement[] {
+        return [];
+      }
+      getElementById(): MiniElement | null {
+        return null;
+      }
+    }
+
+    function findByTestId(root: MiniElement, testId: string): MiniElement | null {
+      if (root.getAttribute("data-testid") === testId) return root;
+      for (const child of root.children) {
+        const found = findByTestId(child, testId);
+        if (found) return found;
+      }
+      return null;
+    }
+
+    let root: Root | null = null;
+    let restoreGlobals: (() => void) | null = null;
+
+    function mountMiniDom(): MiniElement {
+      const keys = [
+        "window",
+        "document",
+        "Node",
+        "Element",
+        "HTMLElement",
+        "Document",
+        "HTMLIFrameElement",
+        "ResizeObserver",
+        "IS_REACT_ACT_ENVIRONMENT",
+      ] as const;
+      const g = globalThis as Record<string, unknown>;
+      const saved: Record<string, unknown> = {};
+      for (const k of keys) saved[k] = g[k];
+
+      const doc = new MiniDocument();
+      const container = doc.createElement("div");
+      doc.body.appendChild(container);
+      const FakeIFrame = class {};
+      const fakeWindow = {
+        document: doc,
+        location: { origin: "http://localhost", pathname: "/", search: "", hash: "" },
+        Node: MiniNode,
+        Element: MiniElement,
+        HTMLElement: MiniElement,
+        HTMLIFrameElement: FakeIFrame,
+        setTimeout: (...args: Parameters<typeof setTimeout>) => globalThis.setTimeout(...args),
+        clearTimeout: (...args: Parameters<typeof clearTimeout>) => globalThis.clearTimeout(...args),
+        requestAnimationFrame: (cb: () => void) => {
+          cb();
+          return 1;
+        },
+        cancelAnimationFrame: () => {},
+        matchMedia: () => ({
+          matches: false,
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        }),
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        getComputedStyle: () => ({ getPropertyValue: () => "" }),
+      };
+      doc.defaultView = fakeWindow;
+      g.window = fakeWindow;
+      g.document = doc;
+      g.Node = MiniNode;
+      g.Element = MiniElement;
+      g.HTMLElement = MiniElement;
+      g.Document = MiniDocument;
+      g.HTMLIFrameElement = FakeIFrame;
+      g.ResizeObserver = class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      };
+      g.IS_REACT_ACT_ENVIRONMENT = true;
+
+      restoreGlobals = () => {
+        for (const k of keys) {
+          if (saved[k] === undefined) delete g[k];
+          else g[k] = saved[k];
+        }
+      };
+      return container;
+    }
+
+    afterEach(() => {
+      if (root) {
+        act(() => {
+          root?.unmount();
+        });
+        root = null;
+      }
+      restoreGlobals?.();
+      restoreGlobals = null;
+      vi.useRealTimers();
+    });
+
     it("InAppWebPreviewDialog 配置 8000ms 超时检测、onError 诊断降级卡片与重试/复制按钮", () => {
       expect(WEB_PREVIEW_LOAD_TIMEOUT_MS).toBe(8000);
       const src = readRepo("src/client/features/shared/InAppWebPreviewDialog.tsx");
@@ -129,8 +394,100 @@ describe("放宽 HTTPS 内嵌策略并全面加固站内预览与 PDF 阅读器"
       expect(src).toContain('data-testid={`${testId}-fallback-copy-btn`}');
       expect(src).toContain("刷新重试");
       expect(src).toContain("一键复制链接");
+      expect(src).toContain("一键复制支付链接");
+      expect(src).toContain("PCI-DSS");
       expect(src).not.toContain('target="_blank"');
       expect(src).not.toContain("window.open(");
+    });
+
+    it("checkout 模式支持站内支付徽章、sandbox 权限、8 秒超时与 onError 的 PCI-DSS 降级卡片", async () => {
+      vi.useFakeTimers();
+      const container = mountMiniDom();
+      root = createRoot(container as unknown as HTMLElement);
+
+      await act(async () => {
+        root!.render(
+          createElement(InAppWebPreviewDialog, {
+            open: true,
+            onOpenChange: () => {},
+            url: "https://checkout.stripe.com/c/pay/cs_live_123",
+            mode: "checkout",
+            testId: "checkout-preview-test",
+          }),
+        );
+      });
+
+      const dialog = findByTestId(container, "checkout-preview-test");
+      expect(dialog).not.toBeNull();
+      expect(dialog?.textContent).toContain("站内安全收银台");
+      expect(dialog?.textContent).toContain("站内支付");
+      expect(dialog?.textContent).toContain("正在站内加载安全收银台...");
+
+      const iframe = findByTestId(container, "checkout-preview-test-iframe");
+      expect(iframe).not.toBeNull();
+      expect(iframe?.getAttribute("sandbox")).toBe(
+        "allow-scripts allow-same-origin allow-forms allow-modals",
+      );
+
+      // 8000ms 超时后渲染 PCI-DSS 降级卡片
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(WEB_PREVIEW_LOAD_TIMEOUT_MS);
+      });
+
+      const timeoutFallback = findByTestId(container, "checkout-preview-test-fallback");
+      expect(timeoutFallback).not.toBeNull();
+      expect(timeoutFallback?.getAttribute("data-fallback-reason")).toBe("timeout");
+      expect(timeoutFallback?.textContent).toContain("PCI-DSS");
+      expect(timeoutFallback?.textContent).toContain("刷新重试");
+      expect(timeoutFallback?.textContent).toContain("一键复制支付链接");
+
+      // 点击刷新重试恢复加载状态，随后触发 iframe onError 渲染 error 降级卡片
+      const reloadBtn = findByTestId(container, "checkout-preview-test-fallback-reload-btn");
+      expect(reloadBtn).not.toBeNull();
+      const reloadPropsKey = Object.keys(reloadBtn!).find((k) => k.startsWith("__reactProps$"));
+      const reloadProps = (reloadBtn as unknown as Record<string, { onClick?: () => void }>)[
+        reloadPropsKey!
+      ];
+      await act(async () => {
+        reloadProps?.onClick?.();
+      });
+      expect(findByTestId(container, "checkout-preview-test-fallback")).toBeNull();
+
+      const reloadedIframe = findByTestId(container, "checkout-preview-test-iframe");
+      const iframePropsKey = Object.keys(reloadedIframe!).find((k) => k.startsWith("__reactProps$"));
+      const iframeProps = (reloadedIframe as unknown as Record<string, { onError?: () => void }>)[
+        iframePropsKey!
+      ];
+      await act(async () => {
+        iframeProps?.onError?.();
+      });
+
+      const errorFallback = findByTestId(container, "checkout-preview-test-fallback");
+      expect(errorFallback).not.toBeNull();
+      expect(errorFallback?.getAttribute("data-fallback-reason")).toBe("error");
+      expect(errorFallback?.textContent).toContain("PCI-DSS");
+      expect(errorFallback?.textContent).toContain("一键复制支付链接");
+    });
+
+    it("checkout 模式遇到非 http/https 协议地址时拦截 iframe 内嵌并仅提供复制链接", async () => {
+      const container = mountMiniDom();
+      root = createRoot(container as unknown as HTMLElement);
+
+      await act(async () => {
+        root!.render(
+          createElement(InAppWebPreviewDialog, {
+            open: true,
+            onOpenChange: () => {},
+            url: "javascript:alert(1)",
+            mode: "checkout",
+            testId: "checkout-unsafe-url-test",
+          }),
+        );
+      });
+
+      expect(findByTestId(container, "checkout-unsafe-url-test-iframe")).toBeNull();
+      const dialog = findByTestId(container, "checkout-unsafe-url-test");
+      expect(dialog?.textContent).toContain("暂不支持直接内嵌该协议地址");
     });
   });
 

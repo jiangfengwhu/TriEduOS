@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { AlertCircle, Check, Copy, Globe, Info, Loader2, RotateCcw, Video } from "lucide-react";
+import { AlertCircle, Check, Copy, CreditCard, Globe, Info, Loader2, RotateCcw, Video } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -10,7 +10,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 
-export type InAppWebPreviewMode = "reference" | "conference";
+export type InAppWebPreviewMode = "reference" | "conference" | "checkout";
 
 export const WEB_PREVIEW_LOAD_TIMEOUT_MS = 8000;
 
@@ -95,7 +95,12 @@ export function InAppWebPreviewDialog({
   };
 
   const resolvedTitle =
-    title?.trim() || (mode === "conference" ? "线上会议站内入口" : "站内参考内容预览");
+    title?.trim() ||
+    (mode === "conference"
+      ? "线上会议站内入口"
+      : mode === "checkout"
+        ? "站内安全收银台"
+        : "站内参考内容预览");
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -109,6 +114,8 @@ export function InAppWebPreviewDialog({
             <div className="flex min-w-0 items-center gap-2">
               {mode === "conference" ? (
                 <Video className="size-4 shrink-0 text-ink-you" />
+              ) : mode === "checkout" ? (
+                <CreditCard className="size-4 shrink-0 text-ink-you" />
               ) : (
                 <Globe className="size-4 shrink-0 text-ink-you" />
               )}
@@ -116,7 +123,7 @@ export function InAppWebPreviewDialog({
                 {resolvedTitle}
               </DialogTitle>
               <Badge variant="outline" className="shrink-0 text-xs">
-                {mode === "conference" ? "站内会议" : "站内预览"}
+                {mode === "conference" ? "站内会议" : mode === "checkout" ? "站内支付" : "站内预览"}
               </Badge>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
@@ -143,7 +150,15 @@ export function InAppWebPreviewDialog({
                   onClick={() => void handleCopyUrl()}
                 >
                   {copied ? <Check className="size-3.5 text-green" /> : <Copy className="size-3.5" />}
-                  <span>{copied ? "已复制链接" : mode === "conference" ? "复制会议链接" : "复制链接"}</span>
+                  <span>
+                    {copied
+                      ? "已复制链接"
+                      : mode === "conference"
+                        ? "复制会议链接"
+                        : mode === "checkout"
+                          ? "复制支付链接"
+                          : "复制链接"}
+                  </span>
                 </Button>
               ) : null}
             </div>
@@ -180,7 +195,13 @@ export function InAppWebPreviewDialog({
                 <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-paper-soft/80">
                   <div className="flex items-center gap-2 rounded-sm border border-line-soft bg-paper px-3.5 py-2 text-xs text-ink-soft">
                     <Loader2 className="size-4 animate-spin text-ink-you motion-reduce:animate-none" />
-                    <span>{mode === "conference" ? "正在站内连接线上会议..." : "正在站内加载网页内容..."}</span>
+                    <span>
+                      {mode === "conference"
+                        ? "正在站内连接线上会议..."
+                        : mode === "checkout"
+                          ? "正在站内加载安全收银台..."
+                          : "正在站内加载网页内容..."}
+                    </span>
                   </div>
                 </div>
               ) : null}
@@ -201,7 +222,9 @@ export function InAppWebPreviewDialog({
                     <p className="text-xs leading-relaxed text-ink-muted">
                       {mode === "conference"
                         ? `目标会议站点（${displayHost || "外部站点"}）可能配置了禁止内嵌策略（X-Frame-Options / CSP）或要求使用桌面会议客户端打开。您可以刷新重试，或一键复制会议链接至客户端加入。`
-                        : `目标站点（${displayHost || "外部站点"}）可能配置了禁止 iframe 内嵌策略（X-Frame-Options / CSP frame-ancestors）或当前网络连接较慢。您可以点击刷新重试，或一键复制链接查看。`}
+                        : mode === "checkout"
+                          ? `支付网关（${displayHost || "外部支付站点"}）可能基于 PCI-DSS 安全策略限制 iframe 内嵌（X-Frame-Options / CSP frame-ancestors），或当前网络连接较慢。您可以点击「刷新重试」，或「一键复制支付链接」后继续完成支付，支付完成后系统将自动同步订单状态。`
+                          : `目标站点（${displayHost || "外部站点"}）可能配置了禁止 iframe 内嵌策略（X-Frame-Options / CSP frame-ancestors）或当前网络连接较慢。您可以点击刷新重试，或一键复制链接查看。`}
                     </p>
                     <p className="break-all rounded-sm border border-line-soft bg-paper px-2.5 py-1.5 font-mono text-xs text-ink-soft">
                       {resolvedUrl}
@@ -227,7 +250,13 @@ export function InAppWebPreviewDialog({
                     >
                       {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
                       <span>
-                        {copied ? "已复制链接" : mode === "conference" ? "一键复制会议链接" : "一键复制链接"}
+                        {copied
+                          ? "已复制链接"
+                          : mode === "conference"
+                            ? "一键复制会议链接"
+                            : mode === "checkout"
+                              ? "一键复制支付链接"
+                              : "一键复制链接"}
                       </span>
                     </Button>
                   </div>
@@ -246,7 +275,7 @@ export function InAppWebPreviewDialog({
                     : "fullscreen"
                 }
                 sandbox={
-                  mode === "conference"
+                  mode === "conference" || mode === "checkout"
                     ? "allow-scripts allow-same-origin allow-forms allow-modals"
                     : "allow-scripts allow-same-origin allow-forms"
                 }
@@ -262,7 +291,9 @@ export function InAppWebPreviewDialog({
           <span className="shrink-0">
             {mode === "conference"
               ? "如遇桌面会议客户端专属链接无法内嵌，可点击上方「复制会议链接」粘贴至会议客户端加入。"
-              : "若目标站点设置了禁止内嵌策略（X-Frame-Options），可点击上方「复制链接」查看。"}
+              : mode === "checkout"
+                ? "如支付网关因 PCI-DSS 策略限制站内嵌入，可点击上方「复制支付链接」完成支付，支付后系统自动生效。"
+                : "若目标站点设置了禁止内嵌策略（X-Frame-Options），可点击上方「复制链接」查看。"}
           </span>
         </div>
       </DialogContent>

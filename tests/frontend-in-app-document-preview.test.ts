@@ -278,10 +278,6 @@ describe("统一站内 PDF 阅读与文档/附件预览工作台", () => {
         windowOpen: 3,
         reason: "第三方托管支付收银台（PCI-DSS 强制禁止 iframe 内嵌，且当前页需保留 3s 轮询 Webhook 回调）",
       },
-      "features/agent/FamilyAIPackDialog.tsx": {
-        windowOpen: 2,
-        reason: "第三方托管支付收银台（PCI-DSS 强制禁止 iframe 内嵌，且当前页需保留轮询 Webhook 回调）",
-      },
       "features/auth/AuthScreen.tsx": {
         locationRedirect: 1,
         reason: "OAuth 2.0 / OIDC 外部身份提供商登录协议重定向",
