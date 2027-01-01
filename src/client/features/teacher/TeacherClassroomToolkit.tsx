@@ -1,5 +1,14 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type SyntheticEvent,
+} from "react";
+import {
+  AlertCircle,
   Award,
   ChevronDown,
   ChevronRight,
@@ -7,21 +16,30 @@ import {
   Loader2,
   Pause,
   Play,
+  Plus,
   RotateCcw,
   Search,
+  Settings2,
   Shuffle,
   Sparkles,
+  ThumbsUp,
   Timer,
+  Trash2,
   Users,
   Wrench,
 } from "lucide-react";
 import type {
+  AwardBehaviorRequest,
+  BehaviorCategory,
+  BehaviorRule,
   ClassBehaviorSummaryResponse,
   ClassStudentSummary,
   SchoolClassSummary,
 } from "@shared/types";
 import {
   awardClassroomBehavior,
+  createBehaviorRule,
+  deleteBehaviorRule,
   fetchClassBehaviorSummary,
   listClassStudents,
 } from "@/api";
@@ -68,16 +86,81 @@ import {
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import {
-  StickyNote,
-  StickyNoteContent,
-  StickyNoteFooter,
-  StickyNoteTitle,
-} from "@/components/ui/sticky-note";
-import {
   WorkbenchErrorState,
   useRoleSandboxWriteGuard,
 } from "@/features/shared/workbench-primitives";
 import { useI18nNamespace } from "@/i18n/context";
+
+export interface ClassroomGroupMember {
+  id: string;
+  name: string;
+}
+
+export function formatBehaviorDelta(delta: number): string {
+  return delta > 0 ? `+${delta}` : String(delta);
+}
+
+export function resolveActiveBehaviorRule(
+  rules: ReadonlyArray<BehaviorRule>,
+  selectedRuleId: string | null,
+  preferredCategory: BehaviorCategory,
+): BehaviorRule | null {
+  if (selectedRuleId) {
+    const matched = rules.find((r) => r.id === selectedRuleId);
+    if (matched) return matched;
+  }
+  const byCategory = rules.find((r) => r.category === preferredCategory);
+  if (byCategory) return byCategory;
+  return rules[0] ?? null;
+}
+
+export function buildBehaviorAwardPayload(params: {
+  studentUserIds: string[];
+  activeRule: BehaviorRule | null;
+  fallbackLabelZh: string;
+  fallbackCategory: BehaviorCategory;
+}): AwardBehaviorRequest {
+  if (params.activeRule) {
+    return {
+      studentUserIds: params.studentUserIds,
+      ruleId: params.activeRule.id,
+      labelZh: params.activeRule.labelZh,
+      labelEn: params.activeRule.labelEn || params.activeRule.labelZh,
+      category: params.activeRule.category,
+      delta: params.activeRule.defaultDelta,
+      comment: params.activeRule.labelZh,
+    };
+  }
+  const fallbackDelta = params.fallbackCategory === "needs_work" ? -1 : 1;
+  return {
+    studentUserIds: params.studentUserIds,
+    labelZh: params.fallbackLabelZh,
+    category: params.fallbackCategory,
+    delta: fallbackDelta,
+    comment: params.fallbackLabelZh,
+  };
+}
+
+export function shuffleIntoClassroomGroups(
+  roster: ReadonlyArray<ClassroomGroupMember>,
+  groupCount: number,
+  rng: () => number = Math.random,
+): ClassroomGroupMember[][] {
+  if (roster.length === 0) return [];
+  const safeCount = Math.max(1, Math.trunc(groupCount));
+  const shuffled = [...roster];
+  for (let i = shuffled.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = shuffled[i];
+    shuffled[i] = shuffled[j];
+    shuffled[j] = tmp;
+  }
+  const buckets: ClassroomGroupMember[][] = Array.from({ length: safeCount }, () => []);
+  shuffled.forEach((stu, i) => {
+    buckets[i % safeCount].push(stu);
+  });
+  return buckets;
+}
 
 export interface TeacherClassroomToolkitProps {
   classes: SchoolClassSummary[];
@@ -125,7 +208,18 @@ export function TeacherClassroomToolkit({
 
   // Random groups
   const [groupCount, setGroupCount] = useState(3);
-  const [groups, setGroups] = useState<string[][]>([]);
+  const [groups, setGroups] = useState<ClassroomGroupMember[][]>([]);
+
+  // Multi-dimensional classroom behavior rules & rule management
+  const [behaviorCategory, setBehaviorCategory] = useState<BehaviorCategory>("positive");
+  const [selectedRuleId, setSelectedRuleId] = useState<string | null>(null);
+  const [awardingBehavior, setAwardingBehavior] = useState(false);
+  const [rulesManagerOpen, setRulesManagerOpen] = useState(false);
+  const [newRuleLabel, setNewRuleLabel] = useState("");
+  const [newRuleCategory, setNewRuleCategory] = useState<BehaviorCategory>("positive");
+  const [newRuleDelta, setNewRuleDelta] = useState(2);
+  const [savingRule, setSavingRule] = useState(false);
+  const [deletingRuleId, setDeletingRuleId] = useState<string | null>(null);
 
   // Praise roster search
   const [praiseSearch, setPraiseSearch] = useState("");
@@ -266,6 +360,10 @@ export function TeacherClassroomToolkit({
     setFlipped(false);
     setGroups([]);
     setPraiseSearch("");
+    setBehaviorCategory("positive");
+    setSelectedRuleId(null);
+    setRulesManagerOpen(false);
+    setNewRuleLabel("");
     if (activeClass?.id) {
       void loadClassData(activeClass.id);
     } else {
@@ -320,37 +418,161 @@ export function TeacherClassroomToolkit({
     setFlipped(true);
   };
 
-  const handleShuffleGroups = () => {
-    if (rosterPool.length === 0) return;
-    const shuffled = [...rosterPool].sort(() => Math.random() - 0.5);
-    const buckets: string[][] = Array.from({ length: groupCount }, () => []);
-    shuffled.forEach((stu, i) => {
-      buckets[i % groupCount].push(stu.name);
-    });
-    setGroups(buckets);
+  const allBehaviorRules = useMemo(
+    () => behaviorSummary?.rules ?? [],
+    [behaviorSummary?.rules],
+  );
+  const positiveRules = useMemo(
+    () => allBehaviorRules.filter((r) => r.category === "positive"),
+    [allBehaviorRules],
+  );
+  const needsWorkRules = useMemo(
+    () => allBehaviorRules.filter((r) => r.category === "needs_work"),
+    [allBehaviorRules],
+  );
+  const visibleRules = behaviorCategory === "positive" ? positiveRules : needsWorkRules;
+
+  const activeRule = useMemo(
+    () => resolveActiveBehaviorRule(allBehaviorRules, selectedRuleId, behaviorCategory),
+    [allBehaviorRules, selectedRuleId, behaviorCategory],
+  );
+
+  const effectiveCategory: BehaviorCategory = activeRule?.category ?? behaviorCategory;
+  const effectiveDelta = activeRule?.defaultDelta ?? (behaviorCategory === "needs_work" ? -1 : 1);
+  const effectiveDeltaText = formatBehaviorDelta(effectiveDelta);
+  const effectiveRuleLabel =
+    activeRule?.labelZh ??
+    (behaviorCategory === "needs_work"
+      ? tn("toolkit.defaultNeedsWorkLabel", "课堂待改进提醒")
+      : tn("toolkit.praiseSpark", "课堂思维闪光点"));
+
+  const studentPointsMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const item of behaviorSummary?.students ?? []) {
+      map.set(item.studentUserId, item.totalPoints);
+    }
+    return map;
+  }, [behaviorSummary?.students]);
+
+  const handleSelectBehaviorCategory = (cat: BehaviorCategory) => {
+    setBehaviorCategory(cat);
+    const list = cat === "positive" ? positiveRules : needsWorkRules;
+    setSelectedRuleId(list[0]?.id ?? null);
   };
 
-  const handleAwardPraise = async (studentId: string, studentName: string, label: string) => {
-    if (!activeClass || !guardWrite(tn("toolkit.guardPraise", "发放课堂表扬印章"))) return;
-    const rule = behaviorSummary?.rules?.[0];
+  const handleShuffleGroups = () => {
+    if (rosterPool.length === 0) return;
+    setGroups(shuffleIntoClassroomGroups(rosterPool, groupCount));
+  };
+
+  const handleAwardBehavior = async (
+    studentIds: string[],
+    targetName: string,
+    fallbackLabel?: string,
+  ) => {
+    if (!activeClass || studentIds.length === 0) return;
+    if (!guardWrite(tn("toolkit.guardPraise", "记录课堂行为积分"))) return;
+    const payload = buildBehaviorAwardPayload({
+      studentUserIds: studentIds,
+      activeRule,
+      fallbackLabelZh: fallbackLabel ?? effectiveRuleLabel,
+      fallbackCategory: behaviorCategory,
+    });
+    const appliedDelta = payload.delta ?? effectiveDelta;
+    const appliedLabel = payload.labelZh ?? effectiveRuleLabel;
+    setAwardingBehavior(true);
     try {
-      await awardClassroomBehavior(activeClass.id, {
-        studentUserIds: [studentId],
-        ruleId: rule?.id,
-        labelZh: label,
-        delta: rule?.defaultDelta ?? 2,
-        comment: label,
+      await awardClassroomBehavior(activeClass.id, payload);
+      if (studentIds.length === 1) {
+        toast.success(
+          tn("toolkit.behaviorAwardedSingle", "已为「{name}」记录：{label}（{delta}）", {
+            name: targetName,
+            label: appliedLabel,
+            delta: formatBehaviorDelta(appliedDelta),
+          }),
+        );
+      } else {
+        const totalDelta = appliedDelta * studentIds.length;
+        toast.success(
+          tn(
+            "toolkit.behaviorAwardedBatch",
+            "已为「{target}」（{count} 人）记录「{label}」（每人 {delta}，合计 {totalDelta}）",
+            {
+              target: targetName,
+              count: studentIds.length,
+              label: appliedLabel,
+              delta: formatBehaviorDelta(appliedDelta),
+              totalDelta: formatBehaviorDelta(totalDelta),
+            },
+          ),
+        );
+      }
+      await loadClassData(activeClass.id);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : tn("toolkit.praiseFailed", "记录行为积分失败"));
+    } finally {
+      setAwardingBehavior(false);
+    }
+  };
+
+  const handleCreateRule = async (e: SyntheticEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!activeClass || !guardWrite(tn("toolkit.guardCreateRule", "新增课堂行为规则"))) return;
+    const labelZh = newRuleLabel.trim();
+    if (!labelZh) {
+      toast.error(tn("toolkit.ruleNameRequired", "请输入规则名称"));
+      return;
+    }
+    const absDelta = Math.abs(Math.trunc(Number(newRuleDelta)));
+    if (!Number.isFinite(absDelta) || absDelta < 1 || absDelta > 20) {
+      toast.error(tn("toolkit.ruleDeltaRange", "分值需为 1–20 的整数"));
+      return;
+    }
+    const signedDelta = newRuleCategory === "needs_work" ? -absDelta : absDelta;
+    setSavingRule(true);
+    try {
+      const res = await createBehaviorRule(activeClass.id, {
+        labelZh,
+        labelEn: labelZh,
+        category: newRuleCategory,
+        defaultDelta: signedDelta,
+        scope: "class",
       });
+      setNewRuleLabel("");
+      setBehaviorCategory(res.rule.category);
+      setSelectedRuleId(res.rule.id);
       toast.success(
-        tn("toolkit.praiseAwarded", "已向「{name}」盖章表扬：{label} (+{delta})", {
-          name: studentName,
-          label,
-          delta: rule?.defaultDelta ?? 2,
+        tn("toolkit.ruleCreated", "已新增规则「{label}」（{delta}）", {
+          label: res.rule.labelZh,
+          delta: formatBehaviorDelta(res.rule.defaultDelta),
         }),
       );
       await loadClassData(activeClass.id);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : tn("toolkit.praiseFailed", "发放表扬失败"));
+      toast.error(err instanceof Error ? err.message : tn("toolkit.ruleCreateFailed", "新增行为规则失败"));
+    } finally {
+      setSavingRule(false);
+    }
+  };
+
+  const handleDeleteRule = async (rule: BehaviorRule) => {
+    if (!activeClass || !guardWrite(tn("toolkit.guardDeleteRule", "删除自定义行为规则"))) return;
+    if (!rule.classId) {
+      toast.info(tn("toolkit.systemRuleReadonly", "系统默认规则不可删除"));
+      return;
+    }
+    setDeletingRuleId(rule.id);
+    try {
+      await deleteBehaviorRule(activeClass.id, rule.id);
+      if (selectedRuleId === rule.id) {
+        setSelectedRuleId(null);
+      }
+      toast.success(tn("toolkit.ruleDeleted", "已删除规则「{label}」", { label: rule.labelZh }));
+      await loadClassData(activeClass.id);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : tn("toolkit.ruleDeleteFailed", "删除行为规则失败"));
+    } finally {
+      setDeletingRuleId(null);
     }
   };
 
@@ -462,16 +684,29 @@ export function TeacherClassroomToolkit({
                     type="button"
                     size="sm"
                     variant="outline"
+                    data-testid="toolkit-award-picked-btn"
+                    disabled={awardingBehavior}
                     onClick={() =>
-                      void handleAwardPraise(
-                        pickedStudent.id,
+                      void handleAwardBehavior(
+                        [pickedStudent.id],
                         pickedStudent.name,
                         tn("toolkit.praiseActive", "积极举手发言"),
                       )
                     }
                   >
-                    <Award className="size-4 text-marker" />
-                    <span>{tn("toolkit.praisePickedBtn", "给 TA 盖表扬印章")}</span>
+                    <Award
+                      className={
+                        effectiveCategory === "needs_work"
+                          ? "size-4 text-red"
+                          : "size-4 text-marker"
+                      }
+                    />
+                    <span className="tabular-nums">
+                      {tn("toolkit.awardPickedWithRule", "按「{label}」赋分 ({delta})", {
+                        label: effectiveRuleLabel,
+                        delta: effectiveDeltaText,
+                      })}
+                    </span>
                   </Button>
                 ) : null}
               </div>
@@ -532,100 +767,389 @@ export function TeacherClassroomToolkit({
             </div>
           </Paper>
 
-          {/* 课堂闪光点与表扬印章便签 */}
-          <StickyNote
-            color="green"
-            seed="toolkit-praise-sticky"
-            tilt={-0.6}
-            className="w-full max-w-none"
+          {/* 课堂多维行为规则与快速/批量赋分区 */}
+          <Paper
+            stock="paper"
+            rules="none"
+            seed="toolkit-praise-paper"
+            data-testid="toolkit-behavior-section"
+            className="space-y-3 p-5"
           >
-            <StickyNoteTitle className="flex items-center justify-between text-base font-bold">
-              <span>{tn("toolkit.praiseTitle", "课堂闪光点与小红花印章")}</span>
-              <Seal variant="scallop" text={tn("toolkit.sealExcellent", "优秀")} tone="green" size={34} decorative />
-            </StickyNoteTitle>
-            <StickyNoteContent className="mt-2 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs text-ink-soft">
-                  {tn("toolkit.praiseDesc", "点击学生快速发放课堂正向表扬印章，同步至家长端温暖动态流：")}
-                </p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Award className="size-4 text-ink-you" />
+                <h3 className="font-hand text-lg font-bold text-ink">
+                  {tn("toolkit.praiseTitle", "课堂行为规则与积分印章")}
+                </h3>
+              </div>
+              <div className="flex items-center gap-1.5">
                 <Badge variant="outline" className="text-xs tabular-nums">
                   {tn("toolkit.peopleCount", "{filtered}/{total} 人", {
                     filtered: filteredPraiseRoster.length,
                     total: rosterPool.length,
                   })}
                 </Badge>
-              </div>
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-ink-muted" />
-                <Input
-                  value={praiseSearch}
-                  onChange={(e) => setPraiseSearch(e.target.value)}
-                  placeholder={tn("toolkit.searchPlaceholder", "搜索本班任意学生姓名...")}
-                  aria-label={tn("toolkit.searchAria", "搜索表扬名单学生")}
-                  data-testid="toolkit-praise-search"
-                  className="h-8 pl-8 text-xs"
-                />
-              </div>
-              {loadingClassData && rosterPool.length === 0 ? (
-                <p className="py-3 text-center text-xs text-ink-muted">
-                  {tn("toolkit.loadingRosterShort", "正在加载本班学生名单...")}
-                </p>
-              ) : rosterError ? (
-                <p className="py-3 text-center text-xs text-red">
-                  {tn("toolkit.rosterErrorRetry", "学生名单加载失败，请点击上方重试按钮恢复。")}
-                </p>
-              ) : rosterPool.length === 0 ? (
-                <p
-                  data-testid="toolkit-roster-empty-state"
-                  className="py-3 text-center text-xs text-ink-muted"
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={rulesManagerOpen ? "secondary" : "outline"}
+                  data-testid="toolkit-manage-rules-toggle"
+                  className="h-7 px-2 text-xs"
+                  onClick={() => setRulesManagerOpen((prev) => !prev)}
                 >
+                  <Settings2 className="size-3.5" />
+                  <span>{tn("toolkit.manageRules", "管理规则")}</span>
+                </Button>
+              </div>
+            </div>
+
+            {/* 正向表扬 / 待改进 分类切换 */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5" role="tablist" aria-label={tn("toolkit.ruleCategoryAria", "行为规则分类")}>
+                <Button
+                  type="button"
+                  size="sm"
+                  role="tab"
+                  aria-selected={behaviorCategory === "positive"}
+                  variant={behaviorCategory === "positive" ? "secondary" : "outline"}
+                  data-testid="toolkit-behavior-tab-positive"
+                  className="h-7 px-2.5 text-xs"
+                  onClick={() => handleSelectBehaviorCategory("positive")}
+                >
+                  <ThumbsUp className="size-3.5 text-green" />
+                  <span>{tn("toolkit.categoryPositive", "正向表扬")}</span>
+                  <span className="ml-0.5 tabular-nums text-ink-muted">({positiveRules.length})</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  role="tab"
+                  aria-selected={behaviorCategory === "needs_work"}
+                  variant={behaviorCategory === "needs_work" ? "secondary" : "outline"}
+                  data-testid="toolkit-behavior-tab-needs-work"
+                  className="h-7 px-2.5 text-xs"
+                  onClick={() => handleSelectBehaviorCategory("needs_work")}
+                >
+                  <AlertCircle className="size-3.5 text-red" />
+                  <span>{tn("toolkit.categoryNeedsWork", "待改进")}</span>
+                  <span className="ml-0.5 tabular-nums text-ink-muted">({needsWorkRules.length})</span>
+                </Button>
+              </div>
+
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="toolkit-award-whole-class-btn"
+                disabled={
+                  loadingClassData ||
+                  Boolean(rosterError) ||
+                  rosterPool.length === 0 ||
+                  awardingBehavior
+                }
+                className="h-7 px-2.5 text-xs tabular-nums"
+                onClick={() =>
+                  void handleAwardBehavior(
+                    rosterPool.map((s) => s.id),
+                    tn("toolkit.wholeClassTarget", "全班同学"),
+                  )
+                }
+              >
+                <Users className="size-3.5" />
+                <span>
+                  {tn("toolkit.awardWholeClassBtn", "全班赋分 ({count}人 {delta})", {
+                    count: rosterPool.length,
+                    delta: effectiveDeltaText,
+                  })}
+                </span>
+              </Button>
+            </div>
+
+            {/* 当前分类规则标签选择区 */}
+            {visibleRules.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5" data-testid="toolkit-rule-chips">
+                {visibleRules.map((rule) => {
+                  const isSelected = activeRule?.id === rule.id;
+                  const deltaStr = formatBehaviorDelta(rule.defaultDelta);
+                  return (
+                    <Button
+                      key={rule.id}
+                      type="button"
+                      size="sm"
+                      variant={isSelected ? "default" : "outline"}
+                      data-testid={`toolkit-rule-chip-${rule.id}`}
+                      aria-pressed={isSelected}
+                      className="h-7 gap-1 px-2.5 text-xs"
+                      onClick={() => {
+                        setSelectedRuleId(rule.id);
+                        setBehaviorCategory(rule.category);
+                      }}
+                    >
+                      <span>{rule.labelZh}</span>
+                      <span
+                        className={
+                          isSelected
+                            ? "font-mono font-semibold tabular-nums"
+                            : rule.category === "needs_work"
+                              ? "font-mono font-semibold tabular-nums text-red"
+                              : "font-mono font-semibold tabular-nums text-green"
+                        }
+                      >
+                        {deltaStr}
+                      </span>
+                    </Button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div
+                data-testid="toolkit-empty-rules-guide"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-dashed border-line-soft bg-paper-shade/40 px-3 py-2 text-xs text-ink-muted"
+              >
+                <span>
                   {tn(
-                    "toolkit.emptyRosterGuide",
-                    "当前班级暂无学生，请先在「班级管理」导入花名册后再开展点名、表扬与分组。",
+                    "toolkit.emptyRulesHint",
+                    "当前分类暂无规则，将使用默认分值（{delta}），也可立即新建本班专属规则。",
+                    { delta: effectiveDeltaText },
                   )}
-                </p>
-              ) : filteredPraiseRoster.length === 0 ? (
-                <p className="py-3 text-center text-xs text-ink-muted">
-                  {tn("toolkit.noMatch", "未找到匹配「{query}」的学生", { query: praiseSearch.trim() })}
-                </p>
-              ) : (
-                <ScrollArea className="max-h-52 pr-2" data-testid="toolkit-praise-roster">
-                  <div className="flex flex-wrap gap-1.5">
-                    {filteredPraiseRoster.map((stu) => (
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 px-2 text-xs text-ink-you"
+                  onClick={() => {
+                    setNewRuleCategory(behaviorCategory);
+                    setRulesManagerOpen(true);
+                  }}
+                >
+                  <Plus className="size-3.5" />
+                  <span>{tn("toolkit.createFirstRule", "新建规则")}</span>
+                </Button>
+              </div>
+            )}
+
+            {/* 弹窗内可折叠「管理行为规则」子面板 */}
+            {rulesManagerOpen ? (
+              <div
+                data-testid="toolkit-rules-manager"
+                className="space-y-3 rounded-sm border border-line-soft bg-paper-shade/40 p-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-ink">
+                    {tn("toolkit.rulesManagerTitle", "管理本班行为规则")}
+                  </span>
+                  <span className="text-xs text-ink-muted">
+                    {tn("toolkit.rulesManagerDesc", "自定义规则仅对当前班级生效，系统默认规则保留不可删除")}
+                  </span>
+                </div>
+
+                <form
+                  onSubmit={(e) => void handleCreateRule(e)}
+                  className="space-y-2"
+                >
+                  <Input
+                    value={newRuleLabel}
+                    onChange={(e) => setNewRuleLabel(e.target.value)}
+                    maxLength={60}
+                    placeholder={tn("toolkit.ruleNamePlaceholder", "输入规则名称，如：高效协作")}
+                    aria-label={tn("toolkit.ruleNameAria", "行为规则名称")}
+                    data-testid="toolkit-rule-label-input"
+                    className="h-8 w-full text-xs"
+                  />
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={newRuleCategory === "positive" ? "secondary" : "outline"}
+                      data-testid="toolkit-rule-category-positive"
+                      className="h-8 px-2.5 text-xs"
+                      onClick={() => setNewRuleCategory("positive")}
+                    >
+                      {tn("toolkit.categoryPositiveShort", "正向 +")}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={newRuleCategory === "needs_work" ? "secondary" : "outline"}
+                      data-testid="toolkit-rule-category-needs-work"
+                      className="h-8 px-2.5 text-xs"
+                      onClick={() => setNewRuleCategory("needs_work")}
+                    >
+                      {tn("toolkit.categoryNeedsWorkShort", "待改进 -")}
+                    </Button>
+                    <Input
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={newRuleDelta}
+                      onChange={(e) => setNewRuleDelta(Number(e.target.value))}
+                      aria-label={tn("toolkit.ruleDeltaAria", "默认分值")}
+                      data-testid="toolkit-rule-delta-input"
+                      className="h-8 w-16 text-xs tabular-nums"
+                    />
+                    <Button
+                      type="submit"
+                      size="sm"
+                      data-testid="toolkit-rule-create-btn"
+                      disabled={savingRule || !newRuleLabel.trim()}
+                      className="ml-auto h-8 px-3 text-xs"
+                    >
+                      <Plus className="size-3.5" />
+                      <span>
+                        {savingRule
+                          ? tn("toolkit.savingRule", "保存中...")
+                          : tn("toolkit.createRuleBtn", "新增规则")}
+                      </span>
+                    </Button>
+                  </div>
+                </form>
+
+                {allBehaviorRules.length > 0 ? (
+                  <div className="max-h-36 space-y-1 overflow-y-auto scrollbar-none pr-1">
+                    {allBehaviorRules.map((rule) => {
+                      const isCustom = Boolean(rule.classId);
+                      return (
+                        <div
+                          key={rule.id}
+                          className="flex items-center justify-between gap-2 rounded-sm border border-line-soft/70 bg-paper px-2.5 py-1.5 text-xs"
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="truncate font-medium text-ink">{rule.labelZh}</span>
+                            <span
+                              className={
+                                rule.category === "needs_work"
+                                  ? "shrink-0 font-mono font-semibold tabular-nums text-red"
+                                  : "shrink-0 font-mono font-semibold tabular-nums text-green"
+                              }
+                            >
+                              {formatBehaviorDelta(rule.defaultDelta)}
+                            </span>
+                            {!isCustom ? (
+                              <Badge variant="outline" className="shrink-0 text-xs text-ink-muted">
+                                {tn("toolkit.systemRuleBadge", "系统默认")}
+                              </Badge>
+                            ) : null}
+                          </div>
+                          {isCustom ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              data-testid={`toolkit-rule-delete-${rule.id}`}
+                              disabled={deletingRuleId === rule.id}
+                              aria-label={tn("toolkit.deleteRuleAria", "删除规则 {label}", {
+                                label: rule.labelZh,
+                              })}
+                              className="h-6 px-1.5 text-xs text-red"
+                              onClick={() => void handleDeleteRule(rule)}
+                            >
+                              <Trash2 className="size-3.5" />
+                            </Button>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            <p className="text-xs text-ink-muted">
+              {tn(
+                "toolkit.praiseDesc",
+                "当前激活印章：「{label}」（{delta}），点击下方学生即刻记分：",
+                {
+                  label: effectiveRuleLabel,
+                  delta: effectiveDeltaText,
+                },
+              )}
+            </p>
+
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-ink-muted" />
+              <Input
+                value={praiseSearch}
+                onChange={(e) => setPraiseSearch(e.target.value)}
+                placeholder={tn("toolkit.searchPlaceholder", "搜索本班任意学生姓名...")}
+                aria-label={tn("toolkit.searchAria", "搜索表扬名单学生")}
+                data-testid="toolkit-praise-search"
+                className="h-8 pl-8 text-xs"
+              />
+            </div>
+
+            {loadingClassData && rosterPool.length === 0 ? (
+              <p className="py-3 text-center text-xs text-ink-muted">
+                {tn("toolkit.loadingRosterShort", "正在加载本班学生名单...")}
+              </p>
+            ) : rosterError ? (
+              <p className="py-3 text-center text-xs text-red">
+                {tn("toolkit.rosterErrorRetry", "学生名单加载失败，请点击上方重试按钮恢复。")}
+              </p>
+            ) : rosterPool.length === 0 ? (
+              <p
+                data-testid="toolkit-roster-empty-state"
+                className="py-3 text-center text-xs text-ink-muted"
+              >
+                {tn(
+                  "toolkit.emptyRosterGuide",
+                  "当前班级暂无学生，请先在「班级管理」导入花名册后再开展点名、表扬与分组。",
+                )}
+              </p>
+            ) : filteredPraiseRoster.length === 0 ? (
+              <p className="py-3 text-center text-xs text-ink-muted">
+                {tn("toolkit.noMatch", "未找到匹配「{query}」的学生", { query: praiseSearch.trim() })}
+              </p>
+            ) : (
+              <ScrollArea className="max-h-52 pr-2" data-testid="toolkit-praise-roster">
+                <div className="flex flex-wrap gap-1.5">
+                  {filteredPraiseRoster.map((stu) => {
+                    const currentPts = studentPointsMap.get(stu.id);
+                    return (
                       <Button
                         key={stu.id}
                         type="button"
                         size="sm"
                         variant="outline"
-                        className="h-7 text-xs"
-                        onClick={() =>
-                          void handleAwardPraise(
-                            stu.id,
-                            stu.name,
-                            tn("toolkit.praiseSpark", "课堂思维闪光点"),
-                          )
-                        }
+                        disabled={awardingBehavior}
+                        className="h-7 gap-1 text-xs"
+                        onClick={() => void handleAwardBehavior([stu.id], stu.name)}
                       >
-                        + {stu.name}
+                        <span
+                          className={
+                            effectiveCategory === "needs_work"
+                              ? "font-mono tabular-nums text-red"
+                              : "font-mono tabular-nums text-green"
+                          }
+                        >
+                          {effectiveDeltaText}
+                        </span>
+                        <span>{stu.name}</span>
+                        {currentPts !== undefined ? (
+                          <span className="font-mono text-xs tabular-nums text-ink-muted">
+                            ({currentPts})
+                          </span>
+                        ) : null}
                       </Button>
-                    ))}
-                  </div>
-                </ScrollArea>
-              )}
-            </StickyNoteContent>
-            <StickyNoteFooter className="mt-2 text-xs text-ink-muted">
+                    );
+                  })}
+                </div>
+              </ScrollArea>
+            )}
+
+            <div className="border-t border-line-soft/60 pt-2 text-xs tabular-nums text-ink-muted">
               {behaviorError
-                ? tn("toolkit.behaviorErrorFooter", "课堂表扬记录加载失败：{error}", { error: behaviorError })
-                : tn("toolkit.behaviorCountFooter", "近期累计表扬记录：{count} 条", {
+                ? tn("toolkit.behaviorErrorFooter", "课堂行为记录加载失败：{error}", { error: behaviorError })
+                : tn("toolkit.behaviorCountFooter", "近期累计行为记录：{count} 条", {
                     count: behaviorSummary?.recentLogs?.length ?? 0,
                   })}
-            </StickyNoteFooter>
-          </StickyNote>
+            </div>
+          </Paper>
         </div>
       </div>
 
       {/* 课堂快速分组 IndexCard */}
-      <Paper stock="paper" seed="toolkit-groups-paper" className="space-y-4 p-5">
+      <Paper stock="paper" rules="none" seed="toolkit-groups-paper" className="space-y-4 p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Users className="size-4 text-ink-you" />
@@ -677,20 +1201,43 @@ export function TeacherClassroomToolkit({
           </p>
         ) : (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {groups.map((members, idx) => (
-              <IndexCard key={idx} seed={`tk-grp-${idx}`} hole>
-                <IndexCardHeader className="pb-1.5">
-                  <IndexCardTitle className="font-hand text-base font-bold text-ink">
-                    {tn("toolkit.groupTitle", "第 {n} 探究小组", { n: idx + 1 })}
-                  </IndexCardTitle>
-                </IndexCardHeader>
-                <IndexCardContent className="flex flex-wrap gap-1.5">
-                  {members.map((m) => (
-                    <Badge key={m} variant="secondary">{m}</Badge>
-                  ))}
-                </IndexCardContent>
-              </IndexCard>
-            ))}
+            {groups.map((members, idx) => {
+              const groupLabel = tn("toolkit.groupTitle", "第 {n} 探究小组", { n: idx + 1 });
+              return (
+                <IndexCard key={idx} seed={`tk-grp-${idx}`} hole>
+                  <IndexCardHeader className="flex flex-row items-center justify-between gap-2 pb-1.5">
+                    <IndexCardTitle className="font-hand text-base font-bold text-ink">
+                      {groupLabel}
+                    </IndexCardTitle>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid={`toolkit-group-award-btn-${idx}`}
+                      disabled={members.length === 0 || awardingBehavior}
+                      className="h-6 shrink-0 px-2 text-xs tabular-nums"
+                      onClick={() =>
+                        void handleAwardBehavior(
+                          members.map((m) => m.id),
+                          groupLabel,
+                        )
+                      }
+                    >
+                      {tn("toolkit.groupAwardBtn", "整组赋分 {delta}", {
+                        delta: effectiveDeltaText,
+                      })}
+                    </Button>
+                  </IndexCardHeader>
+                  <IndexCardContent className="flex flex-wrap gap-1.5">
+                    {members.map((m) => (
+                      <Badge key={m.id} variant="secondary">
+                        {m.name}
+                      </Badge>
+                    ))}
+                  </IndexCardContent>
+                </IndexCard>
+              );
+            })}
           </div>
         )}
       </Paper>

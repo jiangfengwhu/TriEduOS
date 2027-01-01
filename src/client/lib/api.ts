@@ -57,7 +57,9 @@ import type {
   BatchImportClassStudentsResponse,
   BatchParentLinksResponse,
   BehaviorLog,
+  BehaviorRule,
   BulkAttendanceRequest,
+  CreateBehaviorRuleRequest,
   CancelAgentActionRequest,
   CancelAgentActionResponse,
   ChapterProgressStatus,
@@ -2321,6 +2323,37 @@ export function fetchClassBehaviorSummary(
 ): Promise<ClassBehaviorSummaryResponse> {
   return requestJson<ClassBehaviorSummaryResponse>(
     `/classes/${encodeURIComponent(classId)}/behavior/summary?limit=${encodeURIComponent(String(limit))}`,
+  );
+}
+
+export function listBehaviorRules(classId: string): Promise<{ rules: BehaviorRule[] }> {
+  return requestJson<{ rules: BehaviorRule[] }>(
+    `/classes/${encodeURIComponent(classId)}/behavior/rules`,
+  );
+}
+
+export function createBehaviorRule(
+  classId: string,
+  payload: CreateBehaviorRuleRequest,
+): Promise<{ rule: BehaviorRule }> {
+  return requestJson<{ rule: BehaviorRule }>(
+    `/classes/${encodeURIComponent(classId)}/behavior/rules`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteBehaviorRule(
+  classId: string,
+  ruleId: string,
+): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(
+    `/classes/${encodeURIComponent(classId)}/behavior/rules/${encodeURIComponent(ruleId)}`,
+    {
+      method: "DELETE",
+    },
   );
 }
 
