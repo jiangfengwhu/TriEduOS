@@ -57,6 +57,7 @@ import {
   ManageChildRelationshipPopover,
   normalizeParentTab,
   PARENT_COLD_START_QUICK_PROMPTS,
+  PARENT_UNLINKED_LINK_CODE_INPUT_ID,
   ParentReadonlyTextbooksDrawer,
   ParentUnlinkedGuide,
   relationshipLabel,
@@ -1030,7 +1031,7 @@ export function ParentWorkbench({
               shortcut: "绑定",
               onSelect: () => {
                 if (typeof document !== "undefined") {
-                  const input = document.getElementById("parent-unlinked-inline-link-form-invite-code");
+                  const input = document.getElementById(PARENT_UNLINKED_LINK_CODE_INPUT_ID);
                   if (input instanceof HTMLElement) {
                     input.focus();
                   }

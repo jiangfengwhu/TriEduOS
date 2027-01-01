@@ -293,6 +293,9 @@ export interface ParentUnlinkedGuideProps {
   onRefreshWorkspace?: () => void;
 }
 
+export const PARENT_UNLINKED_LINK_INPUT_ID_PREFIX = "parent-unlinked-link";
+export const PARENT_UNLINKED_LINK_CODE_INPUT_ID = `${PARENT_UNLINKED_LINK_INPUT_ID_PREFIX}-code-input`;
+
 export const PARENT_COLD_START_QUICK_PROMPTS = [
   "如何向班主任或孩子获取亲子关联码并完成绑定？",
   "绑定孩子前，家长伴学手账可以如何帮我建立低焦虑家庭对话？",
@@ -358,7 +361,7 @@ export function ParentUnlinkedGuide({
           </div>
           <InlineLinkChildForm
             onLinked={onRefreshWorkspace}
-            inputIdPrefix="parent-unlinked-link"
+            inputIdPrefix={PARENT_UNLINKED_LINK_INPUT_ID_PREFIX}
             testId="parent-unlinked-inline-link-form"
           />
         </div>

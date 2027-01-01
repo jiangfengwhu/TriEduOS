@@ -5412,9 +5412,9 @@ export function GlobalPersonalAssistant({
                     <Badge
                       key={`${ent.type}-${ent.id}`}
                       variant="outline"
-                      className="max-w-[180px] truncate text-xs font-normal"
+                      className="max-w-[180px] text-xs font-normal"
                     >
-                      {ent.label}
+                      <span className="min-w-0 truncate">{ent.label}</span>
                     </Badge>
                   ))
               : null}
