@@ -142,11 +142,33 @@ describe("Sidebar & narrow drawer zero-input architecture guard", () => {
     expect(sidebarSlice).not.toMatch(FORBIDDEN_INPUT_PATTERN);
   });
 
-  it("学科互动教具几何函数画板已移除右侧窄栏输入，改为画布下方宽屏双栏控制区", () => {
-    const src = readClientFile(
+  it("学科互动教具全量插件均已移除右侧窄栏输入布局，统一采用 SubjectToolWorkspaceLayout 画布下置双栏", () => {
+    const pluginsDir = resolve(ROOT, "src/client/features/subject-tools/plugins");
+    const pluginFiles = walkTsxFiles(pluginsDir);
+    expect(pluginFiles.length).toBeGreaterThanOrEqual(7);
+
+    const forbiddenSidebarGridRe = /\b(?:md|lg|xl):col-span-(?:4|5)\b/;
+    const gridViolations: string[] = [];
+    const layoutMissing: string[] = [];
+
+    for (const file of pluginFiles) {
+      const src = readFileSync(file, "utf8");
+      const rel = relative(ROOT, file);
+      const hit = src.match(forbiddenSidebarGridRe);
+      if (hit) {
+        gridViolations.push(`${rel} (包含窄侧栏栅格 ${hit[0]})`);
+      }
+      if (file.endsWith("Plugin.tsx") && !src.includes("SubjectToolWorkspaceLayout")) {
+        layoutMissing.push(`${rel} (未使用 SubjectToolWorkspaceLayout)`);
+      }
+    }
+
+    expect(gridViolations).toEqual([]);
+    expect(layoutMissing).toEqual([]);
+
+    const geoSrc = readClientFile(
       "src/client/features/subject-tools/plugins/geometry-function-board/GeometryFunctionBoardPlugin.tsx",
     );
-    expect(src).not.toContain("lg:col-span-4");
-    expect(src).toContain('data-testid="geo-controls-panel"');
+    expect(geoSrc).toContain('controlsTestId="geo-controls-panel"');
   });
 });

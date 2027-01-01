@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Paper } from "@/components/ui/paper";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
+import { SubjectToolWorkspaceLayout } from "../../SubjectToolWorkspaceLayout";
 import {
   createDefaultPeriodicTableState,
   deserializePeriodicTableState,
@@ -486,12 +487,14 @@ export function PeriodicTablePlugin({
         })}
       </div>
 
-      {/* 18 列完整元素周期表（横向溢出平滑滚动容器） */}
-      <ScrollCueContainer
-        direction="horizontal"
-        className="rounded-sm border border-line-soft bg-paper-shade/30 p-2.5"
-        viewportClassName="pb-1"
-      >
+      {/* 上置全宽 18 列完整元素周期表 + 下置宽屏双栏详情与摩尔质量计算器 */}
+      <SubjectToolWorkspaceLayout
+        stage={
+          <ScrollCueContainer
+            direction="horizontal"
+            className="rounded-sm border border-line-soft bg-paper-shade/30 p-2.5"
+            viewportClassName="pb-1"
+          >
         <div className="min-w-[940px] space-y-2.5">
           {/* 族序标头 */}
           <div className="grid grid-cols-18 gap-1 text-center font-mono text-xs text-ink-muted">
@@ -566,16 +569,16 @@ export function PeriodicTablePlugin({
           </div>
         </div>
       </ScrollCueContainer>
-
-      {/* 宽工作区双栏：左侧选中元素完整物性详情 + 右侧摩尔质量与化学式计算器 */}
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+        }
+        controls={
+          <>
         {/* 选中元素完整物性详情面板 */}
         <Paper
           stock="paper"
           rules="none"
           seed={`pt-detail-${selectedElementObj.symbol}`}
           data-testid="pt-detail-panel"
-          className="space-y-3 p-4 xl:col-span-7"
+          className="space-y-3 p-4"
         >
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex items-center gap-3">
@@ -744,7 +747,7 @@ export function PeriodicTablePlugin({
           stock="paper"
           seed="pt-molar-mass-calc"
           data-testid="pt-molar-mass-panel"
-          className="space-y-3 p-4 xl:col-span-5"
+          className="space-y-3 p-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
@@ -869,7 +872,9 @@ export function PeriodicTablePlugin({
             </div>
           )}
         </Paper>
-      </div>
+          </>
+        }
+      />
     </div>
   );
 }
