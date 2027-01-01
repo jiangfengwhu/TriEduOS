@@ -75,6 +75,10 @@ type RuntimeService struct {
 	activeBackgroundRuns int
 	activeUserRuns       map[string]int
 	sessionCreateLocks   map[string]*sessionMutexEntry
+	runSteerBuffers      map[string][]pendingSteerMessage
+	terminalRunStatuses  map[string]string
+	sessionQueues        map[string][]*sessionQueueEntry
+	sessionDispatchedRuns map[string]*SessionQueueDispatchedRun
 
 	// 仅用于无 PostgreSQL 依赖的单测覆盖考中锁定校验与家长亲子绑定校验。
 	examLockChecker        func(ctx context.Context, user *auth.AuthUser) error
@@ -85,6 +89,8 @@ type RuntimeService struct {
 	completionTxBeginner   agentTxBeginner
 	createRunTxBeginner    agentTxBeginner
 	sessionOwnershipLoader func(ctx context.Context, user *auth.AuthUser, sessionID string) (*sessionRow, error)
+	runOwnershipLoader     func(ctx context.Context, user *auth.AuthUser, runID string) (*runRow, error)
+	queueDispatchHook      func(ctx context.Context, entry *sessionQueueEntry, releaseSlot func())
 	guardrailEventSinkHook service.GuardrailEventSink
 
 	// Built-in Cron workflow scheduler state, quota/admission control & governance limits.
@@ -133,6 +139,10 @@ func NewRuntimeService(
 		maxBackgroundRuns:               DefaultMaxBackgroundWorkflowRuns,
 		activeUserRuns:                  make(map[string]int),
 		sessionCreateLocks:              make(map[string]*sessionMutexEntry),
+		runSteerBuffers:                 make(map[string][]pendingSteerMessage),
+		terminalRunStatuses:             make(map[string]string),
+		sessionQueues:                   make(map[string][]*sessionQueueEntry),
+		sessionDispatchedRuns:           make(map[string]*SessionQueueDispatchedRun),
 		maxWorkflowsPerUser:             DefaultMaxWorkflowsPerUser,
 		maxWorkflowsPerSchool:           DefaultMaxWorkflowsPerSchool,
 		minWorkflowInterval:             DefaultMinWorkflowInterval,
@@ -597,6 +607,12 @@ func (s *RuntimeService) ScheduleRunWithSlot(runID string, user *auth.AuthUser, 
 	userCopy := *user
 
 	s.wg.Go(func() {
+		var completedSessionToDrain string
+		defer func() {
+			if completedSessionToDrain != "" {
+				s.dispatchNextSessionQueueItem(completedSessionToDrain)
+			}
+		}()
 		if releaseSlot != nil {
 			defer releaseSlot()
 		}
@@ -749,8 +765,15 @@ func (s *RuntimeService) ScheduleRunWithSlot(runID string, user *auth.AuthUser, 
 				})
 			}
 			errText := redactedErr
+			s.markRunTerminal(runID, "failed")
 			s.syncWorkflowRunStatus(baseCtx, runID, "failed", &errText)
 		} else if strings.TrimSpace(item.Status) != "" {
+			if isRunStatusTerminalOrPaused(item.Status) {
+				s.markRunTerminal(runID, item.Status)
+			}
+			if item.Status == "completed" && strings.TrimSpace(item.SessionID) != "" {
+				completedSessionToDrain = strings.TrimSpace(item.SessionID)
+			}
 			s.syncWorkflowRunStatus(baseCtx, runID, item.Status, item.ErrorMessage)
 		}
 	})
@@ -2369,6 +2392,39 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		Tools:         resolvedTools,
 		ToolChoice:    resolvedToolChoice,
 		MaxSteps:      remainingSteps,
+		BeforeStepHook: func(stepCtx context.Context, step int) []ai.Message {
+			steers := s.consumeRunSteerMessages(runID)
+			if len(steers) == 0 {
+				return nil
+			}
+			out := make([]ai.Message, 0, len(steers))
+			for _, st := range steers {
+				injectedAt := time.Now().UTC().Format(time.RFC3339)
+				maskedMsg := pii.Mask(st.Message)
+				out = append(out, ai.Message{
+					Role:    "user",
+					Content: "[用户中途补充纠偏指令] " + maskedMsg,
+				})
+				if repo != nil && repo.pool != nil {
+					_, _ = repo.appendStep(stepCtx, runID, "status_change", "已注入中途纠偏："+truncateUTF8Runes(st.Message, 60), map[string]any{
+						"kind":       "run.steered",
+						"steerId":    st.ID,
+						"message":    st.Message,
+						"step":       step,
+						"injectedAt": injectedAt,
+					})
+					s.notifyRun(runID)
+				}
+				s.publishRunSteered(runID, RunSteeredEvent{
+					SteerID:    st.ID,
+					RunID:      runID,
+					Message:    st.Message,
+					Step:       step,
+					InjectedAt: injectedAt,
+				})
+			}
+			return out
+		},
 	}, func(stepCtx context.Context, tc ai.ToolCall, step int, _ string) (ai.ToolExecutionOutcome, error) {
 		if isRunCancelled() {
 			cancelledDuringLoop.Store(true)
@@ -3796,6 +3852,7 @@ func (s *RuntimeService) CancelRun(ctx context.Context, user *auth.AuthUser, run
 
 	// Cancel active goroutine context AFTER committing status='cancelled' so ExecuteRun sees cancelled in DB.
 	s.markRunCancelledInMemory(runID)
+	s.markRunTerminal(runID, "cancelled")
 	s.mu.Lock()
 	if active, ok := s.runCancels[runID]; ok {
 		active.cancel()

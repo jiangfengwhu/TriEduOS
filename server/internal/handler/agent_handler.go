@@ -51,6 +51,15 @@ type agentEventReplayStatusRuntime interface {
 	ReplayRunStreamEventsWithStatus(runID string, afterSeq uint64) agent.ReplayEventsResult
 }
 
+type agentSteerQueueRuntime interface {
+	SteerRun(ctx context.Context, user *auth.AuthUser, runID string, in agent.SteerRunRequest) (agent.SteerRunResponse, error)
+	ListSessionQueue(ctx context.Context, user *auth.AuthUser, sessionID string) (agent.SessionQueueResponse, error)
+	EnqueueSessionMessage(ctx context.Context, user *auth.AuthUser, sessionID string, in agent.EnqueueSessionMessageRequest, execOpts agent.RunExecutionOptions) (agent.SessionQueueItem, agent.SessionQueueResponse, error)
+	UpdateSessionQueueItem(ctx context.Context, user *auth.AuthUser, sessionID string, itemID string, in agent.UpdateSessionQueueItemRequest) (agent.SessionQueueItem, agent.SessionQueueResponse, error)
+	DeleteSessionQueueItem(ctx context.Context, user *auth.AuthUser, sessionID string, itemID string) (agent.SessionQueueResponse, error)
+	ClearSessionQueue(ctx context.Context, user *auth.AuthUser, sessionID string) (agent.SessionQueueResponse, error)
+}
+
 type agentSSEWriter struct {
 	mu  sync.Mutex
 	sse *sseWriter
@@ -99,6 +108,7 @@ type AgentHandler struct {
 	streamRuntime        agentStreamRuntime
 	confirmRuntime       agentConfirmRuntime
 	runCreator           agentRunCreator
+	steerQueueRuntime    agentSteerQueueRuntime
 	governor             *middleware.AIGovernor
 	sseKeepAliveInterval time.Duration
 	sseReconcileInterval time.Duration
@@ -113,6 +123,7 @@ func NewAgentHandler(runtime *agent.RuntimeService, authenticator *auth.Authenti
 		streamRuntime:        runtime,
 		confirmRuntime:       runtime,
 		runCreator:           runtime,
+		steerQueueRuntime:    runtime,
 		sseKeepAliveInterval: defaultAgentSSEKeepAliveInterval,
 		sseReconcileInterval: defaultAgentSSEReconcileInterval,
 	}
@@ -195,6 +206,13 @@ func (h *AgentHandler) getConfirmRuntime() agentConfirmRuntime {
 	return h.runtime
 }
 
+func (h *AgentHandler) getSteerQueueRuntime() agentSteerQueueRuntime {
+	if h.steerQueueRuntime != nil {
+		return h.steerQueueRuntime
+	}
+	return h.runtime
+}
+
 func (h *AgentHandler) RegisterRoutes(api *gin.RouterGroup) {
 	requireAuth := h.authenticator.RequireAuth()
 
@@ -213,8 +231,16 @@ func (h *AgentHandler) RegisterRoutes(api *gin.RouterGroup) {
 		g.POST("/sessions/:sessionId/runs", h.governMiddlewareAsync("agent.run"), h.createSessionRun)
 		g.GET("/runs/:runId", h.getRunDetail)
 		g.GET("/runs/:runId/events", h.streamRunEvents)
+		g.POST("/runs/:runId/steer", h.steerRun)
 		g.POST("/runs/:runId/cancel", h.cancelRun)
 		g.POST("/runs/:runId/retry", h.governMiddlewareAsync("agent.run"), h.retryRun)
+
+		// Session-level Follow-up Queue
+		g.GET("/sessions/:sessionId/queue", h.listSessionQueue)
+		g.POST("/sessions/:sessionId/queue", h.governMiddleware("agent.run"), h.enqueueSessionMessage)
+		g.PATCH("/sessions/:sessionId/queue/:itemId", h.updateSessionQueueItem)
+		g.DELETE("/sessions/:sessionId/queue/:itemId", h.deleteSessionQueueItem)
+		g.DELETE("/sessions/:sessionId/queue", h.clearSessionQueue)
 
 		// HITL Pending Actions & Deterministic Card Tool Invocation
 		g.POST("/sessions/:sessionId/actions/invoke", h.governMiddleware("agent.action.invoke"), h.invokeCardTool)
@@ -412,6 +438,10 @@ func sendAgentStreamEvent(sse *agentSSEWriter, ev agent.RunDeltaStreamEvent) boo
 	case agent.StreamEventTypeCitationDelta:
 		if len(ev.Citations) > 0 {
 			return send(agent.StreamEventTypeCitationDelta)
+		}
+	case agent.StreamEventTypeRunSteered:
+		if ev.RunSteered != nil {
+			return send(agent.StreamEventTypeRunSteered)
 		}
 	default:
 		if ev.Delta != "" {
@@ -792,6 +822,117 @@ func (h *AgentHandler) cancelRun(c *gin.Context) {
 	runID := strings.TrimSpace(c.Param("runId"))
 	run, err := h.runtime.CancelRun(c.Request.Context(), user, runID)
 	h.writeJSON(c, http.StatusOK, gin.H{"run": run}, err)
+}
+
+func (h *AgentHandler) steerRun(c *gin.Context) {
+	user := h.currentUser(c)
+	runID := strings.TrimSpace(c.Param("runId"))
+	var in agent.SteerRunRequest
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	res, err := h.getSteerQueueRuntime().SteerRun(c.Request.Context(), user, runID, in)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	status := http.StatusAccepted
+	if res.Status == "terminal" {
+		status = http.StatusOK
+	}
+	c.JSON(status, res)
+}
+
+func (h *AgentHandler) listSessionQueue(c *gin.Context) {
+	user := h.currentUser(c)
+	sessionID := strings.TrimSpace(c.Param("sessionId"))
+	res, err := h.getSteerQueueRuntime().ListSessionQueue(c.Request.Context(), user, sessionID)
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AgentHandler) enqueueSessionMessage(c *gin.Context) {
+	user := h.currentUser(c)
+	sessionID := strings.TrimSpace(c.Param("sessionId"))
+	var in agent.EnqueueSessionMessageRequest
+	if !h.bindJSONWithLimit(c, &in, false, apierror.LargePayloadMaxJSONBodyBytes) {
+		return
+	}
+
+	var providerID ai.ProviderID
+	if trimmedProvider := strings.TrimSpace(in.Provider); trimmedProvider != "" {
+		norm, ok := ai.NormalizeProviderID(trimmedProvider)
+		if !ok {
+			h.writeError(c, apierror.BadRequest("INVALID_PROVIDER", "不支持的模型提供商。"))
+			return
+		}
+		providerID = norm
+		in.Provider = string(norm)
+	}
+
+	allowFallback := true
+	if in.AllowFallback != nil {
+		allowFallback = *in.AllowFallback
+	}
+	execOpts := agent.RunExecutionOptions{
+		Provider:      providerID,
+		Model:         strings.TrimSpace(in.Model),
+		APIKey:        strings.TrimSpace(in.APIKey),
+		BaseURL:       strings.TrimSpace(in.BaseURL),
+		AllowFallback: allowFallback,
+		MaxSteps:      in.MaxSteps,
+		AgentContext:  in.AgentContext,
+		RequestID:     observability.RequestIDFromGin(c),
+		RequireBYOK:   ai.IsRequireBYOK(c.Request.Context()),
+		ForceMock:     ai.IsForceMock(c.Request.Context()),
+	}
+
+	item, queueResp, err := h.getSteerQueueRuntime().EnqueueSessionMessage(c.Request.Context(), user, sessionID, in, execOpts)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{
+		"item":      item,
+		"sessionId": queueResp.SessionID,
+		"maxSize":   queueResp.MaxSize,
+		"items":     queueResp.Items,
+	})
+}
+
+func (h *AgentHandler) updateSessionQueueItem(c *gin.Context) {
+	user := h.currentUser(c)
+	sessionID := strings.TrimSpace(c.Param("sessionId"))
+	itemID := strings.TrimSpace(c.Param("itemId"))
+	var in agent.UpdateSessionQueueItemRequest
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	item, queueResp, err := h.getSteerQueueRuntime().UpdateSessionQueueItem(c.Request.Context(), user, sessionID, itemID, in)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"item":      item,
+		"sessionId": queueResp.SessionID,
+		"maxSize":   queueResp.MaxSize,
+		"items":     queueResp.Items,
+	})
+}
+
+func (h *AgentHandler) deleteSessionQueueItem(c *gin.Context) {
+	user := h.currentUser(c)
+	sessionID := strings.TrimSpace(c.Param("sessionId"))
+	itemID := strings.TrimSpace(c.Param("itemId"))
+	res, err := h.getSteerQueueRuntime().DeleteSessionQueueItem(c.Request.Context(), user, sessionID, itemID)
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AgentHandler) clearSessionQueue(c *gin.Context) {
+	user := h.currentUser(c)
+	sessionID := strings.TrimSpace(c.Param("sessionId"))
+	res, err := h.getSteerQueueRuntime().ClearSessionQueue(c.Request.Context(), user, sessionID)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *AgentHandler) invokeCardTool(c *gin.Context) {

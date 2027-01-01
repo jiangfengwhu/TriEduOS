@@ -1,5 +1,5 @@
 import { memo, useState } from "react";
-import { CheckCircle2, ChevronDown, ChevronRight, Cpu, Wrench } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronRight, Compass, Cpu, Wrench } from "lucide-react";
 import type { AgentRunStepItem } from "@shared/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -70,7 +70,14 @@ export const AgentExecutionTrace = memo(function AgentExecutionTrace({
 
         <CollapsibleContent className="mt-2.5 space-y-2 border-t border-line-soft pt-2.5">
           {steps.map((step) => {
-            const label = STEP_TYPE_LABEL[step.stepType] ?? step.stepType;
+            const isSteerStep = step.payload?.kind === "run.steered";
+            const label = isSteerStep
+              ? "已注入中途纠偏"
+              : (STEP_TYPE_LABEL[step.stepType] ?? step.stepType);
+            const steerMessage =
+              isSteerStep && typeof step.payload?.message === "string"
+                ? step.payload.message
+                : null;
             const toolName =
               typeof step.payload?.toolName === "string"
                 ? step.payload.toolName
@@ -80,23 +87,36 @@ export const AgentExecutionTrace = memo(function AgentExecutionTrace({
             return (
               <div
                 key={step.id}
-                className="flex flex-wrap items-start justify-between gap-2 text-xs"
+                data-testid={isSteerStep ? "agent-trace-steer-step" : undefined}
+                className={
+                  isSteerStep
+                    ? "flex flex-wrap items-start justify-between gap-2 rounded-sm border border-ink-you/30 bg-paper px-2.5 py-1.5 text-xs dark:bg-card"
+                    : "flex flex-wrap items-start justify-between gap-2 text-xs"
+                }
               >
                 <div className="flex min-w-0 flex-1 items-start gap-2">
-                  {step.stepType === "tool_call" ? (
+                  {isSteerStep ? (
+                    <Compass className="mt-0.5 size-3.5 shrink-0 text-ink-you" />
+                  ) : step.stepType === "tool_call" ? (
                     <Wrench className="mt-0.5 size-3.5 shrink-0 text-marker" />
                   ) : (
                     <CheckCircle2 className="mt-0.5 size-3.5 shrink-0 text-green" />
                   )}
                   <div className="min-w-0 flex-1">
                     <p className="font-medium text-ink">{step.title}</p>
+                    {steerMessage ? (
+                      <p className="mt-0.5 break-words text-ink-muted">{steerMessage}</p>
+                    ) : null}
                     {toolName ? (
                       <p className="font-mono text-ink-muted">工具：{toolName}</p>
                     ) : null}
                   </div>
                 </div>
-                <Badge variant="outline" className="shrink-0 text-xs font-normal tabular-nums">
-                  #{step.seq} · {label}
+                <Badge
+                  variant={isSteerStep ? "secondary" : "outline"}
+                  className="shrink-0 text-xs font-normal tabular-nums"
+                >
+                  {step.seq > 0 ? `#${step.seq} · ` : ""}{label}
                 </Badge>
               </div>
             );

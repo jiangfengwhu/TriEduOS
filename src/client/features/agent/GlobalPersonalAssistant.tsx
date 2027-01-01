@@ -21,6 +21,7 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Compass,
   Copy,
   Download,
   FileSpreadsheet,
@@ -29,6 +30,7 @@ import {
   ImagePlus,
   KeyRound,
   Lightbulb,
+  ListPlus,
   Loader2,
   Lock,
   Mic,
@@ -44,6 +46,7 @@ import {
   ShoppingBag,
   SlidersHorizontal,
   Sparkles,
+  Square,
   Trash2,
   X,
   ZoomIn,
@@ -57,6 +60,7 @@ import type {
   AgentResultCardAction,
   AgentRunDetailResponse,
   AgentRunItem,
+  AgentRunSteeredEvent,
   AgentRunStepItem,
   AgentSessionItem,
   ChatImageAttachmentPayload,
@@ -73,12 +77,16 @@ import { RichMarkdownMath } from "@/components/ui/rich-markdown-math";
 import {
   archiveAgentSessionApi,
   cancelAgentRunApi,
+  clearAgentSessionQueueApi,
   createAgentRunApi,
   createAgentSessionApi,
+  deleteAgentSessionQueueItemApi,
+  enqueueAgentSessionMessageApi,
   fetchAgentRunDetailApi,
   fetchAgentSessionDetailApi,
   getActiveProviderRequestConfig,
   invokeAgentCardToolApi,
+  listAgentSessionQueueApi,
   listAgentSessionsApi,
   loadClientAISettings,
   notifyParentForFamilyPack,
@@ -86,8 +94,10 @@ import {
   recordAIPromptTemplateUse,
   renameAgentSessionApi,
   retryAgentRunApi,
+  steerAgentRunApi,
   streamAgentRunEventsApi,
   submitQuotaExpansionRequest,
+  updateAgentSessionQueueItemApi,
   type AIPromptTemplateItem,
 } from "@/api";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
@@ -729,6 +739,17 @@ function extractInlineAIErrorState(err: unknown): InlineAIErrorState {
 
 export const ROLE_QUICK_PROMPTS: Record<WorkspaceRole, string[]> = BUILT_IN_ROLE_QUICK_PROMPTS;
 
+export const MAX_ASSISTANT_QUEUE_ITEMS = 5;
+
+export interface AssistantQueuedFollowUp {
+  id: string;
+  backendItemId?: string;
+  message: string;
+  images: ChatImageAttachment[];
+  documents: ChatDocumentAttachment[];
+  createdAt: string;
+}
+
 export interface AssistantComposerHandle {
   setDraft: (nextDraft: string) => void;
   setAttachments?: (nextAttachments: ChatImageAttachment[]) => void;
@@ -759,6 +780,18 @@ export interface AssistantComposerProps {
     documents?: ChatDocumentAttachment[],
   ) => void;
   onStop: () => void;
+  onSteerActiveRun?: (rawText: string) => void | Promise<void>;
+  isSteering?: boolean;
+  queuedFollowUps?: readonly AssistantQueuedFollowUp[];
+  onEnqueueFollowUp?: (
+    rawText: string,
+    attachments?: ChatImageAttachment[],
+    documents?: ChatDocumentAttachment[],
+  ) => void | Promise<void>;
+  onEditQueuedFollowUp?: (itemId: string, nextMessage: string) => void | Promise<void>;
+  onRemoveQueuedFollowUp?: (itemId: string) => void | Promise<void>;
+  onClearQueuedFollowUps?: () => void | Promise<void>;
+  onSendQueuedFollowUpNow?: (itemId: string) => void | Promise<void>;
   onOpenInstructionsManager?: () => void;
   socraticMode?: boolean;
   onRequestSocraticHint?: (draftText: string, attachments: ChatImageAttachment[]) => void;
@@ -783,12 +816,22 @@ export const AssistantComposer = memo(function AssistantComposer({
   onPreviewDocument,
   onSubmitPrompt,
   onStop,
+  onSteerActiveRun,
+  isSteering = false,
+  queuedFollowUps = [],
+  onEnqueueFollowUp,
+  onEditQueuedFollowUp,
+  onRemoveQueuedFollowUp,
+  onClearQueuedFollowUps,
+  onSendQueuedFollowUpNow,
   onOpenInstructionsManager,
   socraticMode = false,
   onRequestSocraticHint,
   ref,
 }: AssistantComposerProps) {
     const [draft, setDraft] = useState("");
+    const [editingQueueItemId, setEditingQueueItemId] = useState<string | null>(null);
+    const [editingQueueDraft, setEditingQueueDraft] = useState("");
     const [imageAttachments, setImageAttachments] = useState<ChatImageAttachment[]>([]);
     const imageAttachmentsRef = useRef<ChatImageAttachment[]>(imageAttachments);
     imageAttachmentsRef.current = imageAttachments;
@@ -816,7 +859,7 @@ export const AssistantComposer = memo(function AssistantComposer({
 
     const speech = useSpeechRecognition({
       locale,
-      disabled: isExamLocked || status === "streaming",
+      disabled: isExamLocked,
       onStart: () => {
         requestStopReadAloud();
       },
@@ -1236,6 +1279,167 @@ export const AssistantComposer = memo(function AssistantComposer({
 
     return (
       <div className="border-t border-line-soft bg-paper px-3.5 py-3">
+        {!socraticMode && queuedFollowUps.length > 0 ? (
+          <div
+            data-testid="assistant-queue-bar"
+            className="mb-2.5 rounded-xl border border-line-soft bg-paper-shade/40 px-3 py-2 dark:bg-card"
+            aria-label={locale === "en" ? "Queued follow-up messages" : "待发追问队列"}
+          >
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-ink">
+                <ListPlus className="size-3.5 text-ink-you" />
+                <span>
+                  {locale === "en"
+                    ? `Follow-up Queue (${queuedFollowUps.length}/${MAX_ASSISTANT_QUEUE_ITEMS})`
+                    : `待发追问队列（${queuedFollowUps.length}/${MAX_ASSISTANT_QUEUE_ITEMS}）`}
+                </span>
+                {status === "streaming" ? (
+                  <span className="text-ink-muted">
+                    {locale === "en" ? "· Auto-runs after current reply" : "· 当前回复结束后自动衔接"}
+                  </span>
+                ) : null}
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-6 px-2 text-xs text-ink-muted hover:text-red"
+                data-testid="assistant-queue-clear-btn"
+                onClick={() => {
+                  setEditingQueueItemId(null);
+                  void onClearQueuedFollowUps?.();
+                }}
+              >
+                <Trash2 className="mr-1 size-3" />
+                {locale === "en" ? "Clear" : "清空队列"}
+              </Button>
+            </div>
+            <div className="max-h-36 space-y-1.5 overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              {queuedFollowUps.map((item, idx) => {
+                const isEditing = editingQueueItemId === item.id;
+                const attachCount = item.images.length + item.documents.length;
+                return (
+                  <div
+                    key={item.id}
+                    data-testid="assistant-queue-item"
+                    className="flex items-center gap-2 rounded-lg border border-line-soft/80 bg-paper px-2.5 py-1.5 text-xs text-ink dark:bg-paper-shade/25"
+                  >
+                    <span className="shrink-0 rounded bg-paper-shade px-1.5 py-0.5 font-mono text-xs font-semibold tabular-nums text-ink-you">
+                      #{idx + 1}
+                    </span>
+                    {isEditing ? (
+                      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={editingQueueDraft}
+                          onChange={(e) => setEditingQueueDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && editingQueueDraft.trim()) {
+                              e.preventDefault();
+                              void onEditQueuedFollowUp?.(item.id, editingQueueDraft.trim());
+                              setEditingQueueItemId(null);
+                            } else if (e.key === "Escape") {
+                              setEditingQueueItemId(null);
+                            }
+                          }}
+                          data-testid="assistant-queue-edit-input"
+                          aria-label={locale === "en" ? "Edit queued prompt" : "编辑排队追问"}
+                          className="h-7 min-w-0 flex-1 rounded-sm border border-line-soft bg-paper px-2 text-xs text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark"
+                        />
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          className="h-7 px-2 text-xs"
+                          data-testid="assistant-queue-save-edit-btn"
+                          disabled={!editingQueueDraft.trim()}
+                          onClick={() => {
+                            if (!editingQueueDraft.trim()) return;
+                            void onEditQueuedFollowUp?.(item.id, editingQueueDraft.trim());
+                            setEditingQueueItemId(null);
+                          }}
+                        >
+                          <Check className="size-3" />
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-7 px-1.5 text-xs text-ink-muted"
+                          onClick={() => setEditingQueueItemId(null)}
+                        >
+                          <X className="size-3" />
+                        </Button>
+                      </div>
+                    ) : (
+                      <>
+                        <p className="min-w-0 flex-1 truncate text-ink" title={item.message}>
+                          {item.message}
+                        </p>
+                        {attachCount > 0 ? (
+                          <span className="shrink-0 rounded bg-paper-shade px-1.5 py-0.5 text-xs text-ink-muted">
+                            {locale === "en" ? `${attachCount} att.` : `${attachCount} 个附件`}
+                          </span>
+                        ) : null}
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          {onSendQueuedFollowUpNow ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="h-6 px-1.5 text-xs text-ink-you hover:bg-paper-shade"
+                              data-testid="assistant-queue-send-now-btn"
+                              disabled={isExamLocked || isSandbox}
+                              title={
+                                status === "streaming"
+                                  ? locale === "en"
+                                    ? "Stop current reply and send now"
+                                    : "停止当前生成并立即发送"
+                                  : locale === "en"
+                                    ? "Send now"
+                                    : "立即发送"
+                              }
+                              onClick={() => void onSendQueuedFollowUpNow(item.id)}
+                            >
+                              <Send className="mr-0.5 size-3" />
+                              <span>{status === "streaming" ? (locale === "en" ? "Interrupt" : "停并发送") : (locale === "en" ? "Send" : "发送")}</span>
+                            </Button>
+                          ) : null}
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="size-6 text-ink-muted hover:text-ink"
+                            data-testid="assistant-queue-edit-btn"
+                            aria-label={locale === "en" ? "Edit queued item" : "编辑排队追问"}
+                            onClick={() => {
+                              setEditingQueueItemId(item.id);
+                              setEditingQueueDraft(item.message);
+                            }}
+                          >
+                            <Pencil className="size-3" />
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="size-6 text-ink-muted hover:text-red"
+                            data-testid="assistant-queue-remove-btn"
+                            aria-label={locale === "en" ? "Remove queued item" : "移除排队追问"}
+                            onClick={() => void onRemoveQueuedFollowUp?.(item.id)}
+                          >
+                            <X className="size-3" />
+                          </Button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+
         {manualEntities.length > 0 ? (
           <div
             data-testid="assistant-manual-entities-bar"
@@ -1844,7 +2048,7 @@ export const AssistantComposer = memo(function AssistantComposer({
                 type="button"
                 variant="ghost"
                 size="sm"
-                disabled={isExamLocked || status === "streaming"}
+                disabled={isExamLocked}
                 title={
                   locale === "en"
                     ? "Attach up to 4 images (PNG/JPEG/WebP) or up to 3 documents (PDF/DOCX/TXT/MD/CSV)"
@@ -1861,7 +2065,7 @@ export const AssistantComposer = memo(function AssistantComposer({
                 type="button"
                 variant="ghost"
                 size="sm"
-                disabled={isExamLocked || status === "streaming"}
+                disabled={isExamLocked}
                 className="min-h-9 h-9 gap-1 px-2 text-xs text-ink-muted hover:text-ink"
                 data-testid="assistant-camera-image-btn"
                 onClick={() => cameraInputRef.current?.click()}
@@ -1873,7 +2077,7 @@ export const AssistantComposer = memo(function AssistantComposer({
                 type="button"
                 variant={speech.isListening || speech.isLoadingModel ? "secondary" : "ghost"}
                 size="sm"
-                disabled={isExamLocked || status === "streaming" || !speech.isSupported}
+                disabled={isExamLocked || !speech.isSupported}
                 title={
                   speech.unsupportedMessage ??
                   (locale === "en" ? "Voice dictation (TinyASR / Browser)" : "点击语音口述提问（本地 TinyASR / 浏览器语音）")
@@ -1974,7 +2178,91 @@ export const AssistantComposer = memo(function AssistantComposer({
                 </>
               )}
             </PromptInputTools>
-            <PromptInputSubmit disabled={isExamLocked} className="shrink-0" />
+            {status === "streaming" && !socraticMode ? (
+              <div
+                className="flex shrink-0 flex-wrap items-center justify-end gap-1.5"
+                data-testid="assistant-streaming-actions"
+              >
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  className="min-h-9 h-9 gap-1 px-2.5 text-xs"
+                  data-testid="assistant-steer-btn"
+                  disabled={
+                    isExamLocked ||
+                    isSandbox ||
+                    isSteering ||
+                    !draft.trim()
+                  }
+                  title={
+                    locale === "en"
+                      ? "Inject steering constraint at next reasoning step without stopping"
+                      : "在不中断当前任务的前提下，于下一个推理步骤注入补充纠偏"
+                  }
+                  onClick={() => {
+                    const trimmed = draftRef.current.trim();
+                    if (!trimmed) return;
+                    speech.stop();
+                    void onSteerActiveRun?.(trimmed);
+                  }}
+                >
+                  {isSteering ? (
+                    <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" />
+                  ) : (
+                    <Compass className="size-3.5 text-ink-you" />
+                  )}
+                  <span>{locale === "en" ? "Steer" : "补充纠偏"}</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-9 h-9 gap-1 px-2.5 text-xs"
+                  data-testid="assistant-enqueue-btn"
+                  disabled={
+                    isExamLocked ||
+                    isSandbox ||
+                    isParsingAttachments ||
+                    queuedFollowUps.length >= MAX_ASSISTANT_QUEUE_ITEMS ||
+                    (!draft.trim() && attachments.length === 0)
+                  }
+                  title={
+                    locale === "en"
+                      ? "Queue follow-up to run automatically after current reply finishes"
+                      : "加入会话追问队列，待当前回复结束后自动衔接执行"
+                  }
+                  onClick={() => {
+                    if (isParsingAttachments) return;
+                    speech.stop();
+                    const currentImages = imageAttachmentsRef.current;
+                    const currentDocs = documentAttachmentsRef.current;
+                    void onEnqueueFollowUp?.(
+                      draftRef.current,
+                      currentImages.length > 0 ? currentImages : undefined,
+                      currentDocs.length > 0 ? currentDocs : undefined,
+                    );
+                  }}
+                >
+                  <ListPlus className="size-3.5 text-ink-you" />
+                  <span>{locale === "en" ? "Queue" : "加入队列"}</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-9 h-9 gap-1 border-red/35 px-2.5 text-xs text-red hover:bg-red/10 hover:text-red"
+                  data-testid="assistant-stop-streaming-btn"
+                  aria-label={locale === "en" ? "Stop generating" : "停止生成"}
+                  onClick={onStop}
+                >
+                  <Square className="size-3 fill-current" />
+                  <span>{locale === "en" ? "Stop" : "停止生成"}</span>
+                </Button>
+              </div>
+            ) : (
+              <PromptInputSubmit disabled={isExamLocked} className="shrink-0" />
+            )}
           </PromptInputFooter>
         </PromptInput>
         <p
@@ -2776,6 +3064,20 @@ export function GlobalPersonalAssistant({
   const activeLastSeqRef = useRef<number>(0);
   const activeAssistantIdRef = useRef<string | null>(null);
   const activeSessionIdRef = useRef<string | undefined>(sessionId);
+  const statusRef = useRef(status);
+  statusRef.current = status;
+  const [queuedFollowUps, setQueuedFollowUps] = useState<AssistantQueuedFollowUp[]>([]);
+  const queuedFollowUpsRef = useRef<AssistantQueuedFollowUp[]>(queuedFollowUps);
+  queuedFollowUpsRef.current = queuedFollowUps;
+  const [isSteering, setIsSteering] = useState(false);
+  const handleSendRef = useRef<
+    (
+      rawText: string,
+      attachedImages?: ChatImageAttachment[],
+      attachedDocuments?: ChatDocumentAttachment[],
+      options?: { forceInterrupt?: boolean; attachRun?: AgentRunItem },
+    ) => Promise<void>
+  >(async () => {});
   const sessionGenerationRef = useRef<number>(0);
   const sessionLoadSeqRef = useRef<number>(0);
   const sessionLoadAbortRef = useRef<AbortController | null>(null);
@@ -2862,6 +3164,9 @@ export function GlobalPersonalAssistant({
     setPendingActions([]);
     setErrorState(null);
     setManualEntities([]);
+    setQueuedFollowUps([]);
+    queuedFollowUpsRef.current = [];
+    setIsSteering(false);
     lastAttachmentsRef.current = [];
     composerRef.current?.clearAttachments?.();
     composerRef.current?.resetMentionState?.();
@@ -3070,11 +3375,314 @@ export function GlobalPersonalAssistant({
     studentName,
   ]);
 
+  const upsertSteeredTraceStep = useCallback(
+    (assistantId: string, runId: string, runSteered: AgentRunSteeredEvent) => {
+      const steerStep: AgentRunStepItem = {
+        id: `steer_${runSteered.steerId}`,
+        runId: runSteered.runId || runId,
+        seq: 0,
+        stepType: "status_change",
+        title:
+          locale === "en"
+            ? "Mid-run steering injected"
+            : "已注入中途纠偏",
+        payload: {
+          kind: "run.steered",
+          steerId: runSteered.steerId,
+          message: runSteered.message,
+          step: runSteered.step,
+          injectedAt: runSteered.injectedAt,
+        },
+        createdAt: runSteered.injectedAt || new Date().toISOString(),
+      };
+      const mergeStep = (list: AgentRunStepItem[]): AgentRunStepItem[] => {
+        if (
+          list.some(
+            (s) =>
+              s.id === steerStep.id ||
+              (s.payload?.kind === "run.steered" &&
+                s.payload?.steerId === runSteered.steerId),
+          )
+        ) {
+          return list;
+        }
+        return [...list, steerStep];
+      };
+      setTraceSteps((prev) => mergeStep(prev));
+      setTurns((prev) =>
+        prev.map((item) =>
+          item.id === assistantId
+            ? { ...item, executionSteps: mergeStep(item.executionSteps ?? []) }
+            : item,
+        ),
+      );
+    },
+    [locale],
+  );
+
+  const handleEnqueueFollowUp = useCallback(
+    async (
+      rawText: string,
+      attachedImages?: ChatImageAttachment[],
+      attachedDocuments?: ChatDocumentAttachment[],
+    ) => {
+      const activeAttachments = attachedImages ?? [];
+      const activeDocuments = attachedDocuments ?? [];
+      const rawTrimmed = rawText.trim();
+      if (!rawTrimmed && activeAttachments.length === 0 && activeDocuments.length === 0) return;
+
+      if (isExamLocked) {
+        toast.warning(
+          locale === "en"
+            ? "AI Assistant is locked during a timed exam."
+            : EXAM_LOCK_ERROR_MESSAGES["zh-CN"],
+        );
+        return;
+      }
+      if (isSandbox) {
+        toast.info(
+          locale === "en"
+            ? "Follow-up queue is unavailable in read-only sandbox mode."
+            : "只读体验模式下暂不支持追问排队。",
+        );
+        return;
+      }
+      if (queuedFollowUpsRef.current.length >= MAX_ASSISTANT_QUEUE_ITEMS) {
+        toast.warning(
+          locale === "en"
+            ? `Queue limit reached (${MAX_ASSISTANT_QUEUE_ITEMS} items).`
+            : `当前会话待发追问队列已达上限（最多 ${MAX_ASSISTANT_QUEUE_ITEMS} 条）。`,
+        );
+        return;
+      }
+
+      const prompt =
+        rawTrimmed ||
+        (activeAttachments.length > 0
+          ? getDefaultImagePrompt("agent", locale)
+          : getDefaultDocumentPrompt("agent", locale));
+      const requestMessage = buildPromptWithDocumentAttachments(prompt, activeDocuments);
+      const localId = `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const queuedItem: AssistantQueuedFollowUp = {
+        id: localId,
+        message: prompt,
+        images: activeAttachments,
+        documents: activeDocuments,
+        createdAt: new Date().toISOString(),
+      };
+
+      setQueuedFollowUps((prev) => {
+        if (prev.length >= MAX_ASSISTANT_QUEUE_ITEMS) return prev;
+        return [...prev, queuedItem];
+      });
+      composerRef.current?.setDraft("");
+      composerRef.current?.clearAttachments?.();
+
+      const currentSessionId = activeSessionIdRef.current;
+      if (usePersistentAgent && currentSessionId) {
+        try {
+          const multimodalFields = buildMultimodalRequestFields(activeAttachments);
+          const agentContext = buildAgentContextPayload();
+          const savedAISettings = loadClientAISettings(userId);
+          const providerConfig = getActiveProviderRequestConfig(savedAISettings);
+          const byokKey = providerConfig.apiKey?.trim() || "";
+          const byokPayload = byokKey
+            ? {
+                provider: providerConfig.provider,
+                model: providerConfig.model,
+                apiKey: byokKey,
+                baseUrl: providerConfig.baseUrl,
+              }
+            : {};
+          const res = await enqueueAgentSessionMessageApi(currentSessionId, {
+            studentId,
+            message: requestMessage,
+            locale,
+            allowFallback: true,
+            agentContext,
+            ...byokPayload,
+            ...multimodalFields,
+          });
+          setQueuedFollowUps((prev) =>
+            prev.map((item) =>
+              item.id === localId ? { ...item, backendItemId: res.item.id } : item,
+            ),
+          );
+        } catch (err) {
+          const extracted = extractInlineAIErrorState(err);
+          const kind = classifyInlineAIError(extracted);
+          if (kind === "exam-locked" || extracted.code === "SESSION_QUEUE_FULL") {
+            setQueuedFollowUps((prev) => prev.filter((item) => item.id !== localId));
+            toast.warning(extracted.message || "加入追问队列失败，请稍后重试。");
+          }
+        }
+      }
+    },
+    [
+      buildAgentContextPayload,
+      isExamLocked,
+      isSandbox,
+      locale,
+      studentId,
+      usePersistentAgent,
+      userId,
+    ],
+  );
+
+  const handleEditQueuedFollowUp = useCallback(
+    async (itemId: string, nextMessage: string) => {
+      const trimmed = nextMessage.trim();
+      if (!trimmed) return;
+      const target = queuedFollowUpsRef.current.find((item) => item.id === itemId);
+      setQueuedFollowUps((prev) =>
+        prev.map((item) => (item.id === itemId ? { ...item, message: trimmed } : item)),
+      );
+      const currentSessionId = activeSessionIdRef.current;
+      if (usePersistentAgent && currentSessionId && target?.backendItemId) {
+        const requestMessage = buildPromptWithDocumentAttachments(trimmed, target.documents);
+        await updateAgentSessionQueueItemApi(currentSessionId, target.backendItemId, {
+          message: requestMessage,
+        }).catch(() => {});
+      }
+    },
+    [usePersistentAgent],
+  );
+
+  const handleRemoveQueuedFollowUp = useCallback(
+    async (itemId: string) => {
+      const target = queuedFollowUpsRef.current.find((item) => item.id === itemId);
+      setQueuedFollowUps((prev) => prev.filter((item) => item.id !== itemId));
+      const currentSessionId = activeSessionIdRef.current;
+      if (usePersistentAgent && currentSessionId && target?.backendItemId) {
+        await deleteAgentSessionQueueItemApi(currentSessionId, target.backendItemId).catch(() => {});
+      }
+    },
+    [usePersistentAgent],
+  );
+
+  const handleClearQueuedFollowUps = useCallback(async () => {
+    setQueuedFollowUps([]);
+    const currentSessionId = activeSessionIdRef.current;
+    if (usePersistentAgent && currentSessionId) {
+      await clearAgentSessionQueueApi(currentSessionId).catch(() => {});
+    }
+  }, [usePersistentAgent]);
+
+  const handleSendQueuedFollowUpNow = useCallback(
+    async (itemId: string) => {
+      const target = queuedFollowUpsRef.current.find((item) => item.id === itemId);
+      if (!target) return;
+      setQueuedFollowUps((prev) => prev.filter((item) => item.id !== itemId));
+      const currentSessionId = activeSessionIdRef.current;
+      if (usePersistentAgent && currentSessionId && target.backendItemId) {
+        await deleteAgentSessionQueueItemApi(currentSessionId, target.backendItemId).catch(() => {});
+      }
+      await handleSendRef.current(target.message, target.images, target.documents, {
+        forceInterrupt: statusRef.current === "streaming",
+      });
+    },
+    [usePersistentAgent],
+  );
+
+  const handleSteerActiveRun = useCallback(
+    async (rawText: string) => {
+      const trimmed = rawText.trim();
+      if (!trimmed) return;
+      if (isExamLocked) {
+        toast.warning(
+          locale === "en"
+            ? "AI Assistant is locked during a timed exam."
+            : EXAM_LOCK_ERROR_MESSAGES["zh-CN"],
+        );
+        return;
+      }
+      if (isSandbox) {
+        toast.info(
+          locale === "en"
+            ? "Mid-run steering is unavailable in read-only sandbox mode."
+            : "只读体验模式下暂不支持运行中纠偏。",
+        );
+        return;
+      }
+      const runId = activeRunIdRef.current;
+      if (!usePersistentAgent || !runId) {
+        await handleEnqueueFollowUp(trimmed);
+        return;
+      }
+      setIsSteering(true);
+      try {
+        const res = await steerAgentRunApi(runId, { message: trimmed });
+        if (res.status === "terminal") {
+          composerRef.current?.setDraft("");
+          toast.info(
+            locale === "en"
+              ? "Previous run already finished; starting a new follow-up."
+              : "当前任务已结束，已自动转为新一轮追问。",
+          );
+          await handleSendRef.current(trimmed, undefined, undefined, { forceInterrupt: false });
+          return;
+        }
+        composerRef.current?.setDraft("");
+        toast.success(
+          locale === "en"
+            ? "Steering constraint queued for next reasoning step."
+            : "已发送中途纠偏，将在下一个推理步骤自动生效。",
+        );
+      } catch (err) {
+        const extracted = extractInlineAIErrorState(err);
+        toast.warning(
+          extracted.message ||
+            (locale === "en" ? "Failed to steer active run." : "中途纠偏发送失败，请稍后重试。"),
+        );
+      } finally {
+        setIsSteering(false);
+      }
+    },
+    [handleEnqueueFollowUp, isExamLocked, isSandbox, locale, usePersistentAgent],
+  );
+
+  const drainNextQueuedFollowUp = useCallback(
+    async (expectedSessionGeneration: number) => {
+      if (sessionGenerationRef.current !== expectedSessionGeneration) return;
+      const head = queuedFollowUpsRef.current[0];
+      if (!head) return;
+      setQueuedFollowUps((prev) => prev.filter((item) => item.id !== head.id));
+
+      const currentSessionId = activeSessionIdRef.current;
+      if (usePersistentAgent && currentSessionId && head.backendItemId) {
+        try {
+          const queueState = await listAgentSessionQueueApi(currentSessionId);
+          if (sessionGenerationRef.current !== expectedSessionGeneration) return;
+          if (
+            queueState.dispatchedRun &&
+            queueState.dispatchedRun.itemId === head.backendItemId &&
+            queueState.dispatchedRun.run?.id
+          ) {
+            await handleSendRef.current(head.message, head.images, head.documents, {
+              forceInterrupt: false,
+              attachRun: queueState.dispatchedRun.run,
+            });
+            return;
+          }
+          await deleteAgentSessionQueueItemApi(currentSessionId, head.backendItemId).catch(() => {});
+        } catch {
+          // 队列查询失败时平滑回退为前端直接发起下一条追问
+        }
+      }
+      if (sessionGenerationRef.current !== expectedSessionGeneration) return;
+      await handleSendRef.current(head.message, head.images, head.documents, {
+        forceInterrupt: false,
+      });
+    },
+    [usePersistentAgent],
+  );
+
   const handleSend = useCallback(
     async (
       rawText: string,
       attachedImages?: ChatImageAttachment[],
       attachedDocuments?: ChatDocumentAttachment[],
+      options?: { forceInterrupt?: boolean; attachRun?: AgentRunItem },
     ) => {
       const activeAttachments = attachedImages ?? [];
       const activeDocuments = attachedDocuments ?? [];
@@ -3108,12 +3716,21 @@ export function GlobalPersonalAssistant({
         return;
       }
 
+      const forceInterrupt = options?.forceInterrupt === true;
+      if (statusRef.current === "streaming" && !forceInterrupt && !options?.attachRun) {
+        await handleEnqueueFollowUp(rawText, attachedImages, attachedDocuments);
+        return;
+      }
+
       requestStopReadAloud();
-      deltaBatcherRef.current?.cancel();
-      abortRef.current?.abort();
-      cancelActiveBackendRun();
+      if (forceInterrupt) {
+        deltaBatcherRef.current?.cancel();
+        abortRef.current?.abort();
+        cancelActiveBackendRun();
+      }
       const controller = new AbortController();
       abortRef.current = controller;
+      const sendSessionGeneration = sessionGenerationRef.current;
 
       const multimodalFields = buildMultimodalRequestFields(activeAttachments);
       const optimisticAttachments =
@@ -3273,38 +3890,59 @@ export function GlobalPersonalAssistant({
         if (usePersistentAgent) {
           let hasPartialOutput = false;
           let terminalErrorStatus = false;
+          let finishedNormally = false;
           try {
-            const created = await createAgentRunApi({
-              sessionId,
-              studentId,
-              message: requestMessage,
-              locale,
-              allowFallback: true,
-              agentContext,
-              ...byokPayload,
-              ...multimodalFields,
-            });
-            updateActiveSessionId(created.session.id);
-            if (created.session.title) {
-              setSessionTitle(created.session.title);
+            const attachedRun = options?.attachRun;
+            let resolvedCreated: {
+              session: { id: string; title: string };
+              run: { id: string; lastSeq?: number };
+              lastSeq?: number;
+            };
+            if (attachedRun) {
+              resolvedCreated = {
+                session: {
+                  id: attachedRun.sessionId || activeSessionIdRef.current || sessionId || "",
+                  title: attachedRun.sessionTitle || sessionTitle || "",
+                },
+                run: attachedRun,
+                lastSeq: 0,
+              };
+            } else {
+              const created = await createAgentRunApi({
+                agentContext,
+                ...byokPayload,
+                sessionId: activeSessionIdRef.current ?? sessionId,
+                studentId,
+                message: requestMessage,
+                locale,
+                allowFallback: true,
+                ...multimodalFields,
+              });
+              resolvedCreated = created;
             }
-            activeRunIdRef.current = created.run.id;
-            activeLastSeqRef.current = created.lastSeq ?? created.run.lastSeq ?? 0;
+            if (resolvedCreated.session.id) {
+              updateActiveSessionId(resolvedCreated.session.id);
+            }
+            if (resolvedCreated.session.title) {
+              setSessionTitle(resolvedCreated.session.title);
+            }
+            activeRunIdRef.current = resolvedCreated.run.id;
+            activeLastSeqRef.current = resolvedCreated.lastSeq ?? resolvedCreated.run.lastSeq ?? 0;
             setTurns((prev) =>
               prev.map((item) =>
                 item.id === assistantId
-                  ? { ...item, runId: created.run.id, inputMessage: prompt }
+                  ? { ...item, runId: resolvedCreated.run.id, inputMessage: prompt }
                   : item,
               ),
             );
             reportLocalRunState({
               runningCount: 1,
-              activeRunId: created.run.id,
-              activeSessionId: created.session.id,
+              activeRunId: resolvedCreated.run.id,
+              activeSessionId: resolvedCreated.session.id || activeSessionIdRef.current,
             });
 
             const batcher = getDeltaBatcher();
-            await streamAgentRunEventsApi(created.run.id, activeLastSeqRef.current, {
+            await streamAgentRunEventsApi(resolvedCreated.run.id, activeLastSeqRef.current, {
               signal: controller.signal,
               onSnapshot: ({ run, pendingActions: snapPending, lastSeq }) => {
                 batcher.flush(assistantId);
@@ -3350,20 +3988,40 @@ export function GlobalPersonalAssistant({
                   ),
                 );
               },
+              onRunSteered: ({ runSteered }) => {
+                hasPartialOutput = true;
+                upsertSteeredTraceStep(assistantId, resolvedCreated.run.id, runSteered);
+              },
               onStep: (step) => {
                 hasPartialOutput = true;
                 if (typeof step.seq === "number") {
                   activeLastSeqRef.current = Math.max(activeLastSeqRef.current, step.seq);
                 }
-                setTraceSteps((prev) =>
-                  prev.some((s) => s.id === step.id) ? prev : [...prev, step],
-                );
+                const mergePersistedStep = (prev: AgentRunStepItem[]): AgentRunStepItem[] => {
+                  if (prev.some((s) => s.id === step.id)) return prev;
+                  const stepSteerId =
+                    step.payload?.kind === "run.steered" && typeof step.payload?.steerId === "string"
+                      ? step.payload.steerId
+                      : null;
+                  if (stepSteerId) {
+                    const idx = prev.findIndex(
+                      (s) =>
+                        s.id === `steer_${stepSteerId}` ||
+                        (s.payload?.kind === "run.steered" && s.payload?.steerId === stepSteerId),
+                    );
+                    if (idx >= 0) {
+                      const next = [...prev];
+                      next[idx] = step;
+                      return next;
+                    }
+                  }
+                  return [...prev, step];
+                };
+                setTraceSteps((prev) => mergePersistedStep(prev));
                 setTurns((prev) =>
                   prev.map((item) => {
                     if (item.id !== assistantId) return item;
-                    const existing = item.executionSteps ?? [];
-                    if (existing.some((s) => s.id === step.id)) return item;
-                    return { ...item, executionSteps: [...existing, step] };
+                    return { ...item, executionSteps: mergePersistedStep(item.executionSteps ?? []) };
                   }),
                 );
                 const stepCitations = extractCitationsFromSteps([step]);
@@ -3402,15 +4060,18 @@ export function GlobalPersonalAssistant({
                   ),
                 );
                 if (doneStatus === "failed" || doneStatus === "timed_out") {
-                  setRetryableRunId(doneRunId || created.run.id);
+                  setRetryableRunId(doneRunId || resolvedCreated.run.id);
                   terminalErrorStatus = true;
                   setStatus("error");
                 } else if (doneStatus === "cancelled") {
-                  setRetryableRunId(doneRunId || created.run.id);
+                  setRetryableRunId(doneRunId || resolvedCreated.run.id);
                   if (!terminalErrorStatus) {
                     setStatus("ready");
                   }
                 } else if (!terminalErrorStatus) {
+                  if (doneStatus === "completed") {
+                    finishedNormally = true;
+                  }
                   setRetryableRunId(null);
                   setStatus("ready");
                 }
@@ -3420,6 +4081,10 @@ export function GlobalPersonalAssistant({
             activeRunIdRef.current = null;
             if (!terminalErrorStatus) {
               setStatus("ready");
+              statusRef.current = "ready";
+            }
+            if (finishedNormally && queuedFollowUpsRef.current.length > 0) {
+              void drainNextQueuedFollowUp(sendSessionGeneration);
             }
             return;
           } catch (agentErr) {
@@ -3490,6 +4155,10 @@ export function GlobalPersonalAssistant({
               );
             }
             setStatus("ready");
+            statusRef.current = "ready";
+            if (queuedFollowUpsRef.current.length > 0) {
+              void drainNextQueuedFollowUp(sendSessionGeneration);
+            }
           },
         });
         fallbackBatcher.flush(assistantId);
@@ -3511,19 +4180,24 @@ export function GlobalPersonalAssistant({
     [
       buildAgentContextPayload,
       cancelActiveBackendRun,
+      drainNextQueuedFollowUp,
       getDeltaBatcher,
+      handleEnqueueFollowUp,
       isExamLocked,
       isSandbox,
       locale,
       reportLocalRunState,
       role,
       sessionId,
+      sessionTitle,
       studentId,
       updateActiveSessionId,
+      upsertSteeredTraceStep,
       usePersistentAgent,
       userId,
     ],
   );
+  handleSendRef.current = handleSend;
 
   // 响应来自 ⌘K 命令中心或外部事件注入的提示词
   useEffect(() => {
@@ -6374,6 +7048,14 @@ export function GlobalPersonalAssistant({
         onPreviewDocument={setPreviewDocument}
         onSubmitPrompt={handleComposerSubmit}
         onStop={isSocraticMode ? handleSocraticStop : handleStop}
+        onSteerActiveRun={handleSteerActiveRun}
+        isSteering={isSteering}
+        queuedFollowUps={queuedFollowUps}
+        onEnqueueFollowUp={handleEnqueueFollowUp}
+        onEditQueuedFollowUp={handleEditQueuedFollowUp}
+        onRemoveQueuedFollowUp={handleRemoveQueuedFollowUp}
+        onClearQueuedFollowUps={handleClearQueuedFollowUps}
+        onSendQueuedFollowUpNow={handleSendQueuedFollowUpNow}
         onOpenInstructionsManager={canUseStaffHub ? openInstructionsManager : undefined}
         socraticMode={isSocraticMode}
         onRequestSocraticHint={handleRequestSocraticHint}

@@ -14,9 +14,15 @@ import type {
   AgentRunDetailResponse,
   AgentRunItem,
   AgentRunsListResponse,
+  AgentRunSteeredEvent,
   AgentRunStepItem,
   AgentSessionDetailResponse,
   AgentSessionItem,
+  AgentSessionQueueItem,
+  AgentSessionQueueResponse,
+  AgentSteerRunRequest,
+  AgentSteerRunResponse,
+  EnqueueAgentSessionMessageRequest,
   AgentWorkflowItem,
   AgentWorkflowRunItem,
   AgentWorkflowTemplateInfo,
@@ -3769,6 +3775,12 @@ export interface AgentRunEventStreamHandlers {
     toolName?: string;
     citations: AgentCitationItem[];
   }) => void;
+  onRunSteered?: (event: {
+    runId: string;
+    seq?: number;
+    eventId?: string;
+    runSteered: AgentRunSteeredEvent;
+  }) => void;
   onStep?: (step: AgentRunStepItem) => void;
   onSync?: (sync: {
     run: AgentRunItem;
@@ -3990,6 +4002,35 @@ export async function streamAgentRunEventsApi(
               citations: rawCitations,
             });
           }
+        } else if (eventName === "run.steered") {
+          const seq = typeof parsed.seq === "number" ? parsed.seq : undefined;
+          if (!trimmedEventId && typeof seq === "number" && seq > 0) {
+            currentLastEventId = `ephemeral:${seq}`;
+          }
+          const rawSteered =
+            parsed.runSteered && typeof parsed.runSteered === "object"
+              ? (parsed.runSteered as AgentRunSteeredEvent)
+              : typeof parsed.steerId === "string" && typeof parsed.message === "string"
+                ? ({
+                    steerId: parsed.steerId,
+                    runId: typeof parsed.runId === "string" ? parsed.runId : runId,
+                    message: parsed.message,
+                    step: typeof parsed.step === "number" ? parsed.step : undefined,
+                    injectedAt:
+                      typeof parsed.injectedAt === "string"
+                        ? parsed.injectedAt
+                        : new Date().toISOString(),
+                  } satisfies AgentRunSteeredEvent)
+                : undefined;
+          if (rawSteered) {
+            handlers.onRunSteered?.({
+              runId: typeof parsed.runId === "string" ? parsed.runId : runId,
+              seq,
+              eventId:
+                trimmedEventId || (typeof seq === "number" && seq > 0 ? `ephemeral:${seq}` : undefined),
+              runSteered: rawSteered,
+            });
+          }
         } else if (eventName === "step") {
           const step = parsed as unknown as AgentRunStepItem;
           if (typeof step.seq === "number") {
@@ -4089,6 +4130,78 @@ export function cancelAgentRunApi(runId: string): Promise<{ run: AgentRunItem }>
   return requestJson<{ run: AgentRunItem }>(
     `/agent/runs/${encodeURIComponent(runId)}/cancel`,
     { method: "POST" },
+  );
+}
+
+export function steerAgentRunApi(
+  runId: string,
+  payload: AgentSteerRunRequest,
+): Promise<AgentSteerRunResponse> {
+  return requestJson<AgentSteerRunResponse>(
+    `/agent/runs/${encodeURIComponent(runId)}/steer`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function listAgentSessionQueueApi(
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<AgentSessionQueueResponse> {
+  return requestJson<AgentSessionQueueResponse>(
+    `/agent/sessions/${encodeURIComponent(sessionId)}/queue`,
+    { signal },
+  );
+}
+
+export function enqueueAgentSessionMessageApi(
+  sessionId: string,
+  payload: EnqueueAgentSessionMessageRequest,
+): Promise<AgentSessionQueueResponse & { item: AgentSessionQueueItem }> {
+  const headers: Record<string, string> = {};
+  if (payload.apiKey && payload.apiKey.trim()) {
+    headers["X-AI-BYOK"] = "1";
+  }
+  return requestJson<AgentSessionQueueResponse & { item: AgentSessionQueueItem }>(
+    `/agent/sessions/${encodeURIComponent(sessionId)}/queue`,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function updateAgentSessionQueueItemApi(
+  sessionId: string,
+  itemId: string,
+  payload: { message: string },
+): Promise<AgentSessionQueueResponse & { item: AgentSessionQueueItem }> {
+  return requestJson<AgentSessionQueueResponse & { item: AgentSessionQueueItem }>(
+    `/agent/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteAgentSessionQueueItemApi(
+  sessionId: string,
+  itemId: string,
+): Promise<AgentSessionQueueResponse> {
+  return requestJson<AgentSessionQueueResponse>(
+    `/agent/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function clearAgentSessionQueueApi(sessionId: string): Promise<AgentSessionQueueResponse> {
+  return requestJson<AgentSessionQueueResponse>(
+    `/agent/sessions/${encodeURIComponent(sessionId)}/queue`,
+    { method: "DELETE" },
   );
 }
 
