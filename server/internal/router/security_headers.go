@@ -10,7 +10,8 @@ const (
 	// DefaultContentSecurityPolicy enforces strict same-origin script execution (no 'unsafe-inline')
 	// while remaining compatible with KaTeX, JSXGraph, Mafs, Matter.js, ECharts, PDF.js blob: previews,
 	// MathLive self-hosted fonts, Google Fonts, data: SVG icons/images, TinyASR WASM + HuggingFace models,
-	// and browser-local Piper TTS (ONNX Runtime Web WASM + rhasspy/piper-voices from HuggingFace / hf-mirror).
+	// browser-local Piper TTS (ONNX Runtime Web WASM + rhasspy/piper-voices from HuggingFace / hf-mirror),
+	// and sandboxed HTTPS iframe previews for in-app reference links and parent-teacher conferences.
 	DefaultContentSecurityPolicy = "default-src 'self'; " +
 		"script-src 'self' 'wasm-unsafe-eval'; " +
 		"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
@@ -18,8 +19,8 @@ const (
 		"font-src 'self' data: https://fonts.gstatic.com; " +
 		"connect-src 'self' blob: data: https://huggingface.co https://*.huggingface.co https://*.hf.co https://hf-mirror.com https://*.hf-mirror.com https://dkaraush.github.io; " +
 		"worker-src 'self' blob:; " +
-		"child-src 'self' blob:; " +
-		"frame-src 'self' blob:; " +
+		"child-src 'self' blob: https:; " +
+		"frame-src 'self' blob: https:; " +
 		"object-src 'none'; " +
 		"base-uri 'self'; " +
 		"form-action 'self'; " +

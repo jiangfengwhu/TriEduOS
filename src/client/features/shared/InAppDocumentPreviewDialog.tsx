@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   Check,
@@ -31,6 +31,7 @@ import { useCloseOnRouteChange } from "@/hooks/use-close-on-route-change";
 import { isAbortLikeError } from "@/lib/abort";
 import { reportApiError } from "@/lib/errorReporter";
 import {
+  computeScaledImageLayoutSize,
   detectDocumentPreviewKind,
   extractFilenameFromUrlOrKey,
   formatFileSizeLabel,
@@ -104,6 +105,12 @@ export function InAppDocumentPreviewDialog({
   const [imgRotation, setImgRotation] = useState(0);
   const [imgFailed, setImgFailed] = useState(false);
   const [imgReloadNonce, setImgReloadNonce] = useState(0);
+  const [imgNaturalSize, setImgNaturalSize] = useState<{ width: number; height: number } | null>(null);
+  const [imgStageSize, setImgStageSize] = useState<{ width: number; height: number }>({
+    width: 720,
+    height: 480,
+  });
+  const imageStageRef = useRef<HTMLDivElement | null>(null);
 
   // Text / Markdown preview state
   const [textContent, setTextContent] = useState<string | null>(null);
@@ -123,8 +130,38 @@ export function InAppDocumentPreviewDialog({
     setImgZoom(100);
     setImgRotation(0);
     setImgFailed(false);
+    setImgNaturalSize(null);
     setCopiedText(false);
   }, [resolvedUrl, open]);
+
+  useEffect(() => {
+    if (!open || kind !== "image") return;
+    const syncStageSize = () => {
+      const el = imageStageRef.current;
+      if (!el) return;
+      const nextWidth = Math.max(240, el.clientWidth - 32);
+      const nextHeight = Math.max(220, el.clientHeight - 32);
+      setImgStageSize((prev) =>
+        prev.width === nextWidth && prev.height === nextHeight
+          ? prev
+          : { width: nextWidth, height: nextHeight },
+      );
+    };
+    syncStageSize();
+    window.addEventListener("resize", syncStageSize);
+    return () => window.removeEventListener("resize", syncStageSize);
+  }, [open, kind, resolvedUrl]);
+
+  const scaledImageLayout = imgNaturalSize
+    ? computeScaledImageLayoutSize({
+        naturalWidth: imgNaturalSize.width,
+        naturalHeight: imgNaturalSize.height,
+        stageWidth: imgStageSize.width,
+        stageHeight: imgStageSize.height,
+        zoomPercent: imgZoom,
+        rotationDeg: imgRotation,
+      })
+    : null;
 
   // Fetch inline text/markdown when applicable
   useEffect(() => {
@@ -326,9 +363,13 @@ export function InAppDocumentPreviewDialog({
                 </Button>
               </div>
 
-              <div className="flex max-h-[68vh] min-h-[280px] items-center justify-center overflow-auto rounded-sm border border-line-soft bg-paper-shade/40 p-4">
+              <div
+                ref={imageStageRef}
+                data-testid="in-app-image-stage"
+                className="flex max-h-[68vh] min-h-[280px] overflow-auto rounded-sm border border-line-soft bg-paper-shade/40 p-4"
+              >
                 {imgFailed ? (
-                  <div className="flex flex-col items-center justify-center gap-3 py-10 text-center text-xs text-ink-muted">
+                  <div className="m-auto flex flex-col items-center justify-center gap-3 py-10 text-center text-xs text-ink-muted">
                     <AlertCircle className="size-8 text-red" />
                     <span>图片加载失败，请重试或下载原文件查看。</span>
                     <div className="flex items-center gap-2">
@@ -338,6 +379,7 @@ export function InAppDocumentPreviewDialog({
                         variant="outline"
                         onClick={() => {
                           setImgFailed(false);
+                          setImgNaturalSize(null);
                           setImgReloadNonce((n) => n + 1);
                         }}
                       >
@@ -353,17 +395,62 @@ export function InAppDocumentPreviewDialog({
                     </div>
                   </div>
                 ) : (
-                  <img
-                    key={`${resolvedUrl}-${imgReloadNonce}`}
-                    src={resolvedUrl}
-                    alt={resolvedTitle}
-                    onError={() => setImgFailed(true)}
-                    className="max-h-[62vh] max-w-full rounded-sm object-contain transition-transform duration-150"
-                    style={{
-                      transform: `scale(${imgZoom / 100}) rotate(${imgRotation}deg)`,
-                      transformOrigin: "center center",
-                    }}
-                  />
+                  <div
+                    data-testid="in-app-image-layout-box"
+                    className="relative m-auto flex shrink-0 items-center justify-center"
+                    style={
+                      scaledImageLayout
+                        ? {
+                            width: `${scaledImageLayout.wrapperWidth}px`,
+                            height: `${scaledImageLayout.wrapperHeight}px`,
+                          }
+                        : undefined
+                    }
+                  >
+                    <img
+                      key={`${resolvedUrl}-${imgReloadNonce}`}
+                      src={resolvedUrl}
+                      alt={resolvedTitle}
+                      data-testid="in-app-image-element"
+                      onLoad={(e) => {
+                        const target = e.currentTarget;
+                        if (target.naturalWidth > 0 && target.naturalHeight > 0) {
+                          setImgNaturalSize({
+                            width: target.naturalWidth,
+                            height: target.naturalHeight,
+                          });
+                        }
+                        const stageEl = imageStageRef.current;
+                        if (stageEl) {
+                          setImgStageSize({
+                            width: Math.max(240, stageEl.clientWidth - 32),
+                            height: Math.max(220, stageEl.clientHeight - 32),
+                          });
+                        }
+                      }}
+                      onError={() => setImgFailed(true)}
+                      className={
+                        scaledImageLayout
+                          ? "block max-w-none shrink-0 rounded-sm object-contain transition-[width,height] duration-150"
+                          : "block max-h-[62vh] max-w-full rounded-sm object-contain"
+                      }
+                      style={
+                        scaledImageLayout
+                          ? {
+                              width: `${scaledImageLayout.imageWidth}px`,
+                              height: `${scaledImageLayout.imageHeight}px`,
+                              transform: imgRotation !== 0 ? `rotate(${imgRotation}deg)` : undefined,
+                              transformOrigin: "center center",
+                            }
+                          : imgRotation !== 0
+                            ? {
+                                transform: `rotate(${imgRotation}deg)`,
+                                transformOrigin: "center center",
+                              }
+                            : undefined
+                      }
+                    />
+                  </div>
                 )}
               </div>
             </div>
