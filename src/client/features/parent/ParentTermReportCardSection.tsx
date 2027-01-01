@@ -124,7 +124,8 @@ export function ParentTermReportCardSection({
   return (
     <>
       <Paper
-        stock="index-card"
+        stock="paper"
+        rules="none"
         seed={`parent-term-report-cards-${studentId}`}
         data-testid="parent-term-report-cards-section"
         className="space-y-4 p-4 sm:p-5 print:hidden"

@@ -1325,7 +1325,7 @@ export function ParentWorkbench({
           {isAllChildrenView ? (
             <Paper
               stock="paper"
-              rules="ruled"
+              rules="none"
               seed="parent-all-children-overview"
               data-testid="parent-all-children-overview"
               className="@container space-y-5 p-5 sm:p-6"
@@ -1361,6 +1361,7 @@ export function ParentWorkbench({
                     <IndexCard
                       key={child.studentId}
                       seed={`parent-all-child-${child.studentId}`}
+                      rules="none"
                       hole
                       className="flex flex-col justify-between"
                       data-testid={`parent-all-child-card-${child.studentId}`}
