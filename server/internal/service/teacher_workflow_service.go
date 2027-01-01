@@ -14,6 +14,7 @@ import (
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
@@ -44,6 +45,30 @@ type TeacherWorkflowService struct {
 	textbookSvc      *TextbookService
 	behaviorRepo     studentClassBehaviorProvider
 	profile360Source studentProfile360DataSource
+	errorRecorderMu  sync.RWMutex
+	errorRecorder    observability.ErrorRecorder
+}
+
+// SetErrorRecorder attaches an optional observability.ErrorRecorder for concurrent aggregation panic tracking.
+func (s *TeacherWorkflowService) SetErrorRecorder(r observability.ErrorRecorder) {
+	if s == nil {
+		return
+	}
+	s.errorRecorderMu.Lock()
+	s.errorRecorder = r
+	s.errorRecorderMu.Unlock()
+}
+
+func (s *TeacherWorkflowService) getErrorRecorder() observability.ErrorRecorder {
+	if s != nil {
+		s.errorRecorderMu.RLock()
+		rec := s.errorRecorder
+		s.errorRecorderMu.RUnlock()
+		if rec != nil {
+			return rec
+		}
+	}
+	return observability.DefaultErrorRecorder()
 }
 
 func NewTeacherWorkflowService(
@@ -1358,7 +1383,11 @@ func (s *TeacherWorkflowService) GetStudentProfile360(ctx context.Context, user 
 	var wg sync.WaitGroup
 	runBranch := func(name string, fn func()) {
 		wg.Add(1)
-		go func() {
+		observability.SafeGo(ctx, "student_profile360_"+name, observability.ErrorRecorderFunc(func(errCtx context.Context, rec observability.ServerErrorRecord) {
+			if r := s.getErrorRecorder(); r != nil {
+				r.RecordBackendError(errCtx, rec)
+			}
+		}), func() {
 			defer wg.Done()
 			if ctx.Err() != nil {
 				return
@@ -1371,16 +1400,19 @@ func (s *TeacherWorkflowService) GetStudentProfile360(ctx context.Context, user 
 			}
 			defer func() {
 				if r := recover(); r != nil {
-					slog.Default().LogAttrs(ctx, slog.LevelWarn, "student_profile360_branch_panic",
+					observability.RecordRecoveredPanic(
+						ctx,
+						"student_profile360_"+name,
+						s.getErrorRecorder(),
+						r,
 						slog.String("branch", name),
 						slog.String("class_id", classID),
 						slog.String("student_id", studentID),
-						slog.Any("panic", r),
 					)
 				}
 			}()
 			fn()
-		}()
+		})
 	}
 
 	// Branch 1: Class basic info

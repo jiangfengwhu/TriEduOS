@@ -193,6 +193,7 @@ func New(deps Dependencies) *gin.Engine {
 	paymentGateway := service.NewPaymentGatewayFromConfig(deps.Config.Billing, deps.Config.JWTSecret, isProd)
 	billingSvc := service.NewBillingService(billingRepo, paymentGateway)
 	billingSvc.SetRefundWindowDays(deps.Config.Billing.SchoolRefundWindowDays, deps.Config.Billing.FamilyPackRefundWindowDays)
+	billingSvc.SetErrorRecorder(obsSvc)
 	if deps.OnBillingReady != nil {
 		deps.OnBillingReady(billingSvc)
 	}
@@ -236,6 +237,7 @@ func New(deps Dependencies) *gin.Engine {
 	commSvc.SetTimetableRepository(ttRepo)
 	commSvc.SetVoiceTranscriptionService(voiceTranscriptionSvc)
 	commSvc.SetAuditService(auditSvc)
+	commSvc.SetErrorRecorder(obsSvc)
 	publicShareRepo := repository.NewPublicShareRepository(deps.DB)
 	publicShareSvc := service.NewPublicShareService(publicShareRepo, classRepo, authRepo)
 	publicShareSvc.SetAuditService(auditSvc)
@@ -275,6 +277,7 @@ func New(deps Dependencies) *gin.Engine {
 	// Wave 1 teacher workflows service
 	twSvc := service.NewTeacherWorkflowService(twRepo, asgRepo, classRepo, textbookSvc)
 	twSvc.SetBehaviorRepository(behaviorRepo)
+	twSvc.SetErrorRecorder(obsSvc)
 	termReportCardSvc := service.NewTermReportCardService(termReportCardRepo, classRepo, asgSvc, aiRegistry)
 	termReportCardSvc.SetAuditService(auditSvc)
 
@@ -538,6 +541,7 @@ func New(deps Dependencies) *gin.Engine {
 	feedbackSvc := service.NewFeedbackService(feedbackStore)
 	feedbackSvc.SetStorageService(storageSvc)
 	feedbackSvc.SetNotificationPool(deps.DB)
+	feedbackSvc.SetErrorRecorder(obsSvc)
 	feedbackHandler := handler.NewFeedbackHandler(feedbackSvc, deps.Authenticator, isProd)
 	feedbackHandler.SetAuditService(auditSvc)
 	feedbackHandler.SetIdempotencyMiddleware(idempotencyMW)

@@ -39,10 +39,34 @@ type SubmitFeedbackInput struct {
 type FeedbackNotificationDispatcher func(ctx context.Context, items []repository.NotificationInput) error
 
 type FeedbackService struct {
-	store      repository.FeedbackStore
-	storageSvc *StorageService
-	notifier   FeedbackNotificationDispatcher
-	notifyWG   sync.WaitGroup
+	store           repository.FeedbackStore
+	storageSvc      *StorageService
+	notifier        FeedbackNotificationDispatcher
+	notifyWG        sync.WaitGroup
+	errorRecorderMu sync.RWMutex
+	errorRecorder   observability.ErrorRecorder
+}
+
+// SetErrorRecorder attaches an optional observability.ErrorRecorder for async feedback notifications.
+func (s *FeedbackService) SetErrorRecorder(r observability.ErrorRecorder) {
+	if s == nil {
+		return
+	}
+	s.errorRecorderMu.Lock()
+	s.errorRecorder = r
+	s.errorRecorderMu.Unlock()
+}
+
+func (s *FeedbackService) getErrorRecorder() observability.ErrorRecorder {
+	if s != nil {
+		s.errorRecorderMu.RLock()
+		rec := s.errorRecorder
+		s.errorRecorderMu.RUnlock()
+		if rec != nil {
+			return rec
+		}
+	}
+	return observability.DefaultErrorRecorder()
 }
 
 func NewFeedbackService(store repository.FeedbackStore) *FeedbackService {
@@ -391,14 +415,21 @@ func (s *FeedbackService) dispatchStatusNotificationAsync(
 	receiptCode := updated.ReceiptCode
 
 	s.notifyWG.Add(1)
-	go func() {
+	observability.SafeGo(baseCtx, "feedback_status_notification", observability.ErrorRecorderFunc(func(errCtx context.Context, rec observability.ServerErrorRecord) {
+		if r := s.getErrorRecorder(); r != nil {
+			r.RecordBackendError(errCtx, rec)
+		}
+	}), func() {
 		defer s.notifyWG.Done()
 		defer func() {
 			if r := recover(); r != nil {
-				slog.Warn("feedback_status_notification_panic",
+				observability.RecordRecoveredPanic(
+					baseCtx,
+					"feedback_status_notification",
+					s.getErrorRecorder(),
+					r,
 					slog.String("feedback_id", feedbackID),
 					slog.String("receipt_code", receiptCode),
-					slog.String("panic", observability.RedactString(fmt.Sprint(r), 256)),
 				)
 			}
 		}()
@@ -411,7 +442,7 @@ func (s *FeedbackService) dispatchStatusNotificationAsync(
 				slog.String("error", observability.RedactString(err.Error(), 256)),
 			)
 		}
-	}()
+	})
 }
 
 func feedbackStatusLabels(status string) (string, string) {

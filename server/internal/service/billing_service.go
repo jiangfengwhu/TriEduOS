@@ -12,6 +12,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
@@ -343,9 +344,34 @@ type BillingService struct {
 	schoolRefundWindowDays     int
 	familyPackRefundWindowDays int
 
+	errorRecorderMu sync.RWMutex
+	errorRecorder   observability.ErrorRecorder
+
 	loopMu     sync.Mutex
 	loopCancel context.CancelFunc
 	loopDone   chan struct{}
+}
+
+// SetErrorRecorder 注册后台结算协程异常观测记录器。
+func (s *BillingService) SetErrorRecorder(r observability.ErrorRecorder) {
+	if s == nil {
+		return
+	}
+	s.errorRecorderMu.Lock()
+	s.errorRecorder = r
+	s.errorRecorderMu.Unlock()
+}
+
+func (s *BillingService) getErrorRecorder() observability.ErrorRecorder {
+	if s != nil {
+		s.errorRecorderMu.RLock()
+		rec := s.errorRecorder
+		s.errorRecorderMu.RUnlock()
+		if rec != nil {
+			return rec
+		}
+	}
+	return observability.DefaultErrorRecorder()
 }
 
 func NewBillingService(store repository.BillingStore, gateway PaymentGateway) *BillingService {
@@ -393,6 +419,9 @@ func (s *BillingService) StartScheduledPlanSettlementLoop(ctx context.Context, i
 	if s == nil || s.store == nil {
 		return
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if interval <= 0 {
 		interval = 5 * time.Minute
 	}
@@ -407,7 +436,11 @@ func (s *BillingService) StartScheduledPlanSettlementLoop(ctx context.Context, i
 	s.loopDone = done
 	s.loopMu.Unlock()
 
-	go func() {
+	observability.SafeGo(loopCtx, "billing_scheduled_plan_settlement_loop", observability.ErrorRecorderFunc(func(errCtx context.Context, rec observability.ServerErrorRecord) {
+		if r := s.getErrorRecorder(); r != nil {
+			r.RecordBackendError(errCtx, rec)
+		}
+	}), func() {
 		defer close(done)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
@@ -417,11 +450,11 @@ func (s *BillingService) StartScheduledPlanSettlementLoop(ctx context.Context, i
 				return
 			case <-ticker.C:
 				if _, err := s.ProcessDueScheduledPlanChanges(loopCtx); err != nil {
-					slog.Warn("billing_scheduled_plan_settlement_failed", slog.String("error", err.Error()))
+					slog.WarnContext(loopCtx, "billing_scheduled_plan_settlement_failed", slog.String("error", err.Error()))
 				}
 			}
 		}
-	}()
+	})
 }
 
 // Shutdown 优雅停止周期到期结算任务。

@@ -26,9 +26,10 @@ const (
 var (
 	reSQLDSNCredentials = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]*):([^/\s@]+)@`)
 	reSQLBearerToken    = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9\-._~+/]+=*`)
+	reSQLBasicAuth      = regexp.MustCompile(`(?i)\b((?:proxy[-_])?authorization\s*[:=]\s*)Basic\s+[A-Za-z0-9\-._~+/]+=*`)
 	reSQLJWT            = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b`)
 	reSQLAPIKey         = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{12,}|re_[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z\-_]{20,})\b`)
-	reSQLKVSecret       = regexp.MustCompile(`(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|reset[_-]?token|jwt|token|password|passwd|pwd|secret|authorization|cookie)\s*([:=])\s*([^\s&,;"'\]\)]+)`)
+	reSQLKVSecret       = regexp.MustCompile(`(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|reset[_-]?token|jwt|token|password|passwd|pwd|secret|authorization|cookie|claim[_-]?code)\s*([:=])\s*(?:'[^'\r\n]+'|[^\s&,;"'\]\)]+)`)
 	reSQLEmail          = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 	reSQLCNPhone        = regexp.MustCompile(`(^|[^0-9])(1[3-9]\d{9})($|[^0-9])`)
 	reSQLCNIDCard       = regexp.MustCompile(`(^|[^0-9])([1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[0-9Xx])($|[^0-9])`)
@@ -167,6 +168,7 @@ func redactSQLText(s string, maxBytes int) string {
 	}
 	out := reSQLDSNCredentials.ReplaceAllString(s, "${1}[REDACTED]@")
 	out = reSQLBearerToken.ReplaceAllString(out, "Bearer [REDACTED]")
+	out = reSQLBasicAuth.ReplaceAllString(out, "${1}[REDACTED]")
 	out = reSQLJWT.ReplaceAllString(out, "[REDACTED_JWT]")
 	out = reSQLAPIKey.ReplaceAllString(out, "[REDACTED_KEY]")
 	out = reSQLKVSecret.ReplaceAllString(out, "${1}${2}[REDACTED]")
