@@ -3502,7 +3502,8 @@ export type NotificationCategory =
   | "announcement"
   | "attendance"
   | "message"
-  | "agent";
+  | "agent"
+  | "conference";
 
 export type NotificationSeverity = "info" | "warning" | "urgent";
 

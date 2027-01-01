@@ -72,6 +72,8 @@ const LEGACY_TAB_ALIASES_BY_ROLE: Record<NotificationWorkspaceRole, Readonly<Rec
     schedule: "timetable",
     notices: "timetable",
     communication: "messages",
+    conference: "messages",
+    parent_conference: "messages",
     textbooks: "overview",
   },
 };
@@ -150,7 +152,9 @@ export function resolveNotificationNavigation(
     const canonical = normalizeTabAliasForRole("parent", raw);
     const resolvedTab = isTabReachableForRole("parent", canonical, options)
       ? canonical
-      : "overview";
+      : category === "conference"
+        ? "messages"
+        : "overview";
     return {
       tab: resolvedTab,
       targetEntityId: entityId,

@@ -67,6 +67,7 @@ export const NOTIFICATION_CATEGORY_LABELS: Record<NotificationCategory, string> 
   attendance: "考勤",
   message: "家校消息",
   agent: "AI 助手",
+  conference: "家长会",
 };
 
 export interface ResolvedAppNotificationTarget {
@@ -171,7 +172,7 @@ export function resolveAppNotificationNavigation(
       tab = "assignments";
     } else if (item.category === "attendance") {
       tab = "timetable";
-    } else if (item.category === "announcement" || item.category === "message") {
+    } else if (item.category === "announcement" || item.category === "message" || item.category === "conference") {
       tab = "messages";
     }
     return { tab, targetEntityId, childStudentId: null, category: item.category };
@@ -187,7 +188,7 @@ export function resolveAppNotificationNavigation(
       tab = "messages";
     } else if (item.category === "attendance" || item.category === "announcement") {
       tab = "timetable";
-    } else if (item.category === "message") {
+    } else if (item.category === "message" || item.category === "conference") {
       tab = "messages";
     }
     return { tab, targetEntityId, childStudentId, category: item.category };
@@ -227,6 +228,8 @@ function renderCategoryIcon(category: NotificationCategory) {
       return <MessageSquare className="size-3.5 shrink-0" aria-hidden="true" />;
     case "agent":
       return <Sparkles className="size-3.5 shrink-0" aria-hidden="true" />;
+    case "conference":
+      return <CalendarClock className="size-3.5 shrink-0" aria-hidden="true" />;
   }
 }
 

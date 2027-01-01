@@ -243,6 +243,47 @@ func (r *ParentConferenceRepository) GetSchoolTimezone(ctx context.Context, scho
 	return tz
 }
 
+// ClassLinkedParentStudent 表示班级在籍学生与关联活跃家长的配对关系。
+type ClassLinkedParentStudent struct {
+	ParentUserID  string
+	StudentUserID string
+}
+
+// ListClassLinkedParentStudents 返回某班级所有在籍学生与关联活跃家长的配对关系（去重并排序）。
+func (r *ParentConferenceRepository) ListClassLinkedParentStudents(
+	ctx context.Context,
+	schoolID, classID string,
+) ([]ClassLinkedParentStudent, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT DISTINCT psl.parent_user_id, ce.student_user_id
+		 FROM class_enrollments ce
+		 JOIN users stu ON stu.id = ce.student_user_id AND stu.school_id = $1
+		 JOIN parent_student_links psl ON psl.student_user_id = ce.student_user_id
+		 JOIN users u ON u.id = psl.parent_user_id AND u.school_id = $1 AND u.status = 'active'
+		 WHERE ce.class_id = $2
+		 ORDER BY psl.parent_user_id ASC, ce.student_user_id ASC`,
+		schoolID, classID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	pairs := make([]ClassLinkedParentStudent, 0)
+	for rows.Next() {
+		var pair ClassLinkedParentStudent
+		if err := rows.Scan(&pair.ParentUserID, &pair.StudentUserID); err != nil {
+			return nil, err
+		}
+		pairs = append(pairs, pair)
+	}
+	return pairs, rows.Err()
+}
+
 // ListClassLinkedParentIDs 返回某班级所有在籍学生关联的家长用户 ID（去重）。
 func (r *ParentConferenceRepository) ListClassLinkedParentIDs(ctx context.Context, schoolID, classID string) ([]string, error) {
 	if err := RequirePool(r.pool); err != nil {

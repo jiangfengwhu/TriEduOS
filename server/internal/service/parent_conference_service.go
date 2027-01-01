@@ -468,25 +468,9 @@ func (s *ParentConferenceService) CreateEvent(
 		return nil, err
 	}
 
-	// 向班级关联家长推送带跳转入口的站内通知
-	if parentIDs, err := s.repo.ListClassLinkedParentIDs(ctx, user.SchoolID, req.ClassID); err == nil && len(parentIDs) > 0 && s.dispatchNotifs != nil {
-		entityID := ev.ID
-		notifs := make([]repository.NotificationInput, 0, len(parentIDs))
-		for _, pid := range parentIDs {
-			notifs = append(notifs, repository.NotificationInput{
-				SchoolID:       user.SchoolID,
-				UserID:         pid,
-				Role:           "parent",
-				Category:       "announcement",
-				Severity:       "info",
-				Title:          "家长会预约开放：" + ev.Title,
-				TitleEn:        "Conference Booking Open: " + ev.Title,
-				Body:           fmt.Sprintf("%s %s-%s 开放 %d 个面谈时段，请前往课表与通知页自助选档。", ev.EventDate, ev.StartTime, ev.EndTime, len(slotInserts)),
-				BodyEn:         fmt.Sprintf("%d time slots are open on %s (%s-%s). Please book your preferred slot.", len(slotInserts), ev.EventDate, ev.StartTime, ev.EndTime),
-				TargetView:     "attendance",
-				TargetEntityID: &entityID,
-			})
-		}
+	// 向班级关联家长推送带子女绑定与直达预约入口的站内通知
+	if pairs, err := s.repo.ListClassLinkedParentStudents(ctx, user.SchoolID, req.ClassID); err == nil && len(pairs) > 0 && s.dispatchNotifs != nil {
+		notifs := buildConferencePublishedNotifications(user.SchoolID, ev, len(slotInserts), pairs)
 		s.dispatchNotifs(ctx, notifs)
 	}
 
@@ -616,31 +600,7 @@ func (s *ParentConferenceService) CancelSlot(
 	}
 
 	if len(affected) > 0 && s.dispatchNotifs != nil {
-		entityID := ev.ID
-		notifs := make([]repository.NotificationInput, 0, len(affected))
-		for _, rec := range affected {
-			studentID := rec.StudentUserID
-			reasonSuffix := ""
-			reasonSuffixEn := ""
-			if cleanReason != "" {
-				reasonSuffix = "（原因：" + cleanReason + "）"
-				reasonSuffixEn = " (" + cleanReason + ")"
-			}
-			notifs = append(notifs, repository.NotificationInput{
-				SchoolID:       user.SchoolID,
-				UserID:         rec.ParentUserID,
-				Role:           "parent",
-				Category:       "announcement",
-				Severity:       "warning",
-				Title:          "面谈时段已取消，请重新选档：" + ev.Title,
-				TitleEn:        "Conference Slot Cancelled: " + ev.Title,
-				Body:           fmt.Sprintf("您预约的 %s %s-%s 时段已被老师取消%s，请尽快前往课表与通知页改选其他空档。", ev.EventDate, rec.StartTime, rec.EndTime, reasonSuffix),
-				BodyEn:         fmt.Sprintf("Your %s %s-%s slot was cancelled by the teacher%s. Please choose another available slot.", ev.EventDate, rec.StartTime, rec.EndTime, reasonSuffixEn),
-				TargetView:     "attendance",
-				TargetEntityID: &entityID,
-				ChildStudentID: &studentID,
-			})
-		}
+		notifs := buildConferenceSlotCancelledNotifications(user.SchoolID, ev, affected, cleanReason)
 		s.dispatchNotifs(ctx, notifs)
 	}
 
@@ -707,25 +667,7 @@ func (s *ParentConferenceService) RemindUnbookedParents(ctx context.Context, use
 	}
 
 	if s.dispatchNotifs != nil {
-		entityID := ev.ID
-		notifs := make([]repository.NotificationInput, 0, len(targetParentIDs))
-		for _, pid := range targetParentIDs {
-			stuID := parentStudentMap[pid]
-			notifs = append(notifs, repository.NotificationInput{
-				SchoolID:       user.SchoolID,
-				UserID:         pid,
-				Role:           "parent",
-				Category:       "announcement",
-				Severity:       "info",
-				Title:          "家长会预约提醒：" + ev.Title,
-				TitleEn:        "Conference Booking Reminder: " + ev.Title,
-				Body:           fmt.Sprintf("您尚未为孩子预约 %s（%s-%s）面谈时段，请尽快前往课表与通知页选档。", ev.EventDate, ev.StartTime, ev.EndTime),
-				BodyEn:         fmt.Sprintf("Please book your conference slot for %s (%s-%s).", ev.EventDate, ev.StartTime, ev.EndTime),
-				TargetView:     "attendance",
-				TargetEntityID: &entityID,
-				ChildStudentID: &stuID,
-			})
-		}
+		notifs := buildConferenceUnbookedReminderNotifications(user.SchoolID, ev, targetParentIDs, parentStudentMap)
 		s.dispatchNotifs(ctx, notifs)
 	}
 
@@ -842,6 +784,99 @@ func (s *ParentConferenceService) CancelBooking(ctx context.Context, user *auth.
 
 // ==================== 会前自动提醒后台调度 ====================
 
+// buildConferencePublishedNotifications 构建家长会发布开放预约时的家长站内通知（按关联子女绑定）。
+func buildConferencePublishedNotifications(
+	schoolID string,
+	ev *repository.ParentConferenceEvent,
+	slotCount int,
+	pairs []repository.ClassLinkedParentStudent,
+) []repository.NotificationInput {
+	entityID := ev.ID
+	notifs := make([]repository.NotificationInput, 0, len(pairs))
+	for _, pair := range pairs {
+		studentID := pair.StudentUserID
+		notifs = append(notifs, repository.NotificationInput{
+			SchoolID:       schoolID,
+			UserID:         pair.ParentUserID,
+			Role:           "parent",
+			Category:       "conference",
+			Severity:       "info",
+			Title:          "家长会预约开放：" + ev.Title,
+			TitleEn:        "Conference Booking Open: " + ev.Title,
+			Body:           fmt.Sprintf("%s %s-%s 开放 %d 个面谈时段，请前往家校沟通 · 家长会预约页自助选档。", ev.EventDate, ev.StartTime, ev.EndTime, slotCount),
+			BodyEn:         fmt.Sprintf("%d time slots are open on %s (%s-%s). Please book your preferred slot.", slotCount, ev.EventDate, ev.StartTime, ev.EndTime),
+			TargetView:     "messages",
+			TargetEntityID: &entityID,
+			ChildStudentID: &studentID,
+		})
+	}
+	return notifs
+}
+
+// buildConferenceSlotCancelledNotifications 构建教师取消面谈时段后发给受影响家长的改约通知。
+func buildConferenceSlotCancelledNotifications(
+	schoolID string,
+	ev *repository.ParentConferenceEvent,
+	affected []repository.CancelledSlotBookingRecord,
+	cleanReason string,
+) []repository.NotificationInput {
+	entityID := ev.ID
+	notifs := make([]repository.NotificationInput, 0, len(affected))
+	for _, rec := range affected {
+		studentID := rec.StudentUserID
+		reasonSuffix := ""
+		reasonSuffixEn := ""
+		if cleanReason != "" {
+			reasonSuffix = "（原因：" + cleanReason + "）"
+			reasonSuffixEn = " (" + cleanReason + ")"
+		}
+		notifs = append(notifs, repository.NotificationInput{
+			SchoolID:       schoolID,
+			UserID:         rec.ParentUserID,
+			Role:           "parent",
+			Category:       "conference",
+			Severity:       "warning",
+			Title:          "面谈时段已取消，请重新选档：" + ev.Title,
+			TitleEn:        "Conference Slot Cancelled: " + ev.Title,
+			Body:           fmt.Sprintf("您预约的 %s %s-%s 时段已被老师取消%s，请尽快前往家校沟通 · 家长会预约页改选其他空档。", ev.EventDate, rec.StartTime, rec.EndTime, reasonSuffix),
+			BodyEn:         fmt.Sprintf("Your %s %s-%s slot was cancelled by the teacher%s. Please choose another available slot.", ev.EventDate, rec.StartTime, rec.EndTime, reasonSuffixEn),
+			TargetView:     "messages",
+			TargetEntityID: &entityID,
+			ChildStudentID: &studentID,
+		})
+	}
+	return notifs
+}
+
+// buildConferenceUnbookedReminderNotifications 构建未预约家长催约站内通知。
+func buildConferenceUnbookedReminderNotifications(
+	schoolID string,
+	ev *repository.ParentConferenceEvent,
+	targetParentIDs []string,
+	parentStudentMap map[string]string,
+) []repository.NotificationInput {
+	entityID := ev.ID
+	notifs := make([]repository.NotificationInput, 0, len(targetParentIDs))
+	for _, pid := range targetParentIDs {
+		stuID := parentStudentMap[pid]
+		notifs = append(notifs, repository.NotificationInput{
+			SchoolID:       schoolID,
+			UserID:         pid,
+			Role:           "parent",
+			Category:       "conference",
+			Severity:       "info",
+			Title:          "家长会预约提醒：" + ev.Title,
+			TitleEn:        "Conference Booking Reminder: " + ev.Title,
+			Body:           fmt.Sprintf("您尚未为孩子预约 %s（%s-%s）面谈时段，请尽快前往家校沟通 · 家长会预约页选档。", ev.EventDate, ev.StartTime, ev.EndTime),
+			BodyEn:         fmt.Sprintf("Please book your conference slot for %s (%s-%s).", ev.EventDate, ev.StartTime, ev.EndTime),
+			TargetView:     "messages",
+			TargetEntityID: &entityID,
+			ChildStudentID: &stuID,
+		})
+	}
+	return notifs
+}
+
 // BuildPreMeetingNotifications 为认领到的临近预约构建家长端与教师端双语站内提醒。
 func BuildPreMeetingNotifications(reminders []repository.UpcomingConferenceReminder) []repository.NotificationInput {
 	notifs := make([]repository.NotificationInput, 0, len(reminders)*2)
@@ -859,13 +894,13 @@ func BuildPreMeetingNotifications(reminders []repository.UpcomingConferenceRemin
 			SchoolID:       rec.SchoolID,
 			UserID:         rec.ParentUserID,
 			Role:           "parent",
-			Category:       "announcement",
+			Category:       "conference",
 			Severity:       "info",
 			Title:          "面谈即将开始：" + rec.EventTitle,
 			TitleEn:        "Upcoming Conference: " + rec.EventTitle,
-			Body:           fmt.Sprintf("您与%s老师的家长会将于 %s %s-%s 开始%s，请提前做好准备。", rec.TeacherName, rec.EventDate, rec.StartTime, rec.EndTime, locInfo),
+			Body:           fmt.Sprintf("您与%s老师的家长会将于 %s %s-%s 开始%s，请前往家校沟通 · 家长会预约页查看详情并提前做好准备。", rec.TeacherName, rec.EventDate, rec.StartTime, rec.EndTime, locInfo),
 			BodyEn:         fmt.Sprintf("Your conference with %s starts on %s at %s-%s%s.", rec.TeacherName, rec.EventDate, rec.StartTime, rec.EndTime, locInfoEn),
-			TargetView:     "attendance",
+			TargetView:     "messages",
 			TargetEntityID: &entityID,
 			ChildStudentID: &studentID,
 		})

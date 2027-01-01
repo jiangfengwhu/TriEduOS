@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
+  AlertCircle,
   CalendarClock,
   CheckCircle2,
   Clock,
@@ -59,6 +60,12 @@ interface PendingSlotSelection {
   mode: "book" | "reschedule";
 }
 
+function isAbortError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const name = "name" in err ? String((err as { name?: unknown }).name ?? "") : "";
+  return name === "AbortError";
+}
+
 export function ParentConferenceSection({
   studentId,
   studentName,
@@ -69,7 +76,8 @@ export function ParentConferenceSection({
   const { guardWrite } = useRoleSandboxWriteGuard("家长");
 
   const [items, setItems] = useState<ParentConferenceEventView[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(() => Boolean(studentId));
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // 原位选档预约 / 改约状态（展开在当前场次时段网格下方）
   const [pendingSelection, setPendingSelection] = useState<PendingSlotSelection | null>(null);
@@ -85,29 +93,86 @@ export function ParentConferenceSection({
     subtitle: string;
   } | null>(null);
   const eventRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const requestSeqRef = useRef<number>(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const activeStudentIdRef = useRef<string>(studentId);
+  activeStudentIdRef.current = studentId;
 
-  // 多子女切换时清空已选时段、备注与取消确认态，防止跨子女串台
+  // 多子女切换时立即中止旧请求、清空旧列表与交互态并进入显式加载态，防止跨子女串台与空态闪烁
   useEffect(() => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setItems([]);
+    setLoadError(null);
+    setLoading(Boolean(studentId));
     setPendingSelection(null);
     setNote("");
     setCancelBookingId(null);
-  }, [studentId]);
+    onOpenConferenceCountChange?.(0);
+  }, [onOpenConferenceCountChange, studentId]);
+
+  // 组件卸载时中止在途请求
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+    };
+  }, []);
 
   const loadConferences = useCallback(async () => {
-    if (!studentId) return;
+    const targetStudentId = studentId;
+    requestSeqRef.current += 1;
+    const seq = requestSeqRef.current;
+
+    abortControllerRef.current?.abort();
+    if (!targetStudentId) {
+      abortControllerRef.current = null;
+      setItems([]);
+      setLoadError(null);
+      setLoading(false);
+      onOpenConferenceCountChange?.(0);
+      return;
+    }
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     setLoading(true);
+    setLoadError(null);
     try {
-      const res = await listParentConferencesForChildApi(studentId);
+      const res = await listParentConferencesForChildApi(targetStudentId, controller.signal);
+      if (
+        controller.signal.aborted ||
+        requestSeqRef.current !== seq ||
+        activeStudentIdRef.current !== targetStudentId
+      ) {
+        return;
+      }
       const nextItems = res.conferences ?? [];
       setItems(nextItems);
+      setLoadError(null);
       onOpenConferenceCountChange?.(
         nextItems.filter((item) => item.event.status === "open").length,
       );
-    } catch {
+    } catch (err) {
+      if (
+        controller.signal.aborted ||
+        isAbortError(err) ||
+        requestSeqRef.current !== seq ||
+        activeStudentIdRef.current !== targetStudentId
+      ) {
+        return;
+      }
       setItems([]);
+      setLoadError(
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : "加载家长会场次失败，请检查网络后重试",
+      );
       onOpenConferenceCountChange?.(0);
     } finally {
-      setLoading(false);
+      if (requestSeqRef.current === seq && activeStudentIdRef.current === targetStudentId) {
+        setLoading(false);
+      }
     }
   }, [onOpenConferenceCountChange, studentId]);
 
@@ -229,7 +294,45 @@ export function ParentConferenceSection({
         </Button>
       </div>
 
-      {items.length === 0 ? (
+      {loading && items.length === 0 ? (
+        <Paper
+          stock="slip"
+          seed={`parent-conf-loading-${studentId}`}
+          data-testid="parent-conference-loading"
+          role="status"
+          aria-live="polite"
+          className="flex flex-col items-center justify-center gap-2.5 p-8 text-center"
+        >
+          <RefreshCw className="size-5 animate-spin text-ink-you" aria-hidden="true" />
+          <p className="text-sm font-medium text-ink">正在加载 {studentName} 的家长会场次…</p>
+          <p className="text-xs text-ink-muted">正在同步班级开放时段与最新余量，请稍候。</p>
+        </Paper>
+      ) : loadError ? (
+        <Paper
+          stock="slip"
+          seed={`parent-conf-error-${studentId}`}
+          data-testid="parent-conference-error"
+          role="alert"
+          className="flex flex-col items-center justify-center gap-3 border border-red/30 p-6 text-center"
+        >
+          <AlertCircle className="size-6 text-red" aria-hidden="true" />
+          <div className="space-y-1">
+            <p className="text-sm font-medium text-ink">家长会场次加载失败</p>
+            <p className="text-xs text-ink-soft">{loadError}</p>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="parent-conference-retry-btn"
+            onClick={() => void loadConferences()}
+            disabled={loading}
+          >
+            <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
+            <span>重新加载</span>
+          </Button>
+        </Paper>
+      ) : items.length === 0 ? (
         <Empty seed={`parent-conf-empty-${studentId}`}>
           <EmptyMedia doodle="calendar" size={64} />
           <EmptyHeader>
