@@ -1040,6 +1040,16 @@ export function fetchOptionalSession(): Promise<{
   }>("/auth/session");
 }
 
+export function fetchPreviewPolicy(): Promise<{
+  trustedConferenceDomains?: string[];
+  trustedCheckoutDomains?: string[];
+}> {
+  return requestJson<{
+    trustedConferenceDomains?: string[];
+    trustedCheckoutDomains?: string[];
+  }>("/preview-policy");
+}
+
 export function registerAccount(payload: {
   email: string;
   password: string;

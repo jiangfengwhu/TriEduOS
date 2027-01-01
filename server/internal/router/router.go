@@ -146,7 +146,7 @@ func New(deps Dependencies) *gin.Engine {
 		auditContextMiddleware(),
 		observability.AccessLogMiddleware(),
 		observability.RecoveryMiddleware(isProd, obsSvc),
-		securityHeadersMiddleware(isProd),
+		securityHeadersMiddleware(isProd, deps.Config.EffectiveCSPFrameDomains()...),
 	)
 	engine.Use(corsMiddleware(deps.Config.CORSAllowOrigins, isProd))
 
@@ -240,6 +240,7 @@ func New(deps Dependencies) *gin.Engine {
 	publicShareSvc := service.NewPublicShareService(publicShareRepo, classRepo, authRepo)
 	publicShareSvc.SetAuditService(auditSvc)
 	parentConferenceSvc := service.NewParentConferenceService(parentConferenceRepo, classRepo, ttRepo)
+	parentConferenceSvc.SetTrustedMeetingDomains(deps.Config.EffectiveTrustedConferenceDomains())
 	parentConferenceSvc.SetErrorRecorder(obsSvc)
 	if deps.OnParentConferenceReady != nil {
 		deps.OnParentConferenceReady(parentConferenceSvc)
@@ -554,11 +555,21 @@ func New(deps Dependencies) *gin.Engine {
 	searchHandler := handler.NewSearchHandler(searchStore, deps.Authenticator, isProd)
 	classCommentHandler := handler.NewClassCommentHandler(classCommentSvc, deps.Authenticator, isProd)
 
+	trustedConferenceDomains := deps.Config.EffectiveTrustedConferenceDomains()
+	trustedCheckoutDomains := deps.Config.EffectiveTrustedCheckoutDomains()
+
 	api := engine.Group("/api")
 	api.Use(middleware.SandboxReadOnlyMiddleware(deps.Authenticator))
 	api.Use(documentDeleteAuditMiddleware(auditSvc))
 	{
 		api.GET("/health", healthHandler(deps.Config, dbHealth, deps.Storage))
+		api.GET("/preview-policy", func(c *gin.Context) {
+			c.Header("Cache-Control", "public, max-age=300")
+			c.JSON(http.StatusOK, gin.H{
+				"trustedConferenceDomains": trustedConferenceDomains,
+				"trustedCheckoutDomains":   trustedCheckoutDomains,
+			})
+		})
 		authHandler.RegisterRoutes(api)
 		staffHandler.RegisterRoutes(api)
 		storageHandler.RegisterRoutes(api)

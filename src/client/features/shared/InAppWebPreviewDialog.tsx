@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { AlertCircle, Check, Copy, CreditCard, Globe, Info, Loader2, RotateCcw, Video } from "lucide-react";
+import { AlertCircle, Check, Copy, CreditCard, Globe, Loader2, RotateCcw, ShieldAlert, Video } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -9,6 +9,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  evaluateInAppWebPreviewUrl,
+  type WebPreviewBlockReason,
+} from "./web-preview-security";
 
 export type InAppWebPreviewMode = "reference" | "conference" | "checkout";
 
@@ -26,21 +30,59 @@ export interface InAppWebPreviewDialogProps {
   testId?: string;
 }
 
-function extractSafeDisplayHost(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl, typeof window !== "undefined" ? window.location.origin : "http://localhost");
-    return parsed.host || rawUrl;
-  } catch {
-    return rawUrl;
-  }
-}
-
-function isSafeEmbeddableUrl(rawUrl: string): boolean {
-  try {
-    const parsed = new URL(rawUrl, typeof window !== "undefined" ? window.location.origin : "http://localhost");
-    return parsed.protocol === "https:" || parsed.protocol === "http:";
-  } catch {
-    return false;
+function getSecurityBlockCopy(
+  reason: WebPreviewBlockReason | undefined,
+  mode: InAppWebPreviewMode,
+  displayHost: string,
+): { badge: string; title: string; detail: string } {
+  switch (reason) {
+    case "same_origin":
+      return {
+        badge: "禁止同源嵌入",
+        title: "已拦截本站同源地址的外部预览请求",
+        detail:
+          "为防止沙箱逃逸风险，外部网页预览工作台禁止嵌套加载当前站点同源路径。请直接在应用内导航访问对应页面。",
+      };
+    case "credentials_not_allowed":
+      return {
+        badge: "凭据段已拦截",
+        title: "已拦截包含账号凭据的链接",
+        detail:
+          "目标链接中包含内嵌用户名或密码片段，存在安全风险，系统已禁止在站内嵌入加载。",
+      };
+    case "private_or_ip_host":
+      return {
+        badge: "内网/IP 已拦截",
+        title: "暂不支持在站内嵌入 IP 或本地地址",
+        detail:
+          mode === "conference"
+            ? "线上会议入口仅支持受信任的公网 HTTPS 会议平台域名，请联系教师在站内更新为规范的会议链接。"
+            : "安全收银台仅支持受信任的公网 HTTPS 支付网关域名，系统已拦截当前地址。",
+      };
+    case "untrusted_conference_domain":
+      return {
+        badge: "非受信任会议域名",
+        title: "该会议域名不在学校受信任白名单内",
+        detail: `目标站点（${displayHost || "外部站点"}）尚未加入学校认可的线上会议域名白名单。为保障隐私与防屏幕窃取，系统已拦截高权限内嵌；请联系教师在站内更新为受信任会议平台链接，或复制链接自行核验。`,
+      };
+    case "untrusted_checkout_domain":
+      return {
+        badge: "非受信任支付域名",
+        title: "该支付域名不在受信任收银台白名单内",
+        detail: `目标站点（${displayHost || "外部站点"}）不在平台受信任支付网关白名单内，系统已拦截站内收银台加载。请联系学校管理员核实支付通道配置。`,
+      };
+    case "unsupported_protocol":
+    default:
+      return {
+        badge: "协议受限",
+        title: "暂不支持直接内嵌该协议地址",
+        detail:
+          mode === "conference"
+            ? "线上会议仅支持通过安全 HTTPS 协议加载受信任会议平台页面，请联系教师更新会议链接。"
+            : mode === "checkout"
+              ? "站内收银台仅支持通过安全 HTTPS 协议加载受信任支付网关页面。"
+              : "站内网页预览仅支持安全的 http/https 外部网页地址。",
+      };
   }
 }
 
@@ -54,10 +96,15 @@ export function InAppWebPreviewDialog({
   testId = "in-app-web-preview-dialog",
 }: InAppWebPreviewDialogProps) {
   const resolvedUrl = url?.trim() || "";
-  const safeToEmbed = useMemo(() => (resolvedUrl ? isSafeEmbeddableUrl(resolvedUrl) : false), [resolvedUrl]);
-  const displayHost = useMemo(
-    () => (resolvedUrl ? extractSafeDisplayHost(resolvedUrl) : ""),
-    [resolvedUrl],
+  const previewPolicy = useMemo(
+    () => evaluateInAppWebPreviewUrl(resolvedUrl, mode),
+    [resolvedUrl, mode],
+  );
+  const safeToEmbed = previewPolicy.allowed;
+  const displayHost = previewPolicy.displayHost;
+  const securityBlockCopy = useMemo(
+    () => getSecurityBlockCopy(previewPolicy.blockReason, mode, displayHost),
+    [previewPolicy.blockReason, mode, displayHost],
   );
   const [frameKey, setFrameKey] = useState(0);
   const [loadState, setLoadState] = useState<WebPreviewLoadState>("loading");
@@ -171,21 +218,43 @@ export function InAppWebPreviewDialog({
 
         <div className="relative flex min-h-[60vh] flex-1 flex-col overflow-hidden rounded-sm border border-line-soft bg-paper-soft">
           {!resolvedUrl || !safeToEmbed ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-              <Info className="size-8 text-ink-muted" />
-              <div className="space-y-1">
-                <p className="text-sm font-medium text-ink">暂不支持直接内嵌该协议地址</p>
-                <p className="max-w-md break-all font-mono text-xs text-ink-muted">{resolvedUrl}</p>
+            <div
+              role="alert"
+              data-testid={`${testId}-security-blocked`}
+              data-block-reason={previewPolicy.blockReason || "empty"}
+              className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center"
+            >
+              <ShieldAlert className="size-8 text-ink-you" />
+              <Badge variant="outline" className="text-xs">
+                {securityBlockCopy.badge}
+              </Badge>
+              <div className="max-w-lg space-y-1.5">
+                <p className="text-sm font-semibold text-ink">{securityBlockCopy.title}</p>
+                <p className="text-xs leading-relaxed text-ink-muted">{securityBlockCopy.detail}</p>
+                {resolvedUrl ? (
+                  <p className="break-all rounded-sm border border-line-soft bg-paper px-2.5 py-1.5 font-mono text-xs text-ink-soft">
+                    {resolvedUrl}
+                  </p>
+                ) : null}
               </div>
               {resolvedUrl ? (
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
+                  data-testid={`${testId}-blocked-copy-btn`}
                   onClick={() => void handleCopyUrl()}
                 >
                   {copied ? <Check className="size-3.5 text-green" /> : <Copy className="size-3.5" />}
-                  <span>{copied ? "已复制链接" : "复制链接"}</span>
+                  <span>
+                    {copied
+                      ? "已复制链接"
+                      : mode === "conference"
+                        ? "复制会议链接"
+                        : mode === "checkout"
+                          ? "复制支付链接"
+                          : "复制链接"}
+                  </span>
                 </Button>
               ) : null}
             </div>
@@ -263,22 +332,14 @@ export function InAppWebPreviewDialog({
                 </div>
               ) : null}
               <iframe
-                key={`${resolvedUrl}-${frameKey}`}
-                src={resolvedUrl}
+                key={`${previewPolicy.normalizedUrl}-${frameKey}`}
+                src={previewPolicy.normalizedUrl}
                 title={resolvedTitle}
                 data-testid={`${testId}-iframe`}
                 className="h-full min-h-[60vh] w-full flex-1 border-0 bg-paper"
                 referrerPolicy="no-referrer"
-                allow={
-                  mode === "conference"
-                    ? "camera; microphone; fullscreen; display-capture; autoplay"
-                    : "fullscreen"
-                }
-                sandbox={
-                  mode === "conference" || mode === "checkout"
-                    ? "allow-scripts allow-same-origin allow-forms allow-modals"
-                    : "allow-scripts allow-same-origin allow-forms"
-                }
+                allow={previewPolicy.allow}
+                sandbox={previewPolicy.sandbox}
                 onLoad={() => setLoadState("loaded")}
                 onError={() => setLoadState("error")}
               />

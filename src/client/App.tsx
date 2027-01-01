@@ -27,6 +27,7 @@ import {
   clearOfflineQueueForUser,
   fetchBadgeSummary,
   fetchOptionalSession,
+  fetchPreviewPolicy,
   fetchSavedAccounts,
   fetchWorkspace,
   formatOAuthErrorMessage,
@@ -58,6 +59,7 @@ import {
 } from "@/core";
 import { InkProvider } from "@/lib/ink/react";
 import { setErrorReporterContext } from "@/lib/errorReporter";
+import { setTrustedPreviewDomains } from "@/features/shared/web-preview-security";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Desk } from "@/components/ui/desk";
 import { Paper } from "@/components/ui/paper";
@@ -564,6 +566,15 @@ function AppContent() {
           activeUserIdRef.current = session.user.id;
           setUser(session.user);
           setActiveFeatureFlagUserId(session.user.id);
+          void fetchPreviewPolicy()
+            .then((policy) => {
+              if (active && policy) {
+                setTrustedPreviewDomains(policy);
+              }
+            })
+            .catch(() => {
+              // 回退至内置默认受信任会议与支付域名白名单
+            });
           void refreshSavedAccounts();
           void refreshWorkspace(toWorkspaceRole(session.user.role));
         } else {

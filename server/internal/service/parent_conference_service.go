@@ -4,12 +4,15 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
@@ -107,15 +110,16 @@ type conferenceNotificationDispatcher func(ctx context.Context, items []reposito
 
 // ParentConferenceService 编排家长会与教师答疑的发布、冲突预警、原子预约/改约、催约及会前自动提醒。
 type ParentConferenceService struct {
-	repo            *repository.ParentConferenceRepository
-	classRepo       *repository.ClassRepository
-	ttRepo          *repository.TimetableRepository
-	reminderClaimer conferenceReminderClaimer
-	dispatchNotifs  conferenceNotificationDispatcher
-	nowFn           func() time.Time
-	errRecorderMu   sync.RWMutex
-	errRecorder     observability.ErrorRecorder
-	bgWg            sync.WaitGroup
+	repo                  *repository.ParentConferenceRepository
+	classRepo             *repository.ClassRepository
+	ttRepo                *repository.TimetableRepository
+	reminderClaimer       conferenceReminderClaimer
+	dispatchNotifs        conferenceNotificationDispatcher
+	nowFn                 func() time.Time
+	trustedMeetingDomains []string
+	errRecorderMu         sync.RWMutex
+	errRecorder           observability.ErrorRecorder
+	bgWg                  sync.WaitGroup
 }
 
 // NewParentConferenceService 构造家长会预约服务。
@@ -125,10 +129,11 @@ func NewParentConferenceService(
 	ttRepo *repository.TimetableRepository,
 ) *ParentConferenceService {
 	s := &ParentConferenceService{
-		repo:      repo,
-		classRepo: classRepo,
-		ttRepo:    ttRepo,
-		nowFn:     func() time.Time { return time.Now().UTC() },
+		repo:                  repo,
+		classRepo:             classRepo,
+		ttRepo:                ttRepo,
+		nowFn:                 func() time.Time { return time.Now().UTC() },
+		trustedMeetingDomains: config.DefaultTrustedConferenceDomains(),
 	}
 	if repo != nil {
 		s.reminderClaimer = repo
@@ -137,6 +142,68 @@ func NewParentConferenceService(
 		}
 	}
 	return s
+}
+
+// SetTrustedMeetingDomains 配置允许的受信任线上会议域名白名单。
+func (s *ParentConferenceService) SetTrustedMeetingDomains(domains []string) {
+	if s == nil {
+		return
+	}
+	normalized := config.NormalizeTrustedDomains(domains)
+	if len(normalized) > 0 {
+		s.trustedMeetingDomains = normalized
+	} else {
+		s.trustedMeetingDomains = config.DefaultTrustedConferenceDomains()
+	}
+}
+
+func (s *ParentConferenceService) effectiveTrustedMeetingDomains() []string {
+	if s != nil && len(s.trustedMeetingDomains) > 0 {
+		return s.trustedMeetingDomains
+	}
+	return config.DefaultTrustedConferenceDomains()
+}
+
+// ValidateMeetingLink 校验家长会线上会议链接：空值允许；非空值必须为合法 HTTPS、无凭据段、非 IP/内网主机且命中受信任会议域名白名单。
+func ValidateMeetingLink(raw string, allowedDomains []string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(trimmed, "\r\n\t ") {
+		return "", apierror.BadRequest("INVALID_MEETING_LINK", "meetingLink must be a valid HTTPS URL without whitespace")
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed == nil {
+		return "", apierror.BadRequest("INVALID_MEETING_LINK", "meetingLink must be a valid HTTPS URL")
+	}
+	if !strings.EqualFold(parsed.Scheme, "https") {
+		return "", apierror.BadRequest("INVALID_MEETING_LINK", "meetingLink must use the https:// protocol")
+	}
+	if parsed.User != nil {
+		return "", apierror.BadRequest("INVALID_MEETING_LINK", "meetingLink must not contain embedded credentials")
+	}
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(parsed.Hostname()), "."))
+	if host == "" {
+		return "", apierror.BadRequest("INVALID_MEETING_LINK", "meetingLink must include a valid host")
+	}
+	if net.ParseIP(host) != nil {
+		return "", apierror.BadRequest("INVALID_MEETING_LINK", "meetingLink must not use an IP address")
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
+		return "", apierror.BadRequest("INVALID_MEETING_LINK", "meetingLink must not point to a local or internal host")
+	}
+
+	domains := config.NormalizeTrustedDomains(allowedDomains)
+	if len(domains) == 0 {
+		domains = config.DefaultTrustedConferenceDomains()
+	}
+	for _, allowed := range domains {
+		if host == allowed || strings.HasSuffix(host, "."+allowed) {
+			return trimmed, nil
+		}
+	}
+	return "", apierror.BadRequest("INVALID_MEETING_LINK", "meetingLink domain is not in the trusted conference domain allowlist")
 }
 
 // SetErrorRecorder 挂载后端异常记录器，供后台提醒协程使用。
@@ -402,6 +469,11 @@ func (s *ParentConferenceService) CreateEvent(
 		capacity = 1
 	}
 
+	meetingLink, err := ValidateMeetingLink(req.MeetingLink, s.effectiveTrustedMeetingDomains())
+	if err != nil {
+		return nil, err
+	}
+
 	var changeDeadline *time.Time
 	if req.ChangeDeadlineAt != nil && strings.TrimSpace(*req.ChangeDeadlineAt) != "" {
 		parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(*req.ChangeDeadlineAt))
@@ -459,7 +531,7 @@ func (s *ParentConferenceService) CreateEvent(
 		SlotDurationMinutes: req.SlotDurationMinutes,
 		SlotCapacity:        capacity,
 		Location:            strings.TrimSpace(req.Location),
-		MeetingLink:         strings.TrimSpace(req.MeetingLink),
+		MeetingLink:         meetingLink,
 		ChangeDeadlineAt:    changeDeadline,
 		RemindBeforeMinutes: remindBefore,
 		CreatedByUserID:     user.ID,
@@ -549,7 +621,10 @@ func (s *ParentConferenceService) UpdateEvent(
 		patch.Location = &l
 	}
 	if req.MeetingLink != nil {
-		m := strings.TrimSpace(*req.MeetingLink)
+		m, err := ValidateMeetingLink(*req.MeetingLink, s.effectiveTrustedMeetingDomains())
+		if err != nil {
+			return nil, err
+		}
 		patch.MeetingLink = &m
 	}
 	if req.Status != nil {
