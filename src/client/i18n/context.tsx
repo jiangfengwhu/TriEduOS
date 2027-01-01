@@ -1,4 +1,12 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import type { Locale } from "../../shared/types";
 import { zhCN } from "./dictionaries/zh-CN";
 import type { TranslationDictionary } from "./types";
@@ -9,6 +17,38 @@ const dictionaryCache: Partial<Record<Locale, TranslationDictionary>> = {
   "zh-CN": zhCN,
 };
 
+let activeLocale: Locale = detectInitialLocale();
+let activeDictionary: TranslationDictionary = dictionaryCache[activeLocale] ?? zhCN;
+
+export function getCurrentLocale(): Locale {
+  return activeLocale;
+}
+
+export function getCurrentDictionary(): TranslationDictionary {
+  if (activeLocale === "zh-CN") {
+    return zhCN;
+  }
+  return dictionaryCache[activeLocale] ?? activeDictionary ?? zhCN;
+}
+
+export function setActiveI18nState(
+  locale: Locale,
+  dictionary?: TranslationDictionary | null,
+): void {
+  activeLocale = locale;
+  if (dictionary === null && locale !== "zh-CN") {
+    delete dictionaryCache[locale];
+    activeDictionary = zhCN;
+    return;
+  }
+  if (dictionary) {
+    dictionaryCache[locale] = dictionary;
+    activeDictionary = dictionary;
+    return;
+  }
+  activeDictionary = dictionaryCache[locale] ?? zhCN;
+}
+
 async function loadLocaleDictionary(locale: Locale): Promise<TranslationDictionary> {
   const cached = dictionaryCache[locale];
   if (cached) return cached;
@@ -16,6 +56,9 @@ async function loadLocaleDictionary(locale: Locale): Promise<TranslationDictiona
   if (locale === "en") {
     const mod = await import("./dictionaries/en");
     dictionaryCache.en = mod.en;
+    if (activeLocale === "en") {
+      activeDictionary = mod.en;
+    }
     return mod.en;
   }
 
@@ -65,22 +108,45 @@ export function I18nProvider({
   initialLocale?: Locale;
   initialDictionary?: TranslationDictionary;
 }) {
-  const [locale, setLocaleState] = useState<Locale>(() => initialLocale ?? detectInitialLocale());
-  const [dictionary, setDictionary] = useState<TranslationDictionary>(() => {
-    if (initialDictionary) return initialDictionary;
-    return dictionaryCache[initialLocale ?? detectInitialLocale()] ?? zhCN;
+  const [locale, setLocaleState] = useState<Locale>(() => {
+    const resolvedLocale = initialLocale ?? detectInitialLocale();
+    activeLocale = resolvedLocale;
+    return resolvedLocale;
   });
+  const [dictionary, setDictionary] = useState<TranslationDictionary>(() => {
+    const resolvedLocale = initialLocale ?? detectInitialLocale();
+    if (initialDictionary) {
+      dictionaryCache[resolvedLocale] = initialDictionary;
+      activeDictionary = initialDictionary;
+      return initialDictionary;
+    }
+    const resolvedDictionary = dictionaryCache[resolvedLocale] ?? zhCN;
+    activeDictionary = resolvedDictionary;
+    return resolvedDictionary;
+  });
+
+  const setLocale = useCallback((nextLocale: Locale) => {
+    activeLocale = nextLocale;
+    activeDictionary = dictionaryCache[nextLocale] ?? zhCN;
+    setLocaleState(nextLocale);
+  }, []);
 
   useEffect(() => {
     let active = true;
+    activeLocale = locale;
     const cached = dictionaryCache[locale];
     if (cached) {
+      activeDictionary = cached;
       setDictionary(cached);
     } else if (initialDictionary && locale === initialLocale) {
+      dictionaryCache[locale] = initialDictionary;
+      activeDictionary = initialDictionary;
       setDictionary(initialDictionary);
     } else {
+      activeDictionary = zhCN;
       void loadLocaleDictionary(locale).then((loaded) => {
         if (active) {
+          activeDictionary = loaded;
           setDictionary(loaded);
         }
       });
@@ -91,6 +157,8 @@ export function I18nProvider({
   }, [locale, initialDictionary, initialLocale]);
 
   useEffect(() => {
+    activeLocale = locale;
+    activeDictionary = dictionary;
     if (typeof window !== "undefined") {
       window.localStorage.setItem(STORAGE_KEY, locale);
       document.documentElement.lang = locale;
@@ -101,12 +169,12 @@ export function I18nProvider({
   const value = useMemo<I18nContextValue>(
     () => ({
       locale,
-      setLocale: setLocaleState,
+      setLocale,
       t: dictionary,
       pick: (zh?: string | null, enText?: string | null) =>
         pickLocalizedText(locale, zh, enText),
     }),
-    [locale, dictionary],
+    [locale, setLocale, dictionary],
   );
 
   return <I18nContext value={value}>{children}</I18nContext>;

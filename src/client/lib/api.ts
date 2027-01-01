@@ -203,6 +203,7 @@ import type {
 } from "../../shared/types";
 import type { StorageCategory } from "../../shared/upload-rules";
 import { readSSEStream } from "../core/sse";
+import { getCurrentDictionary, getCurrentLocale } from "../i18n/context";
 import { createAbortError, isAbortError } from "./abort";
 import {
   API_BASE,
@@ -222,6 +223,7 @@ import {
   type UnauthorizedContext,
 } from "./api-config";
 import { recordLastApiRequestId } from "./diagnostics-context";
+import { resolveLocalizedApiErrorMessage } from "./error-localization";
 import { reportApiError } from "./errorReporter";
 import {
   generateIdempotencyKey,
@@ -350,6 +352,7 @@ export class ApiError extends Error {
   readonly code?: string;
   readonly details?: Record<string, unknown>;
   readonly requestId?: string;
+  readonly rawMessage: string;
 
   constructor(
     status: number,
@@ -357,13 +360,61 @@ export class ApiError extends Error {
     code?: string,
     details?: Record<string, unknown>,
     requestId?: string,
+    rawMessage?: string,
   ) {
     super(message);
+    this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.details = details;
     this.requestId = requestId;
+    this.rawMessage = rawMessage ?? message;
   }
+}
+
+function createLocalizedApiError(params: {
+  status: number;
+  rawMessage: string;
+  code?: string;
+  details?: Record<string, unknown>;
+  requestId?: string;
+  isNetworkError?: boolean;
+}): ApiError {
+  const dictionary = getCurrentDictionary();
+  const locale = getCurrentLocale();
+  const localizedMessage = resolveLocalizedApiErrorMessage(
+    {
+      status: params.status,
+      code: params.code,
+      isNetworkError: params.isNetworkError,
+    },
+    dictionary,
+    { locale },
+  );
+  return new ApiError(
+    params.status,
+    localizedMessage,
+    params.code,
+    params.details,
+    params.requestId,
+    params.rawMessage,
+  );
+}
+
+function wrapNetworkError(err: unknown, fallbackRawMessage: string): ApiError {
+  if (err instanceof ApiError) {
+    return err;
+  }
+  const rawMessage =
+    err instanceof Error && err.message.trim()
+      ? err.message
+      : fallbackRawMessage;
+  return createLocalizedApiError({
+    status: 0,
+    rawMessage,
+    code: "NETWORK_ERROR",
+    isNetworkError: true,
+  });
 }
 
 function extractResponseRequestId(
@@ -403,10 +454,16 @@ async function buildAndReportHttpError(
   const text = await response.text().catch(() => "");
   const fallbackMessage =
     options.fallbackMessage ?? `Request failed with status ${response.status}`;
-  const { message, code, details } = parseErrorPayload(text, fallbackMessage);
+  const { message: rawMessage, code, details } = parseErrorPayload(text, fallbackMessage);
   const requestId = extractResponseRequestId(response, details);
   recordLastApiRequestId(requestId);
-  const apiErr = new ApiError(response.status, message, code, details, requestId);
+  const apiErr = createLocalizedApiError({
+    status: response.status,
+    rawMessage,
+    code,
+    details,
+    requestId,
+  });
 
   if (response.status >= 500) {
     reportApiError({
@@ -414,7 +471,7 @@ async function buildAndReportHttpError(
       method: options.method,
       status: response.status,
       code,
-      message,
+      message: apiErr.rawMessage,
       requestId,
       durationMs: Date.now() - options.startedAt,
       error: apiErr,
@@ -463,16 +520,19 @@ export async function requestFormData<T>(
         body: formData,
       });
     } catch (err) {
-      if (!isAbortError(err)) {
-        reportApiError({
-          path: fullPath,
-          method,
-          message: err instanceof Error ? err.message : "Network request failed",
-          durationMs: Date.now() - startedAt,
-          error: err,
-        });
+      if (isAbortError(err)) {
+        throw err;
       }
-      throw err;
+      const networkErr = wrapNetworkError(err, "Network request failed");
+      reportApiError({
+        path: fullPath,
+        method,
+        code: networkErr.code,
+        message: networkErr.rawMessage,
+        durationMs: Date.now() - startedAt,
+        error: networkErr,
+      });
+      throw networkErr;
     }
 
     if (!response.ok) {
@@ -512,7 +572,11 @@ export async function requestFormData<T>(
     return (text ? JSON.parse(text) : null) as T;
   }
 
-  throw new ApiError(401, "Authentication required", "UNAUTHORIZED");
+  throw createLocalizedApiError({
+    status: 401,
+    rawMessage: "Authentication required",
+    code: "UNAUTHORIZED",
+  });
 }
 
 export async function requestBlob(
@@ -533,16 +597,19 @@ export async function requestBlob(
         method,
       });
     } catch (err) {
-      if (!isAbortError(err)) {
-        reportApiError({
-          path: fullPath,
-          method,
-          message: err instanceof Error ? err.message : "Network request failed",
-          durationMs: Date.now() - startedAt,
-          error: err,
-        });
+      if (isAbortError(err)) {
+        throw err;
       }
-      throw err;
+      const networkErr = wrapNetworkError(err, "Network request failed");
+      reportApiError({
+        path: fullPath,
+        method,
+        code: networkErr.code,
+        message: networkErr.rawMessage,
+        durationMs: Date.now() - startedAt,
+        error: networkErr,
+      });
+      throw networkErr;
     }
 
     if (!response.ok) {
@@ -586,7 +653,11 @@ export async function requestBlob(
     };
   }
 
-  throw new ApiError(401, "Authentication required", "UNAUTHORIZED");
+  throw createLocalizedApiError({
+    status: 401,
+    rawMessage: "Authentication required",
+    code: "UNAUTHORIZED",
+  });
 }
 
 export async function readSseResponseStream(
@@ -702,13 +773,17 @@ export async function requestJson<T>(path: string, init?: RequestJsonInit): Prom
     } catch (err) {
       cleanupAttempt();
       if (timedOut && !externalSignal?.aborted) {
-        const timeoutErr = new ApiError(408, "Request timed out", "REQUEST_TIMEOUT");
+        const timeoutErr = createLocalizedApiError({
+          status: 408,
+          rawMessage: "Request timed out",
+          code: "REQUEST_TIMEOUT",
+        });
         reportApiError({
           path: `${API_BASE}${path}`,
           method,
           status: 408,
           code: "REQUEST_TIMEOUT",
-          message: timeoutErr.message,
+          message: timeoutErr.rawMessage,
           durationMs: Date.now() - startedAt,
           error: timeoutErr,
         });
@@ -732,14 +807,16 @@ export async function requestJson<T>(path: string, init?: RequestJsonInit): Prom
         await sleepWithAbort(retryBaseDelayMs * 2 ** attempt, externalSignal);
         continue;
       }
+      const networkErr = wrapNetworkError(err, "Network request failed");
       reportApiError({
         path: `${API_BASE}${path}`,
         method,
-        message: err instanceof Error ? err.message : "Network request failed",
+        code: networkErr.code,
+        message: networkErr.rawMessage,
         durationMs: Date.now() - startedAt,
-        error: err,
+        error: networkErr,
       });
-      throw err;
+      throw networkErr;
     }
 
     cleanupAttempt();
@@ -786,7 +863,11 @@ export async function requestJson<T>(path: string, init?: RequestJsonInit): Prom
     return (await response.json()) as T;
   }
 
-  throw new ApiError(503, "Request failed after retries", "NETWORK_ERROR");
+  throw createLocalizedApiError({
+    status: 503,
+    rawMessage: "Request failed after retries",
+    code: "NETWORK_ERROR",
+  });
 }
 
 async function streamSSEPost<TDone>(
@@ -812,14 +893,19 @@ async function streamSSEPost<TDone>(
         body: JSON.stringify(payload),
       });
     } catch (err) {
+      if (options.signal?.aborted || isAbortError(err)) {
+        throw err;
+      }
+      const networkErr = wrapNetworkError(err, "SSE network request failed");
       reportApiError({
         path: `${API_BASE}${path}`,
         method: "POST",
-        message: err instanceof Error ? err.message : "SSE network request failed",
+        code: networkErr.code,
+        message: networkErr.rawMessage,
         durationMs: Date.now() - startedAt,
-        error: err,
+        error: networkErr,
       });
-      throw err;
+      throw networkErr;
     }
 
     if (
@@ -875,31 +961,46 @@ async function streamSSEPost<TDone>(
         donePayload = parsed as unknown as TDone;
       } else if (eventName === "error") {
         const errObj = parsed.error as { code?: string; message?: string } | undefined;
-        throw new ApiError(502, errObj?.message || "AI stream error", errObj?.code || "AI_ERROR", undefined, responseRequestId);
+        throw createLocalizedApiError({
+          status: 502,
+          rawMessage: errObj?.message || "AI stream error",
+          code: errObj?.code || "AI_ERROR",
+          requestId: responseRequestId,
+        });
       }
     });
   } catch (err) {
+    if (options.signal?.aborted || isAbortError(err)) {
+      throw err;
+    }
+    const streamErr =
+      err instanceof ApiError ? err : wrapNetworkError(err, "SSE stream failed");
     reportApiError({
       path: `${API_BASE}${path}`,
       method: "POST",
-      status: err instanceof ApiError ? err.status : 502,
-      code: err instanceof ApiError ? err.code : "SSE_STREAM_ERROR",
-      message: err instanceof Error ? err.message : "SSE stream failed",
+      status: streamErr.status || 502,
+      code: streamErr.code || "SSE_STREAM_ERROR",
+      message: streamErr.rawMessage,
       requestId: responseRequestId,
       durationMs: Date.now() - startedAt,
-      error: err,
+      error: streamErr,
     });
-    throw err;
+    throw streamErr;
   }
 
   if (donePayload === null) {
-    const streamEndErr = new ApiError(502, "Stream ended unexpectedly before completion", "AI_ERROR", undefined, responseRequestId);
+    const streamEndErr = createLocalizedApiError({
+      status: 502,
+      rawMessage: "Stream ended unexpectedly before completion",
+      code: "AI_ERROR",
+      requestId: responseRequestId,
+    });
     reportApiError({
       path: `${API_BASE}${path}`,
       method: "POST",
       status: 502,
       code: "AI_ERROR",
-      message: streamEndErr.message,
+      message: streamEndErr.rawMessage,
       requestId: responseRequestId,
       durationMs: Date.now() - startedAt,
       error: streamEndErr,
@@ -1190,7 +1291,11 @@ export async function testAIConnection(
       provider: payload.provider,
       model: payload.model ?? "",
       latencyMs: 0,
-      error: err instanceof Error ? err.message : "Connection test failed",
+      error: resolveLocalizedApiErrorMessage(
+        { isNetworkError: err instanceof TypeError },
+        getCurrentDictionary(),
+        { locale: getCurrentLocale() },
+      ),
     };
   }
 }
@@ -1515,13 +1620,17 @@ function uploadStorageFileViaXHR(
     }
 
     xhr.ontimeout = () => {
-      const timeoutErr = new ApiError(408, "File upload timed out", "REQUEST_TIMEOUT");
+      const timeoutErr = createLocalizedApiError({
+        status: 408,
+        rawMessage: "File upload timed out",
+        code: "REQUEST_TIMEOUT",
+      });
       reportApiError({
         path: `${API_BASE}/storage/upload`,
         method: "POST",
         status: 408,
         code: "REQUEST_TIMEOUT",
-        message: timeoutErr.message,
+        message: timeoutErr.rawMessage,
         durationMs: Date.now() - startedAt,
         error: timeoutErr,
       });
@@ -1533,11 +1642,17 @@ function uploadStorageFileViaXHR(
     };
 
     xhr.onerror = () => {
-      const netErr = new TypeError("File upload network error");
+      const netErr = createLocalizedApiError({
+        status: 0,
+        rawMessage: "File upload network error",
+        code: "NETWORK_ERROR",
+        isNetworkError: true,
+      });
       reportApiError({
         path: `${API_BASE}/storage/upload`,
         method: "POST",
-        message: netErr.message,
+        code: netErr.code,
+        message: netErr.rawMessage,
         durationMs: Date.now() - startedAt,
         error: netErr,
       });
@@ -1549,7 +1664,7 @@ function uploadStorageFileViaXHR(
       const text = typeof xhr.responseText === "string" ? xhr.responseText : "";
 
       if (status < 200 || status >= 300) {
-        const { message, code, details } = parseErrorPayload(
+        const { message: rawMessage, code, details } = parseErrorPayload(
           text,
           `Upload failed with status ${status}`,
         );
@@ -1557,7 +1672,13 @@ function uploadStorageFileViaXHR(
           xhr.getResponseHeader?.("X-Request-ID") || xhr.getResponseHeader?.("x-request-id");
         const detailId = typeof details?.requestId === "string" ? details.requestId.trim() : undefined;
         const requestId = headerId?.trim() || detailId || undefined;
-        const apiErr = new ApiError(status, message, code, details, requestId);
+        const apiErr = createLocalizedApiError({
+          status,
+          rawMessage,
+          code,
+          details,
+          requestId,
+        });
 
         if (status >= 500) {
           reportApiError({
@@ -1565,7 +1686,7 @@ function uploadStorageFileViaXHR(
             method: "POST",
             status,
             code,
-            message,
+            message: apiErr.rawMessage,
             requestId,
             durationMs: Date.now() - startedAt,
             error: apiErr,
@@ -1583,7 +1704,13 @@ function uploadStorageFileViaXHR(
         onProgress?.(100);
         succeed(parsed);
       } catch {
-        fail(new ApiError(status, "Invalid upload response payload", "UPLOAD_ERROR"));
+        fail(
+          createLocalizedApiError({
+            status,
+            rawMessage: "Invalid upload response payload",
+            code: "UPLOAD_ERROR",
+          }),
+        );
       }
     };
 
@@ -1645,13 +1772,17 @@ export async function uploadStorageFile(
   } catch (err) {
     cleanup();
     if (timedOut && !payload.signal?.aborted) {
-      const timeoutErr = new ApiError(408, "File upload timed out", "REQUEST_TIMEOUT");
+      const timeoutErr = createLocalizedApiError({
+        status: 408,
+        rawMessage: "File upload timed out",
+        code: "REQUEST_TIMEOUT",
+      });
       reportApiError({
         path: `${API_BASE}/storage/upload`,
         method: "POST",
         status: 408,
         code: "REQUEST_TIMEOUT",
-        message: timeoutErr.message,
+        message: timeoutErr.rawMessage,
         durationMs: Date.now() - startedAt,
         error: timeoutErr,
       });
@@ -1660,32 +1791,40 @@ export async function uploadStorageFile(
     if (payload.signal?.aborted || isAbortError(err)) {
       throw err;
     }
+    const networkErr = wrapNetworkError(err, "File upload network error");
     reportApiError({
       path: `${API_BASE}/storage/upload`,
       method: "POST",
-      message: err instanceof Error ? err.message : "File upload network error",
+      code: networkErr.code,
+      message: networkErr.rawMessage,
       durationMs: Date.now() - startedAt,
-      error: err,
+      error: networkErr,
     });
-    throw err;
+    throw networkErr;
   }
   cleanup();
 
   if (!response.ok) {
     const text = await response.text();
-    const { message, code, details } = parseErrorPayload(
+    const { message: rawMessage, code, details } = parseErrorPayload(
       text,
       `Upload failed with status ${response.status}`,
     );
     const requestId = extractResponseRequestId(response, details);
-    const apiErr = new ApiError(response.status, message, code, details, requestId);
+    const apiErr = createLocalizedApiError({
+      status: response.status,
+      rawMessage,
+      code,
+      details,
+      requestId,
+    });
     if (response.status >= 500) {
       reportApiError({
         path: `${API_BASE}/storage/upload`,
         method: "POST",
         status: response.status,
         code,
-        message,
+        message: apiErr.rawMessage,
         requestId,
         durationMs: Date.now() - startedAt,
         error: apiErr,
@@ -3548,14 +3687,16 @@ export async function streamAgentRunEventsApi(
         await sleepWithAbort(delayMs, handlers.signal);
         continue;
       }
+      const networkErr = wrapNetworkError(err, "Agent event stream network error");
       reportApiError({
         path: streamPath,
         method: "GET",
-        message: err instanceof Error ? err.message : "Agent event stream network error",
+        code: networkErr.code,
+        message: networkErr.rawMessage,
         durationMs: Date.now() - startedAt,
-        error: err,
+        error: networkErr,
       });
-      throw err;
+      throw networkErr;
     }
 
     const responseRequestId = extractResponseRequestId(response);
@@ -3734,13 +3875,12 @@ export async function streamAgentRunEventsApi(
           const flatMsg = typeof parsed.message === "string" ? parsed.message : undefined;
           const flatCode = typeof parsed.code === "string" ? parsed.code : undefined;
           const strErr = typeof parsed.error === "string" ? parsed.error : undefined;
-          throw new ApiError(
-            502,
-            errObj?.message || flatMsg || strErr || "Agent stream error",
-            errObj?.code || flatCode || "AI_ERROR",
-            undefined,
-            responseRequestId,
-          );
+          throw createLocalizedApiError({
+            status: 502,
+            rawMessage: errObj?.message || flatMsg || strErr || "Agent stream error",
+            code: errObj?.code || flatCode || "AI_ERROR",
+            requestId: responseRequestId,
+          });
         }
       });
     } catch (err) {
@@ -3752,17 +3892,19 @@ export async function streamAgentRunEventsApi(
         await sleepWithAbort(delayMs, handlers.signal);
         continue;
       }
+      const streamErr =
+        err instanceof ApiError ? err : wrapNetworkError(err, "Agent event stream failed");
       reportApiError({
         path: streamPath,
         method: "GET",
-        status: err instanceof ApiError ? err.status : 502,
-        code: err instanceof ApiError ? err.code : "AGENT_SSE_ERROR",
-        message: err instanceof Error ? err.message : "Agent event stream failed",
+        status: streamErr.status || 502,
+        code: streamErr.code || "AGENT_SSE_ERROR",
+        message: streamErr.rawMessage,
         requestId: responseRequestId,
         durationMs: Date.now() - startedAt,
-        error: err,
+        error: streamErr,
       });
-      throw err;
+      throw streamErr;
     }
 
     if (isFinished() || handlers.signal?.aborted) {
