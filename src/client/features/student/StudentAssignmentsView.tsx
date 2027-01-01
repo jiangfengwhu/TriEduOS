@@ -49,6 +49,7 @@ import {
 } from "@/api";
 import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantContext";
 import type { PendingEntityFocus } from "@/lib/agent-store";
+import { isAbortLikeError } from "@/lib/abort";
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import { ReadAloudButton } from "@/features/shared/ReadAloudButton";
 import { InAppDocumentPreviewDialog } from "@/features/shared/InAppDocumentPreviewDialog";
@@ -1542,6 +1543,16 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
 
   const activeAssignmentRef = useRef<StudentAssignmentDetail | null>(activeAssignment);
   activeAssignmentRef.current = activeAssignment;
+  const assignmentSessionRef = useRef<number>(0);
+  const uploadAbortControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      assignmentSessionRef.current += 1;
+      uploadAbortControllerRef.current?.abort();
+      uploadAbortControllerRef.current = null;
+    };
+  }, []);
 
   const activeAssignmentId = activeAssignment?.id ?? null;
   const activeSubmissionStatus = activeAssignment?.submissionStatus ?? null;
@@ -1556,6 +1567,11 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
   // 隔离草稿水合生命周期：仅在切换作业 ID、或本地无脏修改且服务端版本/状态变更时才水合，避免后台刷新覆盖未保存编辑
   useEffect(() => {
     if (!activeAssignmentId) {
+      assignmentSessionRef.current += 1;
+      uploadAbortControllerRef.current?.abort();
+      uploadAbortControllerRef.current = null;
+      setUploading(false);
+      setUploadProgress(null);
       hydratedAssignmentIdRef.current = null;
       hydratedServerStampRef.current = null;
       return;
@@ -1568,6 +1584,13 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
 
     if (!isNewAssignment && (!serverChanged || draftDirtyVersionRef.current > 0)) {
       return;
+    }
+
+    if (isNewAssignment) {
+      assignmentSessionRef.current += 1;
+      uploadAbortControllerRef.current?.abort();
+      uploadAbortControllerRef.current = null;
+      setUploading(false);
     }
 
     const cloud = asg.cloudDraft;
@@ -2014,6 +2037,11 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
       }
       if (autoSubmitInFlightRef.current) return;
       const targetAssignmentId = cur.assignmentId;
+      const targetUserId = cur.effectiveUserId;
+      const sessionToken = assignmentSessionRef.current;
+      const isStillActiveSession = () =>
+        assignmentSessionRef.current === sessionToken &&
+        latestDraftRef.current.assignmentId === targetAssignmentId;
       const resolvedAttachmentKeys =
         override && "attachmentKeys" in override
           ? normalizeDraftAttachmentKeys(override.attachmentKeys, override.attachmentKey)
@@ -2031,23 +2059,29 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
       setDraftStatus("saving");
       try {
         const res = await saveAssignmentDraft(targetAssignmentId, payload);
+        if (!isStillActiveSession()) {
+          return;
+        }
         setDraftStatus("saved");
         setDraftSavedAt(res.draftUpdatedAt);
         setLocalDraftRecovered(false);
         if (draftDirtyVersionRef.current === saveVersion) {
           draftDirtyVersionRef.current = 0;
           clearAutosaveTimer();
-          clearStudentAssignmentDraft(cur.effectiveUserId, targetAssignmentId);
+          clearStudentAssignmentDraft(targetUserId, targetAssignmentId);
         }
         if (!silent) toast.success("草稿已自动同步到云端活页本");
       } catch (err) {
-        setDraftStatus("idle");
-        writeStudentAssignmentDraft(cur.effectiveUserId, targetAssignmentId, {
+        writeStudentAssignmentDraft(targetUserId, targetAssignmentId, {
           answerText: payload.answerText,
           quizAnswers: payload.quizAnswers,
           attachmentKey: payload.attachmentKey,
           attachmentKeys: payload.attachmentKeys,
         });
+        if (!isStillActiveSession()) {
+          return;
+        }
+        setDraftStatus("idle");
         if (!silent) {
           toast.error(err instanceof Error ? err.message : "草稿保存失败，已暂存到本地防丢缓存");
         }
@@ -2345,6 +2379,19 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
         );
       }
 
+      const targetAssignmentId = activeAssignment.id;
+      const targetUserId = latestDraftRef.current.effectiveUserId;
+      const targetAnswerText = latestDraftRef.current.answerText;
+      const targetQuizAnswers = { ...latestDraftRef.current.quizAnswers };
+      const sessionToken = assignmentSessionRef.current;
+      const isStillActiveSession = () =>
+        assignmentSessionRef.current === sessionToken &&
+        latestDraftRef.current.assignmentId === targetAssignmentId;
+
+      uploadAbortControllerRef.current?.abort();
+      const controller = new AbortController();
+      uploadAbortControllerRef.current = controller;
+
       setUploading(true);
       let succeededCount = 0;
       let lastUploadedName = "";
@@ -2353,6 +2400,9 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
 
       try {
         for (let i = 0; i < batch.length; i += 1) {
+          if (controller.signal.aborted || !isStillActiveSession()) {
+            break;
+          }
           const file = batch[i];
           setUploadProgress({
             completed: i,
@@ -2363,9 +2413,22 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
             const uploaded = await uploadStorageFile({
               file,
               category: "homework",
-              scopeId: activeAssignment.id,
+              scopeId: targetAssignmentId,
+              signal: controller.signal,
             });
             const uploadedKey = uploaded.object.key;
+            if (controller.signal.aborted || !isStillActiveSession()) {
+              if (uploadedKey && !workingKeys.includes(uploadedKey)) {
+                const nextTargetKeys = [...workingKeys, uploadedKey];
+                writeStudentAssignmentDraft(targetUserId, targetAssignmentId, {
+                  answerText: targetAnswerText,
+                  quizAnswers: targetQuizAnswers,
+                  attachmentKey: nextTargetKeys[0] ?? null,
+                  attachmentKeys: nextTargetKeys,
+                });
+              }
+              break;
+            }
             if (uploadedKey && !workingKeys.includes(uploadedKey)) {
               workingKeys = [...workingKeys, uploadedKey];
               setAttachmentKeys(workingKeys);
@@ -2374,6 +2437,9 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
             succeededCount += 1;
             lastUploadedName = file.name;
           } catch (err) {
+            if (isAbortLikeError(err) || controller.signal.aborted || !isStillActiveSession()) {
+              break;
+            }
             const msg = err instanceof Error ? err.message : "附件上传失败";
             newFailures.push({
               id: `${Date.now()}-${i}-${file.name}`,
@@ -2381,11 +2447,18 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
               error: msg,
             });
           }
+          if (controller.signal.aborted || !isStillActiveSession()) {
+            break;
+          }
           setUploadProgress({
             completed: i + 1,
             total: batch.length,
             currentFileName: file.name,
           });
+        }
+
+        if (controller.signal.aborted || !isStillActiveSession()) {
+          return;
         }
 
         if (succeededCount > 0) {
@@ -2408,8 +2481,13 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
           );
         }
       } finally {
-        setUploading(false);
-        setUploadProgress(null);
+        if (uploadAbortControllerRef.current === controller) {
+          uploadAbortControllerRef.current = null;
+        }
+        if (isStillActiveSession()) {
+          setUploading(false);
+          setUploadProgress(null);
+        }
       }
     },
     [MAX_STUDENT_ATTACHMENTS, activeAssignment, handleSaveDraft, isSandbox, markDraftDirty],

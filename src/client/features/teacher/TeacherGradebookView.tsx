@@ -122,8 +122,10 @@ import { normalizeRemediationContext } from "@/lib/remediation-context";
 import { getScrollBehavior } from "@/lib/scroll-behavior";
 import {
   useRoleSandboxWriteGuard,
+  WorkbenchErrorState,
   WorkbenchSectionSkeleton,
 } from "@/features/shared/workbench-primitives";
+import { getAsyncErrorMessage } from "@/lib/use-latest-async-request";
 import type { TeacherTabId } from "./shared";
 import {
   useTeacherViewAssistantContext,
@@ -1474,6 +1476,7 @@ export function TeacherGradebookView({
 
   const [gradebook, setGradebook] = useState<GradebookResponse | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [savingCellKey, setSavingCellKey] = useState<string | null>(null);
   const [savingCellKeys, setSavingCellKeys] = useState<Record<string, boolean>>({});
   const [focusedCellKey, setFocusedCellKey] = useState<string | null>(null);
@@ -1568,6 +1571,9 @@ export function TeacherGradebookView({
     if (showLoading) {
       setLoading(true);
     }
+    if (!options?.silent) {
+      setLoadError(null);
+    }
     try {
       const data = await fetchClassGradebook(classId);
       if (reqSeq !== loadSeqRef.current) return;
@@ -1584,11 +1590,15 @@ export function TeacherGradebookView({
       const nextGradebook = mergeGradebookWithStructuralSharing(gradebookRef.current, merged);
       gradebookRef.current = nextGradebook;
       setGradebook(nextGradebook);
-    } catch {
+      setLoadError(null);
+    } catch (err) {
       if (reqSeq !== loadSeqRef.current) return;
-      if (!options?.silent && (!gradebookRef.current || gradebookRef.current.classId !== classId)) {
-        gradebookRef.current = null;
-        setGradebook(null);
+      if (!options?.silent) {
+        setLoadError(getAsyncErrorMessage(err, "加载班级成绩册失败，请稍后重试"));
+        if (!gradebookRef.current || gradebookRef.current.classId !== classId) {
+          gradebookRef.current = null;
+          setGradebook(null);
+        }
       }
     } finally {
       if (showLoading && reqSeq === loadSeqRef.current) {
@@ -1627,6 +1637,7 @@ export function TeacherGradebookView({
       setSortState(null);
       setBatchDialogTarget(null);
       setSingleReleaseTarget(null);
+      setLoadError(null);
       void loadGradebook(activeClass.id);
     }
   }, [activeClass?.id, loadGradebook]);
@@ -2711,6 +2722,17 @@ export function TeacherGradebookView({
 
         {loading ? (
           <WorkbenchSectionSkeleton rows={3} seed="teacher-skeleton-sheet" />
+        ) : loadError && !gradebook ? (
+          <WorkbenchErrorState
+            title="成绩册加载失败"
+            error={loadError}
+            onRetry={() => {
+              if (activeClass?.id) void loadGradebook(activeClass.id);
+            }}
+            seed="gradebook-error"
+            testId="gradebook-error-state"
+            retryTestId="gradebook-retry-btn"
+          />
         ) : !gradebook || gradebook.students.length === 0 ? (
           <Empty seed="gradebook-empty">
             <EmptyHeader>

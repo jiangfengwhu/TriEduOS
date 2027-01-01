@@ -289,9 +289,9 @@ export function TeacherSystemSettingsView({
           </div>
         </TabsContent>
 
-        {/* 回收站：直接复用共享 TeacherRecycleBinPanel */}
+        {/* 回收站：直接复用共享 TeacherRecycleBinPanel，仅向管理员开放清理过期项 */}
         <TabsContent value="recycle-bin" className="mt-4">
-          <TeacherRecycleBinPanel showHeader />
+          <TeacherRecycleBinPanel showHeader canPurgeExpired={isAdmin} />
         </TabsContent>
 
         {/* AI 配额与套餐管理（移除研发监控台，收敛二级切换为轻量胶囊） */}

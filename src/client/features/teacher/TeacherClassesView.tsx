@@ -159,8 +159,14 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import {
   useRoleSandboxWriteGuard,
+  WorkbenchErrorState,
   WorkbenchSectionSkeleton,
 } from "@/features/shared/workbench-primitives";
+import {
+  getAsyncErrorMessage,
+  isAbortLikeError,
+  useLatestAsyncRequest,
+} from "@/lib/use-latest-async-request";
 import type { TeacherTabId } from "./shared";
 import {
   useTeacherViewAssistantContext,
@@ -861,6 +867,8 @@ export function TeacherClassesView({
   const [inviteCode, setInviteCode] = useState("");
   const [inviteEnabled, setInviteEnabled] = useState(true);
   const [loadingInvite, setLoadingInvite] = useState(false);
+  const [inviteError, setInviteError] = useState<string | null>(null);
+  const inviteRequest = useLatestAsyncRequest();
 
   // Student Import / Add Dialog
   const [importOpen, setImportOpen] = useState(false);
@@ -908,24 +916,34 @@ export function TeacherClassesView({
   const [profile360Data, setProfile360Data] = useState<StudentProfile360Response | null>(null);
   const [profile360ReportCardOpen, setProfile360ReportCardOpen] = useState(false);
   const [loadingProfile360, setLoadingProfile360] = useState(false);
+  const [profile360Error, setProfile360Error] = useState<string | null>(null);
+  const profile360Request = useLatestAsyncRequest();
 
   const openStudentProfile360 = useCallback(
     async (stu: ClassStudentSummary) => {
       if (!selectedClassId) return;
+      const req = profile360Request.begin();
       setProfile360Student(stu);
       setProfile360Open(true);
       setLoadingProfile360(true);
       setProfile360Data(null);
+      setProfile360Error(null);
       try {
         const res = await fetchStudentProfile360Api(selectedClassId, stu.studentId);
+        if (!req.isCurrent()) return;
         setProfile360Data(res);
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : "加载学生 360° 学情画像失败");
+        if (isAbortLikeError(err) || !req.isCurrent()) return;
+        const message = getAsyncErrorMessage(err, "加载学生 360° 学情画像失败，请稍后重试");
+        setProfile360Error(message);
+        toast.error(message);
       } finally {
-        setLoadingProfile360(false);
+        if (req.isCurrent()) {
+          setLoadingProfile360(false);
+        }
       }
     },
-    [selectedClassId],
+    [profile360Request, selectedClassId],
   );
 
   const urlSubView = useWorkspaceUrlSubView();
@@ -1004,8 +1022,11 @@ export function TeacherClassesView({
     }
   }, [onMessageStudent, onNavigateTab, profile360Student, selectedClassId]);
   const [loadingTeachers, setLoadingTeachers] = useState(false);
+  const [coTeachersError, setCoTeachersError] = useState<string | null>(null);
   const [schoolTeachers, setSchoolTeachers] = useState<SchoolTeacherOption[]>([]);
   const [loadingSchoolTeachers, setLoadingSchoolTeachers] = useState(false);
+  const [schoolTeachersError, setSchoolTeachersError] = useState<string | null>(null);
+  const teachersRequest = useLatestAsyncRequest();
   const [teacherSearchQuery, setTeacherSearchQuery] = useState("");
   const [selectedSchoolTeacherId, setSelectedSchoolTeacherId] = useState("");
   const [newTeacherRole, setNewTeacherRole] = useState<ClassTeacherRole>("subject_teacher");
@@ -1129,6 +1150,15 @@ export function TeacherClassesView({
   }, []);
 
   useEffect(() => {
+    inviteRequest.cancel();
+    profile360Request.cancel();
+    teachersRequest.cancel();
+    setInviteCode("");
+    setInviteError(null);
+    setLoadingInvite(false);
+    setProfile360Error(null);
+    setCoTeachersError(null);
+    setSchoolTeachersError(null);
     setSelectedStudentIds([]);
     setGroupMemberIds([]);
     setGroupPanelOpen(false);
@@ -1139,7 +1169,15 @@ export function TeacherClassesView({
     if (activeClass?.id) {
       void loadRoster(activeClass.id);
     }
-  }, [activeClass?.id, loadRoster]);
+  }, [activeClass?.id, inviteRequest, loadRoster, profile360Request, teachersRequest]);
+
+  useAgentWorkspaceRefresh(
+    ["classes"],
+    () => {
+      void loadClasses(statusFilter);
+      onRefreshWorkspace?.();
+    },
+  );
 
   useAgentWorkspaceRefresh(
     ["behavior", "attendance"],
@@ -1390,16 +1428,23 @@ export function TeacherClassesView({
   };
 
   const loadInviteCodeData = async (cls: ClassLifecycleSummary) => {
+    const req = inviteRequest.begin();
     setLoadingInvite(true);
+    setInviteError(null);
     setInviteCode(cls.inviteCode || "");
     try {
       const res = await fetchClassInviteCode(cls.id);
+      if (!req.isCurrent()) return;
       setInviteCode(res.inviteCode?.code || "");
       setInviteEnabled(res.inviteCode?.isActive ?? true);
-    } catch {
-      setInviteCode(cls.inviteCode || "TRIEDU-901");
+    } catch (err) {
+      if (isAbortLikeError(err) || !req.isCurrent()) return;
+      setInviteCode(cls.inviteCode || "");
+      setInviteError(getAsyncErrorMessage(err, "获取班级邀请码失败，请检查网络后重试"));
     } finally {
-      setLoadingInvite(false);
+      if (req.isCurrent()) {
+        setLoadingInvite(false);
+      }
     }
   };
 
@@ -1854,9 +1899,12 @@ export function TeacherClassesView({
 
   const openTeachersSheet = async () => {
     if (!activeClass) return;
+    const req = teachersRequest.begin();
     setTeachersSheetOpen(true);
     setLoadingTeachers(true);
     setLoadingSchoolTeachers(true);
+    setCoTeachersError(null);
+    setSchoolTeachersError(null);
     setTeacherSearchQuery("");
     setSelectedSchoolTeacherId("");
     try {
@@ -1864,11 +1912,24 @@ export function TeacherClassesView({
         listClassTeachers(activeClass.id),
         listSchoolTeachers(),
       ]);
-      setCoTeachers(coRes.status === "fulfilled" ? (coRes.value.teachers ?? []) : []);
-      setSchoolTeachers(schoolRes.status === "fulfilled" ? (schoolRes.value.teachers ?? []) : []);
+      if (!req.isCurrent()) return;
+      if (coRes.status === "fulfilled") {
+        setCoTeachers(coRes.value.teachers ?? []);
+      } else if (!isAbortLikeError(coRes.reason)) {
+        setCoTeachers([]);
+        setCoTeachersError(getAsyncErrorMessage(coRes.reason, "加载当前协管教师名单失败，请重试"));
+      }
+      if (schoolRes.status === "fulfilled") {
+        setSchoolTeachers(schoolRes.value.teachers ?? []);
+      } else if (!isAbortLikeError(schoolRes.reason)) {
+        setSchoolTeachers([]);
+        setSchoolTeachersError(getAsyncErrorMessage(schoolRes.reason, "加载校内教师名录失败，请重试"));
+      }
     } finally {
-      setLoadingTeachers(false);
-      setLoadingSchoolTeachers(false);
+      if (req.isCurrent()) {
+        setLoadingTeachers(false);
+        setLoadingSchoolTeachers(false);
+      }
     }
   };
 
@@ -2572,14 +2633,26 @@ export function TeacherClassesView({
                       )}
                       <div className="space-y-1.5">
                         <p className="text-xs text-ink-muted">当前班级入班码（供学生自主加入与认领）</p>
-                        <p
-                          className="font-mono text-2xl font-bold tracking-widest text-ink-you"
-                          data-testid="class-invite-code-value"
-                        >
-                          {loadingInvite
-                            ? "加载中..."
-                            : inviteCode || activeClass.inviteCode || "点击右侧生成"}
-                        </p>
+                        {inviteError && !loadingInvite ? (
+                          <WorkbenchErrorState
+                            compact
+                            title="邀请码获取失败"
+                            error={inviteError}
+                            onRetry={() => void loadInviteCodeData(activeClass)}
+                            retryLabel="重试获取"
+                            testId="class-invite-error-state"
+                            retryTestId="class-invite-retry-btn"
+                          />
+                        ) : (
+                          <p
+                            className="font-mono text-2xl font-bold tracking-widest text-ink-you"
+                            data-testid="class-invite-code-value"
+                          >
+                            {loadingInvite
+                              ? "加载中..."
+                              : inviteCode || activeClass.inviteCode || "点击右侧生成"}
+                          </p>
+                        )}
                         <label className="flex cursor-pointer items-center gap-2 text-xs text-ink-soft">
                           <Switch
                             checked={inviteEnabled}
@@ -2594,7 +2667,7 @@ export function TeacherClassesView({
                         type="button"
                         size="sm"
                         variant="outline"
-                        disabled={!(inviteCode || activeClass.inviteCode)}
+                        disabled={loadingInvite || Boolean(inviteError) || !(inviteCode || activeClass.inviteCode)}
                         onClick={() => {
                           const code = inviteCode || activeClass.inviteCode || "";
                           if (!code) return;
@@ -3514,7 +3587,15 @@ export function TeacherClassesView({
       </AlertDialog>
 
       {/* 协管教师管理居中工作台弹窗 */}
-      <Dialog open={teachersSheetOpen} onOpenChange={setTeachersSheetOpen}>
+      <Dialog
+        open={teachersSheetOpen}
+        onOpenChange={(open) => {
+          setTeachersSheetOpen(open);
+          if (!open) {
+            teachersRequest.cancel();
+          }
+        }}
+      >
         <DialogContent
           data-testid="co-teachers-dialog"
           data-layout-mode="workspace"
@@ -3560,6 +3641,15 @@ export function TeacherClassesView({
                     <p className="px-2 py-3 text-center text-xs text-ink-muted">
                       正在加载校内教师名录...
                     </p>
+                  ) : schoolTeachersError ? (
+                    <WorkbenchErrorState
+                      compact
+                      title="校内教师名录加载失败"
+                      error={schoolTeachersError}
+                      onRetry={() => void openTeachersSheet()}
+                      testId="school-teachers-error-state"
+                      retryTestId="school-teachers-retry-btn"
+                    />
                   ) : availableSchoolTeachers.length === 0 ? (
                     <p className="px-2 py-3 text-center text-xs text-ink-muted">
                       {teacherSearchQuery.trim()
@@ -3636,6 +3726,15 @@ export function TeacherClassesView({
               <p className="font-hand text-sm font-bold text-ink">当前协管教师 ({coTeachers.length})</p>
               {loadingTeachers ? (
                 <p className="text-sm text-ink-muted">读取协管名单中...</p>
+              ) : coTeachersError ? (
+                <WorkbenchErrorState
+                  compact
+                  title="协管教师名单加载失败"
+                  error={coTeachersError}
+                  onRetry={() => void openTeachersSheet()}
+                  testId="co-teachers-error-state"
+                  retryTestId="co-teachers-retry-btn"
+                />
               ) : coTeachers.length === 0 ? (
                 <p className="text-sm text-ink-muted">当前仅您一人管理此班级。</p>
               ) : (
@@ -3674,7 +3773,10 @@ export function TeacherClassesView({
       {/* 学生 360° 学情画像与一键干预主工作区二级视图 */}
       <WorkspacePageView
         open={profile360Open}
-        onClose={() => setProfile360Open(false)}
+        onClose={() => {
+          profile360Request.cancel();
+          setProfile360Open(false);
+        }}
         subviewId="student-360"
         entityId={profile360Student?.studentId}
         data-testid="student-profile360-sheet"
@@ -3741,6 +3843,19 @@ export function TeacherClassesView({
                 <Loader2 className="size-4 animate-spin" />
                 <span>正在汇总该生近期成绩、错题、课堂行为与家校回流...</span>
               </div>
+            ) : profile360Error ? (
+              <WorkbenchErrorState
+                title="360° 学情画像加载失败"
+                error={profile360Error}
+                onRetry={() => {
+                  if (profile360Student) {
+                    void openStudentProfile360(profile360Student);
+                  }
+                }}
+                seed="profile360-error"
+                testId="profile360-error-state"
+                retryTestId="profile360-retry-btn"
+              />
             ) : !profile360Data ? (
               <Empty seed="profile360-empty">
                 <EmptyHeader>

@@ -1543,7 +1543,7 @@ export function TeacherLessonPrepView({
     onClearEntityFocus?.(pendingEntityFocus.nonce);
   }, [onClearEntityFocus, pendingEntityFocus]);
 
-  useAgentWorkspaceRefresh(["lesson_plans", "mistakes"], () => {
+  useAgentWorkspaceRefresh(["lesson_plans", "mistakes", "textbook_documents"], () => {
     void loadData();
   });
 
