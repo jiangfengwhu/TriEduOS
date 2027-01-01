@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FamilyAIPackRecord } from "@/api";
 
 const AlertDialogMockCtx = createContext<{ onOpenChange?: (open: boolean) => void }>({});
+const DialogMockCtx = createContext<{ onOpenChange?: (open: boolean) => void }>({});
 
 const mockFetchFamilyAIPackCatalog = vi.fn();
 const mockFetchMyFamilyAIPacks = vi.fn();
@@ -88,6 +89,48 @@ vi.mock("@/components/ui/alert-dialog", () => ({
       children,
     );
   },
+}));
+
+vi.mock("@/components/ui/dialog", () => ({
+  Dialog: ({
+    open,
+    onOpenChange,
+    children,
+  }: {
+    open?: boolean;
+    onOpenChange?: (open: boolean) => void;
+    children?: ReactNode;
+  }) =>
+    open
+      ? createElement(DialogMockCtx.Provider, { value: { onOpenChange } }, children)
+      : null,
+  DialogContent: ({
+    children,
+    ...rest
+  }: Record<string, unknown> & { children?: ReactNode }) => {
+    const ctx = useContext(DialogMockCtx);
+    const testId = typeof rest["data-testid"] === "string" ? rest["data-testid"] : "dialog";
+    return createElement(
+      "div",
+      { role: "dialog", ...rest },
+      createElement(
+        "button",
+        {
+          type: "button",
+          "data-testid": `${testId}-close-btn`,
+          onClick: () => ctx.onOpenChange?.(false),
+        },
+        "关闭",
+      ),
+      children,
+    );
+  },
+  DialogHeader: ({ children, ...rest }: Record<string, unknown> & { children?: ReactNode }) =>
+    createElement("div", rest, children),
+  DialogTitle: ({ children, ...rest }: Record<string, unknown> & { children?: ReactNode }) =>
+    createElement("h2", rest, children),
+  DialogDescription: ({ children, ...rest }: Record<string, unknown> & { children?: ReactNode }) =>
+    createElement("p", rest, children),
 }));
 
 vi.mock("@/api", async (importOriginal) => {
@@ -343,9 +386,10 @@ function triggerReactClick(el: MiniElement): void {
 interface MiniBrowserEnv {
   doc: MiniDocument;
   container: MiniElement;
-  location: { pathname: string; search: string; hash: string };
+  location: { origin: string; pathname: string; search: string; hash: string };
   pushStateMock: ReturnType<typeof vi.fn>;
   replaceStateMock: ReturnType<typeof vi.fn>;
+  windowOpenMock: ReturnType<typeof vi.fn>;
   setUrl: (fullUrl: string) => void;
   getUrl: () => string;
   dispatchWindowEvent: (type: "popstate" | "hashchange") => void;
@@ -384,7 +428,8 @@ function installMiniBrowser(initialUrl: string): MiniBrowserEnv {
   const container = doc.createElement("div");
   doc.body.appendChild(container);
 
-  const location = parseFullUrl(initialUrl);
+  const parsedInitial = parseFullUrl(initialUrl);
+  const location = { origin: "http://localhost", ...parsedInitial };
   const listeners = new Map<string, Set<() => void>>();
 
   const setUrl = (fullUrl: string) => {
@@ -402,6 +447,7 @@ function installMiniBrowser(initialUrl: string): MiniBrowserEnv {
   });
 
   const FakeIFrameElement = class {};
+  const windowOpenMock = vi.fn();
   const fakeWindow = {
     document: doc,
     location,
@@ -430,13 +476,18 @@ function installMiniBrowser(initialUrl: string): MiniBrowserEnv {
       return 1;
     },
     cancelAnimationFrame: () => {},
+    setTimeout: (...args: Parameters<typeof setTimeout>) => globalThis.setTimeout(...args),
+    clearTimeout: (...args: Parameters<typeof clearTimeout>) => globalThis.clearTimeout(...args),
     matchMedia: () => ({
       matches: false,
       addEventListener: () => {},
       removeEventListener: () => {},
     }),
-    navigator: { userAgent: "vitest" },
-    open: vi.fn(),
+    navigator: {
+      userAgent: "vitest",
+      clipboard: { writeText: vi.fn().mockResolvedValue(undefined) },
+    },
+    open: windowOpenMock,
   };
 
   doc.defaultView = fakeWindow;
@@ -460,6 +511,7 @@ function installMiniBrowser(initialUrl: string): MiniBrowserEnv {
     location,
     pushStateMock,
     replaceStateMock,
+    windowOpenMock,
     setUrl,
     getUrl: () => `${location.pathname}${location.search}${location.hash}`,
     dispatchWindowEvent: (type) => {
@@ -1058,6 +1110,150 @@ describe("壳层路由守卫与会话重置定点加固及退款确认弹窗", (
       const receiptRow = findByTestId(browser.container, "family-pack-receipt-pack-recent");
       expect(receiptRow?.textContent).toContain("已退款");
       expect(findByTestId(browser.container, "refund-family-pack-btn-pack-recent")).toBeNull();
+    });
+
+    it("非沙盒下单与待支付横幅在站内收银台打开且不调用 window.open，手动关闭不中断轮询，轮询激活后自动关闭弹窗", async () => {
+      const nowIso = new Date().toISOString();
+      const pendingPack: FamilyAIPackRecord = {
+        id: "pack-live-1",
+        schoolId: "sch-1",
+        parentUserId: "par-1",
+        orderNo: "FP-20261231-888",
+        packCode: "family_boost_600k",
+        packName: "家庭学期主力包",
+        totalTokens: 600000,
+        usedTokens: 0,
+        remainingTokens: 600000,
+        priceCents: 4900,
+        currency: "CNY",
+        paymentProvider: "stripe",
+        status: "pending",
+        checkoutUrl: "https://checkout.stripe.com/c/pay/cs_test_family_888",
+        paidAt: null,
+        expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString(),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      const activePack: FamilyAIPackRecord = {
+        ...pendingPack,
+        status: "active",
+        paidAt: nowIso,
+      };
+
+      mockFetchFamilyAIPackCatalog.mockResolvedValue({
+        packs: [
+          {
+            packCode: "family_boost_600k",
+            packName: "家庭学期主力包",
+            totalTokens: 600000,
+            priceCents: 4900,
+            validDays: 90,
+            recommended: true,
+            description: "适合一学期家庭 AI 辅导",
+          },
+        ],
+        gateway: { provider: "stripe", isSandbox: false, onlineCheckoutEnabled: true },
+      });
+      mockFetchMyFamilyAIPacks.mockResolvedValue({ packs: [] });
+      mockPurchaseFamilyAIPack.mockResolvedValue({
+        pack: pendingPack,
+        session: {
+          mode: "live",
+          checkoutUrl: pendingPack.checkoutUrl,
+        },
+      });
+
+      const onPurchased = vi.fn();
+      browser = installMiniBrowser("/#/parent/overview");
+      root = createRoot(browser.container as unknown as HTMLElement);
+
+      await act(async () => {
+        root!.render(
+          createElement(FamilyAIPackPanel, {
+            active: true,
+            role: "parent",
+            isSandbox: false,
+            onPurchased,
+          }),
+        );
+        await new Promise((r) => setTimeout(r, 0));
+      });
+
+      // 预热懒加载模块后再启用 fake timers，以便精确控制 3 秒轮询节奏
+      await import("@/features/shared/InAppWebPreviewDialog");
+      const buyBtn = findByTestId(browser.container, "buy-family-pack-family_boost_600k");
+      expect(buyBtn).not.toBeNull();
+
+      vi.useFakeTimers();
+      try {
+        await act(async () => {
+          triggerReactClick(buyBtn!);
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        // 等待 React.lazy(InAppWebPreviewDialog) 解析完成
+        for (let i = 0; i < 6; i += 1) {
+          if (findByTestId(browser.container, "family-ai-pack-checkout-dialog")) break;
+          await act(async () => {
+            await Promise.resolve();
+          });
+        }
+
+        // 1. 绝不调用 window.open，站内收银台弹窗已渲染且含套餐名、订单号、站内支付徽章与 sandbox
+        expect(browser.windowOpenMock).not.toHaveBeenCalled();
+        const checkoutDialog = findByTestId(browser.container, "family-ai-pack-checkout-dialog");
+        expect(checkoutDialog).not.toBeNull();
+        expect(checkoutDialog?.textContent).toContain("家庭 AI 加量包收银台 · 家庭学期主力包");
+        expect(checkoutDialog?.textContent).toContain("订单号 FP-20261231-888");
+        expect(checkoutDialog?.textContent).toContain("站内支付");
+        const iframe = findByTestId(browser.container, "family-ai-pack-checkout-dialog-iframe");
+        expect(iframe).not.toBeNull();
+        expect(iframe?.getAttribute("src")).toBe(pendingPack.checkoutUrl);
+        expect(iframe?.getAttribute("sandbox")).toBe(
+          "allow-scripts allow-same-origin allow-forms allow-modals",
+        );
+
+        // 2. 手动关闭站内收银台弹窗，不停止轮询且保留待支付横幅
+        const closeBtn = findByTestId(browser.container, "family-ai-pack-checkout-dialog-close-btn");
+        expect(closeBtn).not.toBeNull();
+        await act(async () => {
+          triggerReactClick(closeBtn!);
+        });
+        expect(findByTestId(browser.container, "family-ai-pack-checkout-dialog")).toBeNull();
+        expect(findByTestId(browser.container, "family-pack-pending-banner")).not.toBeNull();
+
+        // 3. 验证手动关闭后 3 秒轮询仍在持续执行
+        const callsBeforePoll = mockFetchMyFamilyAIPacks.mock.calls.length;
+        mockFetchMyFamilyAIPacks.mockResolvedValueOnce({ packs: [pendingPack] });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(3000);
+        });
+        expect(mockFetchMyFamilyAIPacks.mock.calls.length).toBeGreaterThan(callsBeforePoll);
+
+        // 4. 点击待支付横幅「前往收银台」再次打开站内弹窗且仍不调用 window.open
+        const reopenBtn = findByTestId(browser.container, "open-family-pack-checkout-btn");
+        expect(reopenBtn).not.toBeNull();
+        await act(async () => {
+          triggerReactClick(reopenBtn!);
+          await Promise.resolve();
+        });
+        expect(browser.windowOpenMock).not.toHaveBeenCalled();
+        expect(findByTestId(browser.container, "family-ai-pack-checkout-dialog")).not.toBeNull();
+
+        // 5. 下一次 3 秒轮询检测到订单 active 后自动关闭站内收银台弹窗并清除待支付横幅
+        mockFetchMyFamilyAIPacks.mockResolvedValueOnce({ packs: [activePack] });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(3000);
+          await Promise.resolve();
+        });
+
+        expect(findByTestId(browser.container, "family-ai-pack-checkout-dialog")).toBeNull();
+        expect(findByTestId(browser.container, "family-pack-pending-banner")).toBeNull();
+        expect(onPurchased).toHaveBeenCalledTimes(1);
+        expect(onPurchased).toHaveBeenCalledWith(expect.objectContaining({ id: "pack-live-1", status: "active" }));
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

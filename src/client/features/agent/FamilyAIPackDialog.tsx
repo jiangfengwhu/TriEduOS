@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ExternalLink, Lock, Receipt, RotateCcw, ShoppingBag, Sparkles } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CreditCard, Lock, Receipt, RotateCcw, ShoppingBag, Sparkles } from "lucide-react";
 import type { WorkspaceRole } from "@shared/types";
 import {
   confirmSandboxFamilyAIPack,
@@ -33,6 +33,12 @@ import {
 } from "@/components/ui/dialog";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { toast } from "@/components/ui/sonner";
+
+const LazyInAppWebPreviewDialog = lazy(() =>
+  import("@/features/shared/InAppWebPreviewDialog").then((m) => ({
+    default: m.InAppWebPreviewDialog,
+  })),
+);
 
 export {
   OPEN_FAMILY_AI_PACK_EVENT,
@@ -119,6 +125,7 @@ export function FamilyAIPackPanel({
   const [purchasingPackCode, setPurchasingPackCode] = useState<string | null>(null);
   const [busyPackId, setBusyPackId] = useState<string | null>(null);
   const [pendingRefundPack, setPendingRefundPack] = useState<FamilyAIPackRecord | null>(null);
+  const [checkoutPreviewOpen, setCheckoutPreviewOpen] = useState(false);
   const [pendingCheckout, setPendingCheckout] = useState<{
     pack: FamilyAIPackRecord;
     checkoutUrl?: string;
@@ -165,6 +172,7 @@ export function FamilyAIPackPanel({
     if (!active || role !== "parent") {
       stopPolling();
       setPendingRefundPack(null);
+      setCheckoutPreviewOpen(false);
       return;
     }
     void loadFamilyPacks();
@@ -195,6 +203,7 @@ export function FamilyAIPackPanel({
             if (matched && matched.status === "active") {
               stopPolling();
               setPendingCheckout(null);
+              setCheckoutPreviewOpen(false);
               toast.success(
                 `「${matched.packName}」（订单 ${matched.orderNo}）已支付激活，+${matched.totalTokens.toLocaleString()} Tokens 已生效！`,
               );
@@ -237,9 +246,11 @@ export function FamilyAIPackPanel({
             `已创建待支付加量包订单 ${res.pack.orderNo}（沙盒测试通道），请点击「沙盒支付确认」触发签名回调激活。`,
           );
         } else if (checkoutUrl) {
-          window.open(checkoutUrl, "_blank", "noopener,noreferrer");
           startPollingForPack(res.pack, checkoutUrl);
-          toast.info(`已打开托管收银台，完成支付后将自动激活「${offer.packName}」。`);
+          setCheckoutPreviewOpen(true);
+          toast.info(
+            `已在站内收银台打开订单 ${res.pack.orderNo}，完成支付后将自动激活「${offer.packName}」。`,
+          );
         } else {
           startPollingForPack(res.pack);
           toast.info(`订单 ${res.pack.orderNo} 已创建，等待支付回调确认。`);
@@ -261,6 +272,7 @@ export function FamilyAIPackPanel({
         const res = await confirmSandboxFamilyAIPack(packId);
         stopPolling();
         setPendingCheckout(null);
+        setCheckoutPreviewOpen(false);
         setMyPacks((prev) => [res.pack, ...prev.filter((p) => p.id !== res.pack.id)]);
         toast.success(
           `「${res.pack.packName}」已通过签名回调激活，+${res.pack.totalTokens.toLocaleString()} Tokens 已实时生效！`,
@@ -358,11 +370,10 @@ export function FamilyAIPackPanel({
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() =>
-                  window.open(pendingCheckout.checkoutUrl, "_blank", "noopener,noreferrer")
-                }
+                data-testid="open-family-pack-checkout-btn"
+                onClick={() => setCheckoutPreviewOpen(true)}
               >
-                <ExternalLink className="size-3.5" />
+                <CreditCard className="size-3.5" />
                 <span>前往收银台</span>
               </Button>
             ) : null}
@@ -566,6 +577,22 @@ export function FamilyAIPackPanel({
           </AlertDialogContent>
         ) : null}
       </AlertDialog>
+
+      {checkoutPreviewOpen && pendingCheckout?.checkoutUrl && !pendingCheckout.isSandboxGateway ? (
+        <Suspense fallback={null}>
+          <LazyInAppWebPreviewDialog
+            open={checkoutPreviewOpen}
+            onOpenChange={(nextOpen) => {
+              setCheckoutPreviewOpen(nextOpen);
+            }}
+            url={pendingCheckout.checkoutUrl}
+            title={`家庭 AI 加量包收银台 · ${pendingCheckout.pack.packName}`}
+            subtitle={`订单号 ${pendingCheckout.pack.orderNo}`}
+            mode="checkout"
+            testId="family-ai-pack-checkout-dialog"
+          />
+        </Suspense>
+      ) : null}
     </div>
   );
 }
