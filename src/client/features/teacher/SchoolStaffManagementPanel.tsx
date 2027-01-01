@@ -22,13 +22,16 @@ import {
   X,
   XCircle,
 } from "lucide-react";
+import type { UserRole } from "@shared/types";
 import {
   batchImportTeachersCsv,
   buildTeacherImportCsvTemplate,
+  extractSeatLimitErrorDetails,
   getLocalizedErrorInfo,
   getTeacherHandoverPreview,
   listAdminStaff,
   offboardTeacher,
+  openSchoolBillingCenter,
   provisionTeacher,
   reissueTeacherInvite,
   revokeTeacherInvite,
@@ -36,10 +39,12 @@ import {
   updateStaffRole,
   type BatchImportTeachersResult,
   type InviteDeliveryInfo,
+  type SeatLimitErrorDetails,
   type StaffMemberSummary,
   type StaffStatus,
   type TeacherHandoverPreview,
 } from "@/api";
+import { SeatLimitUpgradeDialog } from "./SeatLimitUpgradeDialog";
 import {
   MAX_IMPORT_FILE_BYTES,
   MAX_TEACHER_CSV_IMPORT_ROWS,
@@ -91,7 +96,9 @@ import { Textarea } from "@/components/ui/textarea";
 
 export interface SchoolStaffManagementPanelProps {
   currentUserId: string;
+  userRole?: UserRole;
   guardWrite: (actionLabel: string) => boolean;
+  onOpenSchoolBilling?: () => void;
 }
 
 interface SchoolStaffSummaryCounts {
@@ -176,9 +183,15 @@ function parseCsvPreviewRows(csvText: string, maxRows = 5): { headers: string[];
 
 export function SchoolStaffManagementPanel({
   currentUserId,
+  userRole = "admin",
   guardWrite,
+  onOpenSchoolBilling,
 }: SchoolStaffManagementPanelProps) {
   const { t, locale } = useI18n();
+  const [seatLimitPrompt, setSeatLimitPrompt] = useState<{
+    details: SeatLimitErrorDetails;
+    actionContext: string;
+  } | null>(null);
   const [activeView, setActiveView] = useState<"directory" | "batch-import" | "offboard">("directory");
   const [importStep, setImportStep] = useState<1 | 2 | 3>(1);
   const [offboardStep, setOffboardStep] = useState<1 | 2 | 3>(1);
@@ -478,6 +491,16 @@ export function SchoolStaffManagementPanel({
       );
       void loadStaff();
     } catch (err) {
+      const seatDetails = extractSeatLimitErrorDetails(err, t);
+      if (seatDetails) {
+        setSeatLimitPrompt({
+          details: seatDetails,
+          actionContext: provName.trim()
+            ? `单条开通教职工账号（${provName.trim()}）`
+            : "单条开通教职工账号",
+        });
+        return;
+      }
       const info = getLocalizedErrorInfo(err, t, "开通教师账号失败");
       toast.error(info.message);
     } finally {
@@ -503,6 +526,14 @@ export function SchoolStaffManagementPanel({
         void loadStaff();
       }
     } catch (err) {
+      const seatDetails = extractSeatLimitErrorDetails(err, t);
+      if (seatDetails) {
+        setSeatLimitPrompt({
+          details: seatDetails,
+          actionContext: "教职工 CSV 批量导入",
+        });
+        return;
+      }
       const info = getLocalizedErrorInfo(err, t, "CSV 导入校验失败");
       toast.error(info.message);
     } finally {
@@ -1992,6 +2023,24 @@ export function SchoolStaffManagementPanel({
           </ScrollCueContainer>
         )}
       </Paper>
+
+      <SeatLimitUpgradeDialog
+        open={seatLimitPrompt !== null}
+        onOpenChange={(open) => {
+          if (!open) setSeatLimitPrompt(null);
+        }}
+        details={seatLimitPrompt?.details ?? null}
+        userRole={userRole}
+        actionContext={seatLimitPrompt?.actionContext}
+        onNavigateToBilling={() => {
+          setProvisionOpen(false);
+          if (onOpenSchoolBilling) {
+            onOpenSchoolBilling();
+          } else {
+            openSchoolBillingCenter("plans");
+          }
+        }}
+      />
     </div>
   );
 }

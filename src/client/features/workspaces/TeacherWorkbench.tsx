@@ -46,6 +46,14 @@ import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store"
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import type { ShellCommandGroup } from "@/features/shell/AppShell";
 import { TeacherOverviewView } from "@/features/teacher/TeacherOverviewView";
+import {
+  OPEN_SCHOOL_BILLING_EVENT,
+  type SchoolBillingTargetSubTab,
+} from "@/lib/errors";
+import type {
+  GovernanceSubView,
+  SystemSettingsNavigationTarget,
+} from "@/features/teacher/TeacherSystemSettingsView";
 import type { RecycleBinFilterType } from "@/features/teacher/TeacherRecycleBinPanel";
 import {
   ClassContextBar,
@@ -390,6 +398,35 @@ export function TeacherWorkbench({
   const [recycleBinOpen, setRecycleBinOpen] = useState(false);
   const [recycleBinFilter, setRecycleBinFilter] = useState<RecycleBinFilterType>("all");
   const [tutorReviewOpen, setTutorReviewOpen] = useState(false);
+  const [pendingSystemTarget, setPendingSystemTarget] =
+    useState<SystemSettingsNavigationTarget | null>(null);
+  const systemNavigationNonceRef = useRef(0);
+
+  const handleOpenSchoolBilling = useCallback(
+    (subTab: GovernanceSubView = "plans") => {
+      if (!isAdmin) return;
+      systemNavigationNonceRef.current += 1;
+      setPendingSystemTarget({
+        tab: "governance",
+        governanceSubTab: subTab,
+        nonce: systemNavigationNonceRef.current,
+      });
+      onSelectTab("system");
+    },
+    [isAdmin, onSelectTab],
+  );
+
+  useEffect(() => {
+    if (!isAdmin || typeof window === "undefined") return;
+    const onOpenBillingEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{ subTab?: SchoolBillingTargetSubTab }>).detail;
+      handleOpenSchoolBilling(detail?.subTab === "expansions" ? "expansions" : "plans");
+    };
+    window.addEventListener(OPEN_SCHOOL_BILLING_EVENT, onOpenBillingEvent);
+    return () => {
+      window.removeEventListener(OPEN_SCHOOL_BILLING_EVENT, onOpenBillingEvent);
+    };
+  }, [handleOpenSchoolBilling, isAdmin]);
 
   const handleOpenSubjectToolFromCommand = useCallback((toolId: SubjectToolId) => {
     setToolkitSheetOpen(false);
@@ -1042,7 +1079,9 @@ export function TeacherWorkbench({
             selectedClassId={effectiveClassId}
             onSelectClassId={setSelectedClassId}
             currentUserId={currentUserId}
+            currentUserRole={workspace?.currentUser?.role}
             onNavigateTab={handleNavigateTab}
+            onOpenSchoolBilling={isAdmin ? () => handleOpenSchoolBilling("plans") : undefined}
             onRefreshWorkspace={onRefreshWorkspace}
             initialSearchQuery={pendingStudentSearch}
             initialAction={pendingClassesAction}
@@ -1207,6 +1246,8 @@ export function TeacherWorkbench({
           <TeacherSystemSettingsView
             userId={currentUserId || "teacher-local"}
             userRole={workspace?.currentUser?.role ?? "teacher"}
+            pendingNavigationTarget={pendingSystemTarget}
+            onClearNavigationTarget={() => setPendingSystemTarget(null)}
           />
         ) : (
           <TeacherOverviewView

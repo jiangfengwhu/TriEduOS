@@ -14,6 +14,7 @@ import {
   fetchAdminAIUsageSummary,
   fetchMyAIQuota,
   fetchSchoolAISettings,
+  OPEN_SCHOOL_BILLING_EVENT,
   openAISettingsModal,
   saveSchoolAISettings,
   testSchoolAISettings,
@@ -21,6 +22,7 @@ import {
   type AIUsageReport,
   type MyAIQuotaResponse,
   type SchoolAISettingsView,
+  type SchoolBillingTargetSubTab,
 } from "@/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -49,11 +51,20 @@ import { SchoolPlanAndQuotaPanel } from "./SchoolPlanAndQuotaPanel";
 import { SchoolStaffManagementPanel } from "./SchoolStaffManagementPanel";
 import { TeacherRecycleBinPanel } from "./TeacherRecycleBinPanel";
 
+export type SystemSettingsTab = "staff" | "ai-settings" | "recycle-bin" | "governance";
 export type GovernanceSubView = "plans" | "expansions";
+
+export interface SystemSettingsNavigationTarget {
+  tab: SystemSettingsTab;
+  governanceSubTab?: GovernanceSubView;
+  nonce: number;
+}
 
 export interface TeacherSystemSettingsViewProps {
   userId: string;
   userRole: UserRole;
+  pendingNavigationTarget?: SystemSettingsNavigationTarget | null;
+  onClearNavigationTarget?: () => void;
 }
 
 type ExternalProvider = Exclude<AIProviderId, "mock">;
@@ -68,10 +79,19 @@ const PROVIDERS: Array<{ id: ExternalProvider; label: string; defaultModel: stri
 export function TeacherSystemSettingsView({
   userId,
   userRole,
+  pendingNavigationTarget,
+  onClearNavigationTarget,
 }: TeacherSystemSettingsViewProps) {
   const { tn } = useI18nNamespace("teacher");
   const { guardWrite } = useRoleSandboxWriteGuard("教师");
   const isAdmin = userRole === "admin";
+  const [activeSystemTab, setActiveSystemTab] = useState<SystemSettingsTab>(() =>
+    isAdmin && pendingNavigationTarget
+      ? pendingNavigationTarget.tab
+      : isAdmin
+        ? "staff"
+        : "ai-settings",
+  );
 
   // School AI settings (Admin)
   const [schoolAI, setSchoolAI] = useState<SchoolAISettingsView | null>(null);
@@ -85,7 +105,39 @@ export function TeacherSystemSettingsView({
   const [myQuota, setMyQuota] = useState<MyAIQuotaResponse | null>(null);
   const [usageReport, setUsageReport] = useState<AIUsageReport | null>(null);
   const [quotas, setQuotas] = useState<AIQuotaPolicy[]>([]);
-  const [governanceSubTab, setGovernanceSubTab] = useState<GovernanceSubView>("plans");
+  const [governanceSubTab, setGovernanceSubTab] = useState<GovernanceSubView>(() =>
+    isAdmin && pendingNavigationTarget?.governanceSubTab
+      ? pendingNavigationTarget.governanceSubTab
+      : "plans",
+  );
+
+  useEffect(() => {
+    if (!isAdmin || !pendingNavigationTarget) return;
+    setActiveSystemTab(pendingNavigationTarget.tab);
+    if (pendingNavigationTarget.governanceSubTab) {
+      setGovernanceSubTab(pendingNavigationTarget.governanceSubTab);
+    }
+    onClearNavigationTarget?.();
+  }, [isAdmin, onClearNavigationTarget, pendingNavigationTarget]);
+
+  useEffect(() => {
+    if (!isAdmin || typeof window === "undefined") return;
+    const handleOpenBillingEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{ subTab?: SchoolBillingTargetSubTab }>).detail;
+      setActiveSystemTab("governance");
+      setGovernanceSubTab(detail?.subTab === "expansions" ? "expansions" : "plans");
+    };
+    window.addEventListener(OPEN_SCHOOL_BILLING_EVENT, handleOpenBillingEvent);
+    return () => {
+      window.removeEventListener(OPEN_SCHOOL_BILLING_EVENT, handleOpenBillingEvent);
+    };
+  }, [isAdmin]);
+
+  const handleOpenBillingFromStaff = useCallback(() => {
+    if (!isAdmin) return;
+    setActiveSystemTab("governance");
+    setGovernanceSubTab("plans");
+  }, [isAdmin]);
 
   const loadSystemData = useCallback(async () => {
     const [quotaRes] = await Promise.allSettled([fetchMyAIQuota()]);
@@ -195,7 +247,11 @@ export function TeacherSystemSettingsView({
         </div>
       </Paper>
 
-      <Tabs defaultValue={isAdmin ? "staff" : "ai-settings"} className="w-full">
+      <Tabs
+        value={activeSystemTab}
+        onValueChange={(value) => setActiveSystemTab(value as SystemSettingsTab)}
+        className="w-full"
+      >
         <TabsList className="w-full flex-wrap sm:w-auto">
           {isAdmin ? (
             <TabsTrigger value="staff" className="gap-1.5" data-testid="system-tab-staff">
@@ -219,7 +275,12 @@ export function TeacherSystemSettingsView({
 
         {isAdmin ? (
           <TabsContent value="staff" className="mt-4">
-            <SchoolStaffManagementPanel currentUserId={userId} guardWrite={guardWrite} />
+            <SchoolStaffManagementPanel
+              currentUserId={userId}
+              userRole={userRole}
+              guardWrite={guardWrite}
+              onOpenSchoolBilling={handleOpenBillingFromStaff}
+            />
           </TabsContent>
         ) : null}
 
