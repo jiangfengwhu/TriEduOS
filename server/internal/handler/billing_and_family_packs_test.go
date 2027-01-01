@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -567,6 +568,154 @@ func (m *memBillingStore) CancelBillingOrder(_ context.Context, schoolID, orderI
 	return &cp, nil
 }
 
+func (m *memBillingStore) BeginBillingOrderRefund(_ context.Context, in repository.BeginBillingOrderRefundInput) (*repository.SchoolBillingOrder, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	o, ok := m.orders[in.OrderID]
+	if !ok || o.SchoolID != in.SchoolID {
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "账单订单不存在")
+	}
+	switch o.Status {
+	case "refunded":
+		return nil, apierror.Conflict("ORDER_ALREADY_REFUNDED", "该订单已完成退款，请勿重复操作")
+	case "refund_pending":
+		return nil, apierror.Conflict("ORDER_REFUND_IN_PROGRESS", "该订单退款正在处理中")
+	case "paid":
+	default:
+		return nil, apierror.Conflict("ORDER_REFUND_NOT_ALLOWED", "订单不是已支付状态")
+	}
+	now := in.RequestedAt.UTC()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if in.RefundWindow > 0 && o.PaidAt != nil {
+		if paidAt, err := time.Parse(time.RFC3339, *o.PaidAt); err == nil && now.Sub(paidAt) > in.RefundWindow {
+			return nil, apierror.Conflict("REFUND_WINDOW_EXPIRED", "超过退款窗口")
+		}
+	}
+	idemKey := strings.TrimSpace(o.RefundIdempotencyKey)
+	if idemKey == "" {
+		idemKey = strings.TrimSpace(in.RefundIdempotencyKey)
+	}
+	if idemKey == "" {
+		idemKey = "rfnd_ord_" + strings.TrimSpace(o.OrderNo)
+	}
+	reqAt := now.Format(time.RFC3339)
+	rb := in.RefundedBy
+	o.Status = "refund_pending"
+	o.RefundedBy = &rb
+	if in.RefundAmountCents > 0 {
+		o.RefundAmountCents = in.RefundAmountCents
+	} else {
+		o.RefundAmountCents = o.TotalCents
+	}
+	o.RefundReason = in.RefundReason
+	o.RefundIdempotencyKey = idemKey
+	o.RefundRequestedAt = &reqAt
+	o.UpdatedAt = reqAt
+	m.orders[in.OrderID] = o
+	cp := o
+	return &cp, nil
+}
+
+func (m *memBillingStore) CompleteBillingOrderRefund(ctx context.Context, in repository.RefundBillingOrderInput) (*repository.RefundBillingOrderResult, error) {
+	m.mu.Lock()
+	o, ok := m.orders[in.OrderID]
+	if !ok || o.SchoolID != in.SchoolID {
+		m.mu.Unlock()
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "账单订单不存在")
+	}
+	if o.Status == "refunded" {
+		m.mu.Unlock()
+		plan, _ := m.planStore.GetSchoolPlan(ctx, in.SchoolID)
+		cp := o
+		return &repository.RefundBillingOrderResult{Order: &cp, Plan: plan}, nil
+	}
+	if o.Status != "refund_pending" {
+		m.mu.Unlock()
+		return nil, apierror.Conflict("ORDER_REFUND_NOT_ALLOWED", "订单不处于退款处理中状态")
+	}
+	refAt := in.RefundedAt.UTC().Format(time.RFC3339)
+	if in.RefundedBy != "" {
+		rb := in.RefundedBy
+		o.RefundedBy = &rb
+	}
+	o.Status = "refunded"
+	o.RefundedAt = &refAt
+	if in.RefundAmountCents > 0 {
+		o.RefundAmountCents = in.RefundAmountCents
+	}
+	if in.RefundReason != "" {
+		o.RefundReason = in.RefundReason
+	}
+	if in.GatewayRefundID != "" {
+		o.GatewayRefundID = in.GatewayRefundID
+	}
+	o.UpdatedAt = refAt
+	m.orders[in.OrderID] = o
+
+	for i := range m.vouchers[in.OrderID] {
+		m.vouchers[in.OrderID][i].Status = "void"
+	}
+	m.mu.Unlock()
+
+	var plan *repository.SchoolPlan
+	if in.RollbackToFree {
+		plan, _ = m.planStore.UpsertSchoolPlan(ctx, repository.UpsertSchoolPlanInput{
+			SchoolID:               in.SchoolID,
+			PlanCode:               "free",
+			PlanName:               "校园免费版",
+			MaxSeats:               60,
+			DefaultDailyTokenLimit: 150000,
+			Status:                 "active",
+			BillingCycle:           "monthly",
+			Currency:               "CNY",
+			UpdatedBy:              in.RefundedBy,
+		})
+	}
+	cp := o
+	return &repository.RefundBillingOrderResult{Order: &cp, Plan: plan}, nil
+}
+
+func (m *memBillingStore) RollbackBillingOrderRefundPending(_ context.Context, schoolID, orderID string) (*repository.SchoolBillingOrder, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	o, ok := m.orders[orderID]
+	if !ok || o.SchoolID != schoolID || o.Status != "refund_pending" {
+		return nil, nil
+	}
+	o.Status = "paid"
+	o.RefundedBy = nil
+	o.RefundAmountCents = 0
+	o.RefundReason = ""
+	o.RefundIdempotencyKey = ""
+	o.RefundRequestedAt = nil
+	m.orders[orderID] = o
+	cp := o
+	return &cp, nil
+}
+
+func (m *memBillingStore) ListStaleRefundPendingOrders(_ context.Context, olderThan time.Time, limit int) ([]repository.SchoolBillingOrder, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]repository.SchoolBillingOrder, 0)
+	for _, o := range m.orders {
+		if o.Status != "refund_pending" {
+			continue
+		}
+		if o.RefundRequestedAt != nil {
+			if ts, err := time.Parse(time.RFC3339, *o.RefundRequestedAt); err == nil && ts.After(olderThan.UTC()) {
+				continue
+			}
+		}
+		out = append(out, o)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
 func (m *memBillingStore) RefundBillingOrderAndRollbackPlan(ctx context.Context, in repository.RefundBillingOrderInput) (*repository.RefundBillingOrderResult, error) {
 	m.mu.Lock()
 	o, ok := m.orders[in.OrderID]
@@ -655,6 +804,120 @@ func (m *memBillingStore) ActivateFamilyAIPack(_ context.Context, in repository.
 		}
 	}
 	return nil, apierror.NotFound("ORDER_NOT_FOUND", "家庭加量包不存在")
+}
+
+func (m *memBillingStore) BeginFamilyAIPackRefund(_ context.Context, in repository.BeginFamilyAIPackRefundInput) (*repository.FamilyAIPack, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.familyPacks {
+		p := &m.familyPacks[i]
+		if p.ID == in.PackID && p.SchoolID == in.SchoolID && p.ParentUserID == in.ParentUserID {
+			switch p.Status {
+			case "refunded":
+				return nil, apierror.Conflict("ORDER_ALREADY_REFUNDED", "已完成退款")
+			case "refund_pending":
+				return nil, apierror.Conflict("FAMILY_PACK_REFUND_IN_PROGRESS", "退款处理中")
+			case "active":
+			default:
+				return nil, apierror.Conflict("FAMILY_PACK_REFUND_NOT_ALLOWED", "非生效状态")
+			}
+			if p.UsedTokens > 0 {
+				return nil, apierror.Conflict("FAMILY_PACK_ALREADY_USED", "家庭加量包已使用")
+			}
+			now := in.RequestedAt.UTC()
+			if now.IsZero() {
+				now = time.Now().UTC()
+			}
+			if in.RefundWindow > 0 && p.PaidAt != nil {
+				if paidAt, err := time.Parse(time.RFC3339, *p.PaidAt); err == nil && now.Sub(paidAt) > in.RefundWindow {
+					return nil, apierror.Conflict("REFUND_WINDOW_EXPIRED", "超过退款窗口")
+				}
+			}
+			idemKey := strings.TrimSpace(p.RefundIdempotencyKey)
+			if idemKey == "" {
+				idemKey = strings.TrimSpace(in.RefundIdempotencyKey)
+			}
+			if idemKey == "" {
+				idemKey = "rfnd_fpk_" + strings.TrimSpace(p.OrderNo)
+			}
+			reqAt := now.Format(time.RFC3339)
+			p.Status = "refund_pending"
+			p.RefundReason = in.RefundReason
+			p.RefundIdempotencyKey = idemKey
+			p.RefundRequestedAt = &reqAt
+			cp := *p
+			return &cp, nil
+		}
+	}
+	return nil, apierror.NotFound("ORDER_NOT_FOUND", "家庭加量包不存在")
+}
+
+func (m *memBillingStore) CompleteFamilyAIPackRefund(_ context.Context, in repository.RefundFamilyAIPackInput) (*repository.FamilyAIPack, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.familyPacks {
+		p := &m.familyPacks[i]
+		if p.ID == in.PackID && p.SchoolID == in.SchoolID && p.ParentUserID == in.ParentUserID {
+			if p.Status == "refunded" {
+				cp := *p
+				return &cp, nil
+			}
+			if p.Status != "refund_pending" {
+				return nil, apierror.Conflict("FAMILY_PACK_REFUND_NOT_ALLOWED", "不处于退款处理中状态")
+			}
+			refAt := in.RefundedAt.UTC().Format(time.RFC3339)
+			p.Status = "refunded"
+			p.RefundedAt = &refAt
+			if in.RefundReason != "" {
+				p.RefundReason = in.RefundReason
+			}
+			if in.GatewayRefundID != "" {
+				p.GatewayRefundID = in.GatewayRefundID
+			}
+			p.RemainingTokens = 0
+			cp := *p
+			return &cp, nil
+		}
+	}
+	return nil, apierror.NotFound("ORDER_NOT_FOUND", "家庭加量包不存在")
+}
+
+func (m *memBillingStore) RollbackFamilyAIPackRefundPending(_ context.Context, schoolID, parentUserID, packID string) (*repository.FamilyAIPack, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.familyPacks {
+		p := &m.familyPacks[i]
+		if p.ID == packID && p.SchoolID == schoolID && p.ParentUserID == parentUserID && p.Status == "refund_pending" {
+			p.Status = "active"
+			p.RefundReason = ""
+			p.RefundIdempotencyKey = ""
+			p.RefundRequestedAt = nil
+			cp := *p
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
+func (m *memBillingStore) ListStaleRefundPendingFamilyAIPacks(_ context.Context, olderThan time.Time, limit int) ([]repository.FamilyAIPack, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]repository.FamilyAIPack, 0)
+	for _, p := range m.familyPacks {
+		if p.Status != "refund_pending" {
+			continue
+		}
+		if p.RefundRequestedAt != nil {
+			if ts, err := time.Parse(time.RFC3339, *p.RefundRequestedAt); err == nil && ts.After(olderThan.UTC()) {
+				continue
+			}
+		}
+		out = append(out, p)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
 }
 
 func (m *memBillingStore) RefundFamilyAIPack(_ context.Context, in repository.RefundFamilyAIPackInput) (*repository.FamilyAIPack, error) {

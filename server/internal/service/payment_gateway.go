@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -179,6 +180,56 @@ type PaymentGatewayMeta struct {
 	OnlineCheckoutEnabled bool   `json:"onlineCheckoutEnabled"`
 }
 
+// PaymentGatewayError 封装支付网关调用错误并区分可重试瞬时故障与不可重试业务拒绝（如 4xx）。
+type PaymentGatewayError struct {
+	Provider   string
+	StatusCode int
+	Code       string
+	Message    string
+	Retryable  bool
+	Err        error
+}
+
+func (e *PaymentGatewayError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Message != "" {
+		return e.Message
+	}
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return fmt.Sprintf("%s gateway error (status=%d, code=%s)", e.Provider, e.StatusCode, e.Code)
+}
+
+func (e *PaymentGatewayError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+// IsNonRetryableGatewayRejection 判断错误是否为网关明确返回的不可重试业务拒绝（如 4xx），
+// 仅此类错误允许将 refund_pending 补偿回滚至原状态。
+func IsNonRetryableGatewayRejection(err error) bool {
+	if err == nil {
+		return false
+	}
+	var gwErr *PaymentGatewayError
+	if errors.As(err, &gwErr) {
+		return !gwErr.Retryable
+	}
+	return false
+}
+
+func isRetryableHTTPStatus(statusCode int) bool {
+	if statusCode >= 500 || statusCode == http.StatusRequestTimeout || statusCode == http.StatusTooManyRequests {
+		return true
+	}
+	return false
+}
+
 // PaymentGateway 抽象可插拔支付通道（支持 Stripe、Alipay 与沙盒 HMAC 签名网关）。
 type PaymentGateway interface {
 	ProviderName() string
@@ -187,7 +238,7 @@ type PaymentGateway interface {
 	CreateCheckout(ctx context.Context, orderNo string, amountCents int, currency, subject string) (*PaymentCheckoutSession, error)
 	VerifyWebhookSignature(orderNo, tradeNo string, amountCents int, signature string) bool
 	SignWebhook(orderNo, tradeNo string, amountCents int) string
-	RefundPayment(ctx context.Context, orderNo, tradeNo string, amountCents int, reason string) (*PaymentRefundResult, error)
+	RefundPayment(ctx context.Context, orderNo, tradeNo string, amountCents int, reason, idempotencyKey string) (*PaymentRefundResult, error)
 	QueryOrderStatus(ctx context.Context, orderNo, tradeNo string) (*PaymentOrderStatus, error)
 }
 
@@ -359,9 +410,13 @@ func (g *MockSignedPaymentGateway) CreateCheckout(_ context.Context, orderNo str
 	}, nil
 }
 
-func (g *MockSignedPaymentGateway) RefundPayment(_ context.Context, orderNo, _ string, amountCents int, _ string) (*PaymentRefundResult, error) {
+func (g *MockSignedPaymentGateway) RefundPayment(_ context.Context, orderNo, _ string, amountCents int, _, idempotencyKey string) (*PaymentRefundResult, error) {
+	idemKey := strings.TrimSpace(idempotencyKey)
+	if idemKey == "" {
+		idemKey = "refund_" + strings.TrimSpace(orderNo)
+	}
 	mac := hmac.New(sha256.New, []byte(g.secret))
-	_, _ = fmt.Fprintf(mac, "refund|%s|%d", strings.TrimSpace(orderNo), amountCents)
+	_, _ = fmt.Fprintf(mac, "refund|%s|%s|%d", strings.TrimSpace(orderNo), idemKey, amountCents)
 	digest := hex.EncodeToString(mac.Sum(nil))
 	return &PaymentRefundResult{
 		Provider:        g.provider,
@@ -404,7 +459,7 @@ func (g *UnconfiguredProductionGateway) VerifyWebhookSignature(_, _ string, _ in
 	return false
 }
 
-func (g *UnconfiguredProductionGateway) RefundPayment(_ context.Context, _, _ string, _ int, _ string) (*PaymentRefundResult, error) {
+func (g *UnconfiguredProductionGateway) RefundPayment(_ context.Context, _, _ string, _ int, _, _ string) (*PaymentRefundResult, error) {
 	return nil, apierror.ServiceUnavailable("ONLINE_PAYMENT_UNAVAILABLE", "在线支付通道未配置，无法调用网关退款接口")
 }
 
@@ -572,9 +627,13 @@ func (g *StripePaymentGateway) CreateCheckout(ctx context.Context, orderNo strin
 	}, nil
 }
 
-func (g *StripePaymentGateway) RefundPayment(ctx context.Context, orderNo, tradeNo string, amountCents int, reason string) (*PaymentRefundResult, error) {
+func (g *StripePaymentGateway) RefundPayment(ctx context.Context, orderNo, tradeNo string, amountCents int, reason, idempotencyKey string) (*PaymentRefundResult, error) {
 	if !g.IsConfigured() {
 		return nil, apierror.ServiceUnavailable("ONLINE_PAYMENT_UNAVAILABLE", "Stripe 支付密钥未配置")
+	}
+	idemKey := strings.TrimSpace(idempotencyKey)
+	if idemKey == "" {
+		idemKey = "refund_" + strings.TrimSpace(orderNo)
 	}
 	form := url.Values{}
 	if strings.HasPrefix(tradeNo, "pi_") {
@@ -597,17 +656,27 @@ func (g *StripePaymentGateway) RefundPayment(ctx context.Context, orderNo, trade
 	}
 	req.Header.Set("Authorization", "Bearer "+g.secretKey)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Idempotency-Key", "refund_"+orderNo)
+	req.Header.Set("Idempotency-Key", idemKey)
 
 	resp, err := g.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("stripe refund request failed: %w", err)
+		return nil, &PaymentGatewayError{
+			Provider:  g.ProviderName(),
+			Message:   fmt.Sprintf("stripe refund request failed: %v", err),
+			Retryable: true,
+			Err:       err,
+		}
 	}
 	defer resp.Body.Close()
 
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("stripe refund returned status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, &PaymentGatewayError{
+			Provider:   g.ProviderName(),
+			StatusCode: resp.StatusCode,
+			Message:    fmt.Sprintf("stripe refund returned status %d: %s", resp.StatusCode, strings.TrimSpace(string(body))),
+			Retryable:  isRetryableHTTPStatus(resp.StatusCode),
+		}
 	}
 
 	var parsed struct {
@@ -892,11 +961,14 @@ func (g *AlipayPaymentGateway) CreateCheckout(_ context.Context, orderNo string,
 	}, nil
 }
 
-func (g *AlipayPaymentGateway) RefundPayment(ctx context.Context, orderNo, tradeNo string, amountCents int, reason string) (*PaymentRefundResult, error) {
+func (g *AlipayPaymentGateway) RefundPayment(ctx context.Context, orderNo, tradeNo string, amountCents int, reason, idempotencyKey string) (*PaymentRefundResult, error) {
 	if !g.IsConfigured() {
 		return nil, apierror.ServiceUnavailable("ONLINE_PAYMENT_UNAVAILABLE", "支付宝商户密钥未配置")
 	}
-	outRequestNo := "RFND-" + orderNo
+	outRequestNo := strings.TrimSpace(idempotencyKey)
+	if outRequestNo == "" {
+		outRequestNo = "RFND-" + strings.TrimSpace(orderNo)
+	}
 	bizContentBytes, _ := json.Marshal(map[string]any{
 		"out_trade_no":   orderNo,
 		"trade_no":       tradeNo,
@@ -923,13 +995,23 @@ func (g *AlipayPaymentGateway) RefundPayment(ctx context.Context, orderNo, trade
 
 	resp, err := g.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("alipay refund request failed: %w", err)
+		return nil, &PaymentGatewayError{
+			Provider:  g.ProviderName(),
+			Message:   fmt.Sprintf("alipay refund request failed: %v", err),
+			Retryable: true,
+			Err:       err,
+		}
 	}
 	defer resp.Body.Close()
 
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("alipay refund returned status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, &PaymentGatewayError{
+			Provider:   g.ProviderName(),
+			StatusCode: resp.StatusCode,
+			Message:    fmt.Sprintf("alipay refund returned status %d: %s", resp.StatusCode, strings.TrimSpace(string(body))),
+			Retryable:  isRetryableHTTPStatus(resp.StatusCode),
+		}
 	}
 	var parsed struct {
 		Response struct {
@@ -939,10 +1021,23 @@ func (g *AlipayPaymentGateway) RefundPayment(ctx context.Context, orderNo, trade
 		} `json:"alipay_trade_refund_response"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, fmt.Errorf("alipay refund invalid response")
+		return nil, &PaymentGatewayError{
+			Provider:  g.ProviderName(),
+			Message:   "alipay refund invalid response",
+			Retryable: true,
+			Err:       err,
+		}
 	}
 	if parsed.Response.Code != "" && parsed.Response.Code != "10000" {
-		return nil, fmt.Errorf("alipay refund rejected: %s (%s)", parsed.Response.Msg, parsed.Response.Code)
+		// 支付宝 20000 为服务不可用/系统繁忙，需保留 refund_pending 由后台重试；4xxxx 为明确业务/参数拒绝。
+		retryable := parsed.Response.Code == "20000"
+		return nil, &PaymentGatewayError{
+			Provider:   g.ProviderName(),
+			StatusCode: resp.StatusCode,
+			Code:       parsed.Response.Code,
+			Message:    fmt.Sprintf("alipay refund rejected: %s (%s)", parsed.Response.Msg, parsed.Response.Code),
+			Retryable:  retryable,
+		}
 	}
 	return &PaymentRefundResult{
 		Provider:        g.ProviderName(),
