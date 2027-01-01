@@ -195,6 +195,21 @@ func createUserWithCredentialsTx(
 	return err
 }
 
+// CreateUserWithCredentialsTx creates a user, role profile, and password credential
+// inside a caller-managed transaction (e.g., SchoolSeatGuardService.WithSchoolSeatLockTx).
+func (r *AuthRepository) CreateUserWithCredentialsTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	user auth.AuthUser,
+	profileID string,
+	cred auth.PasswordHashResult,
+) error {
+	if tx == nil {
+		return r.CreateUserWithCredentials(ctx, user, profileID, cred)
+	}
+	return createUserWithCredentialsTx(ctx, tx, user, profileID, cred)
+}
+
 func (r *AuthRepository) CreateUserWithCredentials(
 	ctx context.Context,
 	user auth.AuthUser,
@@ -2197,6 +2212,26 @@ func (r *AuthRepository) RedeemParentLinkCode(
 	})
 }
 
+// CreateParentUserAndRedeemLinkCodeTx atomically creates a parent user account with credentials
+// and redeems the parent-student link code inside a caller-managed transaction (e.g., WithSchoolSeatLockTx).
+func (r *AuthRepository) CreateParentUserAndRedeemLinkCodeTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	user auth.AuthUser,
+	profileID string,
+	cred auth.PasswordHashResult,
+	linkID, codeID, studentUserID, relationship string,
+	now time.Time,
+) error {
+	if tx == nil {
+		return r.CreateParentUserAndRedeemLinkCode(ctx, user, profileID, cred, linkID, codeID, studentUserID, relationship, now)
+	}
+	if err := createUserWithCredentialsTx(ctx, tx, user, profileID, cred); err != nil {
+		return err
+	}
+	return redeemParentLinkCodeTx(ctx, tx, linkID, codeID, user.ID, studentUserID, relationship, now)
+}
+
 // CreateParentUserAndRedeemLinkCode atomically creates a parent user account with credentials
 // and redeems the parent-student link code in a single database transaction. If redemption fails
 // (e.g., concurrent exhaustion, expiration, or cross-school mismatch), the entire transaction rolls
@@ -2210,10 +2245,7 @@ func (r *AuthRepository) CreateParentUserAndRedeemLinkCode(
 	now time.Time,
 ) error {
 	return WithTx(ctx, r.pool, func(tx pgx.Tx) error {
-		if err := createUserWithCredentialsTx(ctx, tx, user, profileID, cred); err != nil {
-			return err
-		}
-		return redeemParentLinkCodeTx(ctx, tx, linkID, codeID, user.ID, studentUserID, relationship, now)
+		return r.CreateParentUserAndRedeemLinkCodeTx(ctx, tx, user, profileID, cred, linkID, codeID, studentUserID, relationship, now)
 	})
 }
 
