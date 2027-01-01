@@ -33,12 +33,18 @@ export interface TinyAsrWasmCapabilities {
 }
 
 export interface TinyAsrRuntimeConfig {
-  /** 模型文件（zh.tzf.gz / en-ru-uk.tzf.gz / silero_vad.onnx.gz）拉取基础地址 */
+  /** 模型文件（zh.tzf.gz / en-ru-uk.tzf.gz / silero_vad.onnx.gz）首选拉取基础地址 */
   modelBaseUrl: string;
-  /** WASM 二进制（tinyasr-relaxed.wasm / tinyasr.wasm）拉取基础地址 */
+  /** WASM 二进制（tinyasr-relaxed.wasm / tinyasr.wasm）首选拉取基础地址 */
   wasmBaseUrl: string;
   /** 缓存命名空间版本 */
   cacheVersion: string;
+  /** 模型文件国内镜像回退基础地址列表 */
+  modelFallbackBaseUrls?: string[];
+  /** WASM 二进制国内镜像回退基础地址列表 */
+  wasmFallbackBaseUrls?: string[];
+  /** 单个镜像源的连接/首包超时（毫秒） */
+  sourceConnectTimeoutMs?: number;
 }
 
 export interface TinyAsrCacheEntryInfo {
@@ -86,6 +92,10 @@ export interface TinyAsrWorkerInitPayload {
   modelUrl: string;
   vadUrl: string;
   wasmUrl: string;
+  modelUrls?: string[];
+  vadUrls?: string[];
+  wasmUrls?: string[];
+  sourceConnectTimeoutMs?: number;
   modelCacheKey: string;
   vadCacheKey: string;
   wasmCacheKey: string;
