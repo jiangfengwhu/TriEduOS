@@ -1173,6 +1173,7 @@ type HomeSchoolContactTeacher struct {
 	QuietHoursEnd      *string  `json:"quietHoursEnd"`
 	InQuietHours       bool     `json:"inQuietHours"`
 	NextAvailableAt    *string  `json:"nextAvailableAt"`
+	EligibleClassIDs   []string `json:"-"`
 }
 
 type ParentThreadsResponse struct {
@@ -1423,12 +1424,20 @@ func (r *CommunicationRepository) GetEligibleTeachersForStudent(ctx context.Cont
 		className  string
 		classNameE string
 		role       string
+		classIDs   []string
+		classIDSet map[string]struct{}
 		subjSet    map[string]struct{}
 		subjEnSet  map[string]struct{}
 	}
 	tMap := make(map[string]*tEntry)
 	ensure := func(tid string, c clsInfo) *tEntry {
 		if e, ok := tMap[tid]; ok {
+			if c.id != "" {
+				if _, exists := e.classIDSet[c.id]; !exists {
+					e.classIDSet[c.id] = struct{}{}
+					e.classIDs = append(e.classIDs, c.id)
+				}
+			}
 			return e
 		}
 		e := &tEntry{
@@ -1436,8 +1445,13 @@ func (r *CommunicationRepository) GetEligibleTeachersForStudent(ctx context.Cont
 			classID:    c.id,
 			className:  c.name,
 			classNameE: c.nameEn,
+			classIDSet: make(map[string]struct{}),
 			subjSet:    make(map[string]struct{}),
 			subjEnSet:  make(map[string]struct{}),
+		}
+		if c.id != "" {
+			e.classIDSet[c.id] = struct{}{}
+			e.classIDs = append(e.classIDs, c.id)
 		}
 		tMap[tid] = e
 		return e
@@ -1565,19 +1579,20 @@ func (r *CommunicationRepository) GetEligibleTeachersForStudent(ctx context.Cont
 		}
 		normStart, normEnd, inQuiet, nextAvail := EvaluateQuietHoursStatus(now, qStart, qEnd, DefaultSchoolTimezone)
 		res = append(res, HomeSchoolContactTeacher{
-			TeacherID:       uid,
-			DisplayName:     dn,
-			DisplayNameEn:   dne,
-			Email:           email,
-			ClassID:         e.classID,
-			ClassName:       e.className,
-			ClassNameEn:     e.classNameE,
-			Subjects:        subjs,
-			SubjectsEn:      subjsEn,
-			QuietHoursStart: normStart,
-			QuietHoursEnd:   normEnd,
-			InQuietHours:    inQuiet,
-			NextAvailableAt: nextAvail,
+			TeacherID:        uid,
+			DisplayName:      dn,
+			DisplayNameEn:    dne,
+			Email:            email,
+			ClassID:          e.classID,
+			ClassName:        e.className,
+			ClassNameEn:      e.classNameE,
+			Subjects:         subjs,
+			SubjectsEn:       subjsEn,
+			QuietHoursStart:  normStart,
+			QuietHoursEnd:    normEnd,
+			InQuietHours:     inQuiet,
+			NextAvailableAt:  nextAvail,
+			EligibleClassIDs: e.classIDs,
 		})
 	}
 	return res, nil

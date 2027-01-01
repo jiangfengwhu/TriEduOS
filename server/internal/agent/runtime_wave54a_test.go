@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -263,6 +264,158 @@ func TestSendHomeSchoolMessageGuardHelpers_Matrix(t *testing.T) {
 		)
 		if status, code, _ := ExtractErrorInfo(err); status != http.StatusForbidden || code != "FORBIDDEN" {
 			t.Fatalf("expected 403 FORBIDDEN for untaught student, got %d %s (%v)", status, code, err)
+		}
+	})
+}
+
+func TestSendHomeSchoolMessage_ScheduledAtQuietHoursAndClassGuard(t *testing.T) {
+	t.Parallel()
+
+	tool := sendHomeSchoolMessageTool()
+	parentUser := &auth.AuthUser{ID: "par_1", Role: "parent", SchoolID: "sch_1"}
+	strPtr := func(s string) *string { return &s }
+
+	t.Run("InputSchema includes optional scheduledAt and validates payloads", func(t *testing.T) {
+		prop, ok := tool.InputSchema.Properties["scheduledAt"]
+		if !ok || prop == nil || prop.Type != "string" {
+			t.Fatalf("expected optional string scheduledAt in InputSchema, got %+v", prop)
+		}
+		res := ValidateJSONSchema(tool.InputSchema, map[string]any{
+			"studentId":   "stu_1",
+			"teacherId":   "tch_math",
+			"body":        "老师您好，请问明天的作业要求？",
+			"scheduledAt": "2026-12-25T07:00:00+08:00",
+		})
+		if !res.OK {
+			t.Fatalf("expected valid payload with scheduledAt, got error: %s", res.Message)
+		}
+	})
+
+	t.Run("Guard validates scheduledAt format and parent classId ownership", func(t *testing.T) {
+		execCtx := &ToolExecutionContext{User: parentUser}
+		err := tool.Guard(context.Background(), map[string]any{
+			"studentId":   "stu_1",
+			"teacherId":   "tch_math",
+			"body":        "您好",
+			"scheduledAt": "tomorrow morning",
+		}, execCtx)
+		if status, code, _ := ExtractErrorInfo(err); status != http.StatusBadRequest || code != "VALIDATION_ERROR" {
+			t.Fatalf("expected 400 VALIDATION_ERROR for malformed scheduledAt, got %d %s (%v)", status, code, err)
+		}
+
+		if err := validateScheduledAtArg("2026-12-25T07:00:00+08:00"); err != nil {
+			t.Fatalf("expected valid RFC3339 scheduledAt, got %v", err)
+		}
+
+		eligibleFn := func(context.Context, string) ([]repository.HomeSchoolContactTeacher, error) {
+			return []repository.HomeSchoolContactTeacher{
+				{
+					TeacherID:        "tch_math",
+					ClassID:          "cls_math_a",
+					EligibleClassIDs: []string{"cls_math_a", "cls_math_club"},
+				},
+			}, nil
+		}
+		if err := checkParentCanMessageTeacherAndClass(context.Background(), "stu_1", "tch_math", "cls_math_club", eligibleFn); err != nil {
+			t.Fatalf("expected multi-class teacher classId allowed, got %v", err)
+		}
+		err = checkParentCanMessageTeacherAndClass(context.Background(), "stu_1", "tch_math", "cls_other_class", eligibleFn)
+		if status, code, _ := ExtractErrorInfo(err); status != http.StatusForbidden || code != "FORBIDDEN" {
+			t.Fatalf("expected 403 FORBIDDEN for cross-class classId, got %d %s (%v)", status, code, err)
+		}
+	})
+
+	t.Run("BuildConfirmationPreview warns about quiet hours deferral and degrades gracefully when repo/pool nil", func(t *testing.T) {
+		execCtx := &ToolExecutionContext{User: parentUser}
+		nextAvail := "2026-12-25T07:00:00Z"
+		eligibleFn := func(context.Context, string) ([]repository.HomeSchoolContactTeacher, error) {
+			return []repository.HomeSchoolContactTeacher{
+				{
+					TeacherID:       "tch_math",
+					DisplayName:     "王老师",
+					ClassID:         "cls_math_a",
+					QuietHoursStart: strPtr("22:00"),
+					QuietHoursEnd:   strPtr("07:00"),
+					InQuietHours:    true,
+					NextAvailableAt: strPtr(nextAvail),
+				},
+			}, nil
+		}
+
+		preview, err := buildSendHomeSchoolMessagePreview(context.Background(), map[string]any{
+			"studentId": "stu_1",
+			"teacherId": "tch_math",
+			"subject":   "数学作业咨询",
+			"body":      "请问今晚的第 3 题需要画辅助线吗？",
+		}, execCtx, eligibleFn)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !strings.Contains(preview.Summary, "免打扰") || !strings.Contains(preview.Summary, "22:00-07:00") || !strings.Contains(preview.Summary, nextAvail) || !strings.Contains(preview.Summary, "定时发送") {
+			t.Fatalf("expected quiet-hours deferral notice in preview summary, got %q", preview.Summary)
+		}
+
+		// Graceful degradation when Services/CommRepo/Pool are nil
+		fallbackPreview, err := tool.BuildConfirmationPreview(context.Background(), map[string]any{
+			"studentId": "stu_1",
+			"teacherId": "tch_math",
+			"subject":   "数学作业咨询",
+			"body":      "请问今晚的第 3 题需要画辅助线吗？",
+		}, execCtx)
+		if err != nil {
+			t.Fatalf("expected graceful degradation without error, got %v", err)
+		}
+		if !strings.Contains(fallbackPreview.Summary, "将发送正式家校沟通消息") {
+			t.Fatalf("expected standard preview summary when repo/pool nil, got %q", fallbackPreview.Summary)
+		}
+	})
+
+	t.Run("Auto-deferral helper and scheduled result card", func(t *testing.T) {
+		nextAvail := "2026-12-25T07:00:00Z"
+		inQuietEligible := []repository.HomeSchoolContactTeacher{
+			{
+				TeacherID:       "tch_math",
+				InQuietHours:    true,
+				NextAvailableAt: strPtr(nextAvail),
+			},
+		}
+		gotScheduled := resolveParentAutoScheduledAtFromEligible(inQuietEligible, "tch_math")
+		if gotScheduled == nil || *gotScheduled != nextAvail {
+			t.Fatalf("expected auto scheduledAt %q, got %v", nextAvail, gotScheduled)
+		}
+
+		outOfQuietEligible := []repository.HomeSchoolContactTeacher{
+			{
+				TeacherID:       "tch_math",
+				InQuietHours:    false,
+				NextAvailableAt: nil,
+			},
+		}
+		if got := resolveParentAutoScheduledAtFromEligible(outOfQuietEligible, "tch_math"); got != nil {
+			t.Fatalf("expected nil scheduledAt when teacher is outside quiet hours, got %q", *got)
+		}
+
+		scheduledMsg := repository.HomeSchoolThreadMessage{
+			ID:             "msg_sched_1",
+			RecipientName:  "王老师",
+			Subject:        "数学作业咨询",
+			Body:           "请问明天的作业要求？",
+			DeliveryStatus: repository.MessageDeliveryStatusScheduled,
+			ScheduledAt:    strPtr(nextAvail),
+		}
+		card := buildSendHomeSchoolMessageResultCard("stu_1", scheduledMsg)
+		if len(card.Items) != 1 || card.Items[0].Badge != "定时发送" {
+			t.Fatalf("expected scheduled badge '定时发送', got %+v", card.Items)
+		}
+		foundMetric := false
+		for _, m := range card.Metrics {
+			if m.Label == "预计送达时间" && m.Value == nextAvail {
+				foundMetric = true
+				break
+			}
+		}
+		if !foundMetric {
+			t.Fatalf("expected '预计送达时间' metric with %q, got %+v", nextAvail, card.Metrics)
 		}
 	})
 }
