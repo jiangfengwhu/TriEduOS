@@ -3388,6 +3388,30 @@ export interface KnowledgeGraphResponse {
   };
 }
 
+export interface OerQuestionItem {
+  id: string;
+  sourceId: string;
+  sourceName: string;
+  contentLicense: string;
+  externalId: string;
+  subjectCode: string;
+  difficulty: string;
+  questionText: string;
+  options: string[];
+  answerKey: string;
+  explanation: string;
+  knowledgePointRoutes: string[];
+  knowledgeNodeId?: string | null;
+  locale: string;
+  createdAt: string;
+}
+
+export interface OerQuestionsQuery {
+  subjectCode?: string;
+  difficulty?: string;
+  knowledgeNodeId?: string;
+}
+
 // -------------------- Loop 9: Leave Requests, Rich Messaging, Profile/Sessions & Notifications --------------------
 
 export type LeaveType = "sick" | "personal";
@@ -3668,6 +3692,8 @@ export interface RegisterParseDocumentRequest {
   textbookId?: string | null;
   chapterId?: string | null;
   preparsedChunks?: PreparsedChunkInput[];
+  outline?: DocumentOutlineItem[];
+  summaryText?: string;
   preparsedOutline?: DocumentOutlineItem[];
   preparsedSummary?: string;
   pageCount?: number;
