@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   filterSubjectToolPluginsByTag,
   getSubjectToolPlugin,
+  getSubjectToolShortName,
   listSubjectToolPlugins,
   resolveCanonicalSubjectToolId,
   SUBJECT_FILTER_TABS,
@@ -158,10 +159,37 @@ describe("全学科 10 款互动教具前后端注册表与全站入口对齐", 
 
     expect(modalSrc).toContain('data-layout-mode="workspace"');
     expect(modalSrc).toContain("SUBJECT_FILTER_TABS");
+    expect(modalSrc).toContain("getSubjectToolShortName");
     expect(modalSrc).not.toMatch(/bg-white|slate-\d|transition-all|backdrop-blur|target="_blank"|window\.open/);
 
     expect(agentCardSrc).toContain("resolveCanonicalSubjectToolId");
     expect(agentCardSrc).toContain("LazySubjectToolHost");
     expect(agentCardSrc).not.toContain("openSubjectToolWorkbench");
+  });
+
+  it("10 款内置学科教具均配置简洁、语义完整的切换栏短标题且保留完整 name 不变", () => {
+    const expectedShortNames: Record<(typeof EXPECTED_TEN_TOOL_IDS)[number], string> = {
+      "math-function-grapher": "函数绘图",
+      "geometry-function-board": "2D/3D 几何",
+      "periodic-table": "元素周期表",
+      "circuit-lab": "交直流电路",
+      "physics-mechanics-lab": "物理力学",
+      "physics-optics-lab": "物理光波",
+      "chemistry-solution-lab": "化学实验",
+      "physics-em-thermo-lab": "电磁热力学",
+      "biology-lab": "生物实验",
+      "geography-astronomy-lab": "地理天文",
+    };
+
+    for (const id of EXPECTED_TEN_TOOL_IDS) {
+      const plugin = getSubjectToolPlugin(id);
+      expect(plugin).toBeDefined();
+      expect(plugin!.shortName).toBe(expectedShortNames[id]);
+      expect(getSubjectToolShortName(plugin!)).toBe(expectedShortNames[id]);
+      expect(plugin!.name.length).toBeGreaterThanOrEqual(plugin!.shortName!.length);
+    }
+
+    // 自定义未配置 shortName 的插件自动回退到 name
+    expect(getSubjectToolShortName({ name: "自定义实验与探究" })).toBe("自定义实验");
   });
 });

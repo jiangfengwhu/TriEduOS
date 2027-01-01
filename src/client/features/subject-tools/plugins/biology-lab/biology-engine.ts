@@ -424,6 +424,25 @@ export type MutationEffectClass =
   | "nonsense"
   | "frameshift";
 
+export const MUTATION_EFFECT_LABELS_ZH: Readonly<Record<MutationEffectClass | "silent", string>> = {
+  none: "无突变",
+  synonymous: "同义突变",
+  silent: "同义突变",
+  missense: "错义突变",
+  nonsense: "无义突变",
+  frameshift: "移码突变",
+};
+
+/**
+ * 将基因突变判定枚举映射为规范简体中文标签。
+ */
+export function formatMutationEffectZh(effect: MutationEffectClass | "silent" | string): string {
+  return (
+    MUTATION_EFFECT_LABELS_ZH[effect as MutationEffectClass | "silent"] ??
+    "无突变"
+  );
+}
+
 export interface DnaCentralDogmaResult {
   cleanTemplate: string;
   mutatedTemplate: string;

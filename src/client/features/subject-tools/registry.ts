@@ -105,9 +105,21 @@ export function getSubjectTagLabel(tag: SubjectTag): string {
   return SUBJECT_TAG_LABELS[tag] ?? tag;
 }
 
+/**
+ * 获取学科教具在工作台顶部切换栏中的简洁短标题（优先使用显式配置的 shortName）。
+ */
+export function getSubjectToolShortName(
+  plugin: Pick<SubjectToolPlugin, "name" | "shortName">,
+): string {
+  const short = plugin.shortName?.trim();
+  if (short) return short;
+  return plugin.name.split("与")[0] ?? plugin.name;
+}
+
 const PERIODIC_TABLE_PLUGIN: SubjectToolPlugin<PeriodicTableToolState> = {
   id: "periodic-table",
   name: "118 元素周期表与摩尔质量计算器",
+  shortName: "元素周期表",
   description: "完整 118 号元素周期表，支持温度相态/属性热力图/电子轨道/同位素/化合物对比及化学式摩尔质量计算。",
   subjects: ["chemistry"],
   roles: ["teacher", "student", "parent"],
@@ -143,6 +155,7 @@ const PERIODIC_TABLE_PLUGIN: SubjectToolPlugin<PeriodicTableToolState> = {
 const FUNCTION_GRAPHER_PLUGIN: SubjectToolPlugin<FunctionGrapherToolState> = {
   id: "math-function-grapher",
   name: "函数绘图与科学计算器",
+  shortName: "函数绘图",
   description: "Desmos 级多函数绘图与计算工作台，支持微积分导数定积分、统计回归、概率分布、矩阵运算及极坐标/参数方程。",
   subjects: ["math"],
   roles: ["teacher", "student", "parent"],
@@ -188,6 +201,7 @@ const FUNCTION_GRAPHER_PLUGIN: SubjectToolPlugin<FunctionGrapherToolState> = {
 const GEOMETRY_BOARD_PLUGIN: SubjectToolPlugin<GeometryFunctionBoardState> = {
   id: "geometry-function-board",
   name: "2D/3D 动态几何与函数画板",
+  shortName: "2D/3D 几何",
   description: "GeoGebra 级 2D/3D 动态几何与尺规作图画板，支持立体几何旋转投影、角平分线/中垂线变换、圆锥曲线与实时度量。",
   subjects: ["math"],
   roles: ["teacher", "student", "parent"],
@@ -225,6 +239,7 @@ const GEOMETRY_BOARD_PLUGIN: SubjectToolPlugin<GeometryFunctionBoardState> = {
 const CIRCUIT_LAB_PLUGIN: SubjectToolPlugin<CircuitLabToolState> = {
   id: "circuit-lab",
   name: "交直流电路与 RLC 仿真实验台",
+  shortName: "交直流电路",
   description: "PhET 级交互式电路实验室，支持交直流切换、双通道示波器、RLC/RC 暂态、二极管整流与自由搭建电路。",
   subjects: ["physics"],
   roles: ["teacher", "student", "parent"],
@@ -266,6 +281,7 @@ const CIRCUIT_LAB_PLUGIN: SubjectToolPlugin<CircuitLabToolState> = {
 const PHYSICS_MECHANICS_LAB_PLUGIN: SubjectToolPlugin<PhysicsMechanicsLabState> = {
   id: "physics-mechanics-lab",
   name: "物理力学 7 大仿真实验台",
+  shortName: "物理力学",
   description: "PhET 级 K12 力学交互仿真，覆盖斜面受力、单摆、抛体运动、碰撞动量守恒、简谐振动、万有引力与流体浮力。",
   subjects: ["physics"],
   roles: ["teacher", "student", "parent"],
@@ -312,6 +328,7 @@ const PHYSICS_MECHANICS_LAB_PLUGIN: SubjectToolPlugin<PhysicsMechanicsLabState> 
 const PHYSICS_OPTICS_LAB_PLUGIN: SubjectToolPlugin<PhysicsOpticsLabState> = {
   id: "physics-optics-lab",
   name: "物理光波 5 大仿真实验台",
+  shortName: "物理光波",
   description: "PhET 级几何与波动光学实验台，支持凸/凹透镜成像、斯涅尔折射全反射、双缝干涉衍射、波的叠加与多普勒效应。",
   subjects: ["physics"],
   roles: ["teacher", "student", "parent"],
@@ -358,6 +375,7 @@ const PHYSICS_OPTICS_LAB_PLUGIN: SubjectToolPlugin<PhysicsOpticsLabState> = {
 const CHEMISTRY_SOLUTION_LAB_PLUGIN: SubjectToolPlugin<ChemistrySolutionLabState> = {
   id: "chemistry-solution-lab",
   name: "化学 5 大仿真实验台",
+  shortName: "化学实验",
   description: "PhET 级化学交互实验台，涵盖酸碱 pH 滴定、溶液浓度溶解度、化学方程式配平计量、VSEPR 3D 分子构型与平衡电化学。",
   subjects: ["chemistry"],
   roles: ["teacher", "student", "parent"],
@@ -410,6 +428,7 @@ const CHEMISTRY_SOLUTION_LAB_PLUGIN: SubjectToolPlugin<ChemistrySolutionLabState
 const PHYSICS_EM_THERMO_LAB_PLUGIN: SubjectToolPlugin<PhysicsEmThermoLabState> = {
   id: "physics-em-thermo-lab",
   name: "物理电磁与热力学仿真实验台",
+  shortName: "电磁热力学",
   description: "PhET 级电磁与热学交互仿真，涵盖静电场/磁场线、法拉第电磁感应与楞次定律、带电粒子洛伦兹力偏转及理想气体分子运动论。",
   subjects: ["physics"],
   roles: ["teacher", "student", "parent"],
@@ -449,6 +468,7 @@ const PHYSICS_EM_THERMO_LAB_PLUGIN: SubjectToolPlugin<PhysicsEmThermoLabState> =
 const BIOLOGY_LAB_PLUGIN: SubjectToolPlugin<BiologyLabState> = {
   id: "biology-lab",
   name: "生物全系互动实验台",
+  shortName: "生物实验",
   description: "K12 生物交互实验室，内置虚拟光学显微镜与质壁分离、孟德尔遗传庞氏方格、DNA 复制转录翻译密码子及酶促/光合呼吸曲线。",
   subjects: ["biology"],
   roles: ["teacher", "student", "parent"],
@@ -491,6 +511,7 @@ const BIOLOGY_LAB_PLUGIN: SubjectToolPlugin<BiologyLabState> = {
 const GEOGRAPHY_ASTRONOMY_LAB_PLUGIN: SubjectToolPlugin<GeographyAstronomyLabState> = {
   id: "geography-astronomy-lab",
   name: "地理与天文互动实验台",
+  shortName: "地理天文",
   description: "K12 地理天文交互实验室，内置地球公转与太阳高度角、等高线地形剖面图生成、三圈环流/洋流/板块构造及全球 24 时区日界线换算。",
   subjects: ["geography"],
   roles: ["teacher", "student", "parent"],

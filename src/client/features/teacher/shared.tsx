@@ -130,7 +130,7 @@ export function ClassContextBar({
         {classes.length > 0 ? (
           <Select value={currentClass?.id ?? ""} onValueChange={onSelectClassId}>
             <SelectTrigger
-              className="h-8 min-w-0 flex-1 text-xs sm:w-auto sm:flex-none sm:min-w-52 sm:max-w-xs"
+              className="h-8 min-w-0 flex-1 bg-slip text-xs sm:w-auto sm:flex-none sm:min-w-52 sm:max-w-xs"
               aria-label="切换当前授课班级"
               data-testid="class-context-select-trigger"
             >

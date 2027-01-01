@@ -33,6 +33,13 @@ import {
 const SVG_W = 600;
 const SVG_H = 320;
 
+const GAS_PROCESS_LABELS_ZH: Readonly<Record<GasProcessType, string>> = {
+  isochoric: "等容过程",
+  isobaric: "等压过程",
+  isothermal: "等温过程",
+  adiabatic: "绝热过程",
+};
+
 function fmt(n: number, digits = 2): string {
   return Number.isFinite(n) ? n.toFixed(digits) : "0.00";
 }
@@ -1573,28 +1580,124 @@ export function PhysicsEmThermoLabPlugin({
                   })}
                 </g>
 
-                {/* 右下：P-V 状态图 */}
-                <g transform="translate(306, 158)">
-                  <rect x={0} y={0} width={274} height={122} rx={4} fill="var(--ll-paper-shade, #eae3d2)" opacity={0.35} />
-                  <text x={8} y={16} fontSize="10" fontWeight="600" fill="var(--ll-ink, #23211e)">
-                    P-V 热力学过程轨迹（{state.gas.processType}）
+                {/* 右下：P-V 状态图（完整压强 P / 体积 V 坐标轴、箭头与参考网格） */}
+                <g transform="translate(306, 158)" data-testid="em-gas-pv-chart">
+                  <defs>
+                    <marker
+                      id="pv-axis-arrow"
+                      markerWidth="6"
+                      markerHeight="6"
+                      refX="5"
+                      refY="3"
+                      orient="auto"
+                    >
+                      <path d="M0,0 L0,6 L6,3 z" fill="var(--ll-ink, #23211e)" />
+                    </marker>
+                  </defs>
+                  <rect
+                    x={0}
+                    y={0}
+                    width={274}
+                    height={122}
+                    rx={4}
+                    fill="var(--ll-paper-shade, #eae3d2)"
+                    opacity={0.35}
+                  />
+                  <text x={8} y={15} fontSize="10" fontWeight="600" fill="var(--ll-ink, #23211e)">
+                    P-V 热力学过程轨迹（{GAS_PROCESS_LABELS_ZH[state.gas.processType]}）
                   </text>
+
+                  {/* 辅助参考网格线 */}
+                  {[42, 62, 82].map((gy) => (
+                    <line
+                      key={`pv-gy-${gy}`}
+                      x1={34}
+                      y1={gy}
+                      x2={250}
+                      y2={gy}
+                      stroke="var(--ll-line-soft, #b8b0a3)"
+                      strokeWidth={0.8}
+                      strokeDasharray="3 3"
+                      opacity={0.65}
+                    />
+                  ))}
+                  {[88, 142, 196].map((gx) => (
+                    <line
+                      key={`pv-gx-${gx}`}
+                      x1={gx}
+                      y1={28}
+                      x2={gx}
+                      y2={102}
+                      stroke="var(--ll-line-soft, #b8b0a3)"
+                      strokeWidth={0.8}
+                      strokeDasharray="3 3"
+                      opacity={0.65}
+                    />
+                  ))}
+
+                  {/* P 纵轴（压强）与 V 横轴（体积） */}
+                  <line
+                    x1={34}
+                    y1={102}
+                    x2={34}
+                    y2={24}
+                    stroke="var(--ll-ink, #23211e)"
+                    strokeWidth={1.3}
+                    markerEnd="url(#pv-axis-arrow)"
+                  />
+                  <line
+                    x1={34}
+                    y1={102}
+                    x2={258}
+                    y2={102}
+                    stroke="var(--ll-ink, #23211e)"
+                    strokeWidth={1.3}
+                    markerEnd="url(#pv-axis-arrow)"
+                  />
+
+                  {/* 坐标轴名称与关键刻度 */}
+                  <text x={28} y={29} textAnchor="end" fontSize="9" fontWeight="700" fill="var(--ll-ink, #23211e)">
+                    P
+                  </text>
+                  <text x={29} y={45} textAnchor="end" fontSize="8" fill="var(--ll-ink-muted, #6b5f52)">
+                    900
+                  </text>
+                  <text x={29} y={85} textAnchor="end" fontSize="8" fill="var(--ll-ink-muted, #6b5f52)">
+                    300
+                  </text>
+                  <text x={29} y={105} textAnchor="end" fontSize="8" fill="var(--ll-ink-muted, #6b5f52)">
+                    0
+                  </text>
+                  <text x={264} y={105} textAnchor="end" fontSize="9" fontWeight="700" fill="var(--ll-ink, #23211e)">
+                    V
+                  </text>
+                  <text x={36} y={114} fontSize="8" fill="var(--ll-ink-muted, #6b5f52)">
+                    5L
+                  </text>
+                  <text x={142} y={114} textAnchor="middle" fontSize="8" fill="var(--ll-ink-muted, #6b5f52)">
+                    体积 V (L)
+                  </text>
+                  <text x={248} y={114} textAnchor="end" fontSize="8" fill="var(--ll-ink-muted, #6b5f52)">
+                    40L
+                  </text>
+
+                  {/* 过程轨迹曲线与当前状态点 */}
                   <polyline
                     fill="none"
                     stroke="var(--ll-green, #2f7d4d)"
                     strokeWidth={2}
                     points={pvCurve
                       .map((pt) => {
-                        const px = 20 + ((pt.volumeL - 5) / 35) * 238;
-                        const py = 110 - Math.min(1, pt.pressureKpa / 1200) * 84;
+                        const px = 38 + ((pt.volumeL - 5) / 35) * 208;
+                        const py = 100 - Math.min(1, pt.pressureKpa / 1200) * 70;
                         return `${px.toFixed(1)},${py.toFixed(1)}`;
                       })
                       .join(" ")}
                   />
                   <circle
-                    cx={20 + ((state.gas.volumeL - 5) / 35) * 238}
-                    cy={110 - Math.min(1, gasMetrics.pressureKpa / 1200) * 84}
-                    r={5}
+                    cx={38 + ((state.gas.volumeL - 5) / 35) * 208}
+                    cy={100 - Math.min(1, gasMetrics.pressureKpa / 1200) * 70}
+                    r={4.5}
                     fill="var(--ll-red, #c94a3c)"
                   />
                 </g>
