@@ -147,6 +147,248 @@ export function clampPdfZoom(zoom: number): number {
   return Math.min(250, Math.max(50, Math.round(zoom)));
 }
 
+export interface PdfSearchMatchItem {
+  id: string;
+  pageNumber: number;
+  matchIndexInPage: number;
+  startOffset: number;
+  endOffset: number;
+  snippetBefore: string;
+  snippetMatch: string;
+  snippetAfter: string;
+  snippet: string;
+}
+
+/**
+ * 在单页 PDF 文本中收集全部大小写不敏感命中项及上下文摘要。
+ */
+export function findAllPdfPageMatches(
+  pageNumber: number,
+  pageText: string,
+  rawQuery: string,
+  maxPerPage = 50,
+): PdfSearchMatchItem[] {
+  const query = rawQuery.trim();
+  if (!query || !pageText) return [];
+  const lowerText = pageText.toLowerCase();
+  const lowerQuery = query.toLowerCase();
+  const step = Math.max(1, lowerQuery.length);
+  const results: PdfSearchMatchItem[] = [];
+
+  let cursor = 0;
+  let matchIndexInPage = 0;
+  while (cursor <= lowerText.length - lowerQuery.length && results.length < maxPerPage) {
+    const hitIdx = lowerText.indexOf(lowerQuery, cursor);
+    if (hitIdx === -1) break;
+    const endIdx = hitIdx + lowerQuery.length;
+    const ctxStart = Math.max(0, hitIdx - 14);
+    const ctxEnd = Math.min(pageText.length, endIdx + 20);
+    const beforeRaw = pageText.slice(ctxStart, hitIdx).replace(/\s+/g, " ");
+    const matchRaw = pageText.slice(hitIdx, endIdx);
+    const afterRaw = pageText.slice(endIdx, ctxEnd).replace(/\s+/g, " ");
+    const snippetBefore = `${ctxStart > 0 ? "…" : ""}${beforeRaw}`;
+    const snippetAfter = `${afterRaw}${ctxEnd < pageText.length ? "…" : ""}`;
+
+    results.push({
+      id: `p${pageNumber}-m${matchIndexInPage}-${hitIdx}`,
+      pageNumber,
+      matchIndexInPage,
+      startOffset: hitIdx,
+      endOffset: endIdx,
+      snippetBefore,
+      snippetMatch: matchRaw,
+      snippetAfter,
+      snippet: `${snippetBefore}${matchRaw}${snippetAfter}`.trim(),
+    });
+
+    matchIndexInPage += 1;
+    cursor = hitIdx + step;
+  }
+
+  return results;
+}
+
+export interface PdfPositionedTextItem {
+  str: string;
+  transform: number[];
+  width: number;
+  height?: number;
+}
+
+export interface PdfHighlightRect {
+  key: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  matchIndexInPage: number;
+}
+
+function multiplyAffineTransform(m1: readonly number[], m2: readonly number[]): [number, number, number, number, number, number] {
+  const a1 = m1[0] ?? 1;
+  const b1 = m1[1] ?? 0;
+  const c1 = m1[2] ?? 0;
+  const d1 = m1[3] ?? 1;
+  const e1 = m1[4] ?? 0;
+  const f1 = m1[5] ?? 0;
+
+  const a2 = m2[0] ?? 1;
+  const b2 = m2[1] ?? 0;
+  const c2 = m2[2] ?? 0;
+  const d2 = m2[3] ?? 1;
+  const e2 = m2[4] ?? 0;
+  const f2 = m2[5] ?? 0;
+
+  return [
+    a1 * a2 + c1 * b2,
+    b1 * a2 + d1 * b2,
+    a1 * c2 + c1 * d2,
+    b1 * c2 + d1 * d2,
+    a1 * e2 + c1 * f2 + e1,
+    b1 * e2 + d1 * f2 + f1,
+  ];
+}
+
+/**
+ * 基于 pdfjs-dist 文本项几何信息与当前视口矩阵，计算当前页全部命中关键词的叠加高亮矩形（支持跨 TextItem 拼接命中）。
+ */
+export function computePdfTextHighlightRects(params: {
+  items: PdfPositionedTextItem[];
+  query: string;
+  viewportTransform: readonly number[];
+  viewportScale: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  maxMatches?: number;
+}): PdfHighlightRect[] {
+  const query = params.query.trim().toLowerCase();
+  if (!query || params.items.length === 0) return [];
+
+  const maxMatches = params.maxMatches ?? 50;
+  interface SpanEntry {
+    item: PdfPositionedTextItem;
+    start: number;
+    end: number;
+  }
+
+  const spans: SpanEntry[] = [];
+  const parts: string[] = [];
+  let offset = 0;
+
+  for (let i = 0; i < params.items.length; i += 1) {
+    const item = params.items[i]!;
+    const text = item.str ?? "";
+    if (i > 0) {
+      parts.push(" ");
+      offset += 1;
+    }
+    const start = offset;
+    parts.push(text);
+    offset += text.length;
+    if (text.length > 0) {
+      spans.push({ item, start, end: offset });
+    }
+  }
+
+  const fullTextLower = parts.join("").toLowerCase();
+  const rects: PdfHighlightRect[] = [];
+  const step = Math.max(1, query.length);
+  let cursor = 0;
+  let matchIndexInPage = 0;
+
+  while (cursor <= fullTextLower.length - query.length && matchIndexInPage < maxMatches) {
+    const hitStart = fullTextLower.indexOf(query, cursor);
+    if (hitStart === -1) break;
+    const hitEnd = hitStart + query.length;
+
+    for (let s = 0; s < spans.length; s += 1) {
+      const span = spans[s]!;
+      if (span.end <= hitStart) continue;
+      if (span.start >= hitEnd) break;
+
+      const overlapStart = Math.max(hitStart, span.start) - span.start;
+      const overlapEnd = Math.min(hitEnd, span.end) - span.start;
+      const charCount = Math.max(1, span.item.str.length);
+      const fracStart = overlapStart / charCount;
+      const fracWidth = Math.max(0.05, (overlapEnd - overlapStart) / charCount);
+
+      const tx = multiplyAffineTransform(params.viewportTransform, span.item.transform);
+      const fontHeight = Math.max(
+        10,
+        Math.hypot(tx[2], tx[3]) || Math.hypot(tx[0], tx[1]) || (span.item.height ?? 12) * params.viewportScale,
+      );
+      const totalItemWidth = Math.max(
+        fontHeight * 0.5,
+        Math.abs((span.item.width || 0) * params.viewportScale) || charCount * fontHeight * 0.58,
+      );
+
+      const rawLeft = tx[4] + fracStart * totalItemWidth;
+      const rawTop = tx[5] - fontHeight * 0.92;
+      const rawWidth = Math.max(8, fracWidth * totalItemWidth);
+      const rawHeight = Math.max(12, fontHeight * 1.15);
+
+      const left = Math.max(0, Math.min(params.viewportWidth - 4, rawLeft));
+      const top = Math.max(0, Math.min(params.viewportHeight - 4, rawTop));
+      const width = Math.min(params.viewportWidth - left, rawWidth);
+      const height = Math.min(params.viewportHeight - top, rawHeight);
+
+      if (width > 1 && height > 1) {
+        rects.push({
+          key: `hl-${matchIndexInPage}-${s}`,
+          left,
+          top,
+          width,
+          height,
+          matchIndexInPage,
+        });
+      }
+    }
+
+    matchIndexInPage += 1;
+    cursor = hitStart + step;
+  }
+
+  return rects;
+}
+
+export interface ScaledImageLayoutSize {
+  imageWidth: number;
+  imageHeight: number;
+  wrapperWidth: number;
+  wrapperHeight: number;
+}
+
+/**
+ * 基于图片自然尺寸、容器基准尺寸、缩放百分比与旋转角度计算真实布局宽高，
+ * 避免使用 transform: scale() 在居中容器放大时造成顶部与左侧不可滚动裁切。
+ */
+export function computeScaledImageLayoutSize(params: {
+  naturalWidth: number;
+  naturalHeight: number;
+  stageWidth: number;
+  stageHeight: number;
+  zoomPercent: number;
+  rotationDeg: number;
+}): ScaledImageLayoutSize {
+  const safeNatW = Math.max(1, params.naturalWidth || 1);
+  const safeNatH = Math.max(1, params.naturalHeight || 1);
+  const safeStageW = Math.max(200, params.stageWidth || 720);
+  const safeStageH = Math.max(200, params.stageHeight || 480);
+  const zoomScale = Math.min(250, Math.max(50, Number.isFinite(params.zoomPercent) ? params.zoomPercent : 100)) / 100;
+
+  const baseFitScale = Math.min(1, safeStageW / safeNatW, safeStageH / safeNatH);
+  const imageWidth = Math.max(1, Math.round(safeNatW * baseFitScale * zoomScale));
+  const imageHeight = Math.max(1, Math.round(safeNatH * baseFitScale * zoomScale));
+  const isQuarterTurn = Math.abs(Math.round(params.rotationDeg / 90)) % 2 === 1;
+
+  return {
+    imageWidth,
+    imageHeight,
+    wrapperWidth: isQuarterTurn ? imageHeight : imageWidth,
+    wrapperHeight: isQuarterTurn ? imageWidth : imageHeight,
+  };
+}
+
 export function getPreviewKindLabel(kind: DocumentPreviewKind): string {
   switch (kind) {
     case "pdf":

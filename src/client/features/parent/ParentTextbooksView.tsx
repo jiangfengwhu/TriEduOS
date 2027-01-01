@@ -220,7 +220,7 @@ export function ParentTextbooksView({
         }
       }
       if (detailRes.status === "rejected" && readerRes.status === "rejected") {
-        setReaderError("该教材详情暂时无法加载，您可以返回书架或直接在新窗口查看原版 PDF。");
+        setReaderError("该教材详情暂时无法加载，您可以返回书架或在站内预览工作台查看原版 PDF。");
       }
     } finally {
       if (seq === readerSeqRef.current && !controller.signal.aborted) {

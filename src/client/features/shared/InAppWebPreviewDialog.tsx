@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Check, Copy, Globe, Info, Loader2, RotateCcw, Video } from "lucide-react";
+import { AlertCircle, Check, Copy, Globe, Info, Loader2, RotateCcw, Video } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -11,6 +11,10 @@ import {
 } from "@/components/ui/dialog";
 
 export type InAppWebPreviewMode = "reference" | "conference";
+
+export const WEB_PREVIEW_LOAD_TIMEOUT_MS = 8000;
+
+type WebPreviewLoadState = "loading" | "loaded" | "timeout" | "error";
 
 export interface InAppWebPreviewDialogProps {
   open: boolean;
@@ -56,15 +60,28 @@ export function InAppWebPreviewDialog({
     [resolvedUrl],
   );
   const [frameKey, setFrameKey] = useState(0);
-  const [loading, setLoading] = useState(true);
+  const [loadState, setLoadState] = useState<WebPreviewLoadState>("loading");
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     if (!open || !resolvedUrl) return;
-    setLoading(true);
+    setLoadState("loading");
     setCopied(false);
     setFrameKey(0);
   }, [open, resolvedUrl]);
+
+  useEffect(() => {
+    if (!open || !resolvedUrl || !safeToEmbed || loadState !== "loading") return;
+    const timer = window.setTimeout(() => {
+      setLoadState("timeout");
+    }, WEB_PREVIEW_LOAD_TIMEOUT_MS);
+    return () => window.clearTimeout(timer);
+  }, [open, resolvedUrl, safeToEmbed, loadState, frameKey]);
+
+  const handleReload = () => {
+    setLoadState("loading");
+    setFrameKey((k) => k + 1);
+  };
 
   const handleCopyUrl = async () => {
     if (!resolvedUrl) return;
@@ -110,10 +127,7 @@ export function InAppWebPreviewDialog({
                   variant="outline"
                   className="h-8 gap-1 px-2.5 text-xs"
                   data-testid={`${testId}-reload-btn`}
-                  onClick={() => {
-                    setLoading(true);
-                    setFrameKey((k) => k + 1);
-                  }}
+                  onClick={handleReload}
                 >
                   <RotateCcw className="size-3.5" />
                   <span>刷新</span>
@@ -162,11 +176,60 @@ export function InAppWebPreviewDialog({
             </div>
           ) : (
             <>
-              {loading ? (
+              {loadState === "loading" ? (
                 <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-paper-soft/80">
                   <div className="flex items-center gap-2 rounded-sm border border-line-soft bg-paper px-3.5 py-2 text-xs text-ink-soft">
                     <Loader2 className="size-4 animate-spin text-ink-you motion-reduce:animate-none" />
                     <span>{mode === "conference" ? "正在站内连接线上会议..." : "正在站内加载网页内容..."}</span>
+                  </div>
+                </div>
+              ) : null}
+              {loadState === "timeout" || loadState === "error" ? (
+                <div
+                  role="alert"
+                  data-testid={`${testId}-fallback`}
+                  data-fallback-reason={loadState}
+                  className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-paper-soft/95 p-6 text-center"
+                >
+                  <AlertCircle className="size-8 text-ink-you" />
+                  <div className="max-w-lg space-y-1.5">
+                    <p className="text-sm font-semibold text-ink">
+                      {loadState === "timeout"
+                        ? "页面加载超时或目标站点拒绝站内嵌入"
+                        : "目标页面无法在站内直接嵌入"}
+                    </p>
+                    <p className="text-xs leading-relaxed text-ink-muted">
+                      {mode === "conference"
+                        ? `目标会议站点（${displayHost || "外部站点"}）可能配置了禁止内嵌策略（X-Frame-Options / CSP）或要求使用桌面会议客户端打开。您可以刷新重试，或一键复制会议链接至客户端加入。`
+                        : `目标站点（${displayHost || "外部站点"}）可能配置了禁止 iframe 内嵌策略（X-Frame-Options / CSP frame-ancestors）或当前网络连接较慢。您可以点击刷新重试，或一键复制链接查看。`}
+                    </p>
+                    <p className="break-all rounded-sm border border-line-soft bg-paper px-2.5 py-1.5 font-mono text-xs text-ink-soft">
+                      {resolvedUrl}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid={`${testId}-fallback-reload-btn`}
+                      onClick={handleReload}
+                    >
+                      <RotateCcw className="size-3.5" />
+                      <span>刷新重试</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="default"
+                      data-testid={`${testId}-fallback-copy-btn`}
+                      onClick={() => void handleCopyUrl()}
+                    >
+                      {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+                      <span>
+                        {copied ? "已复制链接" : mode === "conference" ? "一键复制会议链接" : "一键复制链接"}
+                      </span>
+                    </Button>
                   </div>
                 </div>
               ) : null}
@@ -187,8 +250,8 @@ export function InAppWebPreviewDialog({
                     ? "allow-scripts allow-same-origin allow-forms allow-modals"
                     : "allow-scripts allow-same-origin allow-forms"
                 }
-                onLoad={() => setLoading(false)}
-                onError={() => setLoading(false)}
+                onLoad={() => setLoadState("loaded")}
+                onError={() => setLoadState("error")}
               />
             </>
           )}

@@ -54,6 +54,8 @@ func assertBaselineSecurityHeaders(t *testing.T, w *httptest.ResponseRecorder, r
 		"default-src 'self'",
 		"script-src 'self' 'wasm-unsafe-eval'",
 		"worker-src 'self' blob:",
+		"child-src 'self' blob: https:",
+		"frame-src 'self' blob: https:",
 		"https://huggingface.co",
 		"https://*.huggingface.co",
 		"https://*.hf.co",
@@ -68,11 +70,16 @@ func assertBaselineSecurityHeaders(t *testing.T, w *httptest.ResponseRecorder, r
 			t.Fatalf("%s: expected CSP to contain %q, got %q", route, directive, csp)
 		}
 	}
-	// Ensure script-src does not allow 'unsafe-inline'
+	// Ensure script-src does not allow 'unsafe-inline', and child-src/frame-src only allow 'self' blob: https:
 	for part := range strings.SplitSeq(csp, ";") {
 		trimmed := strings.TrimSpace(part)
 		if strings.HasPrefix(trimmed, "script-src ") && strings.Contains(trimmed, "unsafe-inline") {
 			t.Fatalf("%s: script-src must not allow 'unsafe-inline', got %q", route, trimmed)
+		}
+		if strings.HasPrefix(trimmed, "frame-src ") || strings.HasPrefix(trimmed, "child-src ") {
+			if strings.Contains(trimmed, "http:") || strings.Contains(trimmed, "*") {
+				t.Fatalf("%s: %s must not allow insecure http: or wildcard *, got %q", route, strings.Fields(trimmed)[0], trimmed)
+			}
 		}
 	}
 

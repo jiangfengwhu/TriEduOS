@@ -1604,7 +1604,7 @@ export function StudentAnnotatedPhotoComparison({
         <DialogContent className="flex max-h-[92vh] flex-col sm:max-w-4xl">
           <DialogHeader>
             <DialogTitle className="font-hand text-base text-ink">{lightboxTitle}</DialogTitle>
-            <DialogDescription>点击右上角关闭或新标签页查看高清原图。</DialogDescription>
+            <DialogDescription>点击右上角关闭或按 Esc 键退出高清原图预览。</DialogDescription>
           </DialogHeader>
           {lightboxUrl ? (
             <div className="flex max-h-[72vh] flex-1 items-center justify-center overflow-auto rounded-sm border border-line-soft bg-paper-soft p-3">
