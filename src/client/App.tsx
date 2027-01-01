@@ -80,6 +80,10 @@ import {
 } from "@/lib/url-routing";
 import { WorkspaceRouteProvider } from "@/features/shell/WorkspaceRouteContext";
 import type { TeacherOnboardingWorkspaceSignals } from "@/features/shell/help-content";
+import {
+  clearPendingCodeFromBrowser,
+  readPendingJoinCodeFromStorage,
+} from "@/lib/invite-codes";
 import { extractPublicShareToken } from "@/lib/wechat-share";
 import {
   AGENT_WORKSPACE_ACTION_EVENT,
@@ -385,6 +389,7 @@ function AppContent() {
   const [pendingEntityFocus, setPendingEntityFocus] = useState<PendingEntityFocus | null>(null);
   const [reauthRequired, setReauthRequired] = useState(false);
   const [reauthMounted, setReauthMounted] = useState(false);
+  const [nonStudentJoinNotice, setNonStudentJoinNotice] = useState<string | null>(null);
   const [pendingAccountSwitch, setPendingAccountSwitch] = useState<{
     targetUserId: string;
     targetDisplayName: string;
@@ -988,6 +993,24 @@ function AppContent() {
     },
     [],
   );
+
+  useEffect(() => {
+    if (!user || typeof window === "undefined") {
+      setNonStudentJoinNotice(null);
+      return;
+    }
+    const userWorkspaceRole = toWorkspaceRole(user.role);
+    if (userWorkspaceRole === "student") {
+      setNonStudentJoinNotice(null);
+      return;
+    }
+    const pendingJoinCode = readPendingJoinCodeFromStorage();
+    if (!pendingJoinCode) return;
+    clearPendingCodeFromBrowser("join");
+    setNonStudentJoinNotice(
+      `检测到班级邀请链接（邀请码：${pendingJoinCode}），该链接仅限学生账号入班。如需加入班级，请切换或登录学生账号后重新打开。`,
+    );
+  }, [user]);
 
   // Sync URL bookmarks / deep links across all three roles on initial login
   useEffect(() => {
@@ -2020,6 +2043,23 @@ function AppContent() {
               onSelectSearchResult={handleSelectSearchResult}
               teacherOnboardingSignals={teacherOnboardingSignals}
             >
+              {nonStudentJoinNotice ? (
+                <div
+                  role="status"
+                  data-testid="non-student-join-link-notice"
+                  className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper px-4 py-2.5 text-sm text-ink"
+                >
+                  <span>{nonStudentJoinNotice}</span>
+                  <button
+                    type="button"
+                    data-testid="dismiss-non-student-join-link-notice"
+                    onClick={() => setNonStudentJoinNotice(null)}
+                    className="shrink-0 cursor-pointer rounded-sm border border-line-soft px-2.5 py-1 text-xs text-ink-soft hover:bg-paper-shade/60 hover:text-ink"
+                  >
+                    知道了
+                  </button>
+                </div>
+              ) : null}
               <Suspense fallback={<WorkbenchFallback />}>
                 <Reveal key={`${user.id}-${role}`} effect="soak" threshold={0.01} immediate>
                 {role === "student" ? (

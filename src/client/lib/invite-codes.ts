@@ -1,5 +1,17 @@
 import type { BatchParentLinkItem, WorkspaceRole } from "../../shared/types";
-import { escapeCsvCell } from "./roster-import";
+
+const CSV_FORMULA_PREFIX_RE = /^[=+\-@\t\r]/;
+
+function escapeInviteCsvCell(value: string): string {
+  const neutralized =
+    CSV_FORMULA_PREFIX_RE.test(value) || CSV_FORMULA_PREFIX_RE.test(value.trimStart())
+      ? `'${value}`
+      : value;
+  if (/[",\r\n]/.test(neutralized)) {
+    return `"${neutralized.replace(/"/g, '""')}"`;
+  }
+  return neutralized;
+}
 
 export const PENDING_JOIN_CODE_KEY = "triedu:pendingJoinCode";
 export const PENDING_LINK_CODE_KEY = "triedu:pendingLinkCode";
@@ -8,6 +20,21 @@ export interface StudentClaimDeepLink {
   isClaimTab: boolean;
   joinCode: string;
   studentNo: string;
+}
+
+/**
+ * Builds a direct class invite URL using ?joinCode= so students can scan or click
+ * to jump directly into the in-app class join confirmation flow.
+ * Privacy guardrail: only encodes the public, rotatable class invite code — never
+ * includes student numbers, personal one-time claim codes, or sensitive tokens.
+ */
+export function buildClassInviteUrl(origin: string, inviteCode: string): string {
+  const cleanOrigin = origin.trim().replace(/\/+$/, "");
+  const cleanCode = inviteCode.trim().toUpperCase();
+  if (!cleanCode) return cleanOrigin || "/";
+  const params = new URLSearchParams();
+  params.set("joinCode", cleanCode);
+  return `${cleanOrigin}/?${params.toString()}`;
 }
 
 /**
@@ -78,7 +105,7 @@ export function buildParentLinksCsv(
   origin: string,
 ): string {
   const header = ["学生姓名", "学号", "家长绑定码", "剩余可用次数", "总可用次数", "过期时间", "家长直达绑定链接"];
-  const normalizeCell = (value: string) => escapeCsvCell(value.replace(/\r?\n/g, " "));
+  const normalizeCell = (value: string) => escapeInviteCsvCell(value.replace(/\r?\n/g, " "));
   const rows = items.map((item) => {
     const studentNo = studentNoMap[item.studentId] ?? "";
     const directUrl = item.code ? buildParentBindUrl(origin, item.code) : "";
@@ -134,6 +161,25 @@ export function resolveAuthDeepLinkLock(
     lockedRole: null,
     defaultMode: "login",
   };
+}
+
+export function readPendingJoinCodeFromStorage(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const search = window.location.search ?? "";
+    const claimLink = parseStudentClaimDeepLink(search);
+    if (!claimLink.isClaimTab) {
+      const params = new URLSearchParams(search);
+      const fromUrl = params.get("joinCode")?.trim().toUpperCase();
+      if (fromUrl) {
+        window.sessionStorage.setItem(PENDING_JOIN_CODE_KEY, fromUrl);
+        return fromUrl;
+      }
+    }
+    return window.sessionStorage.getItem(PENDING_JOIN_CODE_KEY)?.trim().toUpperCase() || null;
+  } catch {
+    return null;
+  }
 }
 
 export function readPendingLinkCodeFromStorage(): string | null {
