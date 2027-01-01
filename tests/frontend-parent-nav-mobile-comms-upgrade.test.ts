@@ -204,8 +204,8 @@ describe("家长端导航重构、移动端底部栏与家校沟通升级", () =
         "timetable",
         "messages",
       ]);
-      expect(navItems.find((i) => i.id === "timetable")?.badge).toBe(2);
-      expect(navItems.find((i) => i.id === "messages")?.badge).toBe(3);
+      expect(navItems.find((i) => i.id === "timetable")?.badge).toBeUndefined();
+      expect(navItems.find((i) => i.id === "messages")?.badge).toBe(5);
     });
 
     it("AppShell 仅在 role === 'parent' 时挂载 < md 底部 4 格导航并带安全区与底部避让", () => {

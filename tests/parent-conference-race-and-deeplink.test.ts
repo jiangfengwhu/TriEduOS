@@ -419,14 +419,20 @@ describe("家长会通知深链路由对齐与多子女并发竞态防护", () =
         category: "conference",
       });
 
-      // 历史公告通知路由不受影响
+      // 历史公告通知（targetView="attendance", category="announcement"）直接收敛至 messages 并透传 notices 分栏
       expect(
         resolveNotificationNavigation("parent", "attendance", "stu-a", {
           category: "announcement",
           targetEntityId: "ann-1",
           childStudentId: "stu-a",
-        }).tab,
-      ).toBe("timetable");
+        }),
+      ).toEqual({
+        tab: "messages",
+        section: "notices",
+        targetEntityId: "ann-1",
+        childStudentId: "stu-a",
+        category: "announcement",
+      });
     });
 
     it("ParentMessagesView 同时识别 conference 与 parent_conference 并在通知触发子女切换时保留高亮", () => {

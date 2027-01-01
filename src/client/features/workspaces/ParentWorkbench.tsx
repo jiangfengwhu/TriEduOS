@@ -154,6 +154,76 @@ export function getRequiredSlicesForParentTab(tab: ParentTabId): readonly Parent
   }
 }
 
+export interface ParentNotificationFocus {
+  targetEntityId: string | null;
+  category?: string | null;
+  section?: ParentMessagesSection | null;
+  childStudentId?: string | null;
+  nonce: number;
+}
+
+/**
+ * 判断子女切换时是否应保留待执行的家校信箱目标分栏：
+ * 仅当存在匹配当前子女（或未指定特定子女）的待执行深链聚焦时保留，
+ * 避免跨子女点击公告/家长会通知时被切子女副作用抹除目标分栏。
+ */
+export function shouldPreservePendingMessagesSectionOnChildChange(
+  activeStudentId: string,
+  options: {
+    notificationFocus?: ParentNotificationFocus | null;
+    pendingEntityFocus?: PendingEntityFocus | null;
+    pendingAgentPrefill?: PendingAgentPrefill | null;
+  },
+): boolean {
+  const normalizedActiveId = activeStudentId.trim();
+  const { notificationFocus, pendingEntityFocus, pendingAgentPrefill } = options;
+
+  if (notificationFocus) {
+    const targetChildId = (notificationFocus.childStudentId ?? "").trim();
+    const matchesChild = !targetChildId || targetChildId === normalizedActiveId;
+    const category = (notificationFocus.category ?? "").trim().toLowerCase();
+    const targetsMessagesSection =
+      notificationFocus.section === "notices" ||
+      notificationFocus.section === "letters" ||
+      notificationFocus.section === "conference" ||
+      category === "announcement" ||
+      category === "notice" ||
+      category === "conference" ||
+      category === "parent_conference";
+    if (matchesChild && targetsMessagesSection) {
+      return true;
+    }
+  }
+
+  if (pendingEntityFocus) {
+    const targetChildId = (
+      pendingEntityFocus.childStudentId ||
+      pendingEntityFocus.studentId ||
+      ""
+    ).trim();
+    const matchesChild = !targetChildId || targetChildId === normalizedActiveId;
+    const entityType = (pendingEntityFocus.entityType ?? "").trim().toLowerCase();
+    if (
+      matchesChild &&
+      (entityType === "announcement" ||
+        entityType === "notice" ||
+        entityType === "conference" ||
+        entityType === "parent_conference")
+    ) {
+      return true;
+    }
+  }
+
+  if (pendingAgentPrefill?.formKey === "announcement_ack") {
+    const targetChildId = (pendingAgentPrefill.studentId ?? "").trim();
+    if (!targetChildId || targetChildId === normalizedActiveId) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 export interface ParentWorkbenchProps {
   workspace: WorkspaceDashboardResponse | null;
   activeTab: string;
@@ -161,11 +231,7 @@ export interface ParentWorkbenchProps {
   onRefreshWorkspace?: () => void;
   onCommandGroupsChange?: (groups: ShellCommandGroup[]) => void;
   focusedChildStudentId?: { studentId: string; nonce: number } | null;
-  notificationFocus?: {
-    targetEntityId: string | null;
-    category?: string | null;
-    nonce: number;
-  } | null;
+  notificationFocus?: ParentNotificationFocus | null;
   onClearNotificationFocus?: () => void;
   onRefreshBadges?: () => void;
   pendingAgentPrefill?: PendingAgentPrefill | null;
@@ -278,10 +344,29 @@ export function ParentWorkbench({
   const [textbooksSubjectHint, setTextbooksSubjectHint] = useState<string | null>(null);
   const sectionNonceRef = useRef(0);
 
-  // 多子女切换时同步重置分段跳转请求、内联关联表单与只读教材弹窗状态
+  const pendingFocusContextRef = useRef({
+    notificationFocus,
+    pendingEntityFocus,
+    pendingAgentPrefill,
+  });
+  pendingFocusContextRef.current = {
+    notificationFocus,
+    pendingEntityFocus,
+    pendingAgentPrefill,
+  };
+
+  // 多子女切换时同步重置分段跳转请求、内联关联表单与只读教材弹窗状态；
+  // 若存在匹配当前子女的待执行深链聚焦，则保留 pendingMessagesSection 防止跨子女点击公告时被抹除。
   useEffect(() => {
     setPendingTimetableSection(null);
-    setPendingMessagesSection(null);
+    if (
+      !shouldPreservePendingMessagesSectionOnChildChange(
+        activeStudentId,
+        pendingFocusContextRef.current,
+      )
+    ) {
+      setPendingMessagesSection(null);
+    }
     setInlineLinkChildOpen(false);
     setTextbooksDrawerOpen(false);
     setTextbooksSubjectHint(null);
@@ -290,13 +375,19 @@ export function ParentWorkbench({
   // 识别教材/通知/家长会类 notificationFocus 自动路由或拉起宽幅只读教材弹窗
   useEffect(() => {
     if (!activeChild || !notificationFocus) return;
+    const targetChildId = (notificationFocus.childStudentId ?? "").trim();
+    if (targetChildId && targetChildId !== activeChild.studentId) return;
     const category = (notificationFocus.category ?? "").trim().toLowerCase();
     if (category === "textbook" || category === "chapter" || category === "courseware") {
       setTextbooksSubjectHint(null);
       setTextbooksDrawerOpen(true);
       return;
     }
-    if (category === "announcement" || category === "notice") {
+    if (
+      notificationFocus.section === "notices" ||
+      category === "announcement" ||
+      category === "notice"
+    ) {
       sectionNonceRef.current += 1;
       setPendingMessagesSection({
         section: "notices",
@@ -307,10 +398,25 @@ export function ParentWorkbench({
       }
       return;
     }
-    if (category === "conference" || category === "parent_conference") {
+    if (
+      notificationFocus.section === "conference" ||
+      category === "conference" ||
+      category === "parent_conference"
+    ) {
       sectionNonceRef.current += 1;
       setPendingMessagesSection({
         section: "conference",
+        nonce: Date.now() * 1000 + (sectionNonceRef.current % 1000),
+      });
+      if (safeTab !== "messages") {
+        onSelectTab("messages");
+      }
+      return;
+    }
+    if (notificationFocus.section === "letters") {
+      sectionNonceRef.current += 1;
+      setPendingMessagesSection({
+        section: "letters",
         nonce: Date.now() * 1000 + (sectionNonceRef.current % 1000),
       });
       if (safeTab !== "messages") {

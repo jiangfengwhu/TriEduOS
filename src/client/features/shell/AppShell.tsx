@@ -150,6 +150,9 @@ export interface AppShellProps {
   onUnreadNotificationsChange?: (nextCount: number) => void;
   onNotificationsMutated?: () => void;
   onSelectNotification?: (item: NotificationItem) => void;
+  parentUnreadAnnouncements?: number;
+  parentUnreadMessages?: number;
+  onNavigateParentUnread?: (section: "notices" | "letters") => void;
   onSelectSearchResult?: (
     item: GlobalSearchItem,
     options?: { isExamLocked?: boolean },
@@ -640,6 +643,9 @@ function AppShellInner({
   onUnreadNotificationsChange,
   onNotificationsMutated,
   onSelectNotification,
+  parentUnreadAnnouncements = 0,
+  parentUnreadMessages = 0,
+  onNavigateParentUnread,
   onSelectSearchResult,
   teacherOnboardingSignals = null,
   children,
@@ -1647,6 +1653,9 @@ function AppShellInner({
                 onOpenChange={setNotificationsOpen}
                 role={role}
                 unreadCount={unreadNotifications}
+                unreadAnnouncements={parentUnreadAnnouncements}
+                unreadMessages={parentUnreadMessages}
+                onNavigateParentUnread={onNavigateParentUnread}
                 onUnreadCountChange={onUnreadNotificationsChange}
                 onNotificationsMutated={onNotificationsMutated}
                 onSelectNotification={handleSelectShellNotification}

@@ -8,6 +8,7 @@ import {
   CheckCheck,
   ClipboardCheck,
   Loader2,
+  Mail,
   Megaphone,
   MessageSquare,
   Moon,
@@ -180,13 +181,15 @@ export function resolveAppNotificationNavigation(
 
   if (role === "parent") {
     let tab = "overview";
-    if (rawView === "weekly-report" || rawView === "weekly-reports" || rawView === "reports") {
+    if (rawView === "notices" || item.category === "announcement") {
+      tab = "messages";
+    } else if (rawView === "weekly-report" || rawView === "weekly-reports" || rawView === "reports") {
       tab = "weekly-report";
     } else if (rawView === "timetable" || rawView === "attendance" || rawView === "schedule") {
       tab = "timetable";
     } else if (rawView === "messages" || rawView === "communication") {
       tab = "messages";
-    } else if (item.category === "attendance" || item.category === "announcement") {
+    } else if (item.category === "attendance") {
       tab = "timetable";
     } else if (item.category === "message" || item.category === "conference") {
       tab = "messages";
@@ -269,6 +272,9 @@ export interface NotificationInboxDrawerProps {
   onOpenChange: (open: boolean) => void;
   role: WorkspaceRole;
   unreadCount: number;
+  unreadAnnouncements?: number;
+  unreadMessages?: number;
+  onNavigateParentUnread?: (section: "notices" | "letters") => void;
   onUnreadCountChange?: (nextCount: number) => void;
   onNotificationsMutated?: () => void;
   onSelectNotification?: (item: NotificationItem) => void;
@@ -280,6 +286,9 @@ export function NotificationInboxDrawer({
   onOpenChange,
   role,
   unreadCount,
+  unreadAnnouncements = 0,
+  unreadMessages = 0,
+  onNavigateParentUnread,
   onUnreadCountChange,
   onNotificationsMutated,
   onSelectNotification,
@@ -455,6 +464,23 @@ export function NotificationInboxDrawer({
     ],
   );
 
+  const safeUnreadAnnouncements =
+    Number.isFinite(unreadAnnouncements) && unreadAnnouncements > 0
+      ? Math.floor(unreadAnnouncements)
+      : 0;
+  const safeUnreadMessages =
+    Number.isFinite(unreadMessages) && unreadMessages > 0 ? Math.floor(unreadMessages) : 0;
+  const hasParentUnreadSummary =
+    role === "parent" && (safeUnreadAnnouncements > 0 || safeUnreadMessages > 0);
+
+  const handleQuickNavigateParentUnread = useCallback(
+    (section: "notices" | "letters") => {
+      onOpenChange(false);
+      onNavigateParentUnread?.(section);
+    },
+    [onNavigateParentUnread, onOpenChange],
+  );
+
   const hasMore = items.length < total;
   const accentUnreadBorder =
     role === "student"
@@ -477,9 +503,9 @@ export function NotificationInboxDrawer({
           event.preventDefault();
           onOpenChange(false);
         }}
-        className="flex w-full max-w-full flex-col gap-0 overflow-x-hidden p-0 sm:max-w-md"
+        className="flex w-full max-w-full flex-col gap-0 overflow-x-hidden pl-9 sm:max-w-md sm:pl-10"
       >
-        <SheetHeader className="space-y-2 px-4 pt-5 pb-3 pr-12 sm:px-5 sm:pr-12">
+        <SheetHeader className="space-y-2 py-0 pt-5 pb-3 pl-2 pr-12 sm:pl-3 sm:pr-12">
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <Bell className="size-4 shrink-0 text-ink" aria-hidden="true" />
@@ -500,7 +526,7 @@ export function NotificationInboxDrawer({
 
         {/* Top Controls: All/Unread toggle + Mark all read + Settings */}
         <div
-          className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-4 pb-3 sm:px-5"
+          className="flex min-w-0 flex-wrap items-center justify-between gap-2 pb-3 pl-2 pr-4 sm:pl-3 sm:pr-5"
           data-testid="notification-drawer-controls"
         >
           <div
@@ -576,7 +602,7 @@ export function NotificationInboxDrawer({
 
         {/* Category filter chips */}
         <div
-          className="flex flex-wrap items-center gap-1.5 px-5 pb-3"
+          className="flex flex-wrap items-center gap-1.5 pb-3 pl-2 pr-4 sm:pl-3 sm:pr-5"
           role="group"
           aria-label="按通知分类筛选"
         >
@@ -599,11 +625,78 @@ export function NotificationInboxDrawer({
           })}
         </div>
 
-        <Separator />
+        <div className="pl-2 pr-4 sm:pl-3 sm:pr-5">
+          <Separator />
+        </div>
+
+        {/* Read-only Parent Unread Summary Slip */}
+        {hasParentUnreadSummary ? (
+          <div className="pt-3 pb-1 pl-2 pr-4 sm:pl-3 sm:pr-5">
+            <Paper
+              stock="slip"
+              rules="none"
+              seed="parent-inbox-unread-summary"
+              data-testid="notification-parent-unread-summary"
+              className="space-y-2 border border-line-soft p-3"
+            >
+              <p className="text-xs font-bold text-ink">待查看未读摘要</p>
+              <div className="space-y-1.5">
+                {safeUnreadAnnouncements > 0 ? (
+                  <div
+                    data-testid="notification-unread-summary-announcements"
+                    className="flex items-center justify-between gap-2 rounded-md border border-line-soft bg-paper-shade/55 px-2.5 py-1.5"
+                  >
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <Megaphone className="size-3.5 shrink-0 text-marker" aria-hidden="true" />
+                      <span className="text-xs font-medium text-ink">班级公告</span>
+                      <Badge variant="secondary" className="px-1.5 py-0 text-xs tabular-nums">
+                        {safeUnreadAnnouncements > 99 ? "99+" : safeUnreadAnnouncements} 条未读
+                      </Badge>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      data-testid="notification-summary-goto-announcements"
+                      className="h-7 shrink-0 px-2 text-xs font-medium text-marker hover:text-marker"
+                      onClick={() => handleQuickNavigateParentUnread("notices")}
+                    >
+                      查看未读公告
+                    </Button>
+                  </div>
+                ) : null}
+                {safeUnreadMessages > 0 ? (
+                  <div
+                    data-testid="notification-unread-summary-messages"
+                    className="flex items-center justify-between gap-2 rounded-md border border-line-soft bg-paper-shade/55 px-2.5 py-1.5"
+                  >
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <Mail className="size-3.5 shrink-0 text-ink-soft" aria-hidden="true" />
+                      <span className="text-xs font-medium text-ink">家校消息</span>
+                      <Badge variant="secondary" className="px-1.5 py-0 text-xs tabular-nums">
+                        {safeUnreadMessages > 99 ? "99+" : safeUnreadMessages} 条未读
+                      </Badge>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      data-testid="notification-summary-goto-messages"
+                      className="h-7 shrink-0 px-2 text-xs font-medium text-marker hover:text-marker"
+                      onClick={() => handleQuickNavigateParentUnread("letters")}
+                    >
+                      前往家校信箱
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+            </Paper>
+          </div>
+        ) : null}
 
         {/* Notification List */}
         <ScrollArea className="min-h-0 flex-1">
-          <div className="flex flex-col gap-2.5 p-4">
+          <div className="flex flex-col gap-2.5 py-4 pl-2 pr-4 sm:pl-3 sm:pr-5">
             {loading ? (
               <div className="space-y-3" data-testid="notification-list-loading">
                 {[0, 1, 2].map((idx) => (
@@ -644,7 +737,9 @@ export function NotificationInboxDrawer({
                 <p className="text-xs text-ink-muted">
                   {unreadOnly
                     ? "所有提醒都已处理完毕，可以安心专注当前任务。"
-                    : "后续的成绩预警、作业动态、公告与家校消息会汇总在这里。"}
+                    : hasParentUnreadSummary
+                      ? "历史站内推送记录会汇总在这里，上方未读公告与消息可直接前往处理。"
+                      : "后续的成绩预警、作业动态、公告与家校消息会汇总在这里。"}
                 </p>
               </div>
             ) : (

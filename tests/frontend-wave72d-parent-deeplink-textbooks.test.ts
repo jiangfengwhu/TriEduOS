@@ -58,7 +58,7 @@ describe("Wave 72D：家长端统一深链聚焦、课表未读公告角标与�
         ["reports", "weekly-report"],
         ["attendance", "timetable"],
         ["schedule", "timetable"],
-        ["notices", "timetable"],
+        ["notices", "messages"],
         ["communication", "messages"],
         ["textbooks", "overview"],
       ];
@@ -82,7 +82,7 @@ describe("Wave 72D：家长端统一深链聚焦、课表未读公告角标与�
   });
 
   describe("2. 家长侧边栏未读公告角标与 4 核心导航收敛", () => {
-    it("buildNavItems 固定展示 4 个核心导航并在存在未读公告时于 timetable 展示数字角标", () => {
+    it("buildNavItems 固定展示 4 个核心导航并将未读公告与家校消息角标统一归口至 messages", () => {
       const items = buildNavItems("parent", 2, "parent", {
         unreadAnnouncements: 4,
       });
@@ -96,8 +96,8 @@ describe("Wave 72D：家长端统一深链聚焦、课表未读公告角标与�
         "timetable",
         "messages",
       ]);
-      expect(timetableItem?.badge).toBe(4);
-      expect(messagesItem?.badge).toBe(2);
+      expect(timetableItem?.badge).toBeUndefined();
+      expect(messagesItem?.badge).toBe(6);
       expect(textbooksItem).toBeUndefined();
 
       // 无未读公告时不展示角标
@@ -116,7 +116,7 @@ describe("Wave 72D：家长端统一深链聚焦、课表未读公告角标与�
       expect(resolveRoleSafeTargetTab("parent", undefined, "chapter")).toBe("overview");
       expect(resolveRoleSafeTargetTab("parent", undefined, "courseware")).toBe("overview");
       expect(resolveRoleSafeTargetTab("parent", "attendance", "announcement")).toBe("timetable");
-      expect(resolveRoleSafeTargetTab("parent", "notices", "announcement")).toBe("timetable");
+      expect(resolveRoleSafeTargetTab("parent", "notices", "announcement")).toBe("messages");
       expect(resolveRoleSafeTargetTab("parent", "weekly-reports", "weekly_report")).toBe(
         "weekly-report",
       );
