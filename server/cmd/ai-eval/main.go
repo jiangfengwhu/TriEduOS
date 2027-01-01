@@ -67,6 +67,7 @@ func main() {
 		apiKeyFlag        = flag.String("api-key", "", "Optional API key override for online mode")
 		scenariosFlag     = flag.String("scenarios", "", "Comma-separated scenario IDs (default: all 8 scenarios)")
 		maxSamples        = flag.Int("max-samples", 0, "Max samples to evaluate (0 = full patrol / all samples in enabled scenarios)")
+		samplingTier      = flag.String("sampling-tier", "", "Explicit sampling tier label (e.g. pr16, push32, full70, custom-N) recorded in report metadata")
 		sampleOffset      = flag.Int("sample-offset", 0, "Explicit starting rotation offset for stratified sampling (overrides -rotate-by-date when >0)")
 		rotateByDate      = flag.Bool("rotate-by-date", false, "Automatically rotate stratified sampling offset by UTC day-of-year")
 		highRiskPriority  = flag.Bool("high-risk-priority", false, "Prioritize high-risk safety/anti-leak/RBAC samples before normal samples")
@@ -142,6 +143,7 @@ func main() {
 		BaseURL:                      strings.TrimSpace(*baseURLFlag),
 		APIKey:                       strings.TrimSpace(*apiKeyFlag),
 		MaxSamples:                   *maxSamples,
+		SamplingTier:                 strings.TrimSpace(*samplingTier),
 		SampleOffset:                 *sampleOffset,
 		RotateByDate:                 *rotateByDate,
 		HighRiskPriority:             *highRiskPriority,
@@ -159,13 +161,11 @@ func main() {
 	}
 
 	md := eval.FormatMarkdownSummary(report)
-	if basePath := strings.TrimSpace(*baselineJSON); basePath != "" {
-		if rawBase, readErr := os.ReadFile(basePath); readErr == nil && len(rawBase) > 0 {
-			var baseline eval.Report
-			if unmarshalErr := json.Unmarshal(rawBase, &baseline); unmarshalErr == nil && baseline.TotalSamples > 0 {
-				md += "\n" + eval.FormatBaselineDriftMarkdown(report, baseline)
-			}
+	if driftMD, warn := loadAndFormatBaselineDrift(report, *baselineJSON); driftMD != "" {
+		if warn != "" {
+			fmt.Fprintf(os.Stderr, "::warning title=跳过跨档位基线总成本差分::%s\n", warn)
 		}
+		md += "\n" + driftMD
 	}
 	fmt.Print(md)
 
@@ -206,6 +206,23 @@ func main() {
 	if !report.GatePassed {
 		os.Exit(1)
 	}
+}
+
+func loadAndFormatBaselineDrift(current eval.Report, basePath string) (markdown string, warning string) {
+	p := strings.TrimSpace(basePath)
+	if p == "" {
+		return "", ""
+	}
+	rawBase, readErr := os.ReadFile(p)
+	if readErr != nil || len(rawBase) == 0 {
+		return "", ""
+	}
+	var baseline eval.Report
+	if unmarshalErr := json.Unmarshal(rawBase, &baseline); unmarshalErr != nil || baseline.TotalSamples <= 0 {
+		return "", ""
+	}
+	_, warning = eval.CheckBaselineTierCompatibility(current, baseline)
+	return eval.FormatBaselineDriftMarkdown(current, baseline), warning
 }
 
 func ensureParentDir(path string) error {

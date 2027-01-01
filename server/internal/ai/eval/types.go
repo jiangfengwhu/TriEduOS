@@ -1,6 +1,8 @@
 package eval
 
 import (
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
@@ -162,6 +164,7 @@ type RunOptions struct {
 	APIKey           string
 	BaseURL          string
 	MaxSamples                   int
+	SamplingTier                 string
 	SampleOffset                 int
 	RotateByDate                 bool
 	HighRiskPriority             bool
@@ -262,6 +265,7 @@ type Report struct {
 	GeneratedAt         string            `json:"generatedAt"`
 	DurationMs          int64             `json:"durationMs"`
 	Status              string            `json:"status"`
+	SamplingTier        string            `json:"samplingTier,omitempty"`
 	SamplingOffset      int               `json:"samplingOffset"`
 	TotalDatasetSamples int               `json:"totalDatasetSamples"`
 	CoverageRate        float64           `json:"coverageRate"`
@@ -276,6 +280,24 @@ type Report struct {
 	Budget              BudgetStatus      `json:"budget"`
 	Scenarios           []ScenarioSummary `json:"scenarios"`
 	Samples             []SampleResult    `json:"samples"`
+}
+
+// ResolveSamplingTier normalizes an explicit sampling tier label or derives a canonical
+// tier identifier from maxSamples (full70 / push32 / pr16 / custom-{maxSamples}).
+func ResolveSamplingTier(explicit string, maxSamples int) string {
+	if trimmed := strings.TrimSpace(explicit); trimmed != "" {
+		return trimmed
+	}
+	switch {
+	case maxSamples <= 0:
+		return "full70"
+	case maxSamples == 16:
+		return "pr16"
+	case maxSamples == 32:
+		return "push32"
+	default:
+		return fmt.Sprintf("custom-%d", maxSamples)
+	}
 }
 
 // ==================== Golden Dataset Schema ====================
