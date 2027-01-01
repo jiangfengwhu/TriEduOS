@@ -151,4 +151,16 @@ describe("第 9 轮移动端与暗色模式 UX 修复回归验证", () => {
     expect(defaultCls).toContain("text-xs");
     expect(defaultCls).toContain("text-ink");
   });
+
+  it("【A11y】SidebarInset 渲染为语义中性 div，避免与 AppShell app-shell-main 形成双层嵌套 main 地标", () => {
+    const sidebarSrc = readClientFile("src/client/components/ui/sidebar.tsx");
+    expect(sidebarSrc).toContain('function SidebarInset({ className, ...props }: React.ComponentProps<"div">)');
+    expect(sidebarSrc).toMatch(/<div\s+data-slot="sidebar-inset"/);
+    expect(sidebarSrc).not.toMatch(/<main\b/);
+
+    const appShellSrc = readClientFile("src/client/features/shell/AppShell.tsx");
+    const mainTagMatches = appShellSrc.match(/<main\b/g) ?? [];
+    expect(mainTagMatches).toHaveLength(1);
+    expect(appShellSrc).toContain('data-testid="app-shell-main"');
+  });
 });

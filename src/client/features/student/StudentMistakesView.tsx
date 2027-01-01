@@ -263,7 +263,7 @@ const QuickPasteStemBar = memo(function QuickPasteStemBar({
             setQuickPasteText("");
           }
         }}
-        placeholder="粘贴或输入错题题干，直接在列表顶部生成原位草稿卡..."
+        placeholder="粘贴或输入题干，快速生成草稿卡"
         className="w-full text-sm sm:w-auto sm:min-w-[220px] sm:flex-1"
         aria-label="粘贴题干快速建卡"
         data-testid="quick-paste-stem-input"
@@ -3186,15 +3186,30 @@ export function StudentMistakesView({
           className="min-w-0 max-w-full"
         >
           <ScrollCueContainer direction="horizontal" className="max-w-full">
-            <TabsList className="max-w-none overflow-x-visible">
-              <TabsTrigger value="catalog" data-testid="mistakes-tab-catalog">
-                错题本 ({mistakes.length})
+            <TabsList className="grid w-full max-w-none grid-cols-3 gap-1 overflow-x-visible sm:inline-flex sm:w-fit">
+              <TabsTrigger
+                value="catalog"
+                data-testid="mistakes-tab-catalog"
+                className="min-w-0 w-full justify-center px-1.5 text-sm whitespace-nowrap sm:w-auto sm:px-4 sm:text-[15px]"
+              >
+                <span className="truncate sm:hidden">错题({mistakes.length})</span>
+                <span className="hidden sm:inline">错题本 ({mistakes.length})</span>
               </TabsTrigger>
-              <TabsTrigger value="review" data-testid="mistakes-tab-review">
-                间隔复习 ({dueQueue.length} 道到期)
+              <TabsTrigger
+                value="review"
+                data-testid="mistakes-tab-review"
+                className="min-w-0 w-full justify-center px-1.5 text-sm whitespace-nowrap sm:w-auto sm:px-4 sm:text-[15px]"
+              >
+                <span className="truncate sm:hidden">复习({dueQueue.length})</span>
+                <span className="hidden sm:inline">间隔复习 ({dueQueue.length} 道到期)</span>
               </TabsTrigger>
-              <TabsTrigger value="knowledge" data-testid="mistakes-tab-knowledge">
-                知识掌握
+              <TabsTrigger
+                value="knowledge"
+                data-testid="mistakes-tab-knowledge"
+                className="min-w-0 w-full justify-center px-1.5 text-sm whitespace-nowrap sm:w-auto sm:px-4 sm:text-[15px]"
+              >
+                <span className="truncate sm:hidden">掌握</span>
+                <span className="hidden sm:inline">知识掌握</span>
               </TabsTrigger>
             </TabsList>
           </ScrollCueContainer>
