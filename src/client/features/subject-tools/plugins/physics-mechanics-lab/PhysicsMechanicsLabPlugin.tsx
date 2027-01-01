@@ -30,6 +30,10 @@ import {
   type PendulumState,
   type ProjectilePoint,
 } from "./mechanics-engine";
+import {
+  MechanicsExtendedTabs,
+  type ExtendedMechanicsTabId,
+} from "./MechanicsExtendedTabs";
 
 function fmt(n: number, digits = 2): string {
   if (!Number.isFinite(n)) return "0.00";
@@ -65,6 +69,8 @@ export function PhysicsMechanicsLabPlugin({
   );
   const [playing, setPlaying] = useState(true);
   const [speed, setSpeed] = useState<number>(1);
+  const [extendedTab, setExtendedTab] = useState<ExtendedMechanicsTabId | null>(null);
+  const [extResetSignal, setExtResetSignal] = useState(0);
 
   // 实验 A（斜面）时间状态
   const [inclineTimeSec, setInclineTimeSec] = useState(0);
@@ -118,7 +124,7 @@ export function PhysicsMechanicsLabPlugin({
 
   // 统一动画主循环（斜面 / 单摆 RK4 / 抛体）
   useEffect(() => {
-    if (!playing) {
+    if (!playing || extendedTab !== null) {
       lastRafRef.current = null;
       return;
     }
@@ -168,7 +174,7 @@ export function PhysicsMechanicsLabPlugin({
       window.cancelAnimationFrame(rafId);
       lastRafRef.current = null;
     };
-  }, [playing, speed, state.activeTab, state.incline, state.pendulum, projectileSummary.flightTimeSec]);
+  }, [playing, speed, extendedTab, state.activeTab, state.incline, state.pendulum, projectileSummary.flightTimeSec]);
 
   /* ---------------- 实验 A：斜面计算与几何坐标 ---------------- */
   const inclineResult = useMemo(
@@ -302,6 +308,7 @@ export function PhysicsMechanicsLabPlugin({
   };
 
   const handleSwitchTab = (tab: MechanicsExperimentTab) => {
+    setExtendedTab(null);
     updateState((prev) => ({ ...prev, activeTab: tab }));
     resetActiveExperiment(tab);
   };
@@ -328,7 +335,7 @@ export function PhysicsMechanicsLabPlugin({
               { id: "projectile", label: "抛体运动（平抛/斜抛）" },
             ] as const
           ).map((tab) => {
-            const active = state.activeTab === tab.id;
+            const active = extendedTab === null && state.activeTab === tab.id;
             return (
               <Button
                 key={tab.id}
@@ -339,6 +346,34 @@ export function PhysicsMechanicsLabPlugin({
                 variant={active ? "secondary" : "outline"}
                 data-testid={`mechanics-tab-${tab.id}`}
                 onClick={() => handleSwitchTab(tab.id)}
+                className={`h-7 px-2.5 text-xs ${active ? "border-ink-you font-bold" : ""}`}
+              >
+                {tab.label}
+              </Button>
+            );
+          })}
+          {(
+            [
+              { id: "spring", label: "弹簧振子 SHM" },
+              { id: "collision", label: "碰撞与动量守恒" },
+              { id: "orbit", label: "万有引力与轨道" },
+              { id: "buoyancy", label: "浮力与流体压强" },
+            ] as const
+          ).map((tab) => {
+            const active = extendedTab === tab.id;
+            return (
+              <Button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                size="sm"
+                variant={active ? "secondary" : "outline"}
+                data-testid={`mechanics-tab-${tab.id}`}
+                onClick={() => {
+                  setExtendedTab(tab.id);
+                  setExtResetSignal((n) => n + 1);
+                }}
                 className={`h-7 px-2.5 text-xs ${active ? "border-ink-you font-bold" : ""}`}
               >
                 {tab.label}
@@ -364,7 +399,13 @@ export function PhysicsMechanicsLabPlugin({
             size="sm"
             variant="outline"
             data-testid="mechanics-reset-btn"
-            onClick={() => resetActiveExperiment(state.activeTab)}
+            onClick={() => {
+              if (extendedTab !== null) {
+                setExtResetSignal((n) => n + 1);
+              } else {
+                resetActiveExperiment(state.activeTab);
+              }
+            }}
             className="h-7 gap-1 px-2 text-xs"
           >
             <RotateCcw className="size-3.5" />
@@ -398,8 +439,19 @@ export function PhysicsMechanicsLabPlugin({
         </div>
       </div>
 
+      {/* ================= 实验 D-G：PhET 扩展力学实验 ================= */}
+      {extendedTab !== null ? (
+        <MechanicsExtendedTabs
+          activeTab={extendedTab}
+          isReadonly={isReadonly}
+          playing={playing}
+          speed={speed}
+          resetSignal={extResetSignal}
+        />
+      ) : null}
+
       {/* ================= 实验 A：斜面受力与滑动 ================= */}
-      {state.activeTab === "incline" ? (
+      {extendedTab === null && state.activeTab === "incline" ? (
         <SubjectToolWorkspaceLayout
           testId="mechanics-incline-view"
           stage={
@@ -808,7 +860,7 @@ export function PhysicsMechanicsLabPlugin({
       ) : null}
 
       {/* ================= 实验 B：单摆周期与能量守恒 ================= */}
-      {state.activeTab === "pendulum" ? (
+      {extendedTab === null && state.activeTab === "pendulum" ? (
         <SubjectToolWorkspaceLayout
           testId="mechanics-pendulum-view"
           stage={
@@ -1062,7 +1114,7 @@ export function PhysicsMechanicsLabPlugin({
       ) : null}
 
       {/* ================= 实验 C：抛体运动（平抛 / 斜抛） ================= */}
-      {state.activeTab === "projectile" ? (
+      {extendedTab === null && state.activeTab === "projectile" ? (
         <SubjectToolWorkspaceLayout
           testId="mechanics-projectile-view"
           stage={
