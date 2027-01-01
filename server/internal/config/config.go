@@ -65,15 +65,17 @@ const (
 	DefaultBillingStripeAPIBaseURL      = "https://api.stripe.com"
 	DefaultBillingAlipayGatewayURL      = "https://openapi.alipay.com/gateway.do"
 	DefaultBillingRefundWindowDays      = 7
+	DefaultBillingWebhookTolerance      = 5 * time.Minute
 )
 
 // BillingConfig holds pluggable payment gateway and refund policy configuration.
 type BillingConfig struct {
 	Provider                   string
 	AllowSandboxGateway        bool
-	ReturnBaseURL              string
-	WebhookSecret              string
-	StripeSecretKey            string
+	ReturnBaseURL                string
+	WebhookSecret                string
+	WebhookTolerance             time.Duration
+	StripeSecretKey              string
 	StripeWebhookSecret        string
 	StripeAPIBaseURL           string
 	AlipayAppID                string
@@ -414,9 +416,10 @@ func Load() Config {
 	billingCfg := BillingConfig{
 		Provider:                   strings.ToLower(strings.TrimSpace(os.Getenv("BILLING_PAYMENT_PROVIDER"))),
 		AllowSandboxGateway:        parseBool(os.Getenv("BILLING_ALLOW_SANDBOX_GATEWAY"), !isProd),
-		ReturnBaseURL:              billingReturnBase,
-		WebhookSecret:              strings.TrimSpace(os.Getenv("BILLING_WEBHOOK_SECRET")),
-		StripeSecretKey:            strings.TrimSpace(os.Getenv("STRIPE_SECRET_KEY")),
+		ReturnBaseURL:                billingReturnBase,
+		WebhookSecret:                strings.TrimSpace(os.Getenv("BILLING_WEBHOOK_SECRET")),
+		WebhookTolerance:             parsePositiveDurationWithWarn("BILLING_WEBHOOK_TOLERANCE", os.Getenv("BILLING_WEBHOOK_TOLERANCE"), DefaultBillingWebhookTolerance),
+		StripeSecretKey:              strings.TrimSpace(os.Getenv("STRIPE_SECRET_KEY")),
 		StripeWebhookSecret:        strings.TrimSpace(os.Getenv("STRIPE_WEBHOOK_SECRET")),
 		StripeAPIBaseURL:           firstNonEmpty(os.Getenv("STRIPE_API_BASE_URL"), DefaultBillingStripeAPIBaseURL),
 		AlipayAppID:                strings.TrimSpace(os.Getenv("ALIPAY_APP_ID")),
