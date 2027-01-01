@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -125,7 +126,37 @@ func (s *stubBillingStore) ListSchoolBillingOrders(_ context.Context, schoolID s
 	return out, nil
 }
 
-func (s *stubBillingStore) SubmitOrderPaymentProof(_ context.Context, schoolID, orderID, proofRef, proofNote string) (*repository.SchoolBillingOrder, error) {
+func (s *stubBillingStore) GetBillingOrderByID(_ context.Context, orderID string) (*repository.SchoolBillingOrder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o, ok := s.orders[orderID]
+	if !ok {
+		return nil, nil
+	}
+	cp := o
+	return &cp, nil
+}
+
+func (s *stubBillingStore) ListCorporatePOOrdersForReview(_ context.Context, filter repository.CorporatePOReviewFilter) ([]repository.SchoolBillingOrder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]repository.SchoolBillingOrder, 0)
+	for _, o := range s.orders {
+		if o.PaymentMethod != "corporate_po" {
+			continue
+		}
+		if filter.SchoolID != "" && o.SchoolID != filter.SchoolID {
+			continue
+		}
+		if filter.Status != "" && o.Status != filter.Status {
+			continue
+		}
+		out = append(out, o)
+	}
+	return out, nil
+}
+
+func (s *stubBillingStore) SubmitOrderPaymentProof(_ context.Context, schoolID, orderID, proofRef, proofNote, submittedBy string) (*repository.SchoolBillingOrder, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	o, ok := s.orders[orderID]
@@ -134,8 +165,42 @@ func (s *stubBillingStore) SubmitOrderPaymentProof(_ context.Context, schoolID, 
 	}
 	o.PaymentProofRef = proofRef
 	o.PaymentProofNote = proofNote
+	if submittedBy != "" {
+		sb := submittedBy
+		o.ProofSubmittedBy = &sb
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	o.ProofSubmittedAt = &now
+	o.ProofRejectionReason = ""
 	o.Status = "proof_submitted"
 	s.orders[orderID] = o
+	cp := o
+	return &cp, nil
+}
+
+func (s *stubBillingStore) RejectOrderPaymentProof(_ context.Context, in repository.RejectOrderPaymentProofInput) (*repository.SchoolBillingOrder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o, ok := s.orders[in.OrderID]
+	if !ok || o.SchoolID != in.SchoolID || o.Status != "proof_submitted" {
+		return nil, apierror.Conflict("ORDER_STATE_INVALID", "invalid state")
+	}
+	ts := in.RejectedAt.UTC().Format(time.RFC3339)
+	rb := in.RejectedBy
+	o.Status = "proof_rejected"
+	o.ProofRejectedAt = &ts
+	o.ProofRejectedBy = &rb
+	o.ProofRejectionReason = in.Reason
+	o.FinanceReviewedBy = &rb
+	o.FinanceReviewedAt = &ts
+	o.ProofRejectionHistory = append(o.ProofRejectionHistory, repository.CorporateProofRejectionRecord{
+		RejectedAt:       ts,
+		RejectedBy:       in.RejectedBy,
+		RejectedByName:   in.RejectedByName,
+		Reason:           in.Reason,
+		RejectedProofRef: o.PaymentProofRef,
+	})
+	s.orders[in.OrderID] = o
 	cp := o
 	return &cp, nil
 }
@@ -165,6 +230,21 @@ func (s *stubBillingStore) CompleteBillingOrderAndApplyPlan(_ context.Context, i
 	pEnd := in.PeriodEnd.UTC().Format(time.RFC3339)
 	o.Status = "paid"
 	o.ProviderTradeNo = in.ProviderTradeNo
+	if in.ConfirmedBy != "" {
+		cb := in.ConfirmedBy
+		o.ConfirmedBy = &cb
+	}
+	if in.FinanceReviewedBy != "" {
+		frb := in.FinanceReviewedBy
+		o.FinanceReviewedBy = &frb
+	}
+	if in.FinanceReviewedAt != nil && !in.FinanceReviewedAt.IsZero() {
+		fra := in.FinanceReviewedAt.UTC().Format(time.RFC3339)
+		o.FinanceReviewedAt = &fra
+	}
+	if in.BankTransactionNo != "" {
+		o.BankTransactionNo = in.BankTransactionNo
+	}
 	o.PaidAt = &paidAt
 	o.PeriodStart = &pStart
 	o.PeriodEnd = &pEnd
@@ -842,5 +922,118 @@ func TestConcurrentWebhookIdempotency(t *testing.T) {
 	}
 	if store.completions != 1 {
 		t.Fatalf("expected exactly 1 atomic order completion under concurrency, got %d", store.completions)
+	}
+}
+
+func TestCorporatePOFinanceReviewSeparationOfDutiesAndRejectionFlow(t *testing.T) {
+	store := newStubBillingStore()
+	gw := NewMockSignedPaymentGateway("fin-secret")
+	svc := NewBillingService(store, gw)
+	svc.SetPlatformFinancePolicy(true, true, []string{"finance-allow@platform.edu"}, nil)
+
+	schoolAdmin := &auth.AuthUser{ID: "adm_school_1", SchoolID: "sch_1", Role: "admin", Email: "admin@sch1.edu", DisplayName: "张校长"}
+	financeReviewer := &auth.AuthUser{ID: "fin_platform_1", SchoolID: "", Role: auth.RolePlatformFinance, Email: "fin@platform.edu", DisplayName: "李财务"}
+	dualRoleUser := &auth.AuthUser{ID: "adm_school_1", SchoolID: "sch_1", Role: auth.RolePlatformFinance, Email: "finance-allow@platform.edu", DisplayName: "同人账号"}
+
+	// 1. 学校管理员创建对公采购单并上传回单
+	poRes, err := svc.CreateCorporatePOOrder(context.Background(), schoolAdmin, CreateCorporatePOInput{
+		PlanCode:     "campus_pro",
+		BillingCycle: "annual",
+		SeatCount:    2000,
+	})
+	if err != nil {
+		t.Fatalf("CreateCorporatePOOrder failed: %v", err)
+	}
+	submitted, err := svc.SubmitCorporatePaymentProof(context.Background(), schoolAdmin, poRes.Order.ID, SubmitCorporateProofInput{
+		ProofRef:  "ICBC-ERR-001",
+		ProofNote: "首次上传回单",
+	})
+	if err != nil || submitted.Status != "proof_submitted" {
+		t.Fatalf("SubmitCorporatePaymentProof failed: err=%v order=%+v", err, submitted)
+	}
+
+	// 2. 普通租户学校 admin 调用 ConfirmCorporateOrder 或 ConfirmCorporateOrderSandbox 一律返回 403
+	var appErr *apierror.AppError
+	if _, err := svc.ConfirmCorporateOrder(context.Background(), schoolAdmin, poRes.Order.ID, ConfirmBillingOrderInput{BankTransactionNo: "BANK-1"}); err == nil {
+		t.Fatalf("expected 403 when school admin calls ConfirmCorporateOrder")
+	} else if !errors.As(err, &appErr) || appErr.Status != 403 || appErr.Code != "PLATFORM_FINANCE_FORBIDDEN" {
+		t.Fatalf("expected 403 PLATFORM_FINANCE_FORBIDDEN, got %v", err)
+	}
+	// 生产环境即使传入 allowSandboxCorporateConfirm=true 也必须强制禁止自确认
+	appErr = nil
+	if _, err := svc.ConfirmCorporateOrderSandbox(context.Background(), schoolAdmin, poRes.Order.ID, ConfirmBillingOrderInput{}); err == nil {
+		t.Fatalf("expected 403 when school admin calls ConfirmCorporateOrderSandbox in prod")
+	} else if !errors.As(err, &appErr) || appErr.Status != 403 || appErr.Code != "CORPORATE_PO_FINANCE_REVIEW_REQUIRED" {
+		t.Fatalf("expected 403 CORPORATE_PO_FINANCE_REVIEW_REQUIRED, got %v", err)
+	}
+
+	// 3. 职责分离校验：同一用户（同时为下单人/回单提交人）即使具备 platform_finance 角色也不得自审
+	appErr = nil
+	if _, err := svc.ConfirmCorporateOrder(context.Background(), dualRoleUser, poRes.Order.ID, ConfirmBillingOrderInput{BankTransactionNo: "BANK-2"}); err == nil {
+		t.Fatalf("expected 409 SEPARATION_OF_DUTIES_VIOLATION when reviewer == buyer/submitter")
+	} else if !errors.As(err, &appErr) || appErr.Status != 409 || appErr.Code != "SEPARATION_OF_DUTIES_VIOLATION" {
+		t.Fatalf("expected 409 SEPARATION_OF_DUTIES_VIOLATION, got %v", err)
+	}
+
+	// 4. 独立平台财务缺少银行入账流水号时返回 400
+	appErr = nil
+	if _, err := svc.ConfirmCorporateOrder(context.Background(), financeReviewer, poRes.Order.ID, ConfirmBillingOrderInput{}); err == nil {
+		t.Fatalf("expected 400 BANK_TRANSACTION_NO_REQUIRED when bankTransactionNo is empty")
+	} else if !errors.As(err, &appErr) || appErr.Status != 400 || appErr.Code != "BANK_TRANSACTION_NO_REQUIRED" {
+		t.Fatalf("expected 400 BANK_TRANSACTION_NO_REQUIRED, got %v", err)
+	}
+
+	// 5. 平台财务驳回无效回单 -> 状态退回 proof_rejected 并记录原因与历史
+	rejected, err := svc.RejectCorporatePaymentProof(context.Background(), financeReviewer, poRes.Order.ID, RejectCorporateProofInput{
+		Reason: "到账金额与采购单应付金额不一致，请补充银行电子回单",
+	})
+	if err != nil || rejected.Status != "proof_rejected" || rejected.ProofRejectionReason == "" || len(rejected.ProofRejectionHistory) != 1 {
+		t.Fatalf("RejectCorporatePaymentProof failed: err=%v order=%+v", err, rejected)
+	}
+
+	// 6. 学校管理员重新上传有效回单 -> 状态重新进入 proof_submitted
+	resubmitted, err := svc.SubmitCorporatePaymentProof(context.Background(), schoolAdmin, poRes.Order.ID, SubmitCorporateProofInput{
+		ProofRef:  "ICBC-OK-20261229-8899",
+		ProofNote: "已补齐差额并重传回单",
+	})
+	if err != nil || resubmitted.Status != "proof_submitted" || resubmitted.ProofRejectionReason != "" || len(resubmitted.ProofRejectionHistory) != 1 {
+		t.Fatalf("resubmit proof failed: err=%v order=%+v", err, resubmitted)
+	}
+
+	// 7. 独立平台财务核验银行入账流水并确认生效
+	completed, err := svc.ConfirmCorporateOrder(context.Background(), financeReviewer, poRes.Order.ID, ConfirmBillingOrderInput{
+		BankTransactionNo: "BANK-ICBC-20261229-778899",
+		ReviewNote:        "已核对企业网银实收全额到账",
+	})
+	if err != nil {
+		t.Fatalf("ConfirmCorporateOrder failed: %v", err)
+	}
+	if completed.Order.Status != "paid" || completed.Order.BankTransactionNo != "BANK-ICBC-20261229-778899" {
+		t.Fatalf("unexpected completed order: %+v", completed.Order)
+	}
+	if completed.Order.FinanceReviewedBy == nil || *completed.Order.FinanceReviewedBy != "fin_platform_1" {
+		t.Fatalf("expected financeReviewedBy=fin_platform_1, got %+v", completed.Order.FinanceReviewedBy)
+	}
+	if completed.Plan == nil || completed.Plan.PlanCode != "campus_pro" || completed.Plan.MaxSeats != 2000 {
+		t.Fatalf("expected activated campus_pro 2000 seats, got %+v", completed.Plan)
+	}
+
+	// 8. 非生产显式开启沙盒开关时允许受控模拟确认
+	devSvc := NewBillingService(store, gw)
+	devSvc.SetPlatformFinancePolicy(false, true, nil, nil)
+	po2, err := devSvc.CreateCorporatePOOrder(context.Background(), schoolAdmin, CreateCorporatePOInput{
+		PlanCode:     "campus_standard",
+		BillingCycle: "monthly",
+		SeatCount:    200,
+	})
+	if err != nil {
+		t.Fatalf("CreateCorporatePOOrder po2 failed: %v", err)
+	}
+	if _, err := devSvc.SubmitCorporatePaymentProof(context.Background(), schoolAdmin, po2.Order.ID, SubmitCorporateProofInput{ProofRef: "SBX-REF-1"}); err != nil {
+		t.Fatalf("SubmitCorporatePaymentProof po2 failed: %v", err)
+	}
+	sbxDone, err := devSvc.ConfirmCorporateOrderSandbox(context.Background(), schoolAdmin, po2.Order.ID, ConfirmBillingOrderInput{})
+	if err != nil || sbxDone.Order.Status != "paid" {
+		t.Fatalf("expected non-prod explicit sandbox corporate confirm to succeed, got err=%v res=%+v", err, sbxDone)
 	}
 }

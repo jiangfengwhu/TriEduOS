@@ -106,6 +106,17 @@ func (m *memBillingStore) GetBillingOrder(_ context.Context, schoolID, orderID s
 	return &cp, nil
 }
 
+func (m *memBillingStore) GetBillingOrderByID(_ context.Context, orderID string) (*repository.SchoolBillingOrder, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	o, ok := m.orders[orderID]
+	if !ok {
+		return nil, nil
+	}
+	cp := o
+	return &cp, nil
+}
+
 func (m *memBillingStore) GetBillingOrderByNo(_ context.Context, orderNo string) (*repository.SchoolBillingOrder, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -134,18 +145,76 @@ func (m *memBillingStore) ListSchoolBillingOrders(_ context.Context, schoolID st
 	return out, nil
 }
 
-func (m *memBillingStore) SubmitOrderPaymentProof(_ context.Context, schoolID, orderID, proofRef, proofNote string) (*repository.SchoolBillingOrder, error) {
+func (m *memBillingStore) ListCorporatePOOrdersForReview(_ context.Context, filter repository.CorporatePOReviewFilter) ([]repository.SchoolBillingOrder, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]repository.SchoolBillingOrder, 0)
+	for i := len(m.orderList) - 1; i >= 0; i-- {
+		o := m.orders[m.orderList[i]]
+		if o.PaymentMethod != "corporate_po" {
+			continue
+		}
+		if filter.SchoolID != "" && o.SchoolID != filter.SchoolID {
+			continue
+		}
+		if filter.Status != "" && o.Status != filter.Status {
+			continue
+		}
+		out = append(out, o)
+		if filter.Limit > 0 && len(out) >= filter.Limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (m *memBillingStore) SubmitOrderPaymentProof(_ context.Context, schoolID, orderID, proofRef, proofNote, submittedBy string) (*repository.SchoolBillingOrder, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	o, ok := m.orders[orderID]
 	if !ok || o.SchoolID != schoolID {
 		return nil, apierror.Conflict("ORDER_STATE_INVALID", "订单不存在或状态异常")
 	}
+	now := time.Now().UTC().Format(time.RFC3339)
 	o.PaymentProofRef = proofRef
 	o.PaymentProofNote = proofNote
+	if submittedBy != "" {
+		sb := submittedBy
+		o.ProofSubmittedBy = &sb
+	}
+	o.ProofSubmittedAt = &now
+	o.ProofRejectionReason = ""
 	o.Status = "proof_submitted"
-	o.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	o.UpdatedAt = now
 	m.orders[orderID] = o
+	cp := o
+	return &cp, nil
+}
+
+func (m *memBillingStore) RejectOrderPaymentProof(_ context.Context, in repository.RejectOrderPaymentProofInput) (*repository.SchoolBillingOrder, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	o, ok := m.orders[in.OrderID]
+	if !ok || o.SchoolID != in.SchoolID || o.Status != "proof_submitted" {
+		return nil, apierror.Conflict("ORDER_STATE_INVALID", "订单不存在或当前不处于待财务核验状态")
+	}
+	ts := in.RejectedAt.UTC().Format(time.RFC3339)
+	rb := in.RejectedBy
+	o.Status = "proof_rejected"
+	o.ProofRejectedAt = &ts
+	o.ProofRejectedBy = &rb
+	o.ProofRejectionReason = in.Reason
+	o.FinanceReviewedBy = &rb
+	o.FinanceReviewedAt = &ts
+	o.ProofRejectionHistory = append(o.ProofRejectionHistory, repository.CorporateProofRejectionRecord{
+		RejectedAt:       ts,
+		RejectedBy:       in.RejectedBy,
+		RejectedByName:   in.RejectedByName,
+		Reason:           in.Reason,
+		RejectedProofRef: o.PaymentProofRef,
+	})
+	o.UpdatedAt = ts
+	m.orders[in.OrderID] = o
 	cp := o
 	return &cp, nil
 }
@@ -164,6 +233,17 @@ func (m *memBillingStore) CompleteBillingOrderAndApplyPlan(ctx context.Context, 
 	o.Status = "paid"
 	o.ProviderTradeNo = in.ProviderTradeNo
 	o.ConfirmedBy = &cb
+	if in.FinanceReviewedBy != "" {
+		frb := in.FinanceReviewedBy
+		o.FinanceReviewedBy = &frb
+	}
+	if in.FinanceReviewedAt != nil && !in.FinanceReviewedAt.IsZero() {
+		fra := in.FinanceReviewedAt.UTC().Format(time.RFC3339)
+		o.FinanceReviewedAt = &fra
+	}
+	if in.BankTransactionNo != "" {
+		o.BankTransactionNo = in.BankTransactionNo
+	}
 	o.PaidAt = &paidAt
 	o.PeriodStart = &pStart
 	o.PeriodEnd = &pEnd
@@ -175,6 +255,16 @@ func (m *memBillingStore) CompleteBillingOrderAndApplyPlan(ctx context.Context, 
 		vType = "invoice"
 	}
 	m.seq++
+	vPayload := map[string]any{
+		"orderNo":       o.OrderNo,
+		"paymentMethod": o.PaymentMethod,
+	}
+	if in.FinanceReviewedBy != "" {
+		vPayload["financeReviewedBy"] = in.FinanceReviewedBy
+	}
+	if in.BankTransactionNo != "" {
+		vPayload["bankTransactionNo"] = in.BankTransactionNo
+	}
 	v := repository.SchoolBillingVoucher{
 		ID:           fmt.Sprintf("vch_mem_%d", m.seq),
 		SchoolID:     in.SchoolID,
@@ -187,6 +277,7 @@ func (m *memBillingStore) CompleteBillingOrderAndApplyPlan(ctx context.Context, 
 		Currency:     o.Currency,
 		Status:       "issued",
 		IssuedAt:     paidAt,
+		Payload:      vPayload,
 		CreatedAt:    paidAt,
 	}
 	m.vouchers[o.ID] = append(m.vouchers[o.ID], v)
@@ -842,7 +933,8 @@ func TestSchoolBillingDualTrackAndFamilyAIPacksClosedLoop(t *testing.T) {
 		t.Fatalf("expected 404 when adminB queries sch_a voucher, got %d", wCrossVoucher.Code)
 	}
 
-	// 4. 对公采购单全流程：创建报价单 -> 上传付款回单 -> 确认生效至旗舰版 1000 席位
+	// 4. 对公采购单全流程：创建报价单 -> 上传付款回单 -> 拦截校管自确认(403) -> 平台财务驳回 -> 校管重提 -> 平台财务确认生效至旗舰版 1000 席位
+	platformFinanceBearer := msBearer("fin_platform_01", "", auth.RolePlatformFinance)
 	reqPO := httptest.NewRequest(http.MethodPost, "/api/admin/ai/billing/po", bytes.NewBufferString(`{"planCode":"campus_pro","billingCycle":"annual","seatCount":1000}`))
 	reqPO.Header.Set("Authorization", adminABearer)
 	reqPO.Header.Set("Content-Type", "application/json")
@@ -854,7 +946,7 @@ func TestSchoolBillingDualTrackAndFamilyAIPacksClosedLoop(t *testing.T) {
 	var poResp service.SchoolCheckoutResponse
 	_ = json.Unmarshal(wPO.Body.Bytes(), &poResp)
 
-	reqProof := httptest.NewRequest(http.MethodPost, "/api/admin/ai/billing/orders/"+poResp.Order.ID+"/proof", bytes.NewBufferString(`{"proofRef":"ICBC-20261228-9988","proofNote":"学校财务对公转账回单"}`))
+	reqProof := httptest.NewRequest(http.MethodPost, "/api/admin/ai/billing/orders/"+poResp.Order.ID+"/proof", bytes.NewBufferString(`{"proofRef":"ICBC-BAD-001","proofNote":"首次上传回单"}`))
 	reqProof.Header.Set("Authorization", adminABearer)
 	reqProof.Header.Set("Content-Type", "application/json")
 	wProof := httptest.NewRecorder()
@@ -863,13 +955,71 @@ func TestSchoolBillingDualTrackAndFamilyAIPacksClosedLoop(t *testing.T) {
 		t.Fatalf("POST proof status=%d body=%s", wProof.Code, wProof.Body.String())
 	}
 
-	reqConfirmPO := httptest.NewRequest(http.MethodPost, "/api/admin/ai/billing/orders/"+poResp.Order.ID+"/confirm", bytes.NewBufferString(`{}`))
-	reqConfirmPO.Header.Set("Authorization", adminABearer)
+	// 4a. 普通租户学校 admin 调用原确认接口与新平台财务接口一律返回 403，且不变更套餐
+	reqSelfConfirm := httptest.NewRequest(http.MethodPost, "/api/admin/ai/billing/orders/"+poResp.Order.ID+"/confirm", bytes.NewBufferString(`{}`))
+	reqSelfConfirm.Header.Set("Authorization", adminABearer)
+	reqSelfConfirm.Header.Set("Content-Type", "application/json")
+	wSelfConfirm := httptest.NewRecorder()
+	r.ServeHTTP(wSelfConfirm, reqSelfConfirm)
+	if wSelfConfirm.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when school admin self-confirms PO via legacy endpoint, got %d body=%s", wSelfConfirm.Code, wSelfConfirm.Body.String())
+	}
+
+	reqAdminHitPF := httptest.NewRequest(http.MethodPost, "/api/platform/finance/billing/corporate-orders/"+poResp.Order.ID+"/confirm", bytes.NewBufferString(`{"bankTransactionNo":"BANK-FAKE-1"}`))
+	reqAdminHitPF.Header.Set("Authorization", adminABearer)
+	reqAdminHitPF.Header.Set("Content-Type", "application/json")
+	wAdminHitPF := httptest.NewRecorder()
+	r.ServeHTTP(wAdminHitPF, reqAdminHitPF)
+	if wAdminHitPF.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when school admin calls platform finance confirm endpoint, got %d body=%s", wAdminHitPF.Code, wAdminHitPF.Body.String())
+	}
+
+	reqAdminQueue := httptest.NewRequest(http.MethodGet, "/api/platform/finance/billing/corporate-orders", nil)
+	reqAdminQueue.Header.Set("Authorization", adminABearer)
+	wAdminQueue := httptest.NewRecorder()
+	r.ServeHTTP(wAdminQueue, reqAdminQueue)
+	if wAdminQueue.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when school admin queries platform finance queue, got %d body=%s", wAdminQueue.Code, wAdminQueue.Body.String())
+	}
+
+	// 4b. 独立平台财务查看审核队列并驳回无效回单
+	reqPFQueue := httptest.NewRequest(http.MethodGet, "/api/platform/finance/billing/corporate-orders?status=proof_submitted", nil)
+	reqPFQueue.Header.Set("Authorization", platformFinanceBearer)
+	wPFQueue := httptest.NewRecorder()
+	r.ServeHTTP(wPFQueue, reqPFQueue)
+	if wPFQueue.Code != http.StatusOK || !bytes.Contains(wPFQueue.Body.Bytes(), []byte(poResp.Order.ID)) {
+		t.Fatalf("expected 200 platform finance queue containing PO, got %d body=%s", wPFQueue.Code, wPFQueue.Body.String())
+	}
+
+	reqReject := httptest.NewRequest(http.MethodPost, "/api/platform/finance/billing/corporate-orders/"+poResp.Order.ID+"/reject-proof", bytes.NewBufferString(`{"reason":"回单号模糊，请重新上传银行电子回单"}`))
+	reqReject.Header.Set("Authorization", platformFinanceBearer)
+	reqReject.Header.Set("Content-Type", "application/json")
+	wReject := httptest.NewRecorder()
+	r.ServeHTTP(wReject, reqReject)
+	if wReject.Code != http.StatusOK || !bytes.Contains(wReject.Body.Bytes(), []byte("proof_rejected")) {
+		t.Fatalf("POST reject-proof status=%d body=%s", wReject.Code, wReject.Body.String())
+	}
+
+	// 4c. 学校管理员重新上传有效回单，独立平台财务填写核验银行流水号确认生效
+	reqReProof := httptest.NewRequest(http.MethodPost, "/api/admin/ai/billing/orders/"+poResp.Order.ID+"/proof", bytes.NewBufferString(`{"proofRef":"ICBC-20261228-9988","proofNote":"学校财务对公转账回单（重传）"}`))
+	reqReProof.Header.Set("Authorization", adminABearer)
+	reqReProof.Header.Set("Content-Type", "application/json")
+	wReProof := httptest.NewRecorder()
+	r.ServeHTTP(wReProof, reqReProof)
+	if wReProof.Code != http.StatusOK {
+		t.Fatalf("POST resubmit proof status=%d body=%s", wReProof.Code, wReProof.Body.String())
+	}
+
+	reqConfirmPO := httptest.NewRequest(http.MethodPost, "/api/platform/finance/billing/corporate-orders/"+poResp.Order.ID+"/confirm", bytes.NewBufferString(`{"bankTransactionNo":"ICBC-TXN-20261228-998811","reviewNote":"已核对企业网银到账"}`))
+	reqConfirmPO.Header.Set("Authorization", platformFinanceBearer)
 	reqConfirmPO.Header.Set("Content-Type", "application/json")
 	wConfirmPO := httptest.NewRecorder()
 	r.ServeHTTP(wConfirmPO, reqConfirmPO)
 	if wConfirmPO.Code != http.StatusOK {
-		t.Fatalf("POST confirm PO status=%d body=%s", wConfirmPO.Code, wConfirmPO.Body.String())
+		t.Fatalf("POST platform finance confirm PO status=%d body=%s", wConfirmPO.Code, wConfirmPO.Body.String())
+	}
+	if !bytes.Contains(wConfirmPO.Body.Bytes(), []byte("fin_platform_01")) || !bytes.Contains(wConfirmPO.Body.Bytes(), []byte("ICBC-TXN-20261228-998811")) {
+		t.Fatalf("expected finance reviewer and bankTransactionNo in confirm response, got %s", wConfirmPO.Body.String())
 	}
 	planPro, _ := planStore.GetSchoolPlan(context.Background(), "sch_a")
 	if planPro == nil || planPro.PlanCode != "campus_pro" || planPro.MaxSeats != 1000 {

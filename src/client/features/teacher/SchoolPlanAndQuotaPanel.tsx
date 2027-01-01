@@ -23,7 +23,6 @@ import type { UserRole } from "@shared/types";
 import {
   cancelAdminBillingOrder,
   completeAdminOnlineOrder,
-  confirmAdminCorporateOrder,
   createAdminCorporatePO,
   createAdminOnlineCheckout,
   fetchAdminBillingCatalog,
@@ -252,7 +251,9 @@ function orderStatusBadge(status: BillingOrderStatus) {
     case "paid":
       return <Badge variant="secondary">已支付生效</Badge>;
     case "proof_submitted":
-      return <Badge variant="outline">待财务核验</Badge>;
+      return <Badge variant="outline">待平台财务核验</Badge>;
+    case "proof_rejected":
+      return <Badge variant="destructive">回单已驳回</Badge>;
     case "quote_issued":
       return <Badge variant="outline">待对公打款</Badge>;
     case "pending_payment":
@@ -759,7 +760,7 @@ export function SchoolPlanAndQuotaPanel({
         proofRef: proofRef.trim(),
         proofNote: proofNote.trim() || undefined,
       });
-      toast.success("已提交对公付款回单，请确认到账以激活套餐");
+      toast.success("已提交对公付款回单，等待平台财务核验到账后自动激活套餐");
       setProofOrder(null);
       setProofRef("");
       setProofNote("");
@@ -768,21 +769,6 @@ export function SchoolPlanAndQuotaPanel({
       toast.error(err instanceof Error ? err.message : "提交回单失败");
     } finally {
       setSubmittingProof(false);
-    }
-  };
-
-  const handleConfirmCorporateOrder = async (order: SchoolBillingOrder) => {
-    if (!isAdmin || !guardWrite("确认对公采购单到账")) return;
-    setBusyOrderId(order.id);
-    try {
-      await confirmAdminCorporateOrder(order.id);
-      toast.success(`对公采购单 ${order.orderNo} 已确认到账，学校套餐与席位已自动生效`);
-      await loadData();
-      await onRefreshParent();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "确认对公到账失败");
-    } finally {
-      setBusyOrderId(null);
     }
   };
 
@@ -1525,7 +1511,9 @@ export function SchoolPlanAndQuotaPanel({
                     {orders.map((order) => {
                       const busy = busyOrderId === order.id;
                       const canCancel =
-                        order.status === "pending_payment" || order.status === "quote_issued";
+                        order.status === "pending_payment" ||
+                        order.status === "quote_issued" ||
+                        order.status === "proof_rejected";
                       const canRefund = order.status === "paid";
                       const isProofExpanded = proofOrder?.id === order.id;
                       const isRefundExpanded = refundOrder?.id === order.id;
@@ -1560,7 +1548,29 @@ export function SchoolPlanAndQuotaPanel({
                           <TableCell className="font-mono text-xs font-semibold tabular-nums">
                             {formatCnyFromCents(order.totalCents)}
                           </TableCell>
-                          <TableCell>{orderStatusBadge(order.status)}</TableCell>
+                          <TableCell>
+                            <div className="space-y-1">
+                              {orderStatusBadge(order.status)}
+                              {order.status === "proof_submitted" &&
+                              order.paymentMethod === "corporate_po" ? (
+                                <p
+                                  data-testid={`po-awaiting-finance-hint-${order.id}`}
+                                  className="max-w-[240px] whitespace-normal text-xs text-ink-muted"
+                                >
+                                  等待平台财务复核到账
+                                </p>
+                              ) : null}
+                              {order.status === "proof_rejected" &&
+                              order.proofRejectionReason ? (
+                                <p
+                                  data-testid={`po-rejection-reason-${order.id}`}
+                                  className="max-w-[240px] whitespace-normal text-xs text-destructive"
+                                >
+                                  驳回原因：{order.proofRejectionReason}
+                                </p>
+                              ) : null}
+                            </div>
+                          </TableCell>
                           <TableCell className="text-right">
                             <div className="flex flex-wrap items-center justify-end gap-1.5">
                               {order.status === "pending_payment" &&
@@ -1596,7 +1606,8 @@ export function SchoolPlanAndQuotaPanel({
                                   </Button>
                                 ) : null
                               ) : null}
-                              {order.status === "quote_issued" &&
+                              {(order.status === "quote_issued" ||
+                                order.status === "proof_rejected") &&
                               order.paymentMethod === "corporate_po" ? (
                                 <Button
                                   type="button"
@@ -1616,20 +1627,13 @@ export function SchoolPlanAndQuotaPanel({
                                   }}
                                 >
                                   <Upload className="size-3.5" />
-                                  <span>{isProofExpanded ? "收起回单" : "上传回单"}</span>
-                                </Button>
-                              ) : null}
-                              {order.status === "proof_submitted" &&
-                              order.paymentMethod === "corporate_po" ? (
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  disabled={busy}
-                                  data-testid={`confirm-po-btn-${order.id}`}
-                                  onClick={() => void handleConfirmCorporateOrder(order)}
-                                >
-                                  <CheckCircle2 className="size-3.5" />
-                                  <span>确认到账</span>
+                                  <span>
+                                    {isProofExpanded
+                                      ? "收起回单"
+                                      : order.status === "proof_rejected"
+                                        ? "重新上传回单"
+                                        : "上传回单"}
+                                  </span>
                                 </Button>
                               ) : null}
                               {canCancel ? (

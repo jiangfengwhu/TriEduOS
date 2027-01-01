@@ -194,6 +194,11 @@ export const zhCN: TranslationDictionary = {
     REFUND_WINDOW_EXPIRED: "已超出自助退款窗口，请联系客服处理。",
     FAMILY_PACK_ALREADY_USED: "该加量包已消耗额度，不支持原路退款。",
     PLAN_NOT_ACTIVE: "仅生效中的付费订阅支持预约变更或取消续费。",
+    PLATFORM_FINANCE_FORBIDDEN: "仅平台财务审核员可访问对公采购审核接口，普通租户学校管理员无权审批。",
+    CORPORATE_PO_FINANCE_REVIEW_REQUIRED: "对公采购单必须由平台财务审核员核验到账后确认，禁止租户学校管理员自行确认。",
+    SEPARATION_OF_DUTIES_VIOLATION: "职责分离冲突：对公采购单审核人不得与下单人或回单提交人为同一用户。",
+    BANK_TRANSACTION_NO_REQUIRED: "确认对公到账必须填写核验后的银行入账流水号。",
+    INVALID_REJECTION_REASON: "驳回对公付款回单必须填写明确原因。",
   },
   staffOnboarding: {
     bootstrapBannerTitle: "检测到尚未初始化正式学校",
