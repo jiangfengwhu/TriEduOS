@@ -106,13 +106,38 @@ type conferenceReminderClaimer interface {
 	ClaimUpcomingReminders(ctx context.Context, now time.Time, limit int) ([]repository.UpcomingConferenceReminder, error)
 }
 
+type parentConferenceStore interface {
+	GetSchoolTimezone(ctx context.Context, schoolID string) string
+	CreateEventWithSlots(ctx context.Context, ev repository.ParentConferenceEventInsert, slots []repository.ParentConferenceSlotInsert) (*repository.ParentConferenceEvent, error)
+	ListClassLinkedParentStudents(ctx context.Context, schoolID, classID string) ([]repository.ClassLinkedParentStudent, error)
+	ListTeacherEvents(ctx context.Context, schoolID, teacherUserID, classID string, isAdmin bool) ([]repository.ParentConferenceEvent, error)
+	GetEventByID(ctx context.Context, schoolID, eventID string) (*repository.ParentConferenceEvent, error)
+	GetEventDetailForTeacher(ctx context.Context, schoolID, eventID string) (*repository.TeacherConferenceDetailResponse, error)
+	UpdateEvent(ctx context.Context, schoolID, eventID string, patch repository.ParentConferenceEventUpdate) (*repository.ParentConferenceEvent, error)
+	CancelSlot(ctx context.Context, schoolID, eventID, slotID, reason string) ([]repository.CancelledSlotBookingRecord, error)
+	MarkEventLastReminded(ctx context.Context, schoolID, eventID string, now time.Time) error
+	IsParentLinkedToStudent(ctx context.Context, schoolID, parentUserID, studentUserID string) (bool, error)
+	IsParentLinkedToStudentInClass(ctx context.Context, schoolID, parentUserID, studentUserID, classID string) (bool, error)
+	ListParentEventsForChild(ctx context.Context, schoolID, parentUserID, studentUserID string, now time.Time) ([]repository.ParentConferenceEventView, error)
+	BookSlotAtomic(ctx context.Context, schoolID, eventID, slotID, studentUserID, parentUserID, note string, now time.Time) (*repository.ParentConferenceMyBooking, error)
+	RescheduleBookingAtomic(ctx context.Context, schoolID, bookingID, newSlotID, parentUserID string, note *string, now time.Time) (*repository.ParentConferenceMyBooking, error)
+	CancelBookingAtomic(ctx context.Context, schoolID, bookingID, parentUserID string, now time.Time) error
+}
+
+type parentConferenceClassAccess interface {
+	IsTeacherOfClass(ctx context.Context, user *auth.AuthUser, classID string) (bool, error)
+}
+
 type conferenceNotificationDispatcher func(ctx context.Context, items []repository.NotificationInput)
 
 // ParentConferenceService 编排家长会与教师答疑的发布、冲突预警、原子预约/改约、催约及会前自动提醒。
 type ParentConferenceService struct {
 	repo                  *repository.ParentConferenceRepository
+	store                 parentConferenceStore
 	classRepo             *repository.ClassRepository
+	classAccess           parentConferenceClassAccess
 	ttRepo                *repository.TimetableRepository
+	auditSvc              *AuditService
 	reminderClaimer       conferenceReminderClaimer
 	dispatchNotifs        conferenceNotificationDispatcher
 	nowFn                 func() time.Time
@@ -136,12 +161,81 @@ func NewParentConferenceService(
 		trustedMeetingDomains: config.DefaultTrustedConferenceDomains(),
 	}
 	if repo != nil {
+		s.store = repo
 		s.reminderClaimer = repo
 		s.dispatchNotifs = func(ctx context.Context, items []repository.NotificationInput) {
 			repository.DispatchNotifications(ctx, repo.Pool(), items)
 		}
 	}
+	if classRepo != nil {
+		s.classAccess = classRepo
+	}
 	return s
+}
+
+// SetAuditService 挂载全局安全审计服务，用于记录家长会全链路写操作与越权拒绝事件。
+func (s *ParentConferenceService) SetAuditService(svc *AuditService) {
+	if s == nil {
+		return
+	}
+	s.auditSvc = svc
+}
+
+func (s *ParentConferenceService) conferenceStore() parentConferenceStore {
+	if s == nil {
+		return nil
+	}
+	if s.store != nil {
+		return s.store
+	}
+	if s.repo != nil {
+		return s.repo
+	}
+	return nil
+}
+
+func (s *ParentConferenceService) classAccessChecker() parentConferenceClassAccess {
+	if s == nil {
+		return nil
+	}
+	if s.classAccess != nil {
+		return s.classAccess
+	}
+	if s.classRepo != nil {
+		return s.classRepo
+	}
+	return nil
+}
+
+func (s *ParentConferenceService) recordAudit(
+	ctx context.Context,
+	user *auth.AuthUser,
+	action, resourceType, resourceID string,
+	before, after map[string]any,
+) {
+	if s == nil || s.auditSvc == nil || user == nil {
+		return
+	}
+	_ = s.auditSvc.Record(ctx, AuditRecordInput{
+		SchoolID:       user.SchoolID,
+		ActorID:        user.ID,
+		ActorRole:      user.Role,
+		Action:         action,
+		ResourceType:   resourceType,
+		ResourceID:     resourceID,
+		BeforeSnapshot: before,
+		AfterSnapshot:  after,
+	})
+}
+
+func (s *ParentConferenceService) recordForbiddenAudit(
+	ctx context.Context,
+	user *auth.AuthUser,
+	action, resourceType, resourceID string,
+) {
+	s.recordAudit(ctx, user, action, resourceType, resourceID, nil, map[string]any{
+		"denied": true,
+	})
 }
 
 // SetTrustedMeetingDomains 配置允许的受信任线上会议域名白名单。
@@ -384,17 +478,20 @@ func (s *ParentConferenceService) ensureTeacherClassAccess(ctx context.Context, 
 	if user == nil {
 		return apierror.Unauthorized("UNAUTHORIZED", "Authentication required")
 	}
-	if strings.TrimSpace(classID) == "" {
+	cleanClassID := strings.TrimSpace(classID)
+	if cleanClassID == "" {
 		return apierror.BadRequest("VALIDATION_ERROR", "classId is required")
 	}
-	if s.classRepo == nil {
+	checker := s.classAccessChecker()
+	if checker == nil {
 		return apierror.Internal("Class repository is not configured")
 	}
-	allowed, err := s.classRepo.IsTeacherOfClass(ctx, user, classID)
+	allowed, err := checker.IsTeacherOfClass(ctx, user, cleanClassID)
 	if err != nil {
 		return err
 	}
 	if !allowed {
+		s.recordForbiddenAudit(ctx, user, "parent_conference.teacher_class_access_denied", "class", cleanClassID)
 		return apierror.Forbidden("FORBIDDEN", "You do not have permission to manage conferences for this class")
 	}
 	return nil
@@ -413,7 +510,7 @@ func (s *ParentConferenceService) PreviewSlotsAndConflicts(
 	if err != nil {
 		return nil, err
 	}
-	tz := s.repo.GetSchoolTimezone(ctx, user.SchoolID)
+	tz := s.conferenceStore().GetSchoolTimezone(ctx, user.SchoolID)
 	_, loc := repository.ResolveTimezone(tz)
 
 	slots, err := GenerateConferenceSlots(req.EventDate, req.StartTime, req.EndTime, req.SlotDurationMinutes, req.SlotCapacity, loc)
@@ -488,7 +585,7 @@ func (s *ParentConferenceService) CreateEvent(
 	if err != nil {
 		return nil, err
 	}
-	tz := s.repo.GetSchoolTimezone(ctx, user.SchoolID)
+	tz := s.conferenceStore().GetSchoolTimezone(ctx, user.SchoolID)
 	_, loc := repository.ResolveTimezone(tz)
 
 	genSlots, err := GenerateConferenceSlots(req.EventDate, req.StartTime, req.EndTime, req.SlotDurationMinutes, capacity, loc)
@@ -517,7 +614,8 @@ func (s *ParentConferenceService) CreateEvent(
 		})
 	}
 
-	ev, err := s.repo.CreateEventWithSlots(ctx, repository.ParentConferenceEventInsert{
+	store := s.conferenceStore()
+	ev, err := store.CreateEventWithSlots(ctx, repository.ParentConferenceEventInsert{
 		ID:                  eventID,
 		SchoolID:            user.SchoolID,
 		ClassID:             req.ClassID,
@@ -540,8 +638,24 @@ func (s *ParentConferenceService) CreateEvent(
 		return nil, err
 	}
 
+	s.recordAudit(ctx, user, "parent_conference.event.create", "parent_conference_event", ev.ID, nil, map[string]any{
+		"classId":             ev.ClassID,
+		"title":               ev.Title,
+		"eventType":           ev.EventType,
+		"eventDate":           ev.EventDate,
+		"startTime":           ev.StartTime,
+		"endTime":             ev.EndTime,
+		"slotDurationMinutes": ev.SlotDurationMinutes,
+		"slotCapacity":        ev.SlotCapacity,
+		"slotCount":           len(slotInserts),
+		"location":            ev.Location,
+		"meetingLink":         ev.MeetingLink,
+		"remindBeforeMinutes": ev.RemindBeforeMinutes,
+		"conflictCount":       len(conflicts),
+	})
+
 	// 向班级关联家长推送带子女绑定与直达预约入口的站内通知
-	if pairs, err := s.repo.ListClassLinkedParentStudents(ctx, user.SchoolID, req.ClassID); err == nil && len(pairs) > 0 && s.dispatchNotifs != nil {
+	if pairs, err := store.ListClassLinkedParentStudents(ctx, user.SchoolID, req.ClassID); err == nil && len(pairs) > 0 && s.dispatchNotifs != nil {
 		notifs := buildConferencePublishedNotifications(user.SchoolID, ev, len(slotInserts), pairs)
 		s.dispatchNotifs(ctx, notifs)
 	}
@@ -562,7 +676,7 @@ func (s *ParentConferenceService) ListTeacherEvents(ctx context.Context, user *a
 			return nil, err
 		}
 	}
-	return s.repo.ListTeacherEvents(ctx, user.SchoolID, user.ID, strings.TrimSpace(classID), user.Role == "admin")
+	return s.conferenceStore().ListTeacherEvents(ctx, user.SchoolID, user.ID, strings.TrimSpace(classID), user.Role == "admin")
 }
 
 // GetTeacherEventDetail 查询单个活动的分档、已预约与未预约名单。
@@ -571,14 +685,14 @@ func (s *ParentConferenceService) GetTeacherEventDetail(ctx context.Context, use
 	if err != nil {
 		return nil, err
 	}
-	return s.repo.GetEventDetailForTeacher(ctx, user.SchoolID, ev.ID)
+	return s.conferenceStore().GetEventDetailForTeacher(ctx, user.SchoolID, ev.ID)
 }
 
 func (s *ParentConferenceService) ensureTeacherEventAccess(ctx context.Context, user *auth.AuthUser, eventID string) (*repository.ParentConferenceEvent, error) {
 	if user == nil {
 		return nil, apierror.Unauthorized("UNAUTHORIZED", "Authentication required")
 	}
-	ev, err := s.repo.GetEventByID(ctx, user.SchoolID, strings.TrimSpace(eventID))
+	ev, err := s.conferenceStore().GetEventByID(ctx, user.SchoolID, strings.TrimSpace(eventID))
 	if err != nil {
 		return nil, err
 	}
@@ -586,8 +700,17 @@ func (s *ParentConferenceService) ensureTeacherEventAccess(ctx context.Context, 
 		return nil, apierror.NotFound("NOT_FOUND", "Conference event not found")
 	}
 	if user.Role != "admin" && ev.TeacherUserID != user.ID {
-		if err := s.ensureTeacherClassAccess(ctx, user, ev.ClassID); err != nil {
+		checker := s.classAccessChecker()
+		if checker == nil {
+			return nil, apierror.Internal("Class repository is not configured")
+		}
+		allowed, err := checker.IsTeacherOfClass(ctx, user, ev.ClassID)
+		if err != nil {
 			return nil, err
+		}
+		if !allowed {
+			s.recordForbiddenAudit(ctx, user, "parent_conference.teacher_event_access_denied", "parent_conference_event", ev.ID)
+			return nil, apierror.Forbidden("FORBIDDEN", "You do not have permission to manage conferences for this class")
 		}
 	}
 	return ev, nil
@@ -603,6 +726,16 @@ func (s *ParentConferenceService) UpdateEvent(
 	ev, err := s.ensureTeacherEventAccess(ctx, user, eventID)
 	if err != nil {
 		return nil, err
+	}
+	beforeSnapshot := map[string]any{
+		"classId":             ev.ClassID,
+		"title":               ev.Title,
+		"description":         ev.Description,
+		"location":            ev.Location,
+		"meetingLink":         ev.MeetingLink,
+		"status":              ev.Status,
+		"changeDeadlineAt":    ev.ChangeDeadlineAt,
+		"remindBeforeMinutes": ev.RemindBeforeMinutes,
 	}
 	var patch repository.ParentConferenceEventUpdate
 	if req.Title != nil {
@@ -655,7 +788,23 @@ func (s *ParentConferenceService) UpdateEvent(
 			patch.ChangeDeadlineAt = &ptr
 		}
 	}
-	return s.repo.UpdateEvent(ctx, user.SchoolID, ev.ID, patch)
+	updated, err := s.conferenceStore().UpdateEvent(ctx, user.SchoolID, ev.ID, patch)
+	if err != nil {
+		return nil, err
+	}
+	if updated != nil {
+		s.recordAudit(ctx, user, "parent_conference.event.update", "parent_conference_event", updated.ID, beforeSnapshot, map[string]any{
+			"classId":             updated.ClassID,
+			"title":               updated.Title,
+			"description":         updated.Description,
+			"location":            updated.Location,
+			"meetingLink":         updated.MeetingLink,
+			"status":              updated.Status,
+			"changeDeadlineAt":    updated.ChangeDeadlineAt,
+			"remindBeforeMinutes": updated.RemindBeforeMinutes,
+		})
+	}
+	return updated, nil
 }
 
 // CancelSlot 教师取消单个时段，并自动向受影响的已预约家长发送改约通知。
@@ -668,11 +817,20 @@ func (s *ParentConferenceService) CancelSlot(
 	if err != nil {
 		return nil, err
 	}
+	cleanSlotID := strings.TrimSpace(slotID)
 	cleanReason := strings.TrimSpace(reason)
-	affected, err := s.repo.CancelSlot(ctx, user.SchoolID, ev.ID, strings.TrimSpace(slotID), cleanReason)
+	affected, err := s.conferenceStore().CancelSlot(ctx, user.SchoolID, ev.ID, cleanSlotID, cleanReason)
 	if err != nil {
 		return nil, err
 	}
+
+	s.recordAudit(ctx, user, "parent_conference.slot.cancel", "parent_conference_slot", cleanSlotID, nil, map[string]any{
+		"eventId":       ev.ID,
+		"classId":       ev.ClassID,
+		"slotId":        cleanSlotID,
+		"reason":        cleanReason,
+		"affectedCount": len(affected),
+	})
 
 	if len(affected) > 0 && s.dispatchNotifs != nil {
 		notifs := buildConferenceSlotCancelledNotifications(user.SchoolID, ev, affected, cleanReason)
@@ -712,7 +870,8 @@ func (s *ParentConferenceService) RemindUnbookedParents(ctx context.Context, use
 		}
 	}
 
-	detail, err := s.repo.GetEventDetailForTeacher(ctx, user.SchoolID, ev.ID)
+	store := s.conferenceStore()
+	detail, err := store.GetEventDetailForTeacher(ctx, user.SchoolID, ev.ID)
 	if err != nil || detail == nil {
 		return nil, err
 	}
@@ -737,9 +896,17 @@ func (s *ParentConferenceService) RemindUnbookedParents(ctx context.Context, use
 		}, nil
 	}
 
-	if err := s.repo.MarkEventLastReminded(ctx, user.SchoolID, ev.ID, now); err != nil {
+	if err := store.MarkEventLastReminded(ctx, user.SchoolID, ev.ID, now); err != nil {
 		return nil, err
 	}
+
+	s.recordAudit(ctx, user, "parent_conference.remind_unbooked", "parent_conference_event", ev.ID, nil, map[string]any{
+		"eventId":           ev.ID,
+		"classId":           ev.ClassID,
+		"remindedCount":     len(targetParentIDs),
+		"remindedParentIds": targetParentIDs,
+		"lastRemindedAt":    repository.FormatISO(now),
+	})
 
 	if s.dispatchNotifs != nil {
 		notifs := buildConferenceUnbookedReminderNotifications(user.SchoolID, ev, targetParentIDs, parentStudentMap)
@@ -762,21 +929,24 @@ func (s *ParentConferenceService) ListParentEvents(
 	user *auth.AuthUser,
 	studentID string,
 ) ([]repository.ParentConferenceEventView, error) {
+	sid := strings.TrimSpace(studentID)
 	if user == nil || user.Role != "parent" {
+		s.recordForbiddenAudit(ctx, user, "parent_conference.parent_list_denied", "student", sid)
 		return nil, apierror.Forbidden("FORBIDDEN", "Parent account required")
 	}
-	sid := strings.TrimSpace(studentID)
 	if sid == "" {
 		return nil, apierror.BadRequest("MISSING_STUDENT_ID", "studentId is required")
 	}
-	linked, err := s.repo.IsParentLinkedToStudent(ctx, user.SchoolID, user.ID, sid)
+	store := s.conferenceStore()
+	linked, err := store.IsParentLinkedToStudent(ctx, user.SchoolID, user.ID, sid)
 	if err != nil {
 		return nil, err
 	}
 	if !linked {
+		s.recordForbiddenAudit(ctx, user, "parent_conference.parent_idor_denied", "student", sid)
 		return nil, apierror.Forbidden("FORBIDDEN", "You are not linked to this student")
 	}
-	return s.repo.ListParentEventsForChild(ctx, user.SchoolID, user.ID, sid, s.now())
+	return store.ListParentEventsForChild(ctx, user.SchoolID, user.ID, sid, s.now())
 }
 
 // BookSlot 家长为绑定的孩子原子抢约指定时段。
@@ -786,10 +956,11 @@ func (s *ParentConferenceService) BookSlot(
 	eventID string,
 	req ParentBookSlotRequest,
 ) (*repository.ParentConferenceMyBooking, error) {
+	eid := strings.TrimSpace(eventID)
 	if user == nil || user.Role != "parent" {
+		s.recordForbiddenAudit(ctx, user, "parent_conference.booking_denied", "parent_conference_event", eid)
 		return nil, apierror.Forbidden("FORBIDDEN", "Parent account required")
 	}
-	eid := strings.TrimSpace(eventID)
 	slotID := strings.TrimSpace(req.SlotID)
 	studentID := strings.TrimSpace(req.StudentID)
 	if eid == "" || slotID == "" || studentID == "" {
@@ -800,7 +971,8 @@ func (s *ParentConferenceService) BookSlot(
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "note must be at most 300 characters")
 	}
 
-	ev, err := s.repo.GetEventByID(ctx, user.SchoolID, eid)
+	store := s.conferenceStore()
+	ev, err := store.GetEventByID(ctx, user.SchoolID, eid)
 	if err != nil {
 		return nil, err
 	}
@@ -809,15 +981,31 @@ func (s *ParentConferenceService) BookSlot(
 	}
 
 	// 严格校验 parent_student_links 绑定关系 + 学生位于目标班级
-	linkedInClass, err := s.repo.IsParentLinkedToStudentInClass(ctx, user.SchoolID, user.ID, studentID, ev.ClassID)
+	linkedInClass, err := store.IsParentLinkedToStudentInClass(ctx, user.SchoolID, user.ID, studentID, ev.ClassID)
 	if err != nil {
 		return nil, err
 	}
 	if !linkedInClass {
+		s.recordForbiddenAudit(ctx, user, "parent_conference.booking_idor_denied", "parent_conference_event", eid)
 		return nil, apierror.Forbidden("FORBIDDEN", "You are not linked to a student enrolled in this class")
 	}
 
-	return s.repo.BookSlotAtomic(ctx, user.SchoolID, eid, slotID, studentID, user.ID, note, s.now())
+	booking, err := store.BookSlotAtomic(ctx, user.SchoolID, eid, slotID, studentID, user.ID, note, s.now())
+	if err != nil {
+		return nil, err
+	}
+	if booking != nil {
+		s.recordAudit(ctx, user, "parent_conference.booking.create", "parent_conference_booking", booking.ID, nil, map[string]any{
+			"eventId":   eid,
+			"classId":   ev.ClassID,
+			"slotId":    booking.SlotID,
+			"studentId": booking.StudentID,
+			"status":    booking.Status,
+			"startTime": booking.StartTime,
+			"endTime":   booking.EndTime,
+		})
+	}
+	return booking, nil
 }
 
 // RescheduleBooking 家长在截止时间前将已约时段原子改约至新时段。
@@ -827,10 +1015,11 @@ func (s *ParentConferenceService) RescheduleBooking(
 	bookingID string,
 	req ParentRescheduleBookingRequest,
 ) (*repository.ParentConferenceMyBooking, error) {
+	bid := strings.TrimSpace(bookingID)
 	if user == nil || user.Role != "parent" {
+		s.recordForbiddenAudit(ctx, user, "parent_conference.booking_reschedule_denied", "parent_conference_booking", bid)
 		return nil, apierror.Forbidden("FORBIDDEN", "Parent account required")
 	}
-	bid := strings.TrimSpace(bookingID)
 	if bid == "" {
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "bookingId is required")
 	}
@@ -842,19 +1031,42 @@ func (s *ParentConferenceService) RescheduleBooking(
 		}
 		notePtr = &clean
 	}
-	return s.repo.RescheduleBookingAtomic(ctx, user.SchoolID, bid, strings.TrimSpace(req.NewSlotID), user.ID, notePtr, s.now())
+	newSlotID := strings.TrimSpace(req.NewSlotID)
+	booking, err := s.conferenceStore().RescheduleBookingAtomic(ctx, user.SchoolID, bid, newSlotID, user.ID, notePtr, s.now())
+	if err != nil {
+		return nil, err
+	}
+	if booking != nil {
+		s.recordAudit(ctx, user, "parent_conference.booking.reschedule", "parent_conference_booking", bid, nil, map[string]any{
+			"eventId":   booking.EventID,
+			"newSlotId": booking.SlotID,
+			"studentId": booking.StudentID,
+			"status":    booking.Status,
+			"startTime": booking.StartTime,
+			"endTime":   booking.EndTime,
+		})
+	}
+	return booking, nil
 }
 
 // CancelBooking 家长在截止时间前取消已预约时段。
 func (s *ParentConferenceService) CancelBooking(ctx context.Context, user *auth.AuthUser, bookingID string) error {
+	bid := strings.TrimSpace(bookingID)
 	if user == nil || user.Role != "parent" {
+		s.recordForbiddenAudit(ctx, user, "parent_conference.booking_cancel_denied", "parent_conference_booking", bid)
 		return apierror.Forbidden("FORBIDDEN", "Parent account required")
 	}
-	bid := strings.TrimSpace(bookingID)
 	if bid == "" {
 		return apierror.BadRequest("VALIDATION_ERROR", "bookingId is required")
 	}
-	return s.repo.CancelBookingAtomic(ctx, user.SchoolID, bid, user.ID, s.now())
+	if err := s.conferenceStore().CancelBookingAtomic(ctx, user.SchoolID, bid, user.ID, s.now()); err != nil {
+		return err
+	}
+	s.recordAudit(ctx, user, "parent_conference.booking.cancel", "parent_conference_booking", bid, nil, map[string]any{
+		"bookingId": bid,
+		"status":    "cancelled",
+	})
+	return nil
 }
 
 // ==================== 会前自动提醒后台调度 ====================
