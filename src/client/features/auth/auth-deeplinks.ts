@@ -46,6 +46,7 @@ export type AuthEntryDeepLink =
   | { kind: "activate"; token: string; cleanedUrl: string | null }
   | { kind: "reset"; token: string; cleanedUrl: string | null }
   | { kind: "claim"; joinCode: string; studentNo: string }
+  | { kind: "class-join"; joinCode: string }
   | { kind: "parent-link"; linkCode: string }
   | { kind: "default" };
 
@@ -54,11 +55,13 @@ export type AuthEntryDeepLink =
  * 1. Teacher activation token (`#activateToken=` / `#token=`)
  * 2. Password reset token (`#resetToken=`)
  * 3. Student claim QR deep link (`?tab=claim&joinCode=...&studentNo=...`)
- * 4. Parent bind code lock (`?linkCode=` or sessionStorage)
+ * 4. Student class invite deep link (`?joinCode=` or sessionStorage)
+ * 5. Parent bind code lock (`?linkCode=` or sessionStorage)
  */
 export function resolveAuthEntryDeepLink(
   loc: { href: string; hash?: string; search?: string },
   storedParentLinkCode?: string | null,
+  storedJoinCode?: string | null,
 ): AuthEntryDeepLink {
   const activationToken = extractTeacherActivationTokenFromLocation(loc);
   if (activationToken) {
@@ -85,6 +88,18 @@ export function resolveAuthEntryDeepLink(
       joinCode: claimLink.joinCode,
       studentNo: claimLink.studentNo,
     };
+  }
+
+  const urlJoinCode = claimLink.joinCode;
+  const effectiveJoinCode = urlJoinCode || (storedJoinCode ?? "").trim().toUpperCase();
+  if (effectiveJoinCode) {
+    const lock = resolveAuthDeepLinkLock(effectiveJoinCode, null);
+    if (lock.kind === "join" && lock.code) {
+      return {
+        kind: "class-join",
+        joinCode: lock.code.toUpperCase(),
+      };
+    }
   }
 
   if (storedParentLinkCode) {

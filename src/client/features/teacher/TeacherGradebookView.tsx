@@ -23,6 +23,7 @@ import {
   Flame,
   LayoutGrid,
   Loader2,
+  Mail,
   MoreVertical,
   RotateCcw,
   Search,
@@ -142,6 +143,12 @@ const LazyGradebookDistributionChart = lazy(() => import("./GradebookDistributio
 const LazyTermReportCardDrawer = lazy(() =>
   import("./TermReportCardDrawer").then((mod) => ({ default: mod.TermReportCardDrawer })),
 );
+const LazyGradebookBatchMessageDialog = lazy(() =>
+  import("./GradebookBatchMessageDialog").then((mod) => ({
+    default: mod.GradebookBatchMessageDialog,
+  })),
+);
+import type { GradebookMessageCondition } from "./gradebook-batch-messaging";
 
 export interface TeacherGradebookViewProps {
   classes: SchoolClassSummary[];
@@ -1516,6 +1523,10 @@ export function TeacherGradebookView({
     null,
   );
   const [singleReleasing, setSingleReleasing] = useState(false);
+  const [batchMessageTrigger, setBatchMessageTrigger] = useState<{
+    condition: GradebookMessageCondition;
+    assignmentId: string | null;
+  } | null>(null);
 
   const gradebookRef = useRef<GradebookResponse | null>(null);
   const visibleStudentsRef = useRef<GradebookStudentRow[]>([]);
@@ -2713,6 +2724,26 @@ export function TeacherGradebookView({
                     {opt.label}
                   </Button>
                 ))}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={statusFilter !== "all" || searchQuery.trim().length > 0 ? "default" : "outline"}
+                  disabled={visibleStudents.length === 0}
+                  data-testid="gradebook-notify-filtered-btn"
+                  onClick={() =>
+                    setBatchMessageTrigger({
+                      condition: "filtered_roster",
+                      assignmentId: gradebook.assignments[0]?.id ?? null,
+                    })
+                  }
+                  className="min-h-9 gap-1 px-2.5 text-xs sm:min-h-0 sm:h-7"
+                >
+                  <Mail className="size-3.5" />
+                  <span>通知当前筛选名单</span>
+                  {visibleStudents.length > 0 ? (
+                    <span className="tabular-nums">({visibleStudents.length})</span>
+                  ) : null}
+                </Button>
               </div>
             </div>
 
@@ -3076,6 +3107,19 @@ export function TeacherGradebookView({
                               </DropdownMenuItem>
                               <DropdownMenuSeparator />
                               <DropdownMenuItem
+                                data-testid={`gradebook-notify-col-${asg.id}`}
+                                onSelect={() =>
+                                  setBatchMessageTrigger({
+                                    condition: "missing",
+                                    assignmentId: asg.id,
+                                  })
+                                }
+                              >
+                                <Mail className="size-3.5" />
+                                <span>按条件通知学生/家长...</span>
+                              </DropdownMenuItem>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem
                                 disabled={draftCount <= 0}
                                 data-testid={`gradebook-release-col-${asg.id}`}
                                 onSelect={() => setSingleReleaseTarget(asg)}
@@ -3416,6 +3460,27 @@ export function TeacherGradebookView({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {activeClass?.id && gradebook && batchMessageTrigger ? (
+        <Suspense fallback={null}>
+          <LazyGradebookBatchMessageDialog
+            open={true}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) {
+                setBatchMessageTrigger(null);
+              }
+            }}
+            classId={activeClass.id}
+            className={gradebook.className || activeClass.className}
+            assignments={gradebook.assignments}
+            allStudents={gradebook.students}
+            filteredStudents={visibleStudents}
+            activeStatusFilter={statusFilter}
+            initialCondition={batchMessageTrigger.condition}
+            initialAssignmentId={batchMessageTrigger.assignmentId}
+          />
+        </Suspense>
+      ) : null}
 
       {activeClass?.id && reportCardDrawerOpen ? (
         <Suspense

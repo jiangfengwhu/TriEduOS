@@ -1,5 +1,8 @@
-import type { Locale } from "../../shared/types";
+import type { HomeSchoolThreadMessage, Locale } from "../../shared/types";
 import { getUploadRule, validateUploadFile } from "../../shared/upload-rules";
+
+const TRANSLATABLE_LETTER_RE = /[\u4e00-\u9fffA-Za-z]/;
+const AUTO_TRANSLATE_STORAGE_PREFIX = "trieduos.messaging.autoTranslate.";
 
 /**
  * Detects whether a message is predominantly Chinese ("zh-CN") or English ("en").
@@ -31,6 +34,53 @@ export function resolveDefaultTranslationTargetLocale(text: string, uiLocale: Lo
     return uiLocale;
   }
   return uiLocale === "zh-CN" ? "en" : "zh-CN";
+}
+
+/**
+ * Determines whether an incoming message should be automatically translated
+ * when the thread-level auto-translate toggle is enabled.
+ * Only returns true for non-self, non-recalled, non-blank messages whose
+ * detected source language differs from the current UI locale.
+ */
+export function shouldAutoTranslateMessage(
+  msg: Pick<HomeSchoolThreadMessage, "body" | "isRecalled">,
+  uiLocale: Locale,
+  isMine: boolean,
+): boolean {
+  if (isMine || msg.isRecalled) {
+    return false;
+  }
+  const trimmed = (msg.body ?? "").trim();
+  if (!trimmed || !TRANSLATABLE_LETTER_RE.test(trimmed)) {
+    return false;
+  }
+  return detectMessageSourceLocale(trimmed) !== uiLocale;
+}
+
+export function getAutoTranslateStorageKey(userId?: string | null): string {
+  const normalized = (userId ?? "").trim() || "default";
+  return `${AUTO_TRANSLATE_STORAGE_PREFIX}${normalized}`;
+}
+
+export function loadAutoTranslatePreference(userId?: string | null): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(getAutoTranslateStorageKey(userId)) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function saveAutoTranslatePreference(
+  userId: string | null | undefined,
+  enabled: boolean,
+): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(getAutoTranslateStorageKey(userId), enabled ? "1" : "0");
+  } catch {
+    // Ignore storage quota or private mode errors
+  }
 }
 
 /**

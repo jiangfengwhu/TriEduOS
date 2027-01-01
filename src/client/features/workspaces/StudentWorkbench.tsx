@@ -40,6 +40,10 @@ import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store"
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import { StudentOverviewView } from "@/features/student/StudentOverviewView";
 import {
+  clearPendingCodeFromBrowser,
+  readPendingJoinCodeFromStorage,
+} from "@/lib/invite-codes";
+import {
   collectActiveTimedQuizzes,
   deriveClockOffsetFromAssignments,
 } from "@/lib/timed-quiz-guard";
@@ -387,6 +391,9 @@ export function StudentWorkbench({
   const [viewExamBannerVisible, setViewExamBannerVisible] = useState(false);
   const [expiredDeadlineMs, setExpiredDeadlineMs] = useState<number | null>(null);
   const [joinClassOpen, setJoinClassOpen] = useState(false);
+  const [pendingJoinCode, setPendingJoinCode] = useState<string | null>(() =>
+    readPendingJoinCodeFromStorage(),
+  );
   const [activeSubjectToolId, setActiveSubjectToolId] = useState<string | null>(null);
   const [focusMode, setFocusMode] = useState<boolean>(() => readStudentFocusMode());
 
@@ -557,6 +564,25 @@ export function StudentWorkbench({
         : activeTab;
   const activeTabLabel = TAB_LABELS[normalizedTab] ?? "学习书桌";
   const examLocked = hasActiveTimedQuiz || (normalizedTab === "assignments" && viewExamLocked);
+
+  // 入班深链自动弹窗：检测到地址栏或 sessionStorage 暂存的 joinCode 时，在非限时测验锁定态自动拉起居中入班弹窗
+  useEffect(() => {
+    if (!pendingJoinCode || examLocked) return;
+    setJoinClassOpen(true);
+  }, [pendingJoinCode, examLocked]);
+
+  const handleJoinClassOpenChange = useCallback((nextOpen: boolean) => {
+    setJoinClassOpen(nextOpen);
+    if (!nextOpen) {
+      setPendingJoinCode((prev) => {
+        if (prev) {
+          clearPendingCodeFromBrowser("join");
+        }
+        return null;
+      });
+    }
+  }, []);
+
   const showWorkbenchExamBanner =
     examLocked && !(normalizedTab === "assignments" && viewExamBannerVisible);
 
@@ -1078,8 +1104,13 @@ export function StudentWorkbench({
       {/* 全局加入班级邀请码弹窗 */}
       <JoinClassDialog
         open={joinClassOpen}
-        onOpenChange={setJoinClassOpen}
-        onJoined={handleRefreshAll}
+        initialCode={pendingJoinCode}
+        onOpenChange={handleJoinClassOpenChange}
+        onJoined={() => {
+          clearPendingCodeFromBrowser("join");
+          setPendingJoinCode(null);
+          handleRefreshAll();
+        }}
       />
 
       {/* 全学科互动教具全宽居中工作区（限时测验锁定时禁止挂载） */}

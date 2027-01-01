@@ -12,6 +12,7 @@ import {
   MessageSquare,
   Plus,
   School,
+  ShieldCheck,
   Sparkles,
   Trash2,
 } from "lucide-react";
@@ -100,6 +101,11 @@ const TeacherMessagesView = lazy(() =>
 const TeacherSystemSettingsView = lazy(() =>
   import("@/features/teacher/TeacherSystemSettingsView").then((m) => ({
     default: m.TeacherSystemSettingsView,
+  })),
+);
+const TutorReviewGuardrailWorkspace = lazy(() =>
+  import("@/features/tutor-review/TutorReviewGuardrailWorkspace").then((m) => ({
+    default: m.TutorReviewGuardrailWorkspace,
   })),
 );
 
@@ -383,6 +389,7 @@ export function TeacherWorkbench({
   const [activeSubjectToolId, setActiveSubjectToolId] = useState<SubjectToolId | null>(null);
   const [recycleBinOpen, setRecycleBinOpen] = useState(false);
   const [recycleBinFilter, setRecycleBinFilter] = useState<RecycleBinFilterType>("all");
+  const [tutorReviewOpen, setTutorReviewOpen] = useState(false);
 
   const handleOpenSubjectToolFromCommand = useCallback((toolId: SubjectToolId) => {
     setToolkitSheetOpen(false);
@@ -785,6 +792,17 @@ export function TeacherWorkbench({
           handleOpenRecycleBin("all");
         },
       },
+      {
+        id: "action-tutor-review-guardrail",
+        label: "打开 AI 伴学审计与安全护栏",
+        description: "只读审阅班级学生 AI 助教对话、7 日卡点汇总并签收安全护栏告警",
+        keywords: ["tutor", "review", "guardrail", "safety", "ai", "伴学", "审计", "护栏", "安全", "告警"],
+        icon: <ShieldCheck className="size-4 text-ink-you" />,
+        shortcut: "护栏审计",
+        onSelect: () => {
+          setTutorReviewOpen(true);
+        },
+      },
     ];
 
     const filteredQuickActions = rawQuickActionItems.filter((item) =>
@@ -972,19 +990,34 @@ export function TeacherWorkbench({
             onSelectClassId={setSelectedClassId}
             middle={assignmentsGradebookSwitcher}
             extra={
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                data-testid="teacher-toolkit-trigger"
-                className="min-h-9 gap-1.5 px-2.5 text-xs sm:min-h-0 sm:h-8"
-                aria-label="课堂工具箱"
-                onClick={() => setToolkitSheetOpen(true)}
-              >
-                <Sparkles className="size-3.5 shrink-0" />
-                <span className="hidden sm:inline">课堂工具箱</span>
-                <span className="sm:hidden">工具</span>
-              </Button>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="teacher-tutor-review-trigger"
+                  className="min-h-9 gap-1.5 px-2.5 text-xs sm:min-h-0 sm:h-8"
+                  aria-label="AI 伴学审计与安全护栏"
+                  onClick={() => setTutorReviewOpen(true)}
+                >
+                  <ShieldCheck className="size-3.5 shrink-0 text-blue" />
+                  <span className="hidden sm:inline">AI 伴学审计</span>
+                  <span className="sm:hidden">审计</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  data-testid="teacher-toolkit-trigger"
+                  className="min-h-9 gap-1.5 px-2.5 text-xs sm:min-h-0 sm:h-8"
+                  aria-label="课堂工具箱"
+                  onClick={() => setToolkitSheetOpen(true)}
+                >
+                  <Sparkles className="size-3.5 shrink-0" />
+                  <span className="hidden sm:inline">课堂工具箱</span>
+                  <span className="sm:hidden">工具</span>
+                </Button>
+              </div>
             }
           />
         </div>
@@ -1226,6 +1259,27 @@ export function TeacherWorkbench({
             active={recycleBinOpen}
             canPurgeExpired={isAdmin}
             onRestored={onRefreshWorkspace}
+          />
+        </Suspense>
+      </WorkspacePageView>
+
+      {/* 全局唯一 AI 伴学审计与安全护栏主工作区二级视图 */}
+      <WorkspacePageView
+        open={tutorReviewOpen}
+        onClose={() => setTutorReviewOpen(false)}
+        subviewId="tutor-review"
+        testId="teacher-tutor-review-workspace"
+        breadcrumbLabel="AI 伴学审计与护栏"
+        title="AI 伴学审计与安全护栏"
+        description="只读审阅授课班级学生的 AI 助教对话记录、高频卡点知识点，并及时签收安全护栏告警。"
+        icon={<ShieldCheck className="size-5 text-blue" />}
+      >
+        <Suspense fallback={<TeacherViewFallback />}>
+          <TutorReviewGuardrailWorkspace
+            role="teacher"
+            classes={classes}
+            selectedClassId={effectiveClassId}
+            onSelectClassId={setSelectedClassId}
           />
         </Suspense>
       </WorkspacePageView>

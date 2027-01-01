@@ -1866,7 +1866,39 @@ func (s *CommunicationService) SendDirectMessage(ctx context.Context, sender *au
 		return repository.HomeSchoolThreadMessage{}, apierror.Forbidden("FORBIDDEN", "Not authorized to message this user")
 	}
 
-	return s.repo.InsertMessage(ctx, sender, nil, studentIDPtr, recipientID, subject, body, nil, nil, nil, nil)
+	msg, err := s.repo.InsertMessage(ctx, sender, nil, studentIDPtr, recipientID, subject, body, nil, nil, nil, nil)
+	if err != nil {
+		return repository.HomeSchoolThreadMessage{}, err
+	}
+	if recipient.Role == "student" && s.repo.Pool() != nil {
+		msgID := msg.ID
+		senderNameEn := strings.TrimSpace(sender.DisplayNameEn)
+		if senderNameEn == "" {
+			senderNameEn = sender.DisplayName
+		}
+		notifTitle := subject
+		if notifTitle == "" {
+			notifTitle = "教师通知：" + sender.DisplayName
+		}
+		notifTitleEn := subject
+		if notifTitleEn == "" {
+			notifTitleEn = "Teacher Notice: " + senderNameEn
+		}
+		repository.DispatchNotifications(ctx, s.repo.Pool(), []repository.NotificationInput{{
+			SchoolID:       sender.SchoolID,
+			UserID:         recipientID,
+			Role:           "student",
+			Category:       "assignment",
+			Severity:       "info",
+			Title:          notifTitle,
+			TitleEn:        notifTitleEn,
+			Body:           body,
+			BodyEn:         body,
+			TargetView:     "assignments",
+			TargetEntityID: &msgID,
+		}})
+	}
+	return msg, nil
 }
 
 func (s *CommunicationService) isTeacherOfStudentInSchool(ctx context.Context, schoolID, teacherID, studentID string) (bool, error) {
