@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18nNamespace } from "@/i18n/context";
 import {
   AlertTriangle,
@@ -8,7 +8,6 @@ import {
   CheckCircle2,
   Clock,
   CreditCard,
-  ExternalLink,
   FileText,
   Printer,
   Receipt,
@@ -93,6 +92,12 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { formatShortMonthDayTime } from "@/lib/datetime";
+
+const LazyInAppWebPreviewDialog = lazy(() =>
+  import("@/features/shared/InAppWebPreviewDialog").then((m) => ({
+    default: m.InAppWebPreviewDialog,
+  })),
+);
 
 export type SchoolGovernancePanelSection = "all" | "plans" | "expansions";
 
@@ -322,14 +327,17 @@ export function SchoolPlanAndQuotaPanel({
   const [serverPreview, setServerPreview] = useState<SchoolOrderPreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
 
-  // Hosted checkout polling banner state
+  // Hosted checkout polling banner & in-app checkout modal state
+  const [checkoutPreviewOpen, setCheckoutPreviewOpen] = useState(false);
   const [pollingOrder, setPollingOrder] = useState<{
     orderId: string;
     orderNo: string;
+    planName?: string;
     checkoutUrl?: string;
     isSandbox: boolean;
   } | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const terminalHandledOrderRef = useRef<string | null>(null);
 
   // Scheduled period-end downgrade / cancel dialog state
   const [scheduleDialogOpen, setScheduleDialogOpen] = useState(false);
@@ -509,10 +517,41 @@ export function SchoolPlanAndQuotaPanel({
   const onlineCheckoutEnabled = gatewayMeta ? gatewayMeta.onlineCheckoutEnabled : true;
   const isSandboxGateway = gatewayMeta ? gatewayMeta.isSandbox : false;
 
+  const syncOrderStatusOnce = useCallback(
+    async (orderId: string) => {
+      try {
+        const res = await fetchAdminBillingOrder(orderId);
+        if (res.order.status === "paid") {
+          if (terminalHandledOrderRef.current === orderId) return;
+          terminalHandledOrderRef.current = orderId;
+          stopPolling();
+          setPollingOrder(null);
+          setCheckoutPreviewOpen(false);
+          toast.success(`订单 ${res.order.orderNo} 已通过支付网关回调确认并实时生效`);
+          await loadData();
+          await onRefreshParent();
+        } else if (res.order.status === "cancelled" || res.order.status === "refunded") {
+          if (terminalHandledOrderRef.current === orderId) return;
+          terminalHandledOrderRef.current = orderId;
+          stopPolling();
+          setPollingOrder(null);
+          setCheckoutPreviewOpen(false);
+          await loadData();
+        }
+      } catch {
+        // 忽略单次轮询网络抖动
+      }
+    },
+    [loadData, onRefreshParent, stopPolling],
+  );
+
   const startOrderPolling = useCallback(
-    (orderId: string, orderNo: string, checkoutUrl?: string) => {
+    (orderId: string, orderNo: string, checkoutUrl?: string, planName?: string) => {
       stopPolling();
-      setPollingOrder({ orderId, orderNo, checkoutUrl, isSandbox: false });
+      if (terminalHandledOrderRef.current === orderId) {
+        terminalHandledOrderRef.current = null;
+      }
+      setPollingOrder({ orderId, orderNo, planName, checkoutUrl, isSandbox: false });
       let attempts = 0;
       pollTimerRef.current = setInterval(() => {
         attempts += 1;
@@ -520,26 +559,10 @@ export function SchoolPlanAndQuotaPanel({
           stopPolling();
           return;
         }
-        void fetchAdminBillingOrder(orderId)
-          .then(async (res) => {
-            if (res.order.status === "paid") {
-              stopPolling();
-              setPollingOrder(null);
-              toast.success(`订单 ${res.order.orderNo} 已通过支付网关回调确认并实时生效`);
-              await loadData();
-              await onRefreshParent();
-            } else if (res.order.status === "cancelled" || res.order.status === "refunded") {
-              stopPolling();
-              setPollingOrder(null);
-              await loadData();
-            }
-          })
-          .catch(() => {
-            // 忽略单次轮询网络抖动
-          });
+        void syncOrderStatusOnce(orderId);
       }, 3000);
     },
-    [loadData, onRefreshParent, stopPolling],
+    [stopPolling, syncOrderStatusOnce],
   );
 
   const openCheckoutForTier = (tier: SchoolPlanPricingTier | null) => {
@@ -581,18 +604,32 @@ export function SchoolPlanAndQuotaPanel({
           setPollingOrder({
             orderId: res.order.id,
             orderNo: res.order.orderNo,
+            planName: res.order.planName || selectedTier.planName,
             checkoutUrl,
             isSandbox: true,
           });
+          setCheckoutPreviewOpen(false);
           toast.info(
             `已创建待支付订单 ${res.order.orderNo}（沙盒测试通道），请点击「沙盒支付确认」模拟 Webhook 激活。`,
           );
         } else if (checkoutUrl) {
-          window.open(checkoutUrl, "_blank", "noopener,noreferrer");
-          startOrderPolling(res.order.id, res.order.orderNo, checkoutUrl);
-          toast.info(`已打开托管收银台，完成支付后系统将自动同步订单 ${res.order.orderNo} 状态。`);
+          startOrderPolling(
+            res.order.id,
+            res.order.orderNo,
+            checkoutUrl,
+            res.order.planName || selectedTier.planName,
+          );
+          setCheckoutPreviewOpen(true);
+          toast.info(
+            `已在站内收银台打开订单 ${res.order.orderNo}，完成支付后系统将自动同步状态。`,
+          );
         } else {
-          startOrderPolling(res.order.id, res.order.orderNo);
+          startOrderPolling(
+            res.order.id,
+            res.order.orderNo,
+            undefined,
+            res.order.planName || selectedTier.planName,
+          );
           toast.info(`订单 ${res.order.orderNo} 已创建，等待支付网关回调确认。`);
         }
       } else {
@@ -619,8 +656,10 @@ export function SchoolPlanAndQuotaPanel({
     setBusyOrderId(order.id);
     try {
       await completeAdminOnlineOrder(order.id);
+      terminalHandledOrderRef.current = order.id;
       stopPolling();
       setPollingOrder(null);
+      setCheckoutPreviewOpen(false);
       toast.success(`订单 ${order.orderNo} 已完成支付并激活学校套餐`);
       await loadData();
       await onRefreshParent();
@@ -637,8 +676,10 @@ export function SchoolPlanAndQuotaPanel({
     try {
       await cancelAdminBillingOrder(order.id, "管理员主动取消未支付订单");
       if (pollingOrder?.orderId === order.id) {
+        terminalHandledOrderRef.current = order.id;
         stopPolling();
         setPollingOrder(null);
+        setCheckoutPreviewOpen(false);
       }
       toast.success(`订单 ${order.orderNo} 已取消`);
       await loadData();
@@ -1140,11 +1181,20 @@ export function SchoolPlanAndQuotaPanel({
                       type="button"
                       size="sm"
                       variant="outline"
-                      onClick={() =>
-                        window.open(pollingOrder.checkoutUrl, "_blank", "noopener,noreferrer")
-                      }
+                      data-testid="reopen-school-checkout-btn"
+                      onClick={() => {
+                        if (!pollTimerRef.current) {
+                          startOrderPolling(
+                            pollingOrder.orderId,
+                            pollingOrder.orderNo,
+                            pollingOrder.checkoutUrl,
+                            pollingOrder.planName,
+                          );
+                        }
+                        setCheckoutPreviewOpen(true);
+                      }}
                     >
-                      <ExternalLink className="size-3.5" />
+                      <CreditCard className="size-3.5" />
                       <span>{tn("plan.reopenCheckout", "重新打开收银台")}</span>
                     </Button>
                   ) : null}
@@ -1532,15 +1582,16 @@ export function SchoolPlanAndQuotaPanel({
                                     disabled={busy}
                                     data-testid={`open-checkout-url-btn-${order.id}`}
                                     onClick={() => {
-                                      window.open(
+                                      startOrderPolling(
+                                        order.id,
+                                        order.orderNo,
                                         order.checkoutUrl,
-                                        "_blank",
-                                        "noopener,noreferrer",
+                                        order.planName,
                                       );
-                                      startOrderPolling(order.id, order.orderNo, order.checkoutUrl);
+                                      setCheckoutPreviewOpen(true);
                                     }}
                                   >
-                                    <ExternalLink className="size-3.5" />
+                                    <CreditCard className="size-3.5" />
                                     <span>前往收银台</span>
                                   </Button>
                                 ) : null
@@ -2222,6 +2273,29 @@ export function SchoolPlanAndQuotaPanel({
             </DialogContent>
           </Dialog>
         </>
+      ) : null}
+
+      {checkoutPreviewOpen && pollingOrder?.checkoutUrl && !pollingOrder.isSandbox ? (
+        <Suspense fallback={null}>
+          <LazyInAppWebPreviewDialog
+            open={checkoutPreviewOpen}
+            onOpenChange={(nextOpen) => {
+              setCheckoutPreviewOpen(nextOpen);
+              if (!nextOpen) {
+                void syncOrderStatusOnce(pollingOrder.orderId);
+              }
+            }}
+            url={pollingOrder.checkoutUrl}
+            title={
+              pollingOrder.planName
+                ? `学校套餐收银台 · ${pollingOrder.planName}`
+                : "学校套餐站内收银台"
+            }
+            subtitle={`订单号 ${pollingOrder.orderNo}`}
+            mode="checkout"
+            testId="school-plan-checkout-dialog"
+          />
+        </Suspense>
       ) : null}
     </div>
   );
