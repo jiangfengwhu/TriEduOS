@@ -3162,6 +3162,7 @@ export function TeacherAssignmentsView({
                 size="xs"
                 variant={assignmentViewMode === "list" ? "default" : "ghost"}
                 onClick={() => setAssignmentViewMode("list")}
+                className="min-h-9 px-2.5 sm:min-h-0"
                 data-testid="teacher-assignments-mode-list"
               >
                 <List className="size-3.5" />
@@ -3172,6 +3173,7 @@ export function TeacherAssignmentsView({
                 size="xs"
                 variant={assignmentViewMode === "calendar" ? "default" : "ghost"}
                 onClick={() => setAssignmentViewMode("calendar")}
+                className="min-h-9 px-2.5 sm:min-h-0"
                 data-testid="teacher-assignments-mode-calendar"
               >
                 <CalendarDays className="size-3.5" />
@@ -3201,7 +3203,7 @@ export function TeacherAssignmentsView({
                     variant={statusFilter === item.value ? "default" : "ghost"}
                     aria-pressed={statusFilter === item.value}
                     onClick={() => setStatusFilter(item.value)}
-                    className="h-7 px-2.5 text-xs"
+                    className="min-h-9 px-2.5 text-xs sm:min-h-0 sm:h-7"
                   >
                     {item.label}
                   </Button>

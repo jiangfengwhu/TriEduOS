@@ -24,6 +24,7 @@ import {
   Loader2,
   Mail,
   MessageSquare,
+  MoreHorizontal,
   Pencil,
   Plus,
   Printer,
@@ -129,12 +130,19 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { IndexCard, IndexCardContent, IndexCardFooter, IndexCardHeader, IndexCardTitle } from "@/components/ui/index-card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   Select,
@@ -393,6 +401,16 @@ export const RosterStudentRow = memo(function RosterStudentRow({
 }: RosterStudentRowProps) {
   const linkedParents = stu.linkedParents ?? [];
   const isParentBound = Boolean(stu.parentBound && linkedParents.length > 0);
+  const fullParentsTooltip = isParentBound
+    ? `已绑定家长（${linkedParents
+        .map((p) => `${p.displayName}·${formatParentRelationshipLabel(p.relationship)}`)
+        .join("、")}）`
+    : undefined;
+  const compactParentLabel = isParentBound
+    ? linkedParents.length === 1
+      ? `已绑定 · ${linkedParents[0].displayName}`
+      : `已绑定 · ${linkedParents[0].displayName} 等${linkedParents.length}人`
+    : "未绑定";
 
   return (
     <TableRow data-state={isSelected ? "selected" : undefined}>
@@ -424,23 +442,21 @@ export const RosterStudentRow = memo(function RosterStudentRow({
       >
         {stu.email || "预邀未认领"}
       </TableCell>
-      <TableCell data-testid={`roster-parent-status-${stu.studentId}`} className="max-w-[200px] whitespace-normal">
+      <TableCell
+        data-testid={`roster-parent-status-${stu.studentId}`}
+        className="max-w-[160px]"
+      >
         {isParentBound ? (
-          <div className="flex flex-wrap items-center gap-1">
-            <Badge
-              disableInk
-              variant="outline"
-              className="max-w-full whitespace-normal border-check-ink/45 bg-green/10 text-xs leading-snug text-check-ink dark:border-green/50 dark:bg-green/15 dark:text-green"
-            >
-              已绑定家长（
-              {linkedParents
-                .map((p) => `${p.displayName}·${formatParentRelationshipLabel(p.relationship)}`)
-                .join("、")}
-              ）
-            </Badge>
-          </div>
+          <Badge
+            disableInk
+            variant="outline"
+            title={fullParentsTooltip}
+            className="h-auto min-h-6 max-w-full whitespace-nowrap border-check-ink/45 bg-green/10 px-2 py-0.5 text-xs leading-snug text-check-ink dark:border-green/50 dark:bg-green/15 dark:text-green"
+          >
+            <span className="truncate">{compactParentLabel}</span>
+          </Badge>
         ) : (
-          <Badge disableInk variant="outline" className="text-xs text-ink-muted">
+          <Badge disableInk variant="outline" className="h-auto min-h-6 py-0.5 text-xs text-ink-muted">
             未绑定
           </Badge>
         )}
@@ -476,6 +492,7 @@ export const RosterStudentRow = memo(function RosterStudentRow({
                 type="button"
                 size="sm"
                 variant="outline"
+                className="px-2"
                 data-testid={`roster-contact-parent-${stu.studentId}`}
                 onClick={() => onMessageParent(stu.studentId, linkedParents[0].parentId)}
               >
@@ -490,6 +507,7 @@ export const RosterStudentRow = memo(function RosterStudentRow({
                     type="button"
                     size="sm"
                     variant="outline"
+                    className="px-2"
                     data-testid={`roster-contact-parent-${stu.studentId}`}
                   >
                     <MessageSquare className="size-3.5 text-ink-you" />
@@ -526,6 +544,7 @@ export const RosterStudentRow = memo(function RosterStudentRow({
             type="button"
             size="sm"
             variant="ghost"
+            className="px-2"
             data-testid={`roster-profile360-${stu.studentId}`}
             onClick={() => void onOpenProfile360(stu)}
           >
@@ -535,26 +554,53 @@ export const RosterStudentRow = memo(function RosterStudentRow({
           <Popover
             open={isResetOpen}
             onOpenChange={(open) => {
-              if (open) {
-                onOpenResetPassword(stu);
-              } else if (isResetOpen) {
+              if (!open && isResetOpen) {
                 onCloseResetPassword(stu.studentId);
               }
             }}
           >
-            <PopoverTrigger asChild>
-              <Button
-                disableInk
-                type="button"
-                size="sm"
-                variant="ghost"
-                data-testid={`roster-reset-password-${stu.studentId}`}
-                aria-label={`重置 ${stu.displayName} 登录密码`}
+            <DropdownMenu>
+              <PopoverAnchor asChild>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    disableInk
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="min-h-9 px-2 sm:min-h-0"
+                    data-testid={`roster-more-actions-${stu.studentId}`}
+                    aria-label={`更多教务操作 · ${stu.displayName}`}
+                  >
+                    <MoreHorizontal className="size-4" />
+                    <span className="sr-only">更多操作</span>
+                  </Button>
+                </DropdownMenuTrigger>
+              </PopoverAnchor>
+              <DropdownMenuContent
+                align="end"
+                className="w-40"
+                onCloseAutoFocus={(e) => {
+                  if (isResetOpen) e.preventDefault();
+                }}
               >
-                <KeyRound className="size-3.5" />
-                <span className="hidden sm:inline">重置密码</span>
-              </Button>
-            </PopoverTrigger>
+                <DropdownMenuItem
+                  data-testid={`roster-reset-password-${stu.studentId}`}
+                  onSelect={() => onOpenResetPassword(stu)}
+                >
+                  <KeyRound className="size-3.5" />
+                  <span>重置密码</span>
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  data-testid={`roster-remove-student-${stu.studentId}`}
+                  className="text-check-no focus:text-red dark:text-red"
+                  onSelect={() => onRequestRemoveStudent(stu)}
+                >
+                  <Trash2 className="size-3.5" />
+                  <span>移除学生</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
             {isResetOpen && resetPopoverState ? (
               <PopoverContent
                 align="end"
@@ -724,17 +770,6 @@ export const RosterStudentRow = memo(function RosterStudentRow({
               </PopoverContent>
             ) : null}
           </Popover>
-          <Button
-            disableInk
-            type="button"
-            size="sm"
-            variant="ghost"
-            className="text-check-no hover:text-red dark:text-red"
-            onClick={() => onRequestRemoveStudent(stu)}
-          >
-            <Trash2 className="size-3.5" />
-            <span className="hidden sm:inline">移除</span>
-          </Button>
         </div>
       </TableCell>
     </TableRow>

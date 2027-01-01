@@ -21,12 +21,14 @@ import {
   FileCheck2,
   FilePenLine,
   Flame,
+  LayoutGrid,
   Loader2,
   MoreVertical,
   RotateCcw,
   Search,
   Send,
   SlidersHorizontal,
+  Table2,
   Upload,
   X,
 } from "lucide-react";
@@ -1394,8 +1396,8 @@ const GradebookRow = memo(function GradebookRow({
       <TableCell
         className={
           isHighlighted
-            ? "sticky right-0 z-10 border-l border-line-soft bg-[color-mix(in_srgb,var(--ll-ink-you)_12%,var(--ll-paper))] text-right font-mono font-bold tabular-nums text-ink shadow-[-4px_0_8px_-6px_rgba(42,36,32,0.18)]"
-            : "sticky right-0 z-10 border-l border-line-soft bg-paper text-right font-mono font-bold tabular-nums text-ink shadow-[-4px_0_8px_-6px_rgba(42,36,32,0.18)]"
+            ? "border-l border-line-soft bg-[color-mix(in_srgb,var(--ll-ink-you)_12%,var(--ll-paper))] text-right font-mono font-bold tabular-nums text-ink sm:sticky sm:right-0 sm:z-10 sm:shadow-[-4px_0_8px_-6px_rgba(42,36,32,0.18)]"
+            : "border-l border-line-soft bg-paper text-right font-mono font-bold tabular-nums text-ink sm:sticky sm:right-0 sm:z-10 sm:shadow-[-4px_0_8px_-6px_rgba(42,36,32,0.18)]"
         }
         data-testid={`gradebook-total-cell-${student.studentId}`}
       >
@@ -1493,6 +1495,11 @@ export function TeacherGradebookView({
   const isSearchPending = searchQuery !== deferredSearchQuery;
   const [statusFilter, setStatusFilter] = useState<GradebookStatusFilter>("all");
   const [sortState, setSortState] = useState<GradebookSortState | null>(null);
+  const [gradebookViewMode, setGradebookViewMode] = useState<"table" | "cards">(() =>
+    typeof window !== "undefined" && window.matchMedia?.("(max-width: 639px)")?.matches
+      ? "cards"
+      : "table",
+  );
 
   // Column-level batch grade dialog & single-column draft release dialog
   const [batchDialogTarget, setBatchDialogTarget] = useState<{
@@ -2701,7 +2708,7 @@ export function TeacherGradebookView({
                     aria-pressed={statusFilter === opt.value}
                     data-testid={`gradebook-filter-${opt.value}`}
                     onClick={() => setStatusFilter(opt.value)}
-                    className="h-7 px-2.5 text-xs"
+                    className="min-h-9 px-2.5 text-xs sm:min-h-0 sm:h-7"
                   >
                     {opt.label}
                   </Button>
@@ -2710,6 +2717,37 @@ export function TeacherGradebookView({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted tabular-nums">
+              <div
+                role="group"
+                aria-label="成绩册视图切换"
+                data-testid="gradebook-view-mode-switcher"
+                className="inline-flex items-center gap-1 rounded-sm border border-line-soft bg-paper-shade/60 p-0.5"
+              >
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={gradebookViewMode === "cards" ? "default" : "ghost"}
+                  aria-pressed={gradebookViewMode === "cards"}
+                  data-testid="gradebook-view-mode-cards"
+                  onClick={() => setGradebookViewMode("cards")}
+                  className="min-h-9 gap-1 px-2.5 text-xs sm:min-h-0 sm:h-7"
+                >
+                  <LayoutGrid className="size-3.5" />
+                  <span>学生卡片</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={gradebookViewMode === "table" ? "default" : "ghost"}
+                  aria-pressed={gradebookViewMode === "table"}
+                  data-testid="gradebook-view-mode-table"
+                  onClick={() => setGradebookViewMode("table")}
+                  className="min-h-9 gap-1 px-2.5 text-xs sm:min-h-0 sm:h-7"
+                >
+                  <Table2 className="size-3.5" />
+                  <span>成绩表格</span>
+                </Button>
+              </div>
               <span
                 data-testid="gradebook-filtered-count"
                 data-search-pending={isSearchPending ? "true" : undefined}
@@ -2724,7 +2762,7 @@ export function TeacherGradebookView({
                   variant="ghost"
                   data-testid="gradebook-reset-filters-btn"
                   onClick={handleResetFiltersAndSort}
-                  className="h-7 gap-1 px-2 text-xs text-ink-you hover:text-ink"
+                  className="min-h-9 gap-1 px-2 text-xs text-ink-you hover:text-ink sm:min-h-0 sm:h-7"
                 >
                   <RotateCcw className="size-3" />
                   <span>重置筛选与排序</span>
@@ -2781,6 +2819,126 @@ export function TeacherGradebookView({
             data-search-pending={isSearchPending ? "true" : undefined}
             className={isSearchPending ? "opacity-75 transition-opacity" : "transition-opacity"}
           >
+            {gradebookViewMode === "cards" ? (
+              <div
+                data-testid="gradebook-mobile-cards"
+                className="grid grid-cols-1 gap-3 md:grid-cols-2"
+              >
+                {visibleStudents.map((stu) => {
+                  const displayScore = resolveStudentDisplayScore(
+                    stu,
+                    rowAssignments,
+                    isWeightedConfigured,
+                  );
+                  const isHighlighted = highlightedStudentId === stu.studentId;
+                  return (
+                    <div
+                      key={stu.studentId}
+                      data-testid={`gradebook-student-card-${stu.studentId}`}
+                      className={`rounded-sm border p-3.5 shadow-xs ${
+                        isHighlighted
+                          ? "border-ink-you/60 bg-ink-you/5"
+                          : "border-line-soft bg-paper/90"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-3 border-b border-line-soft pb-2.5">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="truncate font-hand text-base font-bold text-ink">
+                              {stu.displayName}
+                            </span>
+                            {stu.isOutlier ? (
+                              <Badge
+                                variant="destructive"
+                                disableInk
+                                className="gap-0.5 px-1.5 py-0 text-xs tabular-nums"
+                              >
+                                <AlertTriangle className="size-2.5" />
+                                <span>
+                                  离群
+                                  {typeof stu.zScore === "number"
+                                    ? ` Z=${stu.zScore.toFixed(1)}`
+                                    : ""}
+                                </span>
+                              </Badge>
+                            ) : null}
+                          </div>
+                        </div>
+                        <div className="shrink-0 text-right tabular-nums">
+                          <div className="text-xs text-ink-muted">
+                            {isWeightedConfigured ? "加权总评" : "个人均分"}
+                          </div>
+                          <div className="font-mono text-lg font-bold text-ink">
+                            {displayScore.value !== null ? displayScore.value.toFixed(1) : "--"}
+                          </div>
+                          {displayScore.isWeighted &&
+                          typeof stu.equalAverageScore === "number" ? (
+                            <div className="text-xs text-ink-muted">
+                              算术 {stu.equalAverageScore.toFixed(1)}
+                            </div>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      {gradebook.assignments.length === 0 ? (
+                        <p className="pt-2.5 text-xs text-ink-muted">暂无作业记录</p>
+                      ) : (
+                        <div className="mt-2.5 space-y-1.5">
+                          {gradebook.assignments.map((asg) => {
+                            const cell = stu.scores[asg.id];
+                            const hasScore = typeof cell?.score === "number";
+                            const isExcused = cell?.status === "excused";
+                            const isDraft = Boolean(cell?.isDraftGrade);
+                            const scoreLabel = isExcused
+                              ? "EX 免考"
+                              : hasScore
+                                ? `${cell.score} / ${asg.maxScore}`
+                                : cell?.status === "submitted"
+                                  ? "待批改"
+                                  : "未交";
+                            return (
+                              <button
+                                key={asg.id}
+                                type="button"
+                                disabled={!onOpenGradingCell}
+                                onClick={() => {
+                                  if (onOpenGradingCell) {
+                                    onOpenGradingCell(asg.id, stu.studentId, activeClass?.id);
+                                  }
+                                }}
+                                className="flex min-h-9 w-full items-center justify-between gap-2 rounded-sm border border-line-soft/80 bg-paper-shade/30 px-2.5 py-1.5 text-left transition-colors hover:bg-paper-shade/60 disabled:cursor-default"
+                              >
+                                <span className="min-w-0 flex-1 truncate text-xs font-medium text-ink">
+                                  {asg.titleZh}
+                                </span>
+                                <span className="flex shrink-0 items-center gap-1.5 font-mono text-xs tabular-nums">
+                                  {isDraft ? (
+                                    <span className="rounded-sm bg-red/10 px-1 py-0.5 font-sans text-xs text-red">
+                                      草稿
+                                    </span>
+                                  ) : null}
+                                  <span
+                                    className={
+                                      isExcused
+                                        ? "font-semibold text-ink-muted"
+                                        : hasScore
+                                          ? "font-bold text-ink"
+                                          : "text-ink-muted"
+                                    }
+                                  >
+                                    {scoreLabel}
+                                  </span>
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
             <ScrollCueContainer
               direction="horizontal"
               controlsPlacement="top"
@@ -2792,7 +2950,7 @@ export function TeacherGradebookView({
               <TableHeader>
                 <TableRow>
                   <TableHead
-                    className="sticky left-0 z-10 min-w-32 bg-paper font-bold"
+                    className="sticky left-0 z-10 min-w-24 bg-paper font-bold sm:min-w-32"
                     aria-sort={
                       sortState?.key.kind === "name"
                         ? sortState.direction === "asc"
@@ -2941,7 +3099,7 @@ export function TeacherGradebookView({
                     );
                   })}
                   <TableHead
-                    className="sticky right-0 z-10 min-w-24 border-l border-line-soft bg-paper text-right font-bold shadow-[-4px_0_8px_-6px_rgba(42,36,32,0.18)]"
+                    className="min-w-24 border-l border-line-soft bg-paper text-right font-bold sm:sticky sm:right-0 sm:z-10 sm:shadow-[-4px_0_8px_-6px_rgba(42,36,32,0.18)]"
                     data-testid="gradebook-total-header"
                     aria-sort={
                       sortState?.key.kind === "total"
@@ -3006,6 +3164,7 @@ export function TeacherGradebookView({
               </TableBody>
             </Table>
           </ScrollCueContainer>
+            )}
           </div>
         )}
       </section>

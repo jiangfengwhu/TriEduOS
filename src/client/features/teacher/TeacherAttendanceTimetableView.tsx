@@ -80,6 +80,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import {
   IndexCard,
@@ -1502,6 +1509,7 @@ export function TeacherAttendanceTimetableView({
   const [activeSubTab, setActiveSubTab] = useState<"timetable" | "attendance" | "leaves">(
     "timetable",
   );
+  const [mobileSelectedDay, setMobileSelectedDay] = useState<DayOfWeek>("Mon");
   const [slots, setSlots] = useState<TimetableSlot[]>([]);
   const [overrides, setOverrides] = useState<TimetableDateOverride[]>([]);
   const [attendanceDate, setAttendanceDate] = useState(() => formatDateOnly());
@@ -2552,15 +2560,15 @@ export function TeacherAttendanceTimetableView({
         className="w-full"
       >
         <TabsList layout="wrap" className="w-full sm:w-auto">
-          <TabsTrigger value="timetable" className="gap-1.5" data-testid="timetable-tab-grid">
+          <TabsTrigger value="timetable" className="min-h-9 gap-1.5 sm:min-h-0" data-testid="timetable-tab-grid">
             <CalendarDays className="size-4" />
             <span>{tn("timetable.tabGrid", "五日周课表")}</span>
           </TabsTrigger>
-          <TabsTrigger value="attendance" className="gap-1.5" data-testid="timetable-tab-attendance">
+          <TabsTrigger value="attendance" className="min-h-9 gap-1.5 sm:min-h-0" data-testid="timetable-tab-attendance">
             <CalendarCheck className="size-4" />
             <span>{tn("timetable.tabAttendance", "进班点名考勤")}</span>
           </TabsTrigger>
-          <TabsTrigger value="leaves" className="gap-1.5" data-testid="timetable-tab-leaves">
+          <TabsTrigger value="leaves" className="min-h-9 gap-1.5 sm:min-h-0" data-testid="timetable-tab-leaves">
             <Clock className="size-4" />
             <span>
               {tn("timetable.tabLeaves", "请假审批 ({count})", { count: pendingLeaves.length })}
@@ -2570,10 +2578,10 @@ export function TeacherAttendanceTimetableView({
 
         {/* 五日素纸周课表 */}
         <TabsContent value="timetable" className="mt-4 space-y-4">
-          <Paper stock="paper" rules="none" seed="timetable-graph-paper" className="p-5">
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="font-hand text-2xl font-bold text-ink">
+          <Paper stock="paper" rules="none" seed="timetable-graph-paper" className="p-3.5 sm:p-5">
+            <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+              <div className="min-w-0">
+                <h2 className="font-hand text-xl font-bold text-ink sm:text-2xl">
                   {tn("timetable.gridHeading", "{className} · 五日周课表", {
                     className: activeClass?.className ?? "班级",
                   })}
@@ -2585,7 +2593,128 @@ export function TeacherAttendanceTimetableView({
                   )}
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2 print:hidden">
+              {/* 移动端单行紧凑工具栏（复制当天 / 互换节次 / 更多操作） */}
+              <div
+                className={`print:hidden sm:hidden ${
+                  !isSubstituteClass ? "grid grid-cols-3 gap-2" : "flex items-center justify-end gap-2"
+                }`}
+                data-testid="timetable-mobile-toolbar"
+              >
+                {!isSubstituteClass ? (
+                  <>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="min-h-10 min-w-0 px-2 text-xs"
+                      disabled={!activeClass?.id || slots.length === 0}
+                      onClick={() => {
+                        setCopyConflictMsg(null);
+                        setCopyDayDialogOpen(true);
+                      }}
+                    >
+                      <Copy className="size-3.5 shrink-0" />
+                      <span className="truncate">{tn("timetable.copyDay", "复制当天")}</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={swapMode ? "default" : "outline"}
+                      className="min-h-10 min-w-0 px-2 text-xs"
+                      disabled={!activeClass?.id || slots.length < 2 || swappingSlots}
+                      onClick={() => {
+                        setSwapMode((prev) => {
+                          const next = !prev;
+                          if (!next) setSwapFirstSlotId(null);
+                          else setActivePopover(null);
+                          return next;
+                        });
+                      }}
+                    >
+                      <ArrowLeftRight className="size-3.5 shrink-0" />
+                      <span className="truncate">
+                        {swapMode
+                          ? tn("timetable.exitSwap", "退出互换")
+                          : tn("timetable.swapSlots", "互换节次")}
+                      </span>
+                    </Button>
+                  </>
+                ) : null}
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="min-h-10 min-w-0 px-2 text-xs"
+                      data-testid="timetable-more-actions-btn"
+                    >
+                      <span className="truncate">更多操作</span>
+                      <ChevronDown className="size-3.5 shrink-0" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-40">
+                    <DropdownMenuItem
+                      disabled={!activeClass?.id}
+                      onSelect={handlePrintTimetable}
+                    >
+                      <Printer className="size-4" />
+                      <span>{tn("timetable.print", "打印课表")}</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      disabled={!activeClass?.id || slots.length === 0}
+                      onSelect={() => {
+                        const ics = generateTimetableIcs(
+                          slots.map((s) => ({
+                            id: s.id,
+                            dayOfWeek: s.dayOfWeek,
+                            periodLabel: s.periodLabel,
+                            startTime: s.startTime,
+                            endTime: s.endTime,
+                            subject: s.subject,
+                            room: s.room,
+                            className: activeClass?.className,
+                          })),
+                          {
+                            calendarName: `${activeClass?.className ?? "班级"} 周课表`,
+                            locale: "zh-CN",
+                          },
+                        );
+                        downloadIcsFile(`timetable-${activeClass?.className ?? "class"}.ics`, ics);
+                        toast.success("已导出班级周课表 (.ics)");
+                      }}
+                    >
+                      <Download className="size-4" />
+                      <span>{tn("timetable.exportIcs", "导出 .ics")}</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      disabled={!activeClass?.id}
+                      onSelect={() => {
+                        if (!activeClass?.id) return;
+                        void exportClassTimetableCsv(activeClass.id)
+                          .then(() => toast.success("已导出班级周课表（Excel UTF-8 CSV）"))
+                          .catch((err) =>
+                            toast.error(err instanceof Error ? err.message : "导出课表失败"),
+                          );
+                      }}
+                    >
+                      <Download className="size-4" />
+                      <span>{tn("timetable.exportCsv", "导出 CSV")}</span>
+                    </DropdownMenuItem>
+                    {!isSubstituteClass ? (
+                      <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem onSelect={openTimetableImportDialog}>
+                          <Upload className="size-4" />
+                          <span>批量导入</span>
+                        </DropdownMenuItem>
+                      </>
+                    ) : null}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+              {/* 桌面端完整直达工具栏 */}
+              <div className="hidden flex-wrap items-center gap-2 print:hidden sm:flex">
                 {overrides.length > 0 ? (
                   <Badge variant="secondary">本周调代课记录 {overrides.length} 条</Badge>
                 ) : null}
@@ -2740,6 +2869,168 @@ export function TeacherAttendanceTimetableView({
               </Paper>
             ) : null}
 
+            {/* 移动端单日课表视图（<640px） */}
+            <div className="space-y-3 sm:hidden" data-testid="timetable-mobile-single-day">
+              <div
+                role="tablist"
+                aria-label="星期切换"
+                data-testid="timetable-mobile-day-switcher"
+                className="grid grid-cols-5 gap-1 rounded-md border border-line-soft bg-paper-shade/50 p-1"
+              >
+                {WEEKDAYS.map((d) => {
+                  const isActiveDay = mobileSelectedDay === d.key;
+                  return (
+                    <button
+                      key={d.key}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActiveDay}
+                      data-testid={`timetable-mobile-day-${d.key}`}
+                      onClick={() => setMobileSelectedDay(d.key)}
+                      className={`min-h-9 rounded-sm text-xs transition-colors ${
+                        isActiveDay
+                          ? "border border-ink/40 bg-marker/90 font-bold text-ink shadow-xs"
+                          : "font-medium text-ink-muted hover:bg-paper/70 hover:text-ink"
+                      }`}
+                    >
+                      {d.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="space-y-2.5" data-testid="timetable-mobile-day-list">
+                {(() => {
+                  const selectedDayObj =
+                    WEEKDAYS.find((d) => d.key === mobileSelectedDay) ?? WEEKDAYS[0];
+                  return displayPeriods.map((p) => {
+                    const cellKey = buildTimetableCellKey(selectedDayObj.key, p.label);
+                    const slot = slotByCellKey.get(cellKey);
+                    const ov = slot ? overrideBySlotId.get(slot.id) : undefined;
+                    const ovSummary = ov ? formatTimetableOverrideSummary(ov) : null;
+                    return (
+                      <div
+                        key={`mobile-${cellKey}`}
+                        className="grid grid-cols-[88px_1fr] items-stretch gap-2.5"
+                      >
+                        <div className="flex flex-col items-center justify-center rounded-md border border-line-soft bg-paper/75 px-2 py-2 text-center">
+                          <span className="font-hand text-xs font-bold text-ink">{p.label}</span>
+                          <span className="mt-0.5 font-mono text-xs tabular-nums text-ink-muted">
+                            {p.start}-{p.end}
+                          </span>
+                        </div>
+                        <div className="min-w-0 overflow-hidden">
+                          {slot ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              data-testid={`timetable-mobile-slot-${slot.id}`}
+                              title={ovSummary?.tooltip}
+                              aria-expanded={
+                                activePopover?.kind === "slot" && activePopover.slot.id === slot.id
+                              }
+                              onClick={(e) => {
+                                if (isSubstituteClass) {
+                                  if (ov?.overrideType === "substitute") {
+                                    handleOpenHandoverPack(ov.id);
+                                  }
+                                  return;
+                                }
+                                if (swapMode) {
+                                  void handleSwapSlotSelect(slot);
+                                  return;
+                                }
+                                popoverAnchorRef.current = e.currentTarget;
+                                setActivePopover((prev) =>
+                                  prev?.kind === "slot" && prev.slot.id === slot.id
+                                    ? null
+                                    : {
+                                        kind: "slot",
+                                        slot,
+                                        dayLabel: selectedDayObj.label,
+                                        periodLabel: p.label,
+                                      },
+                                );
+                              }}
+                              className={`relative min-h-[68px] h-auto w-full flex-col items-stretch justify-center gap-1 overflow-hidden rounded-md border border-line bg-paper p-3 text-left font-normal whitespace-normal transition-colors hover:bg-paper-shade/50 ${
+                                swapFirstSlotId === slot.id
+                                  ? "ring-2 ring-ink-you bg-ink-you/10"
+                                  : swapMode
+                                    ? "ring-1 ring-dashed ring-ink-you/50"
+                                    : ""
+                              }`}
+                            >
+                              <Pencil className="pointer-events-none absolute top-2.5 right-2.5 size-3.5 text-ink-muted" />
+                              <div className="min-w-0 pr-6">
+                                <span className="block break-words line-clamp-2 font-hand text-sm font-bold leading-snug text-ink">
+                                  {slot.subject}
+                                </span>
+                                <p className="mt-0.5 truncate text-xs text-ink-muted">
+                                  {slot.room || "本班教室"}
+                                </p>
+                              </div>
+                              {ovSummary ? (
+                                <Badge
+                                  disableInk
+                                  variant="outline"
+                                  size="sm"
+                                  title={ovSummary.tooltip}
+                                  className={`h-5 w-fit max-w-full px-1.5 font-sans text-xs font-semibold leading-none ${
+                                    ovSummary.isCancelled
+                                      ? "border-check-no/45 bg-red/10 text-check-no dark:border-red/55 dark:bg-red/15 dark:text-red"
+                                      : "border-orange-text/45 bg-orange-text/10 text-orange-text dark:border-orange-text/55 dark:bg-orange-text/15 dark:text-orange-text"
+                                  }`}
+                                >
+                                  <span className="truncate">{ovSummary.label}</span>
+                                </Badge>
+                              ) : null}
+                            </Button>
+                          ) : !isSubstituteClass ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              data-testid={`timetable-mobile-empty-${selectedDayObj.key}-${p.label}`}
+                              aria-expanded={
+                                activePopover?.kind === "quick" &&
+                                activePopover.dayKey === selectedDayObj.key &&
+                                activePopover.periodLabel === p.label
+                              }
+                              onClick={(e) => {
+                                popoverAnchorRef.current = e.currentTarget;
+                                setActivePopover((prev) =>
+                                  prev?.kind === "quick" &&
+                                  prev.dayKey === selectedDayObj.key &&
+                                  prev.periodLabel === p.label
+                                    ? null
+                                    : {
+                                        kind: "quick",
+                                        dayKey: selectedDayObj.key,
+                                        dayLabel: selectedDayObj.label,
+                                        periodLabel: p.label,
+                                        start: p.start,
+                                        end: p.end,
+                                      },
+                                );
+                              }}
+                              className="min-h-11 h-auto w-full justify-center rounded-md border border-dashed border-line bg-paper/60 px-3 py-2 font-sans text-xs font-medium text-ink-muted hover:bg-paper hover:text-ink"
+                            >
+                              + 原位排课
+                            </Button>
+                          ) : (
+                            <div className="flex min-h-11 w-full items-center justify-center rounded-md border border-dashed border-line-soft text-xs text-ink-muted">
+                              —
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  });
+                })()}
+              </div>
+            </div>
+
+            {/* 桌面端完整五日周课表网格（>=640px） */}
+            <div className="hidden sm:block">
             <ScrollCueContainer
               direction="horizontal"
               showHorizontalHint
@@ -2774,7 +3065,7 @@ export function TeacherAttendanceTimetableView({
                       return (
                         <div
                           key={cellKey}
-                          className="min-h-20 rounded-sm border border-line-soft bg-paper/85 p-2"
+                          className="min-h-20 min-w-0 overflow-hidden rounded-sm border border-line-soft bg-paper/85 p-2"
                         >
                           {slot ? (
                             <Button
@@ -2808,7 +3099,7 @@ export function TeacherAttendanceTimetableView({
                                       },
                                 );
                               }}
-                              className={`size-full h-auto flex-col items-stretch justify-between gap-1 rounded-sm p-0.5 text-left font-normal whitespace-normal transition-colors hover:bg-paper-shade/50 ${
+                              className={`size-full h-auto min-w-0 flex-col items-stretch justify-between gap-1 overflow-hidden rounded-sm p-0.5 text-left font-normal whitespace-normal transition-colors hover:bg-paper-shade/50 ${
                                 swapFirstSlotId === slot.id
                                   ? "ring-2 ring-ink-you bg-ink-you/10"
                                   : swapMode
@@ -2816,13 +3107,13 @@ export function TeacherAttendanceTimetableView({
                                     : ""
                               }`}
                             >
-                              <div className="flex w-full items-start justify-between gap-1">
-                                <span className="font-hand text-sm font-bold text-ink">
+                              <div className="flex w-full min-w-0 items-start justify-between gap-1">
+                                <span className="min-w-0 flex-1 break-words line-clamp-2 font-hand text-sm font-bold text-ink">
                                   {slot.subject}
                                 </span>
                                 <Pencil className="size-3 shrink-0 text-ink-muted" />
                               </div>
-                              <p className="text-xs text-ink-muted">
+                              <p className="w-full truncate text-xs text-ink-muted">
                                 {slot.room || "本班教室"}
                               </p>
                               {ovSummary ? (
@@ -2832,13 +3123,13 @@ export function TeacherAttendanceTimetableView({
                                   size="sm"
                                   title={ovSummary.tooltip}
                                   data-testid={`timetable-slot-override-badge-${slot.id}`}
-                                  className={`h-5 w-fit px-1.5 font-sans text-xs font-semibold leading-none ${
+                                  className={`h-5 w-fit max-w-full px-1.5 font-sans text-xs font-semibold leading-none ${
                                     ovSummary.isCancelled
                                       ? "border-check-no/45 bg-red/10 text-check-no dark:border-red/55 dark:bg-red/15 dark:text-red"
                                       : "border-orange-text/45 bg-orange-text/10 text-orange-text dark:border-orange-text/55 dark:bg-orange-text/15 dark:text-orange-text"
                                   }`}
                                 >
-                                  {ovSummary.label}
+                                  <span className="truncate">{ovSummary.label}</span>
                                 </Badge>
                               ) : null}
                             </Button>
@@ -2869,12 +3160,12 @@ export function TeacherAttendanceTimetableView({
                                       },
                                 );
                               }}
-                              className="size-full h-auto justify-center p-0 font-sans text-xs font-normal text-ink-muted hover:bg-paper-shade/40 hover:text-ink"
+                              className="size-full min-h-10 h-auto justify-center px-1 py-2 font-sans text-xs font-normal text-ink-muted hover:bg-paper-shade/40 hover:text-ink"
                             >
                               + 原位排课
                             </Button>
                           ) : (
-                            <div className="flex size-full items-center justify-center text-xs text-ink-muted">
+                            <div className="flex size-full min-h-10 items-center justify-center text-xs text-ink-muted">
                               —
                             </div>
                           )}
@@ -2885,6 +3176,7 @@ export function TeacherAttendanceTimetableView({
                 ))}
               </div>
             </ScrollCueContainer>
+            </div>
 
             {/* 网格外单例受控 Popover + 虚拟锚点委托，彻底消除 50+ 单元格预挂载弹层开销 */}
             <Popover
