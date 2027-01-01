@@ -3,11 +3,13 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
@@ -330,4 +332,72 @@ func TestParentConferenceNotifications_CategoryTargetChildAndCopy(t *testing.T) 
 		t.Fatalf("expected 2 pre-meeting notifications (parent+teacher), got %d", len(preMeeting))
 	}
 	assertParentConferenceNotif(t, "preMeeting-parent", preMeeting[0], "par_4", "stu_5")
+}
+
+func TestValidateMeetingLink_AllowlistAndSecurityChecks(t *testing.T) {
+	validCases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "empty allowed", raw: "   ", want: ""},
+		{name: "tencent meeting exact", raw: "https://meeting.tencent.com/dm/abc123", want: "https://meeting.tencent.com/dm/abc123"},
+		{name: "zoom subdomain", raw: "https://us02web.zoom.us/j/123456789?pwd=xyz", want: "https://us02web.zoom.us/j/123456789?pwd=xyz"},
+		{name: "feishu vc", raw: "https://vc.feishu.cn/j/987654321", want: "https://vc.feishu.cn/j/987654321"},
+		{name: "teams", raw: "https://teams.microsoft.com/l/meetup-join/abc", want: "https://teams.microsoft.com/l/meetup-join/abc"},
+	}
+	for _, tc := range validCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ValidateMeetingLink(tc.raw, nil)
+			if err != nil {
+				t.Fatalf("expected valid meeting link %q, got error: %v", tc.raw, err)
+			}
+			if got != tc.want {
+				t.Fatalf("expected %q, got %q", tc.want, got)
+			}
+		})
+	}
+
+	invalidCases := []struct {
+		name string
+		raw  string
+	}{
+		{name: "http scheme", raw: "http://meeting.tencent.com/dm/abc123"},
+		{name: "javascript scheme", raw: "javascript:alert(1)"},
+		{name: "data scheme", raw: "data:text/html,<script>alert(1)</script>"},
+		{name: "embedded credentials", raw: "https://user:pass@meeting.tencent.com/dm/abc123"},
+		{name: "ipv4 loopback", raw: "https://127.0.0.1/meeting"},
+		{name: "ipv4 private", raw: "https://192.168.1.20/meeting"},
+		{name: "ipv6 loopback", raw: "https://[::1]/meeting"},
+		{name: "localhost", raw: "https://localhost:8787/meeting"},
+		{name: "internal suffix", raw: "https://meet.school.internal/room/1"},
+		{name: "untrusted external domain", raw: "https://evil.example.com/fake-meeting"},
+		{name: "suffix spoofing domain", raw: "https://meeting.tencent.com.evil.example/room/1"},
+		{name: "whitespace in url", raw: "https://meeting.tencent.com/dm/abc 123"},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ValidateMeetingLink(tc.raw, nil)
+			if err == nil {
+				t.Fatalf("expected error for invalid meeting link %q", tc.raw)
+			}
+			var apiErr *apierror.AppError
+			if !errors.As(err, &apiErr) {
+				t.Fatalf("expected AppError, got %T: %v", err, err)
+			}
+			if apiErr.Status != 400 || apiErr.Code != "INVALID_MEETING_LINK" {
+				t.Fatalf("expected 400 INVALID_MEETING_LINK, got status=%d code=%s msg=%s", apiErr.Status, apiErr.Code, apiErr.Message)
+			}
+		})
+	}
+
+	// Custom school allowlist via SetTrustedMeetingDomains
+	svc := NewParentConferenceService(nil, nil, nil)
+	svc.SetTrustedMeetingDomains([]string{"meet.campus.edu.cn"})
+	if got, err := ValidateMeetingLink("https://room1.meet.campus.edu.cn/abc", svc.effectiveTrustedMeetingDomains()); err != nil || got != "https://room1.meet.campus.edu.cn/abc" {
+		t.Fatalf("expected custom allowlisted subdomain to pass, got %q err=%v", got, err)
+	}
+	if _, err := ValidateMeetingLink("https://zoom.us/j/123", svc.effectiveTrustedMeetingDomains()); err == nil {
+		t.Fatalf("expected zoom.us to be rejected when custom allowlist excludes it")
+	}
 }

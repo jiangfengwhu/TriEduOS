@@ -428,4 +428,35 @@ func TestLoadObservabilityAlertConfigAndEnvTemplate(t *testing.T) {
 	}
 }
 
+func TestLoadTrustedPreviewDomainsAndCSPFrameAllowlist(t *testing.T) {
+	t.Setenv("TRUSTED_CONFERENCE_DOMAINS", "https://Meet.Campus.Edu.CN/room, *.zoom.us, http://evil.example, 127.0.0.1, localhost, *")
+	t.Setenv("TRUSTED_CHECKOUT_DOMAINS", "checkout.stripe.com, pay.campus.edu.cn")
+	t.Setenv("CSP_FRAME_SRC_DOMAINS", "docs.campus.edu.cn")
+	t.Setenv("ALIPAY_GATEWAY_URL", "https://openapi.alipay.com/gateway.do")
+
+	cfg := Load()
+	if len(cfg.TrustedConferenceDomains) != 2 ||
+		cfg.TrustedConferenceDomains[0] != "meet.campus.edu.cn" ||
+		cfg.TrustedConferenceDomains[1] != "zoom.us" {
+		t.Fatalf("unexpected TrustedConferenceDomains: %#v", cfg.TrustedConferenceDomains)
+	}
+	checkout := cfg.EffectiveTrustedCheckoutDomains()
+	if len(checkout) != 3 || checkout[0] != "checkout.stripe.com" || checkout[1] != "pay.campus.edu.cn" || checkout[2] != "openapi.alipay.com" {
+		t.Fatalf("unexpected EffectiveTrustedCheckoutDomains: %#v", checkout)
+	}
+	frameDomains := cfg.EffectiveCSPFrameDomains()
+	for _, want := range []string{"meet.campus.edu.cn", "zoom.us", "checkout.stripe.com", "pay.campus.edu.cn", "openapi.alipay.com", "docs.campus.edu.cn"} {
+		found := false
+		for _, got := range frameDomains {
+			if got == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected EffectiveCSPFrameDomains to include %q, got %#v", want, frameDomains)
+		}
+	}
+}
+
 

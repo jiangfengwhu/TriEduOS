@@ -54,8 +54,9 @@ func assertBaselineSecurityHeaders(t *testing.T, w *httptest.ResponseRecorder, r
 		"default-src 'self'",
 		"script-src 'self' 'wasm-unsafe-eval'",
 		"worker-src 'self' blob:",
-		"child-src 'self' blob: https:",
-		"frame-src 'self' blob: https:",
+		"child-src 'self' blob: https://meeting.tencent.com",
+		"frame-src 'self' blob: https://meeting.tencent.com",
+		"https://checkout.stripe.com",
 		"https://huggingface.co",
 		"https://*.huggingface.co",
 		"https://*.hf.co",
@@ -70,15 +71,19 @@ func assertBaselineSecurityHeaders(t *testing.T, w *httptest.ResponseRecorder, r
 			t.Fatalf("%s: expected CSP to contain %q, got %q", route, directive, csp)
 		}
 	}
-	// Ensure script-src does not allow 'unsafe-inline', and child-src/frame-src only allow 'self' blob: https:
+	// Ensure script-src does not allow 'unsafe-inline', and child-src/frame-src enforce allowlisted HTTPS origins
+	// without unrestricted https:, insecure http:, or standalone wildcard *.
 	for part := range strings.SplitSeq(csp, ";") {
 		trimmed := strings.TrimSpace(part)
 		if strings.HasPrefix(trimmed, "script-src ") && strings.Contains(trimmed, "unsafe-inline") {
 			t.Fatalf("%s: script-src must not allow 'unsafe-inline', got %q", route, trimmed)
 		}
 		if strings.HasPrefix(trimmed, "frame-src ") || strings.HasPrefix(trimmed, "child-src ") {
-			if strings.Contains(trimmed, "http:") || strings.Contains(trimmed, "*") {
-				t.Fatalf("%s: %s must not allow insecure http: or wildcard *, got %q", route, strings.Fields(trimmed)[0], trimmed)
+			fields := strings.Fields(trimmed)
+			for _, token := range fields[1:] {
+				if token == "*" || token == "https:" || strings.HasPrefix(token, "http:") {
+					t.Fatalf("%s: %s must not allow unrestricted https:, insecure http:, or wildcard *, got %q", route, fields[0], trimmed)
+				}
 			}
 		}
 	}
@@ -92,8 +97,11 @@ func assertBaselineSecurityHeaders(t *testing.T, w *httptest.ResponseRecorder, r
 	if got := w.Header().Get("Referrer-Policy"); got != "strict-origin-when-cross-origin" {
 		t.Fatalf("%s: expected Referrer-Policy=strict-origin-when-cross-origin, got %q", route, got)
 	}
-	if got := w.Header().Get("Permissions-Policy"); got == "" || !strings.Contains(got, "camera=()") || !strings.Contains(got, "microphone=(self)") {
-		t.Fatalf("%s: expected Permissions-Policy restricting camera=() and allowing microphone=(self), got %q", route, got)
+	if got := w.Header().Get("Permissions-Policy"); got == "" ||
+		!strings.Contains(got, "camera=()") ||
+		!strings.Contains(got, "microphone=(self)") ||
+		!strings.Contains(got, "display-capture=()") {
+		t.Fatalf("%s: expected Permissions-Policy restricting camera=(), microphone=(self), and display-capture=(), got %q", route, got)
 	}
 }
 
@@ -198,5 +206,72 @@ func TestCORSWildcardNeverReflectsOriginOrAllowsCredentials(t *testing.T) {
 	}
 	if got := wUntrusted.Header().Get("Access-Control-Allow-Credentials"); got != "" {
 		t.Fatalf("explicit untrusted origin: expected empty ACAC, got %q", got)
+	}
+}
+
+func TestSecurityHeadersConfigurableFrameSrcAllowlist(t *testing.T) {
+	tmpDir := t.TempDir()
+	staticDir := filepath.Join(tmpDir, "dist", "client")
+	if err := os.MkdirAll(staticDir, 0o750); err != nil {
+		t.Fatalf("mkdir staticDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(staticDir, "index.html"), []byte("<!doctype html><html><body>ok</body></html>"), 0o644); err != nil {
+		t.Fatalf("write index.html: %v", err)
+	}
+	store, err := storage.NewLocalStorage(filepath.Join(tmpDir, "storage"))
+	if err != nil {
+		t.Fatalf("NewLocalStorage: %v", err)
+	}
+
+	engine := New(Dependencies{
+		Config: config.Config{
+			AppEnv:                   "production",
+			AppDomain:                "eduos.297782.xyz",
+			StaticDir:                staticDir,
+			JWTSecret:                "test-secret-with-sufficient-length-for-tests",
+			CORSAllowOrigins:         []string{"https://eduos.297782.xyz"},
+			TrustedConferenceDomains: []string{"meet.campus.edu.cn", "http://insecure.example.com", "127.0.0.1", "*"},
+			TrustedCheckoutDomains:   []string{"pay.campus.edu.cn"},
+			CSPFrameSrcDomains:       []string{"docs.campus.edu.cn"},
+		},
+		DBHealth: stubDBHealth{err: nil},
+		Storage:  store,
+	})
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	engine.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Code)
+	}
+	csp := w.Header().Get("Content-Security-Policy")
+	for _, want := range []string{
+		"frame-src 'self' blob: https://meet.campus.edu.cn https://*.meet.campus.edu.cn https://pay.campus.edu.cn https://*.pay.campus.edu.cn https://docs.campus.edu.cn https://*.docs.campus.edu.cn",
+		"child-src 'self' blob: https://meet.campus.edu.cn https://*.meet.campus.edu.cn https://pay.campus.edu.cn https://*.pay.campus.edu.cn https://docs.campus.edu.cn https://*.docs.campus.edu.cn",
+	} {
+		if !strings.Contains(csp, want) {
+			t.Fatalf("expected custom CSP to contain %q, got %q", want, csp)
+		}
+	}
+	for _, forbidden := range []string{"insecure.example.com", "127.0.0.1", "frame-src 'self' blob: https:;", "child-src 'self' blob: https:;"} {
+		if strings.Contains(csp, forbidden) {
+			t.Fatalf("custom CSP must not contain %q, got %q", forbidden, csp)
+		}
+	}
+	if pp := w.Header().Get("Permissions-Policy"); !strings.Contains(pp, "display-capture=()") {
+		t.Fatalf("expected Permissions-Policy to contain display-capture=(), got %q", pp)
+	}
+
+	// Verify read-only GET /api/preview-policy exposes synchronized allowlists to frontend
+	wPolicy := httptest.NewRecorder()
+	reqPolicy := httptest.NewRequest(http.MethodGet, "/api/preview-policy", nil)
+	engine.ServeHTTP(wPolicy, reqPolicy)
+	if wPolicy.Code != http.StatusOK {
+		t.Fatalf("GET /api/preview-policy: expected 200, got %d", wPolicy.Code)
+	}
+	body := wPolicy.Body.String()
+	if !strings.Contains(body, `"meet.campus.edu.cn"`) || !strings.Contains(body, `"pay.campus.edu.cn"`) {
+		t.Fatalf("GET /api/preview-policy: expected configured allowlists, got %s", body)
 	}
 }

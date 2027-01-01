@@ -26,6 +26,11 @@ import {
   InAppWebPreviewDialog,
   WEB_PREVIEW_LOAD_TIMEOUT_MS,
 } from "@/features/shared/InAppWebPreviewDialog";
+import {
+  evaluateInAppWebPreviewUrl,
+  resetTrustedPreviewDomains,
+  setTrustedPreviewDomains,
+} from "@/features/shared/web-preview-security";
 
 const ROOT = resolve(import.meta.dirname, "..");
 
@@ -380,6 +385,7 @@ describe("放宽 HTTPS 内嵌策略并全面加固站内预览与 PDF 阅读器"
       }
       restoreGlobals?.();
       restoreGlobals = null;
+      resetTrustedPreviewDomains();
       vi.useRealTimers();
     });
 
@@ -488,6 +494,177 @@ describe("放宽 HTTPS 内嵌策略并全面加固站内预览与 PDF 阅读器"
       expect(findByTestId(container, "checkout-unsafe-url-test-iframe")).toBeNull();
       const dialog = findByTestId(container, "checkout-unsafe-url-test");
       expect(dialog?.textContent).toContain("暂不支持直接内嵌该协议地址");
+    });
+
+    it("reference 模式移除 allow-same-origin 仅留最小沙箱与 fullscreen，并拦截同源 URL", async () => {
+      const container = mountMiniDom();
+      root = createRoot(container as unknown as HTMLElement);
+
+      await act(async () => {
+        root!.render(
+          createElement(InAppWebPreviewDialog, {
+            open: true,
+            onOpenChange: () => {},
+            url: "https://example.org/docs/algebra",
+            mode: "reference",
+            testId: "ref-preview-test",
+          }),
+        );
+      });
+
+      const iframe = findByTestId(container, "ref-preview-test-iframe");
+      expect(iframe).not.toBeNull();
+      expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
+      expect(iframe?.getAttribute("sandbox")).not.toContain("allow-same-origin");
+      expect(iframe?.getAttribute("allow")).toBe("fullscreen");
+
+      // 同源相对路径或同源完整 URL 必须被站内拦截，绝不渲染 iframe
+      await act(async () => {
+        root!.render(
+          createElement(InAppWebPreviewDialog, {
+            open: true,
+            onOpenChange: () => {},
+            url: "/teacher/settings",
+            mode: "reference",
+            testId: "ref-same-origin-test",
+          }),
+        );
+      });
+      expect(findByTestId(container, "ref-same-origin-test-iframe")).toBeNull();
+      const blocked = findByTestId(container, "ref-same-origin-test-security-blocked");
+      expect(blocked).not.toBeNull();
+      expect(blocked?.getAttribute("data-block-reason")).toBe("same_origin");
+      expect(blocked?.textContent).toContain("禁止同源嵌入");
+    });
+
+    it("conference 模式移除 display-capture、仅放行受信任 HTTPS 会议域名并拦截未授权/HTTP/同源链接", async () => {
+      const container = mountMiniDom();
+      root = createRoot(container as unknown as HTMLElement);
+
+      // 1. 受信任 HTTPS 会议域名允许渲染，且移除 display-capture，音视频权限绑定目标源
+      await act(async () => {
+        root!.render(
+          createElement(InAppWebPreviewDialog, {
+            open: true,
+            onOpenChange: () => {},
+            url: "https://meeting.tencent.com/dm/abc123",
+            mode: "conference",
+            testId: "conf-trusted-test",
+          }),
+        );
+      });
+
+      const iframe = findByTestId(container, "conf-trusted-test-iframe");
+      expect(iframe).not.toBeNull();
+      const allowAttr = iframe?.getAttribute("allow") ?? "";
+      expect(allowAttr).not.toContain("display-capture");
+      expect(allowAttr).toBe(
+        "camera https://meeting.tencent.com; microphone https://meeting.tencent.com; fullscreen https://meeting.tencent.com; autoplay https://meeting.tencent.com",
+      );
+      expect(iframe?.getAttribute("sandbox")).toBe(
+        "allow-scripts allow-same-origin allow-forms allow-modals",
+      );
+
+      // 2. 未授权外部域名被站内安全提示拦截，不渲染 iframe
+      await act(async () => {
+        root!.render(
+          createElement(InAppWebPreviewDialog, {
+            open: true,
+            onOpenChange: () => {},
+            url: "https://evil.example.com/fake-meeting",
+            mode: "conference",
+            testId: "conf-untrusted-test",
+          }),
+        );
+      });
+      expect(findByTestId(container, "conf-untrusted-test-iframe")).toBeNull();
+      const untrustedBlocked = findByTestId(container, "conf-untrusted-test-security-blocked");
+      expect(untrustedBlocked?.getAttribute("data-block-reason")).toBe(
+        "untrusted_conference_domain",
+      );
+      expect(untrustedBlocked?.textContent).toContain("非受信任会议域名");
+
+      // 3. 纯 HTTP 会议链接被拦截
+      await act(async () => {
+        root!.render(
+          createElement(InAppWebPreviewDialog, {
+            open: true,
+            onOpenChange: () => {},
+            url: "http://meeting.tencent.com/dm/abc123",
+            mode: "conference",
+            testId: "conf-http-test",
+          }),
+        );
+      });
+      expect(findByTestId(container, "conf-http-test-iframe")).toBeNull();
+      expect(
+        findByTestId(container, "conf-http-test-security-blocked")?.getAttribute("data-block-reason"),
+      ).toBe("unsupported_protocol");
+
+      // 4. 运行时下发学校自定义白名单后放行对应子域
+      setTrustedPreviewDomains({
+        trustedConferenceDomains: ["meet.campus.edu.cn"],
+      });
+      await act(async () => {
+        root!.render(
+          createElement(InAppWebPreviewDialog, {
+            open: true,
+            onOpenChange: () => {},
+            url: "https://room1.meet.campus.edu.cn/join/888",
+            mode: "conference",
+            testId: "conf-custom-test",
+          }),
+        );
+      });
+      const customIframe = findByTestId(container, "conf-custom-test-iframe");
+      expect(customIframe).not.toBeNull();
+      expect(customIframe?.getAttribute("allow")).not.toContain("display-capture");
+      expect(customIframe?.getAttribute("allow")).toContain("https://room1.meet.campus.edu.cn");
+    });
+
+    it("checkout 模式仅放行受信任支付网关且移除媒体权限，拦截非白名单域名与凭据段/IP", () => {
+      const trusted = evaluateInAppWebPreviewUrl(
+        "https://openapi.alipay.com/gateway.do?order=1",
+        "checkout",
+        { currentOrigin: "https://eduos.297782.xyz" },
+      );
+      expect(trusted.allowed).toBe(true);
+      expect(trusted.allow).toBe("fullscreen");
+      expect(trusted.allow).not.toContain("camera");
+      expect(trusted.allow).not.toContain("microphone");
+      expect(trusted.allow).not.toContain("display-capture");
+
+      const untrusted = evaluateInAppWebPreviewUrl(
+        "https://phish-pay.example.com/checkout",
+        "checkout",
+        { currentOrigin: "https://eduos.297782.xyz" },
+      );
+      expect(untrusted.allowed).toBe(false);
+      expect(untrusted.blockReason).toBe("untrusted_checkout_domain");
+
+      const withCreds = evaluateInAppWebPreviewUrl(
+        "https://user:pass@checkout.stripe.com/c/pay/123",
+        "checkout",
+        { currentOrigin: "https://eduos.297782.xyz" },
+      );
+      expect(withCreds.allowed).toBe(false);
+      expect(withCreds.blockReason).toBe("credentials_not_allowed");
+
+      const sameOrigin = evaluateInAppWebPreviewUrl(
+        "https://eduos.297782.xyz/api/auth/me",
+        "checkout",
+        { currentOrigin: "https://eduos.297782.xyz" },
+      );
+      expect(sameOrigin.allowed).toBe(false);
+      expect(sameOrigin.blockReason).toBe("same_origin");
+
+      const privateIp = evaluateInAppWebPreviewUrl(
+        "https://192.168.1.10/pay",
+        "checkout",
+        { currentOrigin: "https://eduos.297782.xyz" },
+      );
+      expect(privateIp.allowed).toBe(false);
+      expect(privateIp.blockReason).toBe("private_or_ip_host");
     });
   });
 
