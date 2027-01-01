@@ -1939,9 +1939,20 @@
               "id": "tc_agt09_1",
               "name": "render_subject_tool",
               "arguments": {
-                "toolType": "function_plot",
+                "tool_id": "geometry-function-board",
                 "title": "一次函数图像观察",
-                "expression": "y = -2x + 3"
+                "subject": "数学",
+                "initial_state": {
+                  "functions": [
+                    {
+                      "id": "f1",
+                      "expression": "-2*x + 3",
+                      "label": "y = -2x + 3"
+                    }
+                  ]
+                },
+                "caption": "在画板上观察一次函数 y = -2x + 3 的直线走向与坐标轴交点。",
+                "guiding_question": "你能从图像中找出直线与 x 轴、y 轴的交点坐标吗？"
               }
             }
           ]
