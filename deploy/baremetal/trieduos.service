@@ -17,7 +17,7 @@ Restart=on-failure
 RestartSec=5s
 StartLimitIntervalSec=60s
 StartLimitBurst=5
-TimeoutStopSec=15s
+TimeoutStopSec=30s
 
 # 日志输出到 systemd-journald
 StandardOutput=journal

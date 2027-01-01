@@ -11,6 +11,7 @@ import (
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
@@ -702,24 +703,51 @@ func (s *CommunicationService) PublishDueScheduledAnnouncementsOnce(ctx context.
 
 // StartScheduledAnnouncementPublishLoop runs a background loop to dispatch notifications for due scheduled announcements.
 func (s *CommunicationService) StartScheduledAnnouncementPublishLoop(ctx context.Context, interval time.Duration) {
-	if s == nil || s.repo == nil || s.repo.Pool() == nil {
+	if s == nil {
 		return
+	}
+	sweepFn := s.scheduledAnnSweepFn
+	if sweepFn == nil {
+		if s.repo == nil || s.repo.Pool() == nil {
+			return
+		}
+		sweepFn = s.PublishDueScheduledAnnouncementsOnce
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	if interval <= 0 {
 		interval = time.Minute
 	}
-	go func() {
+
+	s.loopMu.Lock()
+	if s.annCancel != nil {
+		s.loopMu.Unlock()
+		return
+	}
+	loopCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	s.annCancel = cancel
+	s.annDone = done
+	s.loopMu.Unlock()
+
+	observability.SafeGo(loopCtx, "communication_scheduled_announcement_publish_loop", observability.ErrorRecorderFunc(func(errCtx context.Context, rec observability.ServerErrorRecord) {
+		if r := s.getErrorRecorder(); r != nil {
+			r.RecordBackendError(errCtx, rec)
+		}
+	}), func() {
+		defer close(done)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {
-			case <-ctx.Done():
+			case <-loopCtx.Done():
 				return
 			case <-ticker.C:
-				if _, err := s.PublishDueScheduledAnnouncementsOnce(ctx); err != nil {
-					slog.Warn("scheduled announcement publish sweep failed", slog.String("error", err.Error()))
+				if _, err := sweepFn(loopCtx); err != nil {
+					slog.WarnContext(loopCtx, "scheduled announcement publish sweep failed", slog.String("error", err.Error()))
 				}
 			}
 		}
-	}()
+	})
 }

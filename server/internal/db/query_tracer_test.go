@@ -122,3 +122,45 @@ func TestSlowQueryTracer_LogsSlowAndFailedQueriesWithoutBoundArgs(t *testing.T) 
 		t.Fatalf("expected error_type=pg_40P01, got: %+v", errEntry)
 	}
 }
+
+func TestSlowQueryTracer_BuiltinRedactsBasicAuthAndClaimCode(t *testing.T) {
+	logBuf := &dbSyncBuffer{}
+	observability.InitLogger("production", "info", logBuf)
+
+	// Explicitly omit external sanitizer to exercise built-in redactSQLText in postgres.go.
+	tracer := db.NewSlowQueryTracer(10 * time.Millisecond)
+
+	errCtx := observability.WithRequestID(context.Background(), "req-sql-redact-basic-claim")
+	errCtx = tracer.TraceQueryStart(errCtx, nil, pgx.TraceQueryStartData{
+		SQL: "SELECT id FROM roster_claims WHERE claim_code = 'CLM-SQL-111' AND claim-code='CLM-SQL-222' AND claimcode=CLM-SQL-333",
+	})
+	tracer.TraceQueryEnd(errCtx, nil, pgx.TraceQueryEndData{
+		Err: &pgconn.PgError{
+			Code:    "28P01",
+			Message: "upstream auth failed: Authorization: Basic dXNlcjpwYXNz claim_code=CLM-ERR-999 claim-code:CLM-ERR-888 claimcode=CLM-ERR-777",
+		},
+	})
+
+	raw := logBuf.String()
+	for _, forbidden := range []string{
+		"dXNlcjpwYXNz",
+		"CLM-SQL-111",
+		"CLM-SQL-222",
+		"CLM-SQL-333",
+		"CLM-ERR-999",
+		"CLM-ERR-888",
+		"CLM-ERR-777",
+	} {
+		if strings.Contains(raw, forbidden) {
+			t.Fatalf("built-in SlowQueryTracer leaked sensitive value %q in logs:\n%s", forbidden, raw)
+		}
+	}
+
+	entries := parseDBJSONLogs(raw)
+	if len(entries) != 1 {
+		t.Fatalf("expected 1 pg_query_error log entry, got %d:\n%s", len(entries), raw)
+	}
+	if entries[0]["msg"] != "pg_query_error" || entries[0]["request_id"] != "req-sql-redact-basic-claim" {
+		t.Fatalf("unexpected log entry: %+v", entries[0])
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"reflect"
+	"sync"
 	"syscall"
 	"time"
 
@@ -247,60 +248,37 @@ func main() {
 	<-ctx.Done()
 	logger.Info("shutting down TriEduOS server gracefully...")
 
-	if governanceStore != nil {
-		govCtx, govCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		if err := governanceStore.Shutdown(govCtx); err != nil {
-			logger.Error("ai governance store graceful shutdown failed", slog.String("error", err.Error()))
-		}
-		govCancel()
-	}
-	if paperScanService != nil {
-		psCtx, psCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if err := paperScanService.Shutdown(psCtx); err != nil {
-			logger.Error("paper scan service graceful shutdown failed", slog.String("error", err.Error()))
-		}
-		psCancel()
-	}
-	if voiceTranscriptionService != nil {
-		vtCtx, vtCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if err := voiceTranscriptionService.Shutdown(vtCtx); err != nil {
-			logger.Error("voice transcription service graceful shutdown failed", slog.String("error", err.Error()))
-		}
-		vtCancel()
-	}
-	if parentConferenceService != nil {
-		pcCtx, pcCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		if err := parentConferenceService.Shutdown(pcCtx); err != nil {
-			logger.Error("parent conference service graceful shutdown failed", slog.String("error", err.Error()))
-		}
-		pcCancel()
-	}
-	if recycleBinService != nil {
-		rbCtx, rbCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		if err := recycleBinService.Shutdown(rbCtx); err != nil {
-			logger.Error("recycle bin service graceful shutdown failed", slog.String("error", err.Error()))
-		}
-		rbCancel()
-	}
-	if weeklyReportScheduler != nil {
-		wrsCtx, wrsCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if err := weeklyReportScheduler.Shutdown(wrsCtx); err != nil {
-			logger.Error("weekly report scheduler graceful shutdown failed", slog.String("error", err.Error()))
-		}
-		wrsCancel()
-	}
-	if billingService != nil {
-		bsCtx, bsCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if err := billingService.Shutdown(bsCtx); err != nil {
-			logger.Error("billing service graceful shutdown failed", slog.String("error", err.Error()))
-		}
-		bsCancel()
-	}
-	runGracefulShutdown(logger, 10*time.Second, 3*time.Second, srv, agentRuntime, aiMeteringService, assignmentService, staffService, obsService)
+	runGracefulShutdown(
+		logger,
+		6*time.Second,
+		8*time.Second,
+		4*time.Second,
+		srv,
+		[]shutdownStep{
+			{name: "ai governance store", svc: governanceStore},
+			{name: "paper scan service", svc: paperScanService},
+			{name: "voice transcription service", svc: voiceTranscriptionService},
+			{name: "parent conference service", svc: parentConferenceService},
+			{name: "communication service", svc: communicationService},
+			{name: "recycle bin service", svc: recycleBinService},
+			{name: "weekly report scheduler", svc: weeklyReportScheduler},
+			{name: "billing service", svc: billingService},
+			{name: "agent runtime", svc: agentRuntime},
+			{name: "ai metering service", svc: aiMeteringService},
+			{name: "assignment service", svc: assignmentService},
+			{name: "staff service", svc: staffService},
+		},
+		obsService,
+	)
 }
 
 type shutdownable interface {
 	Shutdown(ctx context.Context) error
+}
+
+type shutdownStep struct {
+	name string
+	svc  shutdownable
 }
 
 func isNilShutdownable(s shutdownable) bool {
@@ -313,48 +291,54 @@ func isNilShutdownable(s shutdownable) bool {
 
 func runGracefulShutdown(
 	logger *slog.Logger,
+	httpTimeout time.Duration,
 	businessTimeout time.Duration,
 	obsTimeout time.Duration,
 	httpSrv shutdownable,
-	agentRuntime shutdownable,
-	aiMeteringService shutdownable,
-	assignmentService shutdownable,
-	staffService shutdownable,
+	businessServices []shutdownStep,
 	obsService shutdownable,
 ) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	if httpTimeout <= 0 {
+		httpTimeout = 6 * time.Second
+	}
 	if businessTimeout <= 0 {
-		businessTimeout = 10 * time.Second
+		businessTimeout = 8 * time.Second
 	}
 	if obsTimeout <= 0 {
-		obsTimeout = 3 * time.Second
+		obsTimeout = 4 * time.Second
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), businessTimeout)
-	defer cancel()
-
-	steps := []struct {
-		name string
-		svc  shutdownable
-	}{
-		{name: "http server", svc: httpSrv},
-		{name: "agent runtime", svc: agentRuntime},
-		{name: "ai metering service", svc: aiMeteringService},
-		{name: "assignment service", svc: assignmentService},
-		{name: "staff service", svc: staffService},
+	// Phase 1: stop accepting new HTTP requests and drain in-flight traffic first.
+	if !isNilShutdownable(httpSrv) {
+		httpCtx, httpCancel := context.WithTimeout(context.Background(), httpTimeout)
+		if err := httpSrv.Shutdown(httpCtx); err != nil {
+			logger.Error("http server graceful shutdown failed", slog.String("error", err.Error()))
+		}
+		httpCancel()
 	}
-	for _, step := range steps {
+
+	// Phase 2: shut down all business background services concurrently under a shared timeout budget.
+	bizCtx, bizCancel := context.WithTimeout(context.Background(), businessTimeout)
+	var wg sync.WaitGroup
+	for _, step := range businessServices {
 		if isNilShutdownable(step.svc) {
 			continue
 		}
-		if err := step.svc.Shutdown(shutdownCtx); err != nil {
-			logger.Error(step.name+" graceful shutdown failed", slog.String("error", err.Error()))
-		}
+		wg.Add(1)
+		go func(st shutdownStep) {
+			defer wg.Done()
+			if err := st.svc.Shutdown(bizCtx); err != nil {
+				logger.Error(st.name+" graceful shutdown failed", slog.String("error", err.Error()))
+			}
+		}(step)
 	}
+	wg.Wait()
+	bizCancel()
 
-	// Shut down ObservabilityService last with an independent timeout so trailing errors
+	// Phase 3: shut down ObservabilityService last with an independent timeout so trailing errors
 	// emitted while draining HTTP requests and background workers can still flush to PostgreSQL.
 	if !isNilShutdownable(obsService) {
 		obsCtx, obsCancel := context.WithTimeout(context.Background(), obsTimeout)

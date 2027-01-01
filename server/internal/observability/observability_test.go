@@ -65,6 +65,64 @@ func TestRedactStringAndMap(t *testing.T) {
 	}
 }
 
+func TestRedactBasicAuthAndClaimCode(t *testing.T) {
+	// 1. Authorization: Basic <base64> must be completely redacted (not truncated at space)
+	rawBasic := "upstream error: Authorization: Basic dXNlcjpwYXNz, proxy-authorization=Basic YWRtaW46c2VjcmV0, Basic usage note"
+	redactedBasic := RedactString(rawBasic, 0)
+	for _, forbidden := range []string{"dXNlcjpwYXNz", "YWRtaW46c2VjcmV0"} {
+		if strings.Contains(redactedBasic, forbidden) {
+			t.Fatalf("expected Basic auth credential %q to be redacted, got: %s", forbidden, redactedBasic)
+		}
+	}
+	if !strings.Contains(redactedBasic, "Basic usage note") {
+		t.Fatalf("expected non-auth 'Basic usage note' text to remain intact, got: %s", redactedBasic)
+	}
+
+	// 2. claim_code / claim-code / claimcode across JSON, KV, Map, and URL query strings
+	rawClaim := `{"claim_code":"CLM-JSON-111","claim-code":"CLM-JSON-222","claimcode":"CLM-JSON-333"} claim_code=CLM-KV-111 claim-code:CLM-KV-222 claimcode=CLM-KV-333`
+	redactedClaim := RedactString(rawClaim, 0)
+	for _, forbidden := range []string{"CLM-JSON-111", "CLM-JSON-222", "CLM-JSON-333", "CLM-KV-111", "CLM-KV-222", "CLM-KV-333"} {
+		if strings.Contains(redactedClaim, forbidden) {
+			t.Fatalf("expected claim code %q to be redacted, got: %s", forbidden, redactedClaim)
+		}
+	}
+
+	for _, key := range []string{"claim_code", "claim-code", "claimcode", "CLAIM_CODE"} {
+		if !IsSensitiveKey(key) {
+			t.Fatalf("expected IsSensitiveKey(%q) to be true", key)
+		}
+	}
+
+	redactedURL := RedactURL("https://eduos.example.com/claim?claim_code=URL-111&claim-code=URL-222&claimcode=URL-333&page=1", 0)
+	for _, forbidden := range []string{"URL-111", "URL-222", "URL-333"} {
+		if strings.Contains(redactedURL, forbidden) {
+			t.Fatalf("expected URL claim code %q to be redacted, got: %s", forbidden, redactedURL)
+		}
+	}
+	if !strings.Contains(redactedURL, "page=1") {
+		t.Fatalf("expected non-sensitive query param page=1 preserved, got: %s", redactedURL)
+	}
+
+	m := RedactMap(map[string]any{
+		"claim_code":        "MAP-111",
+		"claim-code":        "MAP-222",
+		"claimcode":         "MAP-333",
+		"prompt_tokens":     120,
+		"total_tokens":      350,
+		"max_tokens":        1024,
+		"student_no_masked": "2026***89",
+	}, 4)
+	for _, key := range []string{"claim_code", "claim-code", "claimcode"} {
+		if m[key] != RedactedPlaceholder {
+			t.Fatalf("expected map key %q masked to %s, got %v", key, RedactedPlaceholder, m[key])
+		}
+	}
+	// Verify nonSensitiveTokenMetricKeys whitelist behavior remains intact
+	if m["prompt_tokens"] != 120 || m["total_tokens"] != 350 || m["max_tokens"] != 1024 || m["student_no_masked"] != "2026***89" {
+		t.Fatalf("expected nonSensitiveTokenMetricKeys to remain unredacted, got: %+v", m)
+	}
+}
+
 func TestRedactingHandlerJSONOutput(t *testing.T) {
 	var buf bytes.Buffer
 	logger := InitLogger("production", "info", &buf)
