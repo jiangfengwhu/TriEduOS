@@ -40,6 +40,7 @@ import {
   type InlineTextAssistPreset,
   type InlineTextAssistScenario,
 } from "@/lib/prompt-registry";
+import { requestOpenFamilyAIPackDialog } from "./family-ai-pack-events";
 import { useGlobalAssistantState } from "./GlobalAssistantContext";
 import {
   applySelectionReplacement,
@@ -377,6 +378,13 @@ export function InlineTextAssistTrigger({
             action: {
               label: presented.actionLabel ?? "配置个人 AI Key",
               onClick: () => openAISettingsModal("personal"),
+            },
+          });
+        } else if (presented.offerFamilyPack) {
+          toast.error(presented.message, {
+            action: {
+              label: presented.actionLabel ?? "购买家庭 AI 加量包",
+              onClick: () => requestOpenFamilyAIPackDialog(),
             },
           });
         } else {
