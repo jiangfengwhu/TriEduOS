@@ -2889,7 +2889,7 @@ export function TeacherAttendanceTimetableView({
                       onClick={() => setMobileSelectedDay(d.key)}
                       className={`min-h-9 rounded-sm text-xs transition-colors ${
                         isActiveDay
-                          ? "border border-ink/40 bg-marker/90 font-bold text-ink shadow-xs"
+                          ? "border border-marker bg-marker font-bold text-primary-foreground shadow-xs"
                           : "font-medium text-ink-muted hover:bg-paper/70 hover:text-ink"
                       }`}
                     >
