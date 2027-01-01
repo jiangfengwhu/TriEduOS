@@ -58,10 +58,27 @@ func (h *AIAdminHandler) RegisterRoutes(api *gin.RouterGroup) {
 		g.POST("/billing/orders/:id/refund", h.refundBillingOrder)
 		g.POST("/billing/po", h.createCorporatePO)
 		g.POST("/billing/orders/:id/proof", h.submitCorporateProof)
-		g.POST("/billing/orders/:id/confirm", h.confirmCorporateOrder)
+		// 生产环境与默认配置下严格返回 403 并写入安全审计日志；仅非生产显式沙盒开关允许受控模拟
+		g.POST("/billing/orders/:id/confirm", h.confirmCorporateOrderSandbox)
 		g.GET("/billing/orders/:id/voucher", h.getOrderVoucher)
 		g.GET("/billing/invoice-profile", h.getInvoiceProfile)
 		g.PUT("/billing/invoice-profile", h.upsertInvoiceProfile)
+	}
+
+	// 独立平台财务审核路由组：仅平台财务角色（platform_finance）或显式财务白名单可访问，严禁普通学校 admin 访问
+	platformFinanceOnly := h.authenticator.RequirePlatformFinance(func(c *gin.Context, user *auth.AuthUser) {
+		if h != nil && h.billingSvc != nil {
+			h.billingSvc.RecordSecurityAudit(c.Request.Context(), user, "billing.platform_finance_access_denied", "school_billing_order", strings.TrimSpace(c.Param("id")), map[string]any{
+				"method": c.Request.Method,
+				"path":   c.FullPath(),
+			})
+		}
+	})
+	pf := api.Group("/platform/finance/billing", platformFinanceOnly)
+	{
+		pf.GET("/corporate-orders", h.listPlatformFinanceCorporateOrders)
+		pf.POST("/corporate-orders/:id/confirm", h.confirmPlatformFinanceCorporateOrder)
+		pf.POST("/corporate-orders/:id/reject-proof", h.rejectPlatformFinanceCorporateProof)
 	}
 
 	// 可插拔支付通道签名回调（HMAC 签名校验）
@@ -340,7 +357,7 @@ func (h *AIAdminHandler) submitCorporateProof(c *gin.Context) {
 	h.writeJSON(c, http.StatusOK, gin.H{"order": order}, err)
 }
 
-func (h *AIAdminHandler) confirmCorporateOrder(c *gin.Context) {
+func (h *AIAdminHandler) confirmCorporateOrderSandbox(c *gin.Context) {
 	if !h.requireBillingSvc(c) {
 		return
 	}
@@ -349,8 +366,48 @@ func (h *AIAdminHandler) confirmCorporateOrder(c *gin.Context) {
 	if !h.bindJSON(c, &in, true) {
 		return
 	}
-	res, err := h.billingSvc.ConfirmCorporateOrder(c.Request.Context(), admin, strings.TrimSpace(c.Param("id")), in)
+	res, err := h.billingSvc.ConfirmCorporateOrderSandbox(c.Request.Context(), admin, strings.TrimSpace(c.Param("id")), in)
 	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AIAdminHandler) listPlatformFinanceCorporateOrders(c *gin.Context) {
+	if !h.requireBillingSvc(c) {
+		return
+	}
+	actor := h.currentUser(c)
+	filter := service.ListCorporatePOReviewFilter{
+		SchoolID: firstNonEmptyQuery(c, "schoolId", "school_id"),
+		Status:   strings.TrimSpace(c.Query("status")),
+		Limit:    parsePositiveIntQuery(c, "limit", 50),
+	}
+	orders, err := h.billingSvc.ListPlatformFinanceCorporateOrders(c.Request.Context(), actor, filter)
+	h.writeJSON(c, http.StatusOK, gin.H{"orders": orders}, err)
+}
+
+func (h *AIAdminHandler) confirmPlatformFinanceCorporateOrder(c *gin.Context) {
+	if !h.requireBillingSvc(c) {
+		return
+	}
+	actor := h.currentUser(c)
+	var in service.ConfirmBillingOrderInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	res, err := h.billingSvc.ConfirmCorporateOrder(c.Request.Context(), actor, strings.TrimSpace(c.Param("id")), in)
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AIAdminHandler) rejectPlatformFinanceCorporateProof(c *gin.Context) {
+	if !h.requireBillingSvc(c) {
+		return
+	}
+	actor := h.currentUser(c)
+	var in service.RejectCorporateProofInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	order, err := h.billingSvc.RejectCorporatePaymentProof(c.Request.Context(), actor, strings.TrimSpace(c.Param("id")), in)
+	h.writeJSON(c, http.StatusOK, gin.H{"order": order}, err)
 }
 
 func (h *AIAdminHandler) getOrderVoucher(c *gin.Context) {

@@ -297,8 +297,21 @@ type SubmitCorporateProofInput struct {
 }
 
 type ConfirmBillingOrderInput struct {
-	SchoolID        string `json:"schoolId,omitempty"`
-	ProviderTradeNo string `json:"providerTradeNo,omitempty"`
+	SchoolID          string `json:"schoolId,omitempty"`
+	ProviderTradeNo   string `json:"providerTradeNo,omitempty"`
+	BankTransactionNo string `json:"bankTransactionNo,omitempty"`
+	ReviewNote        string `json:"reviewNote,omitempty"`
+}
+
+type RejectCorporateProofInput struct {
+	SchoolID string `json:"schoolId,omitempty"`
+	Reason   string `json:"reason"`
+}
+
+type ListCorporatePOReviewFilter struct {
+	SchoolID string
+	Status   string
+	Limit    int
 }
 
 type PaymentWebhookInput struct {
@@ -335,13 +348,17 @@ type NotifyParentFamilyPackResponse struct {
 
 // BillingService 负责校园双轨结账、按日折算、订阅周期变更、退款闭环及家庭 AI 加量包。
 type BillingService struct {
-	store                      repository.BillingStore
-	gateway                    PaymentGateway
-	auditSvc                   *AuditService
-	onQuotaChanged             func(schoolID string)
-	now                        func() time.Time
-	schoolRefundWindowDays     int
-	familyPackRefundWindowDays int
+	store                        repository.BillingStore
+	gateway                      PaymentGateway
+	auditSvc                     *AuditService
+	onQuotaChanged               func(schoolID string)
+	now                          func() time.Time
+	schoolRefundWindowDays       int
+	familyPackRefundWindowDays   int
+	isProd                       bool
+	allowSandboxCorporateConfirm bool
+	platformFinanceEmails        map[string]struct{}
+	platformFinanceUserIDs       map[string]struct{}
 
 	loopMu     sync.Mutex
 	loopCancel context.CancelFunc
@@ -371,6 +388,91 @@ func (s *BillingService) SetRefundWindowDays(schoolDays, familyPackDays int) {
 	if familyPackDays > 0 {
 		s.familyPackRefundWindowDays = familyPackDays
 	}
+}
+
+// SetPlatformFinancePolicy 配置平台财务审核白名单与非生产沙盒测试开关。
+// 生产环境（isProd == true）强制关闭租户侧沙盒自确认开关，严禁任何普通租户校管绕过平台财务审核。
+func (s *BillingService) SetPlatformFinancePolicy(isProd, allowSandboxCorporateConfirm bool, emails, userIDs []string) {
+	if s == nil {
+		return
+	}
+	s.isProd = isProd
+	s.allowSandboxCorporateConfirm = !isProd && allowSandboxCorporateConfirm
+	if len(emails) > 0 {
+		s.platformFinanceEmails = make(map[string]struct{}, len(emails))
+		for _, raw := range emails {
+			if normalized := strings.ToLower(strings.TrimSpace(raw)); normalized != "" {
+				s.platformFinanceEmails[normalized] = struct{}{}
+			}
+		}
+	} else {
+		s.platformFinanceEmails = nil
+	}
+	if len(userIDs) > 0 {
+		s.platformFinanceUserIDs = make(map[string]struct{}, len(userIDs))
+		for _, raw := range userIDs {
+			if normalized := strings.TrimSpace(raw); normalized != "" {
+				s.platformFinanceUserIDs[normalized] = struct{}{}
+			}
+		}
+	} else {
+		s.platformFinanceUserIDs = nil
+	}
+}
+
+// RecordSecurityAudit 写入计费权限拒绝或安全越权审计日志（供路由鉴权与服务层共用）。
+func (s *BillingService) RecordSecurityAudit(
+	ctx context.Context,
+	actor *auth.AuthUser,
+	action, resourceType, resourceID string,
+	detail map[string]any,
+) {
+	if s == nil || s.auditSvc == nil {
+		return
+	}
+	schoolID := ""
+	actorID := "anonymous"
+	actorRole := "anonymous"
+	if actor != nil {
+		schoolID = strings.TrimSpace(actor.SchoolID)
+		if id := strings.TrimSpace(actor.ID); id != "" {
+			actorID = id
+		}
+		if role := strings.TrimSpace(actor.Role); role != "" {
+			actorRole = role
+		}
+	}
+	_ = s.auditSvc.Record(ctx, AuditRecordInput{
+		SchoolID:      schoolID,
+		ActorID:       actorID,
+		ActorRole:     actorRole,
+		Action:        action,
+		ResourceType:  resourceType,
+		ResourceID:    strings.TrimSpace(resourceID),
+		AfterSnapshot: detail,
+	})
+}
+
+func (s *BillingService) validatePlatformFinanceActor(actor *auth.AuthUser) error {
+	if actor == nil || actor.IsSandbox {
+		return apierror.Forbidden("PLATFORM_FINANCE_FORBIDDEN", "仅平台财务审核员可执行对公采购审核操作")
+	}
+	if auth.IsPlatformFinanceRole(actor.Role) || actor.IsPlatformFinance {
+		return nil
+	}
+	if s != nil {
+		if id := strings.TrimSpace(actor.ID); id != "" && len(s.platformFinanceUserIDs) > 0 {
+			if _, ok := s.platformFinanceUserIDs[id]; ok {
+				return nil
+			}
+		}
+		if email := strings.ToLower(strings.TrimSpace(actor.Email)); email != "" && len(s.platformFinanceEmails) > 0 {
+			if _, ok := s.platformFinanceEmails[email]; ok {
+				return nil
+			}
+		}
+	}
+	return apierror.Forbidden("PLATFORM_FINANCE_FORBIDDEN", "仅平台财务审核员可执行对公采购审核操作，普通租户学校管理员无权审批")
 }
 
 func (s *BillingService) GatewayMeta() PaymentGatewayMeta {
@@ -1034,7 +1136,7 @@ func (s *BillingService) SubmitCorporatePaymentProof(
 	if len([]rune(proofRef)) > 160 {
 		return nil, apierror.BadRequest("INVALID_PROOF", "付款凭证编号长度不能超过 160 个字符")
 	}
-	order, err := s.store.SubmitOrderPaymentProof(ctx, schoolID, orderID, proofRef, strings.TrimSpace(req.ProofNote))
+	order, err := s.store.SubmitOrderPaymentProof(ctx, schoolID, orderID, proofRef, strings.TrimSpace(req.ProofNote), admin.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -1047,16 +1149,140 @@ func (s *BillingService) SubmitCorporatePaymentProof(
 			ResourceType: "school_billing_order",
 			ResourceID:   order.ID,
 			AfterSnapshot: map[string]any{
-				"orderNo":         order.OrderNo,
-				"paymentProofRef": order.PaymentProofRef,
-				"status":          order.Status,
+				"orderNo":          order.OrderNo,
+				"paymentProofRef":  order.PaymentProofRef,
+				"proofSubmittedBy": admin.ID,
+				"status":           order.Status,
 			},
 		})
 	}
 	return order, nil
 }
 
+// ListPlatformFinanceCorporateOrders 供平台财务审核员跨学校检索对公采购单审核队列。
+func (s *BillingService) ListPlatformFinanceCorporateOrders(
+	ctx context.Context,
+	actor *auth.AuthUser,
+	filter ListCorporatePOReviewFilter,
+) ([]repository.SchoolBillingOrder, error) {
+	if err := s.validatePlatformFinanceActor(actor); err != nil {
+		s.RecordSecurityAudit(ctx, actor, "billing.corporate_po_queue_denied", "school_billing_order", filter.SchoolID, map[string]any{
+			"requestedSchoolId": strings.TrimSpace(filter.SchoolID),
+			"requestedStatus":   strings.TrimSpace(filter.Status),
+		})
+		return nil, err
+	}
+	if s == nil || s.store == nil {
+		return nil, apierror.Internal("账单服务存储未就绪")
+	}
+	status := strings.TrimSpace(filter.Status)
+	if status != "" {
+		switch status {
+		case "quote_issued", "proof_submitted", "proof_rejected", "paid", "cancelled", "refunded":
+		default:
+			return nil, apierror.BadRequest("INVALID_STATUS", "不支持的对公采购单状态筛选值")
+		}
+	}
+	orders, err := s.store.ListCorporatePOOrdersForReview(ctx, repository.CorporatePOReviewFilter{
+		SchoolID: strings.TrimSpace(filter.SchoolID),
+		Status:   status,
+		Limit:    filter.Limit,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if orders == nil {
+		orders = []repository.SchoolBillingOrder{}
+	}
+	return orders, nil
+}
+
+// ConfirmCorporateOrder 供独立平台财务审核员核验银行入账流水后确认对公采购单生效。
+// 强制执行：
+// 1. 独立平台财务角色/权限校验（严禁普通租户学校 admin 通过）
+// 2. 职责分离校验（审核人不得与下单人或回单提交人为同一用户）
+// 3. 核验后的银行入账流水号必填校验
 func (s *BillingService) ConfirmCorporateOrder(
+	ctx context.Context,
+	actor *auth.AuthUser,
+	orderID string,
+	req ConfirmBillingOrderInput,
+) (*repository.CompleteBillingOrderResult, error) {
+	if err := s.validatePlatformFinanceActor(actor); err != nil {
+		s.RecordSecurityAudit(ctx, actor, "billing.corporate_po_confirm_denied", "school_billing_order", orderID, map[string]any{
+			"reason": "not_platform_finance",
+		})
+		return nil, err
+	}
+	if s == nil || s.store == nil {
+		return nil, apierror.Internal("账单服务存储未就绪")
+	}
+	order, err := s.store.GetBillingOrderByID(ctx, orderID)
+	if err != nil {
+		return nil, err
+	}
+	if order == nil {
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "账单订单不存在")
+	}
+	if reqSchool := strings.TrimSpace(req.SchoolID); reqSchool != "" && reqSchool != order.SchoolID {
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "指定学校下不存在该对公采购单")
+	}
+	if order.PaymentMethod != "corporate_po" {
+		return nil, apierror.Conflict("INVALID_PAYMENT_METHOD", "该订单不是对公采购单")
+	}
+	if order.Status != "proof_submitted" {
+		return nil, apierror.Conflict("PROOF_REQUIRED", "仅待财务核验（proof_submitted）状态的对公采购单允许确认到账")
+	}
+
+	actorID := strings.TrimSpace(actor.ID)
+	if order.BuyerUserID != nil && strings.TrimSpace(*order.BuyerUserID) != "" && strings.TrimSpace(*order.BuyerUserID) == actorID {
+		s.RecordSecurityAudit(ctx, actor, "billing.corporate_po_sod_violation", "school_billing_order", order.ID, map[string]any{
+			"orderNo":     order.OrderNo,
+			"schoolId":    order.SchoolID,
+			"conflict":    "reviewer_matches_buyer",
+			"buyerUserId": *order.BuyerUserID,
+		})
+		return nil, apierror.Conflict("SEPARATION_OF_DUTIES_VIOLATION", "职责分离冲突：对公采购单审核人不得与下单人为同一用户")
+	}
+	if order.ProofSubmittedBy != nil && strings.TrimSpace(*order.ProofSubmittedBy) != "" && strings.TrimSpace(*order.ProofSubmittedBy) == actorID {
+		s.RecordSecurityAudit(ctx, actor, "billing.corporate_po_sod_violation", "school_billing_order", order.ID, map[string]any{
+			"orderNo":          order.OrderNo,
+			"schoolId":         order.SchoolID,
+			"conflict":         "reviewer_matches_proof_submitter",
+			"proofSubmittedBy": *order.ProofSubmittedBy,
+		})
+		return nil, apierror.Conflict("SEPARATION_OF_DUTIES_VIOLATION", "职责分离冲突：对公采购单审核人不得与回单提交人为同一用户")
+	}
+
+	bankTxnNo := strings.TrimSpace(req.BankTransactionNo)
+	if bankTxnNo == "" {
+		bankTxnNo = strings.TrimSpace(req.ProviderTradeNo)
+	}
+	if bankTxnNo == "" {
+		return nil, apierror.BadRequest("BANK_TRANSACTION_NO_REQUIRED", "确认对公到账必须填写核验后的银行入账流水号")
+	}
+	if len([]rune(bankTxnNo)) > 160 {
+		return nil, apierror.BadRequest("BANK_TRANSACTION_NO_REQUIRED", "银行入账流水号长度不能超过 160 个字符")
+	}
+
+	reviewedAt := s.now().UTC()
+	return s.completeOrderWithOptions(ctx, completeOrderOptions{
+		SchoolID:          order.SchoolID,
+		OrderID:           order.ID,
+		TradeNo:           bankTxnNo,
+		ActorID:           actorID,
+		ActorRole:         actor.Role,
+		AuditAction:       "billing.corporate_po_confirmed",
+		FinanceReviewedBy: actorID,
+		FinanceReviewedAt: &reviewedAt,
+		BankTransactionNo: bankTxnNo,
+		FinanceReviewNote: strings.TrimSpace(req.ReviewNote),
+	})
+}
+
+// ConfirmCorporateOrderSandbox 仅在非生产环境且显式开启沙盒测试开关时允许受控模拟对公确认。
+// 生产环境与默认配置下一律拒绝租户学校 admin 自确认并写入安全审计日志。
+func (s *BillingService) ConfirmCorporateOrderSandbox(
 	ctx context.Context,
 	admin *auth.AuthUser,
 	orderID string,
@@ -1069,6 +1295,15 @@ func (s *BillingService) ConfirmCorporateOrder(
 	if s == nil || s.store == nil {
 		return nil, apierror.Internal("账单服务存储未就绪")
 	}
+	if s.isProd || !s.allowSandboxCorporateConfirm || s.gateway == nil || !s.gateway.IsSandbox() {
+		s.RecordSecurityAudit(ctx, admin, "billing.corporate_po_self_confirm_blocked", "school_billing_order", orderID, map[string]any{
+			"schoolId":                     schoolID,
+			"isProd":                       s.isProd,
+			"allowSandboxCorporateConfirm": s.allowSandboxCorporateConfirm,
+		})
+		return nil, apierror.Forbidden("CORPORATE_PO_FINANCE_REVIEW_REQUIRED", "对公采购单必须由平台财务审核员核验到账后确认，禁止租户学校管理员自行确认")
+	}
+
 	order, err := s.store.GetBillingOrder(ctx, schoolID, orderID)
 	if err != nil {
 		return nil, err
@@ -1080,19 +1315,136 @@ func (s *BillingService) ConfirmCorporateOrder(
 		return nil, apierror.Conflict("INVALID_PAYMENT_METHOD", "该订单不是对公采购单")
 	}
 	if order.Status != "proof_submitted" {
-		return nil, apierror.Conflict("PROOF_REQUIRED", "请先上传对公付款回单凭证后再确认生效")
+		return nil, apierror.Conflict("PROOF_REQUIRED", "请先上传对公付款回单凭证后再执行沙盒确认")
 	}
-	tradeNo := strings.TrimSpace(req.ProviderTradeNo)
-	if tradeNo == "" {
-		tradeNo = order.PaymentProofRef
+	bankTxnNo := strings.TrimSpace(req.BankTransactionNo)
+	if bankTxnNo == "" {
+		bankTxnNo = strings.TrimSpace(req.ProviderTradeNo)
 	}
-	return s.completeOrder(ctx, schoolID, order.ID, tradeNo, admin.ID, admin.Role, "billing.corporate_po_confirmed")
+	if bankTxnNo == "" {
+		bankTxnNo = "SBX-BANK-" + strings.ToUpper(ai.RandomHex(4))
+	}
+	reviewedAt := s.now().UTC()
+	return s.completeOrderWithOptions(ctx, completeOrderOptions{
+		SchoolID:          schoolID,
+		OrderID:           order.ID,
+		TradeNo:           bankTxnNo,
+		ActorID:           admin.ID,
+		ActorRole:         admin.Role,
+		AuditAction:       "billing.corporate_po_sandbox_confirmed",
+		FinanceReviewedBy: admin.ID,
+		FinanceReviewedAt: &reviewedAt,
+		BankTransactionNo: bankTxnNo,
+		FinanceReviewNote: "sandbox_test_override",
+	})
+}
+
+// RejectCorporatePaymentProof 供平台财务审核员驳回无效对公付款回单，回退状态为 proof_rejected 并记录驳回原因与历史。
+func (s *BillingService) RejectCorporatePaymentProof(
+	ctx context.Context,
+	actor *auth.AuthUser,
+	orderID string,
+	req RejectCorporateProofInput,
+) (*repository.SchoolBillingOrder, error) {
+	if err := s.validatePlatformFinanceActor(actor); err != nil {
+		s.RecordSecurityAudit(ctx, actor, "billing.corporate_proof_reject_denied", "school_billing_order", orderID, map[string]any{
+			"reason": "not_platform_finance",
+		})
+		return nil, err
+	}
+	if s == nil || s.store == nil {
+		return nil, apierror.Internal("账单服务存储未就绪")
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		return nil, apierror.BadRequest("INVALID_REJECTION_REASON", "驳回对公付款回单必须填写明确原因")
+	}
+	if len([]rune(reason)) > 500 {
+		return nil, apierror.BadRequest("INVALID_REJECTION_REASON", "回单驳回原因长度不能超过 500 个字符")
+	}
+	order, err := s.store.GetBillingOrderByID(ctx, orderID)
+	if err != nil {
+		return nil, err
+	}
+	if order == nil {
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "账单订单不存在")
+	}
+	if reqSchool := strings.TrimSpace(req.SchoolID); reqSchool != "" && reqSchool != order.SchoolID {
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "指定学校下不存在该对公采购单")
+	}
+	if order.PaymentMethod != "corporate_po" {
+		return nil, apierror.Conflict("INVALID_PAYMENT_METHOD", "该订单不是对公采购单")
+	}
+	if order.Status != "proof_submitted" {
+		return nil, apierror.Conflict("ORDER_STATE_INVALID", "仅待财务核验（proof_submitted）状态的对公采购单允许驳回回单")
+	}
+
+	rejectedAt := s.now().UTC()
+	rejectedOrder, err := s.store.RejectOrderPaymentProof(ctx, repository.RejectOrderPaymentProofInput{
+		SchoolID:       order.SchoolID,
+		OrderID:        order.ID,
+		RejectedBy:     strings.TrimSpace(actor.ID),
+		RejectedByName: strings.TrimSpace(actor.DisplayName),
+		Reason:         reason,
+		RejectedAt:     rejectedAt,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if s.auditSvc != nil {
+		_ = s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     order.SchoolID,
+			ActorID:      strings.TrimSpace(actor.ID),
+			ActorRole:    actor.Role,
+			Action:       "billing.corporate_proof_rejected",
+			ResourceType: "school_billing_order",
+			ResourceID:   order.ID,
+			AfterSnapshot: map[string]any{
+				"orderNo":          order.OrderNo,
+				"rejectedBy":       strings.TrimSpace(actor.ID),
+				"rejectedAt":       rejectedAt.Format(time.RFC3339),
+				"rejectionReason":  reason,
+				"rejectedProofRef": order.PaymentProofRef,
+				"status":           rejectedOrder.Status,
+			},
+		})
+	}
+	return rejectedOrder, nil
+}
+
+type completeOrderOptions struct {
+	SchoolID          string
+	OrderID           string
+	TradeNo           string
+	ActorID           string
+	ActorRole         string
+	AuditAction       string
+	FinanceReviewedBy string
+	FinanceReviewedAt *time.Time
+	BankTransactionNo string
+	FinanceReviewNote string
 }
 
 func (s *BillingService) completeOrder(
 	ctx context.Context,
 	schoolID, orderID, tradeNo, actorID, actorRole, auditAction string,
 ) (*repository.CompleteBillingOrderResult, error) {
+	return s.completeOrderWithOptions(ctx, completeOrderOptions{
+		SchoolID:    schoolID,
+		OrderID:     orderID,
+		TradeNo:     tradeNo,
+		ActorID:     actorID,
+		ActorRole:   actorRole,
+		AuditAction: auditAction,
+	})
+}
+
+func (s *BillingService) completeOrderWithOptions(
+	ctx context.Context,
+	opts completeOrderOptions,
+) (*repository.CompleteBillingOrderResult, error) {
+	schoolID := opts.SchoolID
+	orderID := opts.OrderID
 	order, err := s.store.GetBillingOrder(ctx, schoolID, orderID)
 	if err != nil {
 		return nil, err
@@ -1116,14 +1468,18 @@ func (s *BillingService) completeOrder(
 	voucherNo := fmt.Sprintf("VCH-%s-%s", now.Format("20060102"), strings.ToUpper(ai.RandomHex(4)))
 
 	res, err := s.store.CompleteBillingOrderAndApplyPlan(ctx, repository.CompleteBillingOrderInput{
-		SchoolID:        schoolID,
-		OrderID:         orderID,
-		ProviderTradeNo: tradeNo,
-		ConfirmedBy:     actorID,
-		PaidAt:          now,
-		PeriodStart:     periodStart,
-		PeriodEnd:       periodEnd,
-		VoucherNo:       voucherNo,
+		SchoolID:          schoolID,
+		OrderID:           orderID,
+		ProviderTradeNo:   opts.TradeNo,
+		ConfirmedBy:       opts.ActorID,
+		FinanceReviewedBy: opts.FinanceReviewedBy,
+		FinanceReviewedAt: opts.FinanceReviewedAt,
+		BankTransactionNo: opts.BankTransactionNo,
+		FinanceReviewNote: opts.FinanceReviewNote,
+		PaidAt:            now,
+		PeriodStart:       periodStart,
+		PeriodEnd:         periodEnd,
+		VoucherNo:         voucherNo,
 	})
 	if err != nil {
 		return nil, err
@@ -1133,23 +1489,42 @@ func (s *BillingService) completeOrder(
 		s.onQuotaChanged(schoolID)
 	}
 	if s.auditSvc != nil {
+		snapshot := map[string]any{
+			"orderId":          res.Order.ID,
+			"orderNo":          res.Order.OrderNo,
+			"planCode":         res.Plan.PlanCode,
+			"maxSeats":         res.Plan.MaxSeats,
+			"billingCycle":     res.Plan.BillingCycle,
+			"totalCents":       res.Order.TotalCents,
+			"voucherNo":        res.Voucher.VoucherNo,
+			"currentPeriodEnd": res.Plan.CurrentPeriodEnd,
+		}
+		if opts.FinanceReviewedBy != "" {
+			snapshot["financeReviewedBy"] = opts.FinanceReviewedBy
+		}
+		if opts.FinanceReviewedAt != nil {
+			snapshot["financeReviewedAt"] = opts.FinanceReviewedAt.UTC().Format(time.RFC3339)
+		}
+		if opts.BankTransactionNo != "" {
+			snapshot["bankTransactionNo"] = opts.BankTransactionNo
+		}
+		if order.PaymentProofRef != "" {
+			snapshot["paymentProofRef"] = order.PaymentProofRef
+		}
+		if order.BuyerUserID != nil {
+			snapshot["buyerUserId"] = *order.BuyerUserID
+		}
+		if order.ProofSubmittedBy != nil {
+			snapshot["proofSubmittedBy"] = *order.ProofSubmittedBy
+		}
 		_ = s.auditSvc.Record(ctx, AuditRecordInput{
-			SchoolID:     schoolID,
-			ActorID:      actorID,
-			ActorRole:    actorRole,
-			Action:       auditAction,
-			ResourceType: "school_plan",
-			ResourceID:   schoolID,
-			AfterSnapshot: map[string]any{
-				"orderId":        res.Order.ID,
-				"orderNo":        res.Order.OrderNo,
-				"planCode":       res.Plan.PlanCode,
-				"maxSeats":       res.Plan.MaxSeats,
-				"billingCycle":   res.Plan.BillingCycle,
-				"totalCents":     res.Order.TotalCents,
-				"voucherNo":      res.Voucher.VoucherNo,
-				"currentPeriodEnd": res.Plan.CurrentPeriodEnd,
-			},
+			SchoolID:      schoolID,
+			ActorID:       opts.ActorID,
+			ActorRole:     opts.ActorRole,
+			Action:        opts.AuditAction,
+			ResourceType:  "school_plan",
+			ResourceID:    schoolID,
+			AfterSnapshot: snapshot,
 		})
 	}
 	return res, nil

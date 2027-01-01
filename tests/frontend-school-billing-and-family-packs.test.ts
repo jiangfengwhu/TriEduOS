@@ -309,10 +309,15 @@ describe("学校计费与发票中心、全生命周期变档退款及家庭 AI 
       expect(activeHtml).toContain("智慧校园标准版");
     });
 
-    it("前端源码已彻底移除飘移的 DEFAULT_PRICING_TIERS 与 autoComplete: true", () => {
+    it("前端源码已彻底移除飘移的 DEFAULT_PRICING_TIERS、autoComplete: true 与租户侧对公自确认入口", () => {
       const panelSrc = readClient("features/teacher/SchoolPlanAndQuotaPanel.tsx");
       expect(panelSrc).not.toContain("DEFAULT_PRICING_TIERS");
       expect(panelSrc).not.toContain("autoComplete: true");
+      expect(panelSrc).not.toContain("confirm-po-btn-");
+      expect(panelSrc).not.toContain("confirmAdminCorporateOrder");
+      expect(panelSrc).toContain("等待平台财务复核到账");
+      expect(panelSrc).toContain("proof_rejected");
+      expect(panelSrc).toContain("重新上传回单");
     });
   });
 
@@ -371,6 +376,11 @@ describe("学校计费与发票中心、全生命周期变档退款及家庭 AI 
         "REFUND_WINDOW_EXPIRED",
         "FAMILY_PACK_ALREADY_USED",
         "PLAN_NOT_ACTIVE",
+        "PLATFORM_FINANCE_FORBIDDEN",
+        "CORPORATE_PO_FINANCE_REVIEW_REQUIRED",
+        "SEPARATION_OF_DUTIES_VIOLATION",
+        "BANK_TRANSACTION_NO_REQUIRED",
+        "INVALID_REJECTION_REASON",
       ];
       for (const code of codes) {
         expect(zhCN.errors[code]).toBeTruthy();

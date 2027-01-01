@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,19 +28,31 @@ const (
 // ErrTokenInvalid is returned when a session token cannot be resolved to an active user.
 var ErrTokenInvalid = errors.New("invalid token signature or claims")
 
+const (
+	// RolePlatformFinance identifies an independent platform-level finance reviewer
+	// authorized to audit, approve, or reject corporate PO payment proofs across schools.
+	RolePlatformFinance = "platform_finance"
+)
+
 // AuthUser mirrors src/shared/types.ts AuthUser for seamless API compatibility.
 type AuthUser struct {
-	ID              string `json:"id"`
-	SchoolID        string `json:"schoolId"`
-	Email           string `json:"email"`
-	Phone           string `json:"phone,omitempty"`
-	AvatarKey       string `json:"avatarKey,omitempty"`
-	DisplayName     string `json:"displayName"`
-	DisplayNameEn   string `json:"displayNameEn"`
-	Role            string `json:"role"`
-	PreferredLocale string `json:"preferredLocale"`
-	IsDemo          bool   `json:"isDemo,omitempty"`
-	IsSandbox       bool   `json:"isSandbox,omitempty"`
+	ID                string `json:"id"`
+	SchoolID          string `json:"schoolId"`
+	Email             string `json:"email"`
+	Phone             string `json:"phone,omitempty"`
+	AvatarKey         string `json:"avatarKey,omitempty"`
+	DisplayName       string `json:"displayName"`
+	DisplayNameEn     string `json:"displayNameEn"`
+	Role              string `json:"role"`
+	PreferredLocale   string `json:"preferredLocale"`
+	IsDemo            bool   `json:"isDemo,omitempty"`
+	IsSandbox         bool   `json:"isSandbox,omitempty"`
+	IsPlatformFinance bool   `json:"isPlatformFinance,omitempty"`
+}
+
+// IsPlatformFinanceRole reports whether the role string represents the dedicated platform finance role.
+func IsPlatformFinanceRole(role string) bool {
+	return strings.EqualFold(strings.TrimSpace(role), RolePlatformFinance)
 }
 
 // HashSessionToken computes the lowercase SHA-256 hex digest matching src/worker/auth/crypto.ts.

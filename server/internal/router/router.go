@@ -193,6 +193,18 @@ func New(deps Dependencies) *gin.Engine {
 	paymentGateway := service.NewPaymentGatewayFromConfig(deps.Config.Billing, deps.Config.JWTSecret, isProd)
 	billingSvc := service.NewBillingService(billingRepo, paymentGateway)
 	billingSvc.SetRefundWindowDays(deps.Config.Billing.SchoolRefundWindowDays, deps.Config.Billing.FamilyPackRefundWindowDays)
+	billingSvc.SetPlatformFinancePolicy(
+		isProd,
+		deps.Config.Billing.AllowSandboxCorporateConfirm,
+		deps.Config.Billing.PlatformFinanceEmails,
+		deps.Config.Billing.PlatformFinanceUserIDs,
+	)
+	if deps.Authenticator != nil {
+		deps.Authenticator.SetPlatformFinanceAllowlist(
+			deps.Config.Billing.PlatformFinanceEmails,
+			deps.Config.Billing.PlatformFinanceUserIDs,
+		)
+	}
 	if deps.OnBillingReady != nil {
 		deps.OnBillingReady(billingSvc)
 	}

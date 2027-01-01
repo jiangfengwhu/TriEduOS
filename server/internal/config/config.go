@@ -78,8 +78,11 @@ type BillingConfig struct {
 	AlipayPrivateKey           string
 	AlipayPublicKey            string
 	AlipayGatewayURL           string
-	SchoolRefundWindowDays     int
-	FamilyPackRefundWindowDays int
+	SchoolRefundWindowDays       int
+	FamilyPackRefundWindowDays   int
+	PlatformFinanceEmails        []string
+	PlatformFinanceUserIDs       []string
+	AllowSandboxCorporateConfirm bool
 }
 
 // VoiceTranscriptionConfig holds optional async speech-to-text transcription settings.
@@ -403,8 +406,11 @@ func Load() Config {
 		AlipayPrivateKey:           strings.TrimSpace(os.Getenv("ALIPAY_PRIVATE_KEY")),
 		AlipayPublicKey:            strings.TrimSpace(os.Getenv("ALIPAY_PUBLIC_KEY")),
 		AlipayGatewayURL:           firstNonEmpty(os.Getenv("ALIPAY_GATEWAY_URL"), DefaultBillingAlipayGatewayURL),
-		SchoolRefundWindowDays:     parsePositiveIntWithWarn("BILLING_SCHOOL_REFUND_WINDOW_DAYS", os.Getenv("BILLING_SCHOOL_REFUND_WINDOW_DAYS"), DefaultBillingRefundWindowDays),
-		FamilyPackRefundWindowDays: parsePositiveIntWithWarn("BILLING_FAMILY_PACK_REFUND_WINDOW_DAYS", os.Getenv("BILLING_FAMILY_PACK_REFUND_WINDOW_DAYS"), DefaultBillingRefundWindowDays),
+		SchoolRefundWindowDays:       parsePositiveIntWithWarn("BILLING_SCHOOL_REFUND_WINDOW_DAYS", os.Getenv("BILLING_SCHOOL_REFUND_WINDOW_DAYS"), DefaultBillingRefundWindowDays),
+		FamilyPackRefundWindowDays:   parsePositiveIntWithWarn("BILLING_FAMILY_PACK_REFUND_WINDOW_DAYS", os.Getenv("BILLING_FAMILY_PACK_REFUND_WINDOW_DAYS"), DefaultBillingRefundWindowDays),
+		PlatformFinanceEmails:        parseCSV(os.Getenv("BILLING_PLATFORM_FINANCE_EMAILS")),
+		PlatformFinanceUserIDs:       parseCSV(os.Getenv("BILLING_PLATFORM_FINANCE_USER_IDS")),
+		AllowSandboxCorporateConfirm: !isProd && parseBool(os.Getenv("BILLING_ALLOW_SANDBOX_CORPORATE_CONFIRM"), false),
 	}
 
 	return Config{
