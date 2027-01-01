@@ -197,9 +197,31 @@ type RotatedStudentClaimCodeResult struct {
 	Status        string `json:"status"`
 }
 
+type transactionalUserCreateStore interface {
+	CreateUserWithCredentialsTx(
+		ctx context.Context,
+		tx pgx.Tx,
+		user auth.AuthUser,
+		profileID string,
+		cred auth.PasswordHashResult,
+	) error
+}
+
 type atomicParentPhoneRegisterStore interface {
 	CreateParentUserAndRedeemLinkCode(
 		ctx context.Context,
+		user auth.AuthUser,
+		profileID string,
+		cred auth.PasswordHashResult,
+		linkID, codeID, studentUserID, relationship string,
+		now time.Time,
+	) error
+}
+
+type transactionalAtomicParentPhoneRegisterStore interface {
+	CreateParentUserAndRedeemLinkCodeTx(
+		ctx context.Context,
+		tx pgx.Tx,
 		user auth.AuthUser,
 		profileID string,
 		cred auth.PasswordHashResult,
@@ -632,8 +654,26 @@ func (s *AuthService) Register(ctx context.Context, input RegisterInput) (*auth.
 	}
 	profileID := auth.NewID("prf", 10)
 
-	if err := s.authRepo.CreateUserWithCredentials(ctx, user, profileID, cred); err != nil {
-		return nil, "", err
+	createUser := func(tx pgx.Tx) error {
+		if tx != nil {
+			if txStore, ok := s.authRepo.(transactionalUserCreateStore); ok {
+				return txStore.CreateUserWithCredentialsTx(ctx, tx, user, profileID, cred)
+			}
+		}
+		return s.authRepo.CreateUserWithCredentials(ctx, user, profileID, cred)
+	}
+
+	var createErr error
+	if s.seatGuard != nil {
+		createErr = s.seatGuard.WithSchoolSeatLockTx(ctx, schoolID, 1, createUser)
+	} else {
+		createErr = createUser(nil)
+	}
+	if createErr != nil {
+		if isPgUniqueViolation(createErr) {
+			return nil, "", apierror.Conflict("EMAIL_EXISTS", "An account with this email already exists")
+		}
+		return nil, "", createErr
 	}
 
 	if user.Role == "student" {
@@ -1350,30 +1390,57 @@ func (s *AuthService) RegisterParentWithPhone(ctx context.Context, input Registe
 	profileID := auth.NewID("prf", 10)
 	var linkedChild *repository.LinkedChildSummary
 	if atomicStore, ok := s.authRepo.(atomicParentPhoneRegisterStore); ok {
-		if err := atomicStore.CreateParentUserAndRedeemLinkCode(
-			ctx,
-			user,
-			profileID,
-			cred,
-			auth.NewID("psl", 10),
-			rec.ID,
-			rec.StudentUserID,
-			validRel,
-			now,
-		); err != nil {
-			if isPgUniqueViolation(err) {
+		linkID := auth.NewID("psl", 10)
+		createParent := func(tx pgx.Tx) error {
+			if tx != nil {
+				if txStore, ok := s.authRepo.(transactionalAtomicParentPhoneRegisterStore); ok {
+					return txStore.CreateParentUserAndRedeemLinkCodeTx(
+						ctx,
+						tx,
+						user,
+						profileID,
+						cred,
+						linkID,
+						rec.ID,
+						rec.StudentUserID,
+						validRel,
+						now,
+					)
+				}
+			}
+			return atomicStore.CreateParentUserAndRedeemLinkCode(
+				ctx,
+				user,
+				profileID,
+				cred,
+				linkID,
+				rec.ID,
+				rec.StudentUserID,
+				validRel,
+				now,
+			)
+		}
+
+		var createErr error
+		if s.seatGuard != nil {
+			createErr = s.seatGuard.WithSchoolSeatLockTx(ctx, rec.StudentSchoolID, 1, createParent)
+		} else {
+			createErr = createParent(nil)
+		}
+		if createErr != nil {
+			if isPgUniqueViolation(createErr) {
 				return nil, "", nil, apierror.Conflict("PHONE_EXISTS", "An account with this phone number already exists")
 			}
-			if errors.Is(err, repository.ErrParentLinkCrossSchool) {
+			if errors.Is(createErr, repository.ErrParentLinkCrossSchool) {
 				return nil, "", nil, apierror.New(http.StatusNotFound, "INVALID_LINK_CODE", "Link code is invalid, used, or expired")
 			}
-			if errors.Is(err, repository.ErrParentLinkCodeLimitReached) {
+			if errors.Is(createErr, repository.ErrParentLinkCodeLimitReached) {
 				return nil, "", nil, apierror.BadRequest("LINK_CODE_LIMIT_REACHED", "Parent link code usage limit has been reached")
 			}
-			if errors.Is(err, repository.ErrParentLinkCodeAlreadyUsedOrExpired) {
+			if errors.Is(createErr, repository.ErrParentLinkCodeAlreadyUsedOrExpired) {
 				return nil, "", nil, apierror.New(http.StatusNotFound, "INVALID_LINK_CODE", "Link code is invalid, used, or expired")
 			}
-			return nil, "", nil, err
+			return nil, "", nil, createErr
 		}
 
 		if s.auditSvc != nil {
@@ -1415,11 +1482,26 @@ func (s *AuthService) RegisterParentWithPhone(ctx context.Context, input Registe
 			return nil, "", nil, apierror.NotFound("STUDENT_NOT_FOUND", "Linked student not found")
 		}
 	} else {
-		if err := s.authRepo.CreateUserWithCredentials(ctx, user, profileID, cred); err != nil {
-			if isPgUniqueViolation(err) {
+		createUser := func(tx pgx.Tx) error {
+			if tx != nil {
+				if txStore, ok := s.authRepo.(transactionalUserCreateStore); ok {
+					return txStore.CreateUserWithCredentialsTx(ctx, tx, user, profileID, cred)
+				}
+			}
+			return s.authRepo.CreateUserWithCredentials(ctx, user, profileID, cred)
+		}
+
+		var createErr error
+		if s.seatGuard != nil {
+			createErr = s.seatGuard.WithSchoolSeatLockTx(ctx, rec.StudentSchoolID, 1, createUser)
+		} else {
+			createErr = createUser(nil)
+		}
+		if createErr != nil {
+			if isPgUniqueViolation(createErr) {
 				return nil, "", nil, apierror.Conflict("PHONE_EXISTS", "An account with this phone number already exists")
 			}
-			return nil, "", nil, err
+			return nil, "", nil, createErr
 		}
 
 		linkedChild, err = s.RedeemParentLinkCode(ctx, &user, code, validRel)

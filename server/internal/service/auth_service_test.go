@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1222,4 +1224,726 @@ func TestAuthService_Register_AutoClaimsUnclaimedEmailStudent(t *testing.T) {
 		Role:        "student",
 	})
 	assertAppError(t, err, http.StatusConflict, "EMAIL_EXISTS")
+}
+
+type seatGuardedRegisterAuthStore struct {
+	AuthStore
+	mu               sync.Mutex
+	defaultSchoolID  string
+	seatStore        *stubSeatPlanStore
+	usersByEmail     map[string]auth.AuthUser
+	usersByPhone     map[string]auth.AuthUser
+	unclaimedByEmail map[string]*auth.AuthUser
+	linkCode         *repository.ParentLinkCodeRecord
+	linkedChild      *repository.LinkedChildSummary
+	createErr        error
+	atomicErr        error
+	createDelay      time.Duration
+	createCalls      int
+	atomicCalls      int
+	sessionsCreated  int
+}
+
+func (s *seatGuardedRegisterAuthStore) EnsureDefaultSchool(_ context.Context) (string, error) {
+	return s.defaultSchoolID, nil
+}
+
+func (s *seatGuardedRegisterAuthStore) EmailExists(_ context.Context, lowerEmail string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.usersByEmail[lowerEmail]
+	return ok, nil
+}
+
+func (s *seatGuardedRegisterAuthStore) ClaimUnclaimedStudentByEmail(
+	_ context.Context,
+	lowerEmail, displayName, displayNameEn, preferredLocale string,
+	_ auth.PasswordHashResult,
+	_ time.Time,
+) (*auth.AuthUser, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, active := s.usersByEmail[lowerEmail]; active {
+		return nil, repository.ErrStudentAlreadyClaimed
+	}
+	u, ok := s.unclaimedByEmail[lowerEmail]
+	if !ok {
+		return nil, nil
+	}
+	claimed := *u
+	if displayName != "" {
+		claimed.DisplayName = displayName
+	}
+	if displayNameEn != "" {
+		claimed.DisplayNameEn = displayNameEn
+	}
+	claimed.PreferredLocale = preferredLocale
+	delete(s.unclaimedByEmail, lowerEmail)
+	if s.usersByEmail == nil {
+		s.usersByEmail = make(map[string]auth.AuthUser)
+	}
+	s.usersByEmail[lowerEmail] = claimed
+	return &claimed, nil
+}
+
+func (s *seatGuardedRegisterAuthStore) CreateUserWithCredentials(
+	_ context.Context,
+	user auth.AuthUser,
+	_ string,
+	_ auth.PasswordHashResult,
+) error {
+	if s.createDelay > 0 {
+		time.Sleep(s.createDelay)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.createCalls++
+	if s.createErr != nil {
+		return s.createErr
+	}
+	if s.usersByEmail == nil {
+		s.usersByEmail = make(map[string]auth.AuthUser)
+	}
+	s.usersByEmail[strings.ToLower(user.Email)] = user
+	if user.Phone != "" {
+		if s.usersByPhone == nil {
+			s.usersByPhone = make(map[string]auth.AuthUser)
+		}
+		s.usersByPhone[user.Phone] = user
+	}
+	if s.seatStore != nil {
+		s.seatStore.mu.Lock()
+		s.seatStore.seats[user.SchoolID]++
+		s.seatStore.mu.Unlock()
+	}
+	return nil
+}
+
+func (s *seatGuardedRegisterAuthStore) PhoneExists(_ context.Context, normalizedPhone string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.usersByPhone[normalizedPhone]
+	return ok, nil
+}
+
+func (s *seatGuardedRegisterAuthStore) FindUserWithCredentialsByPhone(_ context.Context, _ string) (*repository.UserWithCredentials, error) {
+	return nil, nil
+}
+
+func (s *seatGuardedRegisterAuthStore) ClaimUnclaimedStudentAccount(_ context.Context, _, _, _ string, _ auth.PasswordHashResult, _ time.Time) (*auth.AuthUser, error) {
+	return nil, nil
+}
+
+func (s *seatGuardedRegisterAuthStore) FindParentLinkCodeByCode(_ context.Context, _ string) (*repository.ParentLinkCodeRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.linkCode == nil {
+		return nil, nil
+	}
+	cp := *s.linkCode
+	return &cp, nil
+}
+
+func (s *seatGuardedRegisterAuthStore) CreateParentUserAndRedeemLinkCode(
+	_ context.Context,
+	user auth.AuthUser,
+	_ string,
+	_ auth.PasswordHashResult,
+	_, _, _, _ string,
+	_ time.Time,
+) error {
+	if s.createDelay > 0 {
+		time.Sleep(s.createDelay)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.atomicCalls++
+	if s.atomicErr != nil {
+		return s.atomicErr
+	}
+	if s.linkCode != nil {
+		if s.linkCode.UseCount >= s.linkCode.MaxUses {
+			return repository.ErrParentLinkCodeLimitReached
+		}
+		s.linkCode.UseCount++
+		if s.linkCode.UseCount >= s.linkCode.MaxUses {
+			s.linkCode.IsUsed = true
+		}
+	}
+	if s.usersByPhone == nil {
+		s.usersByPhone = make(map[string]auth.AuthUser)
+	}
+	s.usersByPhone[user.Phone] = user
+	if s.seatStore != nil {
+		s.seatStore.mu.Lock()
+		s.seatStore.seats[user.SchoolID]++
+		s.seatStore.mu.Unlock()
+	}
+	return nil
+}
+
+func (s *seatGuardedRegisterAuthStore) ListLinkedChildren(_ context.Context, _ string) ([]repository.LinkedChildSummary, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.linkedChild == nil {
+		return nil, nil
+	}
+	return []repository.LinkedChildSummary{*s.linkedChild}, nil
+}
+
+func (s *seatGuardedRegisterAuthStore) CreateSession(_ context.Context, _, _, _ string, _ time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sessionsCreated++
+	return nil
+}
+
+type seatGuardedFallbackParentStore struct {
+	AuthStore
+	seatStore    *stubSeatPlanStore
+	usersByPhone map[string]auth.AuthUser
+	linkCode     *repository.ParentLinkCodeRecord
+	linkedChild  *repository.LinkedChildSummary
+	createCalls  int
+	redeemCalls  int
+}
+
+func (s *seatGuardedFallbackParentStore) PhoneExists(_ context.Context, normalizedPhone string) (bool, error) {
+	_, ok := s.usersByPhone[normalizedPhone]
+	return ok, nil
+}
+func (s *seatGuardedFallbackParentStore) FindUserWithCredentialsByPhone(_ context.Context, _ string) (*repository.UserWithCredentials, error) {
+	return nil, nil
+}
+func (s *seatGuardedFallbackParentStore) ClaimUnclaimedStudentAccount(_ context.Context, _, _, _ string, _ auth.PasswordHashResult, _ time.Time) (*auth.AuthUser, error) {
+	return nil, nil
+}
+func (s *seatGuardedFallbackParentStore) FindParentLinkCodeByCode(_ context.Context, _ string) (*repository.ParentLinkCodeRecord, error) {
+	if s.linkCode == nil {
+		return nil, nil
+	}
+	cp := *s.linkCode
+	return &cp, nil
+}
+func (s *seatGuardedFallbackParentStore) CreateUserWithCredentials(_ context.Context, user auth.AuthUser, _ string, _ auth.PasswordHashResult) error {
+	s.createCalls++
+	s.usersByPhone[user.Phone] = user
+	if s.seatStore != nil {
+		s.seatStore.mu.Lock()
+		s.seatStore.seats[user.SchoolID]++
+		s.seatStore.mu.Unlock()
+	}
+	return nil
+}
+func (s *seatGuardedFallbackParentStore) RedeemParentLinkCode(_ context.Context, _, _, _, _, _ string, _ time.Time) error {
+	s.redeemCalls++
+	if s.linkCode != nil {
+		s.linkCode.UseCount++
+	}
+	return nil
+}
+func (s *seatGuardedFallbackParentStore) ListLinkedChildren(_ context.Context, _ string) ([]repository.LinkedChildSummary, error) {
+	if s.linkedChild == nil {
+		return nil, nil
+	}
+	return []repository.LinkedChildSummary{*s.linkedChild}, nil
+}
+func (s *seatGuardedFallbackParentStore) CreateSession(_ context.Context, _, _, _ string, _ time.Time) error {
+	return nil
+}
+
+func TestAuthService_Register_SeatGuardEnforced(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	past := now.Add(-24 * time.Hour).Format(time.RFC3339)
+
+	t.Run("blocks new registration at maxSeats and preserves unclaimed student claim", func(t *testing.T) {
+		seatStore := &stubSeatPlanStore{
+			plans: map[string]repository.SchoolPlan{
+				"sch_full": {
+					SchoolID: "sch_full",
+					PlanCode: "campus_standard",
+					PlanName: "智慧校园标准版",
+					MaxSeats: 10,
+					Status:   "active",
+				},
+			},
+			seats: map[string]int64{
+				"sch_full": 10,
+			},
+		}
+		guard := NewSchoolSeatGuardService(seatStore)
+		guard.SetClock(func() time.Time { return now })
+
+		authStore := &seatGuardedRegisterAuthStore{
+			defaultSchoolID: "sch_full",
+			seatStore:       seatStore,
+			usersByEmail:    map[string]auth.AuthUser{},
+			unclaimedByEmail: map[string]*auth.AuthUser{
+				"unclaimed@school.edu": {
+					ID:            "usr_stu_unclaimed",
+					SchoolID:      "sch_full",
+					Email:         "unclaimed@school.edu",
+					DisplayName:   "待认领学生",
+					DisplayNameEn: "Unclaimed Student",
+					Role:          "student",
+				},
+			},
+		}
+		svc := NewAuthServiceWithStores(authStore, &fakeClassAuthzStore{})
+		svc.SetClock(func() time.Time { return now })
+		svc.SetSeatGuardService(guard)
+
+		// New student registration must be blocked with 409 SEAT_LIMIT_EXCEEDED
+		_, _, err := svc.Register(context.Background(), RegisterInput{
+			Email:       "newstudent@school.edu",
+			Password:    "StrongPass123!",
+			DisplayName: "新学生",
+			Role:        "student",
+		})
+		assertAppError(t, err, http.StatusConflict, "SEAT_LIMIT_EXCEEDED")
+		if authStore.createCalls != 0 || authStore.sessionsCreated != 0 {
+			t.Fatalf("expected no user/session created when seat limit exceeded, createCalls=%d sessions=%d", authStore.createCalls, authStore.sessionsCreated)
+		}
+
+		// Claiming an existing unclaimed student does not add a new users row and must succeed
+		claimed, token, err := svc.Register(context.Background(), RegisterInput{
+			Email:       "unclaimed@school.edu",
+			Password:    "StrongPass123!",
+			DisplayName: "已认领学生",
+			Role:        "student",
+		})
+		if err != nil {
+			t.Fatalf("expected unclaimed student claim to succeed even at maxSeats, got %v", err)
+		}
+		if claimed.ID != "usr_stu_unclaimed" || token == "" {
+			t.Fatalf("unexpected claimed result: user=%+v token=%q", claimed, token)
+		}
+		if seatStore.seats["sch_full"] != 10 {
+			t.Fatalf("expected active seats to remain 10 after claiming existing student, got %d", seatStore.seats["sch_full"])
+		}
+	})
+
+	t.Run("blocks registration when school plan is expired", func(t *testing.T) {
+		seatStore := &stubSeatPlanStore{
+			plans: map[string]repository.SchoolPlan{
+				"sch_expired": {
+					SchoolID:    "sch_expired",
+					PlanCode:    "trial",
+					PlanName:    "校园试用版",
+					MaxSeats:    100,
+					Status:      "trialing",
+					TrialEndsAt: &past,
+				},
+			},
+			seats: map[string]int64{
+				"sch_expired": 5,
+			},
+		}
+		guard := NewSchoolSeatGuardService(seatStore)
+		guard.SetClock(func() time.Time { return now })
+
+		authStore := &seatGuardedRegisterAuthStore{
+			defaultSchoolID: "sch_expired",
+			seatStore:       seatStore,
+			usersByEmail:    map[string]auth.AuthUser{},
+		}
+		svc := NewAuthServiceWithStores(authStore, &fakeClassAuthzStore{})
+		svc.SetClock(func() time.Time { return now })
+		svc.SetSeatGuardService(guard)
+
+		_, _, err := svc.Register(context.Background(), RegisterInput{
+			Email:       "parent@school.edu",
+			Password:    "StrongPass123!",
+			DisplayName: "新家长",
+			Role:        "parent",
+		})
+		assertAppError(t, err, http.StatusForbidden, "PLAN_EXPIRED")
+		if authStore.createCalls != 0 {
+			t.Fatalf("expected no user created on expired plan, got %d", authStore.createCalls)
+		}
+	})
+
+	t.Run("preserves 409 EMAIL_EXISTS on concurrent unique violation inside seat lock", func(t *testing.T) {
+		seatStore := &stubSeatPlanStore{
+			plans: map[string]repository.SchoolPlan{
+				"sch_ok": {
+					SchoolID: "sch_ok",
+					PlanCode: "campus_standard",
+					PlanName: "智慧校园标准版",
+					MaxSeats: 50,
+					Status:   "active",
+				},
+			},
+			seats: map[string]int64{
+				"sch_ok": 1,
+			},
+		}
+		guard := NewSchoolSeatGuardService(seatStore)
+		guard.SetClock(func() time.Time { return now })
+
+		authStore := &seatGuardedRegisterAuthStore{
+			defaultSchoolID: "sch_ok",
+			seatStore:       seatStore,
+			usersByEmail:    map[string]auth.AuthUser{},
+			createErr:       &pgconn.PgError{Code: "23505"},
+		}
+		svc := NewAuthServiceWithStores(authStore, &fakeClassAuthzStore{})
+		svc.SetClock(func() time.Time { return now })
+		svc.SetSeatGuardService(guard)
+
+		_, _, err := svc.Register(context.Background(), RegisterInput{
+			Email:       "race@school.edu",
+			Password:    "StrongPass123!",
+			DisplayName: "并发注册",
+			Role:        "student",
+		})
+		assertAppError(t, err, http.StatusConflict, "EMAIL_EXISTS")
+	})
+}
+
+func TestAuthService_Register_ConcurrentSeatGuardPreventsOversell(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	seatStore := &stubSeatPlanStore{
+		plans: map[string]repository.SchoolPlan{
+			"sch_race": {
+				SchoolID: "sch_race",
+				PlanCode: "campus_standard",
+				PlanName: "智慧校园标准版",
+				MaxSeats: 10,
+				Status:   "active",
+			},
+		},
+		seats: map[string]int64{
+			"sch_race": 8,
+		},
+	}
+	guard := NewSchoolSeatGuardService(seatStore)
+	guard.SetClock(func() time.Time { return now })
+
+	authStore := &seatGuardedRegisterAuthStore{
+		defaultSchoolID: "sch_race",
+		seatStore:       seatStore,
+		usersByEmail:    map[string]auth.AuthUser{},
+		createDelay:     5 * time.Millisecond,
+	}
+	svc := NewAuthServiceWithStores(authStore, &fakeClassAuthzStore{})
+	svc.SetClock(func() time.Time { return now })
+	svc.SetSeatGuardService(guard)
+
+	var (
+		succeeded    atomic.Int32
+		seatRejected atomic.Int32
+		otherErrs    atomic.Int32
+		wg           sync.WaitGroup
+	)
+	for i := range 6 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, _, err := svc.Register(context.Background(), RegisterInput{
+				Email:       fmt.Sprintf("concurrent-%d@school.edu", idx),
+				Password:    "StrongPass123!",
+				DisplayName: fmt.Sprintf("并发学生%d", idx),
+				Role:        "student",
+			})
+			if err == nil {
+				succeeded.Add(1)
+				return
+			}
+			appErr, ok := errors.AsType[*apierror.AppError](err)
+			if ok && appErr.Status == http.StatusConflict && appErr.Code == "SEAT_LIMIT_EXCEEDED" {
+				seatRejected.Add(1)
+				return
+			}
+			otherErrs.Add(1)
+		}(i)
+	}
+	wg.Wait()
+
+	if succeeded.Load() != 2 || seatRejected.Load() != 4 || otherErrs.Load() != 0 {
+		t.Fatalf("expected 2 succeeded, 4 SEAT_LIMIT_EXCEEDED, 0 other; got ok=%d seatRejected=%d other=%d",
+			succeeded.Load(), seatRejected.Load(), otherErrs.Load())
+	}
+	if seatStore.seats["sch_race"] != 10 {
+		t.Fatalf("expected final active seats 10, got %d", seatStore.seats["sch_race"])
+	}
+}
+
+func TestAuthService_RegisterParentWithPhone_SeatGuardEnforcedAndPreservesLinkCode(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	past := now.Add(-24 * time.Hour).Format(time.RFC3339)
+
+	newLinkCode := func(schoolID string) *repository.ParentLinkCodeRecord {
+		return &repository.ParentLinkCodeRecord{
+			ID:              "plc_seat_1",
+			StudentUserID:   "usr_stu_01",
+			StudentSchoolID: schoolID,
+			MaxUses:         3,
+			UseCount:        0,
+			IsUsed:          false,
+			ExpiresAt:       now.Add(24 * time.Hour),
+		}
+	}
+
+	t.Run("blocks atomic parent registration at maxSeats without consuming link code", func(t *testing.T) {
+		seatStore := &stubSeatPlanStore{
+			plans: map[string]repository.SchoolPlan{
+				"sch_full": {
+					SchoolID: "sch_full",
+					PlanCode: "campus_standard",
+					PlanName: "智慧校园标准版",
+					MaxSeats: 20,
+					Status:   "active",
+				},
+			},
+			seats: map[string]int64{
+				"sch_full": 20,
+			},
+		}
+		guard := NewSchoolSeatGuardService(seatStore)
+		guard.SetClock(func() time.Time { return now })
+
+		linkCode := newLinkCode("sch_full")
+		authStore := &seatGuardedRegisterAuthStore{
+			defaultSchoolID: "sch_full",
+			seatStore:       seatStore,
+			usersByPhone:    map[string]auth.AuthUser{},
+			linkCode:        linkCode,
+			linkedChild:     &repository.LinkedChildSummary{StudentID: "usr_stu_01", DisplayName: "张小明"},
+		}
+		svc := NewAuthServiceWithStores(authStore, &fakeClassAuthzStore{})
+		svc.SetClock(func() time.Time { return now })
+		svc.SetSeatGuardService(guard)
+
+		_, _, _, err := svc.RegisterParentWithPhone(context.Background(), RegisterParentPhoneInput{
+			Phone:        "13800138101",
+			Password:     "StrongPass123!",
+			DisplayName:  "张妈妈",
+			LinkCode:     "LINK-SEAT-1",
+			Relationship: "mother",
+		})
+		assertAppError(t, err, http.StatusConflict, "SEAT_LIMIT_EXCEEDED")
+		if authStore.atomicCalls != 0 {
+			t.Fatalf("expected atomic creation not invoked when seat limit exceeded, got %d", authStore.atomicCalls)
+		}
+		if linkCode.UseCount != 0 || linkCode.IsUsed {
+			t.Fatalf("expected link code not consumed after seat limit rejection, got useCount=%d isUsed=%v", linkCode.UseCount, linkCode.IsUsed)
+		}
+		if len(authStore.usersByPhone) != 0 {
+			t.Fatalf("expected no orphan parent persisted, got %+v", authStore.usersByPhone)
+		}
+	})
+
+	t.Run("blocks atomic parent registration on expired plan without consuming link code", func(t *testing.T) {
+		seatStore := &stubSeatPlanStore{
+			plans: map[string]repository.SchoolPlan{
+				"sch_expired": {
+					SchoolID:    "sch_expired",
+					PlanCode:    "trial",
+					PlanName:    "校园试用版",
+					MaxSeats:    100,
+					Status:      "trialing",
+					TrialEndsAt: &past,
+				},
+			},
+			seats: map[string]int64{
+				"sch_expired": 3,
+			},
+		}
+		guard := NewSchoolSeatGuardService(seatStore)
+		guard.SetClock(func() time.Time { return now })
+
+		linkCode := newLinkCode("sch_expired")
+		authStore := &seatGuardedRegisterAuthStore{
+			defaultSchoolID: "sch_expired",
+			seatStore:       seatStore,
+			usersByPhone:    map[string]auth.AuthUser{},
+			linkCode:        linkCode,
+			linkedChild:     &repository.LinkedChildSummary{StudentID: "usr_stu_01", DisplayName: "张小明"},
+		}
+		svc := NewAuthServiceWithStores(authStore, &fakeClassAuthzStore{})
+		svc.SetClock(func() time.Time { return now })
+		svc.SetSeatGuardService(guard)
+
+		_, _, _, err := svc.RegisterParentWithPhone(context.Background(), RegisterParentPhoneInput{
+			Phone:        "13800138102",
+			Password:     "StrongPass123!",
+			DisplayName:  "张爸爸",
+			LinkCode:     "LINK-SEAT-2",
+			Relationship: "father",
+		})
+		assertAppError(t, err, http.StatusForbidden, "PLAN_EXPIRED")
+		if authStore.atomicCalls != 0 || linkCode.UseCount != 0 {
+			t.Fatalf("expected no creation or link code consumption on expired plan, calls=%d useCount=%d", authStore.atomicCalls, linkCode.UseCount)
+		}
+	})
+
+	t.Run("preserves 409 PHONE_EXISTS on concurrent unique violation inside seat lock", func(t *testing.T) {
+		seatStore := &stubSeatPlanStore{
+			plans: map[string]repository.SchoolPlan{
+				"sch_ok": {
+					SchoolID: "sch_ok",
+					PlanCode: "campus_standard",
+					PlanName: "智慧校园标准版",
+					MaxSeats: 50,
+					Status:   "active",
+				},
+			},
+			seats: map[string]int64{
+				"sch_ok": 2,
+			},
+		}
+		guard := NewSchoolSeatGuardService(seatStore)
+		guard.SetClock(func() time.Time { return now })
+
+		linkCode := newLinkCode("sch_ok")
+		authStore := &seatGuardedRegisterAuthStore{
+			defaultSchoolID: "sch_ok",
+			seatStore:       seatStore,
+			usersByPhone:    map[string]auth.AuthUser{},
+			linkCode:        linkCode,
+			atomicErr:       &pgconn.PgError{Code: "23505"},
+		}
+		svc := NewAuthServiceWithStores(authStore, &fakeClassAuthzStore{})
+		svc.SetClock(func() time.Time { return now })
+		svc.SetSeatGuardService(guard)
+
+		_, _, _, err := svc.RegisterParentWithPhone(context.Background(), RegisterParentPhoneInput{
+			Phone:        "13800138103",
+			Password:     "StrongPass123!",
+			DisplayName:  "并发家长",
+			LinkCode:     "LINK-SEAT-3",
+			Relationship: "guardian",
+		})
+		assertAppError(t, err, http.StatusConflict, "PHONE_EXISTS")
+		if linkCode.UseCount != 0 {
+			t.Fatalf("expected link code not consumed on phone conflict, got %d", linkCode.UseCount)
+		}
+	})
+
+	t.Run("blocks non-atomic fallback parent registration at maxSeats without redeeming link code", func(t *testing.T) {
+		seatStore := &stubSeatPlanStore{
+			plans: map[string]repository.SchoolPlan{
+				"sch_fallback_full": {
+					SchoolID: "sch_fallback_full",
+					PlanCode: "campus_standard",
+					PlanName: "智慧校园标准版",
+					MaxSeats: 5,
+					Status:   "active",
+				},
+			},
+			seats: map[string]int64{
+				"sch_fallback_full": 5,
+			},
+		}
+		guard := NewSchoolSeatGuardService(seatStore)
+		guard.SetClock(func() time.Time { return now })
+
+		linkCode := newLinkCode("sch_fallback_full")
+		fallbackStore := &seatGuardedFallbackParentStore{
+			seatStore:    seatStore,
+			usersByPhone: map[string]auth.AuthUser{},
+			linkCode:     linkCode,
+			linkedChild:  &repository.LinkedChildSummary{StudentID: "usr_stu_01", DisplayName: "张小明"},
+		}
+		svc := NewAuthServiceWithStores(fallbackStore, &fakeClassAuthzStore{})
+		svc.SetClock(func() time.Time { return now })
+		svc.SetSeatGuardService(guard)
+
+		_, _, _, err := svc.RegisterParentWithPhone(context.Background(), RegisterParentPhoneInput{
+			Phone:        "13800138104",
+			Password:     "StrongPass123!",
+			DisplayName:  "回退分支家长",
+			LinkCode:     "LINK-SEAT-4",
+			Relationship: "mother",
+		})
+		assertAppError(t, err, http.StatusConflict, "SEAT_LIMIT_EXCEEDED")
+		if fallbackStore.createCalls != 0 || fallbackStore.redeemCalls != 0 || linkCode.UseCount != 0 {
+			t.Fatalf("expected fallback store not to create or redeem on seat limit, create=%d redeem=%d useCount=%d",
+				fallbackStore.createCalls, fallbackStore.redeemCalls, linkCode.UseCount)
+		}
+	})
+}
+
+func TestAuthService_RegisterParentWithPhone_ConcurrentSeatGuardPreventsOversell(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	seatStore := &stubSeatPlanStore{
+		plans: map[string]repository.SchoolPlan{
+			"sch_parent_race": {
+				SchoolID: "sch_parent_race",
+				PlanCode: "campus_standard",
+				PlanName: "智慧校园标准版",
+				MaxSeats: 10,
+				Status:   "active",
+			},
+		},
+		seats: map[string]int64{
+			"sch_parent_race": 9,
+		},
+	}
+	guard := NewSchoolSeatGuardService(seatStore)
+	guard.SetClock(func() time.Time { return now })
+
+	linkCode := &repository.ParentLinkCodeRecord{
+		ID:              "plc_race_1",
+		StudentUserID:   "usr_stu_race",
+		StudentSchoolID: "sch_parent_race",
+		MaxUses:         5,
+		UseCount:        0,
+		IsUsed:          false,
+		ExpiresAt:       now.Add(24 * time.Hour),
+	}
+	authStore := &seatGuardedRegisterAuthStore{
+		defaultSchoolID: "sch_parent_race",
+		seatStore:       seatStore,
+		usersByPhone:    map[string]auth.AuthUser{},
+		linkCode:        linkCode,
+		linkedChild:     &repository.LinkedChildSummary{StudentID: "usr_stu_race", DisplayName: "竞态学生"},
+		createDelay:     5 * time.Millisecond,
+	}
+	svc := NewAuthServiceWithStores(authStore, &fakeClassAuthzStore{})
+	svc.SetClock(func() time.Time { return now })
+	svc.SetSeatGuardService(guard)
+
+	var (
+		succeeded    atomic.Int32
+		seatRejected atomic.Int32
+		otherErrs    atomic.Int32
+		wg           sync.WaitGroup
+	)
+	for i := range 5 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, _, _, err := svc.RegisterParentWithPhone(context.Background(), RegisterParentPhoneInput{
+				Phone:        fmt.Sprintf("1390013900%d", idx),
+				Password:     "StrongPass123!",
+				DisplayName:  fmt.Sprintf("并发家长%d", idx),
+				LinkCode:     "LINK-RACE-1",
+				Relationship: "guardian",
+			})
+			if err == nil {
+				succeeded.Add(1)
+				return
+			}
+			appErr, ok := errors.AsType[*apierror.AppError](err)
+			if ok && appErr.Status == http.StatusConflict && appErr.Code == "SEAT_LIMIT_EXCEEDED" {
+				seatRejected.Add(1)
+				return
+			}
+			otherErrs.Add(1)
+		}(i)
+	}
+	wg.Wait()
+
+	if succeeded.Load() != 1 || seatRejected.Load() != 4 || otherErrs.Load() != 0 {
+		t.Fatalf("expected 1 succeeded, 4 SEAT_LIMIT_EXCEEDED, 0 other; got ok=%d seatRejected=%d other=%d",
+			succeeded.Load(), seatRejected.Load(), otherErrs.Load())
+	}
+	if seatStore.seats["sch_parent_race"] != 10 {
+		t.Fatalf("expected final active seats 10, got %d", seatStore.seats["sch_parent_race"])
+	}
+	if linkCode.UseCount != 1 {
+		t.Fatalf("expected link code consumed strictly once (not by rejected attempts), got %d", linkCode.UseCount)
+	}
 }
