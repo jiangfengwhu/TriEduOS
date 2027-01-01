@@ -14,8 +14,11 @@ import {
 } from "@/components/ui/dialog";
 import { serializeSubjectToolBlock } from "@/features/subject-tools/block-codec";
 import {
+  filterSubjectToolPluginsByTag,
   getSubjectTagLabel,
   partitionSubjectToolPluginsBySubject,
+  SUBJECT_FILTER_TABS,
+  type SubjectFilterKey,
 } from "@/features/subject-tools/registry";
 import { SubjectToolHost } from "@/features/subject-tools/SubjectToolHost";
 import type { SubjectToolId, SubjectToolPlugin } from "@/features/subject-tools/types";
@@ -59,8 +62,14 @@ export function StudentSubjectToolsDrawer({
   const [otherToolsExpanded, setOtherToolsExpanded] = useState(
     () => partitioned.matched.length === 0,
   );
+  const [subjectFilter, setSubjectFilter] = useState<SubjectFilterKey>("all");
   const [draftStateByTool, setDraftStateByTool] = useState<Record<string, Record<string, unknown>>>(
     {},
+  );
+
+  const filteredPlugins = useMemo(
+    () => filterSubjectToolPluginsByTag(orderedPlugins, subjectFilter),
+    [orderedPlugins, subjectFilter],
   );
 
   useEffect(() => {
@@ -154,43 +163,94 @@ export function StudentSubjectToolsDrawer({
           className="min-h-0 flex-1"
           viewportClassName="flex flex-col gap-4 pr-1"
         >
-        {/* 教具切换区 */}
+        {/* 教具切换区（支持按学科标签筛选全部 10 款教具） */}
         <div className="space-y-2.5">
-          {partitioned.matched.length > 0 ? (
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" data-testid="student-subject-tools-matched">
-              {partitioned.matched.map((plugin) =>
-                renderToolCard(plugin, Boolean(partitioned.normalizedSubject)),
+          <div
+            className="flex items-center gap-1 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            role="tablist"
+            aria-label="按学科筛选教具"
+            data-testid="student-subject-filter-bar"
+          >
+            {SUBJECT_FILTER_TABS.map((tab) => {
+              const tabKey = tab.key;
+              const count =
+                tabKey === "all"
+                  ? orderedPlugins.length
+                  : orderedPlugins.filter((p) => p.subjects.includes(tabKey)).length;
+              const active = subjectFilter === tab.key;
+              return (
+                <Button
+                  key={tab.key}
+                  type="button"
+                  size="sm"
+                  role="tab"
+                  aria-selected={active}
+                  variant={active ? "secondary" : "ghost"}
+                  data-testid={`student-subject-filter-${tab.key}`}
+                  className="h-7 shrink-0 gap-1 px-2.5 text-xs"
+                  onClick={() => setSubjectFilter(tab.key)}
+                >
+                  <span>{tab.label}</span>
+                  <span className="tabular-nums text-ink-muted">{count}</span>
+                </Button>
+              );
+            })}
+          </div>
+
+          {subjectFilter !== "all" ? (
+            <div
+              className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+              data-testid="student-subject-tools-filtered"
+            >
+              {filteredPlugins.map((plugin) =>
+                renderToolCard(
+                  plugin,
+                  Boolean(
+                    partitioned.normalizedSubject &&
+                      plugin.subjects.includes(partitioned.normalizedSubject),
+                  ),
+                ),
               )}
             </div>
           ) : (
-            <p className="rounded-sm border border-dashed border-line-soft bg-paper-shade/40 px-3 py-2 text-xs text-ink-muted">
-              当前学科暂无专属置顶教具，可展开下方其他学科教具进行辅助推演。
-            </p>
-          )}
-
-          {partitioned.others.length > 0 ? (
-            <Collapsible open={otherToolsExpanded} onOpenChange={setOtherToolsExpanded}>
-              <CollapsibleTrigger asChild>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  data-testid="student-other-subject-tools-toggle"
-                  className="h-7 w-full justify-between px-2 text-xs text-ink-muted"
-                >
-                  <span>其他学科教具（{partitioned.others.length} 款）</span>
-                  {otherToolsExpanded ? (
-                    <ChevronDown className="size-3.5" />
-                  ) : (
-                    <ChevronRight className="size-3.5" />
+            <>
+              {partitioned.matched.length > 0 ? (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" data-testid="student-subject-tools-matched">
+                  {partitioned.matched.map((plugin) =>
+                    renderToolCard(plugin, Boolean(partitioned.normalizedSubject)),
                   )}
-                </Button>
-              </CollapsibleTrigger>
-              <CollapsibleContent className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {partitioned.others.map((plugin) => renderToolCard(plugin, false))}
-              </CollapsibleContent>
-            </Collapsible>
-          ) : null}
+                </div>
+              ) : (
+                <p className="rounded-sm border border-dashed border-line-soft bg-paper-shade/40 px-3 py-2 text-xs text-ink-muted">
+                  当前学科暂无专属置顶教具，可展开下方其他学科教具进行辅助推演。
+                </p>
+              )}
+
+              {partitioned.others.length > 0 ? (
+                <Collapsible open={otherToolsExpanded} onOpenChange={setOtherToolsExpanded}>
+                  <CollapsibleTrigger asChild>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      data-testid="student-other-subject-tools-toggle"
+                      className="h-7 w-full justify-between px-2 text-xs text-ink-muted"
+                    >
+                      <span>其他学科教具（{partitioned.others.length} 款）</span>
+                      {otherToolsExpanded ? (
+                        <ChevronDown className="size-3.5" />
+                      ) : (
+                        <ChevronRight className="size-3.5" />
+                      )}
+                    </Button>
+                  </CollapsibleTrigger>
+                  <CollapsibleContent className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {partitioned.others.map((plugin) => renderToolCard(plugin, false))}
+                  </CollapsibleContent>
+                </Collapsible>
+              ) : null}
+            </>
+          )}
         </div>
 
         {/* 当前选中的教具草稿交互区 */}

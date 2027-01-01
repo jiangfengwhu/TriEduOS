@@ -54,10 +54,7 @@ import {
 import { shouldRefreshOnAgentActionUpdate } from "@/features/shared/workbench-primitives";
 import { parseHandoverEntityId } from "@/features/teacher/SubstituteHandoverPackSheet";
 import { SubstituteAccessGuardPanel } from "@/features/teacher/SubstituteAccessGuardPanel";
-import {
-  getSubjectTagLabel,
-  listSubjectToolPlugins,
-} from "@/features/subject-tools/registry";
+import { buildSubjectToolCommands } from "@/features/subject-tools/command-palette";
 import type { SubjectToolId } from "@/features/subject-tools/types";
 
 const TeacherAttendanceTimetableView = lazy(() =>
@@ -301,64 +298,21 @@ function TeacherViewFallback() {
   );
 }
 
-const SUBJECT_TOOL_COMMAND_ALIASES: Record<string, string[]> = {
-  "periodic-table": ["Ptable", "ptable", "元素周期表", "化学元素表", "摩尔质量"],
-  "math-function-grapher": ["Desmos", "desmos", "函数图像", "函数绘图", "科学计算器"],
-  "geometry-function-board": ["GeoGebra", "geogebra", "ggb", "几何画板", "动态几何"],
-  "circuit-lab": ["PhET", "phet", "电路仿真", "交直流电路", "示波器", "物理仿真"],
-  "physics-mechanics-lab": ["PhET", "phet", "力学仿真", "斜面", "单摆", "抛体", "物理仿真"],
-  "physics-optics-lab": ["PhET", "phet", "光学仿真", "透镜成像", "折射", "物理仿真"],
-  "chemistry-solution-lab": ["PhET", "phet", "化学仿真", "酸碱滴定", "溶液浓度"],
-};
-
 /**
  * 构建教师端全局命令面板（⌘K）的「内置学科工具与仿真实验」快捷命令分组，
- * 支持按 Ptable / Desmos / GeoGebra / PhET 及中英文学科别名检索并直达站内学科工具。
+ * 支持按 Ptable / Desmos / GeoGebra / PhET 及全学科中英文别名检索并直达全部 10 款站内学科工具。
  */
 export function buildTeacherSubjectToolCommands(options: {
   subject?: string | null;
   onOpenSubjectTool: (toolId: SubjectToolId) => void;
 }): ShellCommandGroup {
-  const plugins = listSubjectToolPlugins({
+  return buildSubjectToolCommands({
     role: "teacher",
     subject: options.subject,
-  });
-
-  return {
-    id: "teacher-subject-tools",
+    onOpenSubjectTool: options.onOpenSubjectTool,
+    groupId: "teacher-subject-tools",
     heading: "内置学科工具与仿真实验",
-    items: plugins.map((plugin) => {
-      const Icon = plugin.icon;
-      const primarySubjectLabel = plugin.subjects[0]
-        ? getSubjectTagLabel(plugin.subjects[0])
-        : "学科";
-      const extraAliases = SUBJECT_TOOL_COMMAND_ALIASES[plugin.id] ?? [];
-      const keywords = Array.from(
-        new Set([
-          ...plugin.keywords,
-          ...extraAliases,
-          ...plugin.subjects.map((tag) => getSubjectTagLabel(tag)),
-          "课堂工具箱",
-          "学科工具",
-          "教具",
-          "toolbox",
-          "subject tool",
-        ]),
-      );
-
-      return {
-        id: `action-subject-tool-${plugin.id}`,
-        label: plugin.name,
-        description: plugin.description,
-        keywords,
-        icon: <Icon className="size-4" />,
-        shortcut: primarySubjectLabel,
-        onSelect: () => {
-          options.onOpenSubjectTool(plugin.id);
-        },
-      };
-    }),
-  };
+  });
 }
 
 export interface TeacherWorkbenchProps {

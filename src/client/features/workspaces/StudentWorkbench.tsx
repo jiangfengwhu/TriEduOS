@@ -58,6 +58,7 @@ import {
   type TutorLaunchContext,
 } from "@/features/student/shared";
 import { shouldRefreshOnAgentActionUpdate } from "@/features/shared/workbench-primitives";
+import { buildSubjectToolCommands } from "@/features/subject-tools/command-palette";
 
 const StudentAssignmentsView = lazy(() =>
   import("@/features/student/StudentAssignmentsView").then((m) => ({
@@ -77,6 +78,11 @@ const StudentScheduleNoticesView = lazy(() =>
 const StudentTextbooksView = lazy(() =>
   import("@/features/student/StudentTextbooksView").then((m) => ({
     default: m.StudentTextbooksView,
+  })),
+);
+const LazySubjectToolWorkspaceModal = lazy(() =>
+  import("@/features/subject-tools/SubjectToolWorkspaceModal").then((m) => ({
+    default: m.SubjectToolWorkspaceModal,
   })),
 );
 
@@ -381,6 +387,7 @@ export function StudentWorkbench({
   const [viewExamBannerVisible, setViewExamBannerVisible] = useState(false);
   const [expiredDeadlineMs, setExpiredDeadlineMs] = useState<number | null>(null);
   const [joinClassOpen, setJoinClassOpen] = useState(false);
+  const [activeSubjectToolId, setActiveSubjectToolId] = useState<string | null>(null);
   const [focusMode, setFocusMode] = useState<boolean>(() => readStudentFocusMode());
 
   const handleSetFocusMode = useCallback((next: boolean) => {
@@ -552,6 +559,13 @@ export function StudentWorkbench({
   const examLocked = hasActiveTimedQuiz || (normalizedTab === "assignments" && viewExamLocked);
   const showWorkbenchExamBanner =
     examLocked && !(normalizedTab === "assignments" && viewExamBannerVisible);
+
+  // 限时测验锁定生效时立即关闭互动教具工作区，防止借教具绕过锁定
+  useEffect(() => {
+    if (examLocked) {
+      setActiveSubjectToolId(null);
+    }
+  }, [examLocked]);
 
   // 兼容路由回退：历史状态传入 tutor / ai-tutor 自动落回学习书桌并打开苏格拉底导学工作区
   useEffect(() => {
@@ -727,6 +741,8 @@ export function StudentWorkbench({
     [effectiveAssignments],
   );
 
+  const studentPrimarySubject = hub?.enrolledClasses?.[0]?.subject ?? undefined;
+
   const studentCommandGroups = useMemo<ShellCommandGroup[]>(() => {
     const items: ShellCommandGroup["items"] = [
       {
@@ -804,13 +820,26 @@ export function StudentWorkbench({
       });
     }
 
-    return [
+    const groups: ShellCommandGroup[] = [
       {
         id: "student-actions",
         heading: "学习快捷命令",
         items,
       },
     ];
+
+    if (!examLocked) {
+      groups.push(
+        buildSubjectToolCommands({
+          role: "student",
+          subject: studentPrimarySubject,
+          onOpenSubjectTool: setActiveSubjectToolId,
+          groupId: "student-subject-tools",
+        }),
+      );
+    }
+
+    return groups;
   }, [
     activeTabLabel,
     examLocked,
@@ -820,6 +849,7 @@ export function StudentWorkbench({
     handleOpenMistakeReview,
     normalizedTab,
     onSelectTab,
+    studentPrimarySubject,
   ]);
 
   useEffect(() => {
@@ -1029,6 +1059,9 @@ export function StudentWorkbench({
               onOpenWorkflows={() =>
                 openAIAutomationHub({ section: "student-rhythm", isExamLocked: examLocked })
               }
+              onOpenSubjectTools={
+                examLocked ? undefined : () => setActiveSubjectToolId("math-function-grapher")
+              }
               onNavigateTab={handleNavigateTab}
               onNavigateScheduleSection={handleNavigateScheduleSection}
               onOpenAssignment={handleOpenAssignment}
@@ -1048,6 +1081,19 @@ export function StudentWorkbench({
         onOpenChange={setJoinClassOpen}
         onJoined={handleRefreshAll}
       />
+
+      {/* 全学科互动教具全宽居中工作区（限时测验锁定时禁止挂载） */}
+      {activeSubjectToolId && !examLocked ? (
+        <Suspense fallback={null}>
+          <LazySubjectToolWorkspaceModal
+            activeToolId={activeSubjectToolId}
+            onSelectToolId={setActiveSubjectToolId}
+            role="student"
+            subject={studentPrimarySubject}
+            testId="student-subject-tool-workspace-modal"
+          />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

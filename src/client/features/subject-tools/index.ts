@@ -93,6 +93,7 @@ export {
 
 export {
   BUILTIN_SUBJECT_TOOL_IDS,
+  filterSubjectToolPluginsByTag,
   filterSubjectToolSlashCommands,
   getSubjectTagLabel,
   getSubjectToolPlugin,
@@ -100,9 +101,19 @@ export {
   normalizeSubjectTag,
   partitionSubjectToolPluginsBySubject,
   registerSubjectToolPlugin,
+  resolveCanonicalSubjectToolId,
+  SUBJECT_FILTER_TABS,
+  SUBJECT_TOOL_ID_ALIASES,
   unregisterSubjectToolPlugin,
   type PartitionedSubjectTools,
+  type SubjectFilterKey,
 } from "./registry";
+
+export {
+  buildSubjectToolCommands,
+  SUBJECT_TOOL_COMMAND_ALIASES,
+  type BuildSubjectToolCommandsOptions,
+} from "./command-palette";
 
 export {
   extractSubjectToolBlocks,

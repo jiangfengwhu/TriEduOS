@@ -13,6 +13,7 @@ import {
   Plus,
   Sparkles,
   Target,
+  Wrench,
 } from "lucide-react";
 import { acknowledgeAnnouncement } from "@/api";
 import type {
@@ -211,6 +212,7 @@ export interface StudentOverviewViewProps {
   onEnterFocusMode?: () => void;
   onOpenJoinClass?: () => void;
   onOpenWorkflows?: () => void;
+  onOpenSubjectTools?: () => void;
   onNavigateTab: (tab: StudentTabId) => void;
   onNavigateScheduleSection?: (section: StudentScheduleSection) => void;
   onOpenAssignment: (assignmentId: string) => void;
@@ -229,6 +231,7 @@ export function StudentOverviewView({
   onEnterFocusMode,
   onOpenJoinClass,
   onOpenWorkflows,
+  onOpenSubjectTools,
   onNavigateTab,
   onNavigateScheduleSection,
   onOpenAssignment,
@@ -415,6 +418,20 @@ export function StudentOverviewView({
                 >
                   <Bell className="size-3" />
                   <span>定时学习提醒</span>
+                </Button>
+              ) : null}
+              {onOpenSubjectTools && !isExamLocked ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  disableInk
+                  data-testid="student-overview-subject-tools-btn"
+                  className="h-6 gap-1 px-2 text-xs text-ink-you hover:bg-paper-shade"
+                  onClick={onOpenSubjectTools}
+                >
+                  <Wrench className="size-3" />
+                  <span>学科教具实验室</span>
                 </Button>
               ) : null}
               {typeof streakDays === "number" ? (

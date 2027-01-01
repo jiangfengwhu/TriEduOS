@@ -15,6 +15,9 @@ import PhysicsOpticsLabPlugin from "../src/client/features/subject-tools/plugins
 import PhysicsMechanicsLabPlugin from "../src/client/features/subject-tools/plugins/physics-mechanics-lab/PhysicsMechanicsLabPlugin";
 import ChemistrySolutionLabPlugin from "../src/client/features/subject-tools/plugins/chemistry-solution-lab/ChemistrySolutionLabPlugin";
 import PeriodicTablePlugin from "../src/client/features/subject-tools/plugins/periodic-table/PeriodicTablePlugin";
+import PhysicsEMThermoLabPlugin from "../src/client/features/subject-tools/plugins/physics-em-thermo-lab/PhysicsEmThermoLabPlugin";
+import BiologyLabPlugin from "../src/client/features/subject-tools/plugins/biology-lab/BiologyLabPlugin";
+import GeographyAstronomyLabPlugin from "../src/client/features/subject-tools/plugins/geography-astronomy-lab/GeographyAstronomyLabPlugin";
 
 function createLetterboxedSvgMock(opts: {
   rectLeft: number;
@@ -225,15 +228,18 @@ describe("物理力学抛体仿真零高度边界条件", () => {
   });
 });
 
-describe("全量 7 个学科互动教具统一画布下置双栏渲染验证", () => {
+describe("全量 10 个学科互动教具统一画布下置双栏渲染验证", () => {
   const plugins = [
     { name: "几何函数画板", Component: GeometryFunctionBoardPlugin },
     { name: "函数图像与微积分实验台", Component: FunctionGrapherPlugin },
     { name: "中学电学仿真实验台", Component: CircuitLabPlugin },
     { name: "物理光学实验台", Component: PhysicsOpticsLabPlugin },
     { name: "物理力学仿真实验台", Component: PhysicsMechanicsLabPlugin },
+    { name: "物理电磁与热力学实验台", Component: PhysicsEMThermoLabPlugin },
     { name: "化学溶液与酸碱滴定实验台", Component: ChemistrySolutionLabPlugin },
     { name: "交互式化学元素周期表", Component: PeriodicTablePlugin },
+    { name: "生物显微与遗传实验台", Component: BiologyLabPlugin },
+    { name: "地理天文与地形实验台", Component: GeographyAstronomyLabPlugin },
   ];
 
   for (const { name, Component } of plugins) {
