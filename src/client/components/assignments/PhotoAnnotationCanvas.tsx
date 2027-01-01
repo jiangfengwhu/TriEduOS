@@ -34,6 +34,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -43,6 +44,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { isAbortLikeError } from "@/lib/abort";
+import { reportApiError } from "@/lib/errorReporter";
 import { Input } from "@/components/ui/input";
 import { Paper } from "@/components/ui/paper";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
@@ -336,13 +339,37 @@ function drawAnnotationItemOnCanvas(
   ctx.restore();
 }
 
-async function renderAnnotatedImageToBlob(
+export async function renderAnnotatedImageToBlob(
   imageUrl: string,
   items: PhotoAnnotationItem[],
   rotation: number,
 ): Promise<Blob> {
-  const res = await fetch(imageUrl, { credentials: "include" });
+  let res: Response;
+  try {
+    res = await fetch(imageUrl, { credentials: "include" });
+  } catch (err) {
+    if (!isAbortLikeError(err)) {
+      reportApiError({
+        path: imageUrl,
+        method: "GET",
+        code: "PHOTO_ANNOTATION_IMAGE_NETWORK_ERROR",
+        message: err instanceof Error ? err.message : "加载原始答卷图片失败",
+        error: err,
+      });
+    }
+    throw err;
+  }
   if (!res.ok) {
+    if (res.status >= 500) {
+      reportApiError({
+        path: imageUrl,
+        method: "GET",
+        status: res.status,
+        code: "PHOTO_ANNOTATION_IMAGE_HTTP_ERROR",
+        message: `加载原始答卷图片失败 (HTTP ${res.status})`,
+        requestId: res.headers.get("x-request-id") ?? undefined,
+      });
+    }
     throw new Error("加载原始答卷图片失败，无法合成红笔批注图");
   }
   const sourceBlob = await res.blob();
@@ -928,21 +955,27 @@ export function PhotoAnnotationCanvas({
     >
       {isPdf ? (
         <div className="w-full" data-testid="photo-annotation-inline-pdf">
-          <Suspense
-            fallback={
-              <div className="flex flex-col items-center justify-center gap-2 py-12 text-xs text-ink-muted">
-                <Loader2 className="size-5 animate-spin text-ink-you motion-reduce:animate-none" />
-                <span>正在站内加载第 {safePageIndex + 1} 页 PDF 答卷...</span>
-              </div>
-            }
+          <ErrorBoundary
+            variant="section"
+            scope="photo-annotation-pdf"
+            resetKeys={[currentKey, safePageIndex, inFullscreen]}
           >
-            <LazyInAppPdfViewer
-              url={buildStorageDownloadUrl(currentKey, "inline")}
-              downloadUrl={buildStorageDownloadUrl(currentKey, "attachment")}
-              filename={`submission-page-${safePageIndex + 1}.pdf`}
-              compact={!inFullscreen}
-            />
-          </Suspense>
+            <Suspense
+              fallback={
+                <div className="flex flex-col items-center justify-center gap-2 py-12 text-xs text-ink-muted">
+                  <Loader2 className="size-5 animate-spin text-ink-you motion-reduce:animate-none" />
+                  <span>正在站内加载第 {safePageIndex + 1} 页 PDF 答卷...</span>
+                </div>
+              }
+            >
+              <LazyInAppPdfViewer
+                url={buildStorageDownloadUrl(currentKey, "inline")}
+                downloadUrl={buildStorageDownloadUrl(currentKey, "attachment")}
+                filename={`submission-page-${safePageIndex + 1}.pdf`}
+                compact={!inFullscreen}
+              />
+            </Suspense>
+          </ErrorBoundary>
         </div>
       ) : failedKeys[activeImageUrl] ? (
         <div className="flex flex-col items-center justify-center gap-2 py-10 text-xs text-ink-muted">

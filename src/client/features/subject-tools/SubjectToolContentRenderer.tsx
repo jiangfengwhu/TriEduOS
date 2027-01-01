@@ -1,5 +1,6 @@
 import { lazy, memo, Suspense, useMemo } from "react";
 import { Loader2, Trash2 } from "lucide-react";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Button } from "@/components/ui/button";
 import { RichMarkdownMath } from "@/components/ui/rich-markdown-math";
 import { parseSubjectToolBlocks, type SubjectToolBlockMatch } from "./block-codec";
@@ -67,45 +68,51 @@ export const SubjectToolContentRenderer = memo(function SubjectToolContentRender
 
         const { match } = seg;
         return (
-          <Suspense
+          <ErrorBoundary
             key={`tool-${match.block.toolId}-${match.index}`}
-            fallback={
-              <div
-                data-testid={`subject-tool-host-loading-${match.block.toolId}`}
-                className="flex min-h-24 items-center justify-center gap-2 rounded-sm border border-dashed border-line-soft bg-paper-shade/40 p-4 text-xs text-ink-muted"
-              >
-                <Loader2 className="size-4 animate-spin text-ink-you motion-reduce:animate-none" />
-                <span>正在按需加载历史教具视图...</span>
-              </div>
-            }
+            variant="section"
+            scope={`subject-tool-${match.block.toolId}`}
+            resetKeys={[match.block.toolId, match.index, mode, content]}
           >
-            <LazySubjectToolHost
-              toolId={match.block.toolId}
-              title={match.block.title}
-              subject={subject}
-              mode={mode}
-              initialState={match.block.state}
-              onStateChange={
-                onBlockStateChange ? (nextState) => onBlockStateChange(match, nextState) : undefined
+            <Suspense
+              fallback={
+                <div
+                  data-testid={`subject-tool-host-loading-${match.block.toolId}`}
+                  className="flex min-h-24 items-center justify-center gap-2 rounded-sm border border-dashed border-line-soft bg-paper-shade/40 p-4 text-xs text-ink-muted"
+                >
+                  <Loader2 className="size-4 animate-spin text-ink-you motion-reduce:animate-none" />
+                  <span>正在按需加载历史教具视图...</span>
+                </div>
               }
-              onOpenInWorkbench={onOpenInWorkbench}
-              headerActions={
-                onRemoveBlock ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    data-testid={`subject-tool-remove-block-${match.index}`}
-                    onClick={() => onRemoveBlock(match)}
-                    className="h-7 gap-1 px-2 text-xs text-red"
-                  >
-                    <Trash2 className="size-3.5" />
-                    <span>移除教具块</span>
-                  </Button>
-                ) : null
-              }
-            />
-          </Suspense>
+            >
+              <LazySubjectToolHost
+                toolId={match.block.toolId}
+                title={match.block.title}
+                subject={subject}
+                mode={mode}
+                initialState={match.block.state}
+                onStateChange={
+                  onBlockStateChange ? (nextState) => onBlockStateChange(match, nextState) : undefined
+                }
+                onOpenInWorkbench={onOpenInWorkbench}
+                headerActions={
+                  onRemoveBlock ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      data-testid={`subject-tool-remove-block-${match.index}`}
+                      onClick={() => onRemoveBlock(match)}
+                      className="h-7 gap-1 px-2 text-xs text-red"
+                    >
+                      <Trash2 className="size-3.5" />
+                      <span>移除教具块</span>
+                    </Button>
+                  ) : null
+                }
+              />
+            </Suspense>
+          </ErrorBoundary>
         );
       })}
     </div>

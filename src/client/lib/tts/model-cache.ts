@@ -1,3 +1,5 @@
+import { isAbortLikeError } from "../abort";
+import { reportClientError } from "../errorReporter";
 import {
   PIPER_CACHE_NAME,
   PIPER_XIAOYA_CONFIG_PATH,
@@ -141,8 +143,19 @@ export async function fetchPiperAssetWithCache(
           return bytes;
         }
       }
-    } catch {
+    } catch (err) {
       // Cache API may be unavailable or restricted; continue to network fetch
+      reportClientError({
+        error: err,
+        errorType: "PiperCacheError",
+        message: err instanceof Error ? err.message : "Piper model cache read failed",
+        metadata: {
+          scope: "piper-tts",
+          stage: "cache-read",
+          asset,
+          fallback: "network",
+        },
+      });
     }
   }
 
@@ -189,8 +202,19 @@ export async function fetchPiperAssetWithCache(
               },
             }),
           );
-        } catch {
+        } catch (err) {
           // Ignore quota or Cache API write errors; synthesis still succeeds in-memory
+          reportClientError({
+            error: err,
+            errorType: "PiperCacheError",
+            message: err instanceof Error ? err.message : "Piper model cache write failed",
+            metadata: {
+              scope: "piper-tts",
+              stage: "cache-write",
+              asset,
+              fallback: "in-memory",
+            },
+          });
         }
       }
 
@@ -203,9 +227,24 @@ export async function fetchPiperAssetWithCache(
     }
   }
 
-  throw lastError instanceof Error
-    ? lastError
-    : new Error(`Failed to fetch Piper asset: ${relativePath}`);
+  const finalError =
+    lastError instanceof Error
+      ? lastError
+      : new Error(`Failed to fetch Piper asset: ${relativePath}`);
+  if (!isAbortLikeError(finalError)) {
+    reportClientError({
+      error: finalError,
+      errorType: "PiperModelFetchError",
+      message: finalError.message,
+      metadata: {
+        scope: "piper-tts",
+        stage: "model-download",
+        asset,
+        fallback: "browser-speech",
+      },
+    });
+  }
+  throw finalError;
 }
 
 export async function getCachedPiperModelStatus(
@@ -251,7 +290,17 @@ export async function getCachedPiperModelStatus(
       sizeBytes: modelSize + configSize,
       voiceId: PIPER_XIAOYA_VOICE_ID,
     };
-  } catch {
+  } catch (err) {
+    reportClientError({
+      error: err,
+      errorType: "PiperCacheError",
+      message: err instanceof Error ? err.message : "Piper model cache status failed",
+      metadata: {
+        scope: "piper-tts",
+        stage: "cache-status",
+        fallback: "uncached",
+      },
+    });
     return {
       cached: false,
       sizeBytes: 0,
@@ -266,7 +315,17 @@ export async function clearCachedPiperModel(
   if (!cacheStorage) return false;
   try {
     return await cacheStorage.delete(PIPER_CACHE_NAME);
-  } catch {
+  } catch (err) {
+    reportClientError({
+      error: err,
+      errorType: "PiperCacheError",
+      message: err instanceof Error ? err.message : "Piper model cache clear failed",
+      metadata: {
+        scope: "piper-tts",
+        stage: "cache-clear",
+        fallback: "ignore",
+      },
+    });
     return false;
   }
 }

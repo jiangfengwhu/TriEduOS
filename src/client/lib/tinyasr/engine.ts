@@ -1,4 +1,5 @@
 import type { Locale } from "../../../shared/types";
+import { reportClientError } from "../errorReporter";
 import { startPcmMicrophoneCapture, type PcmCaptureSession, type StartPcmCaptureOptions } from "./audio-capture";
 import {
   buildTinyAsrAssetUrls,
@@ -73,11 +74,23 @@ export class TinyAsrClient {
     try {
       worker = this.createWorkerFn();
     } catch (err) {
-      throw new TinyAsrError(
+      const error = new TinyAsrError(
         "worker-init-failed",
         err instanceof Error ? err.message : "Failed to spawn TinyASR Web Worker",
         true,
       );
+      reportClientError({
+        error: err instanceof Error ? err : error,
+        errorType: "TinyAsrWorkerInitError",
+        message: error.message,
+        metadata: {
+          scope: "tinyasr",
+          stage: "worker-init",
+          code: error.code,
+          fallback: "browser-speech",
+        },
+      });
+      throw error;
     }
 
     worker.onmessage = (event: MessageEvent<TinyAsrWorkerOutMessage>) => {
@@ -101,6 +114,17 @@ export class TinyAsrClient {
 
       if (msg.type === "error") {
         const error = new TinyAsrError(msg.code, msg.message, msg.code !== "not-allowed");
+        reportClientError({
+          error,
+          errorType: "TinyAsrWorkerError",
+          message: error.message || "TinyASR Web Worker error",
+          metadata: {
+            scope: "tinyasr",
+            stage: "worker-message",
+            code: msg.code,
+            fallback: error.recoverableWithBrowserFallback ? "browser-speech" : "none",
+          },
+        });
         if (typeof msg.requestId === "number" && this.pendingRequests.has(msg.requestId)) {
           const pending = this.pendingRequests.get(msg.requestId);
           this.pendingRequests.delete(msg.requestId);
@@ -127,6 +151,17 @@ export class TinyAsrClient {
         event?.message || "TinyASR Web Worker runtime error",
         true,
       );
+      reportClientError({
+        error: event?.error instanceof Error ? event.error : error,
+        errorType: "TinyAsrWorkerRuntimeError",
+        message: error.message,
+        metadata: {
+          scope: "tinyasr",
+          stage: "worker-runtime",
+          code: error.code,
+          fallback: "browser-speech",
+        },
+      });
       this.rejectAllPending(error);
       this.activeCallbacks?.onError?.(error);
     };

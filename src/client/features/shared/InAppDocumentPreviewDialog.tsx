@@ -17,6 +17,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -27,6 +28,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useCloseOnRouteChange } from "@/hooks/use-close-on-route-change";
+import { isAbortLikeError } from "@/lib/abort";
+import { reportApiError } from "@/lib/errorReporter";
 import {
   detectDocumentPreviewKind,
   extractFilenameFromUrlOrKey,
@@ -138,12 +141,16 @@ export function InAppDocumentPreviewDialog({
     setTextTruncated(false);
 
     async function loadText() {
+      let httpStatus: number | undefined;
+      let requestId: string | undefined;
       try {
         const res = await fetch(resolvedUrl, {
           credentials: "include",
           signal: controller.signal,
         });
         if (!res.ok) {
+          httpStatus = res.status;
+          requestId = res.headers.get("x-request-id") ?? undefined;
           throw new Error(`HTTP ${res.status}`);
         }
         const raw = await res.text();
@@ -156,8 +163,23 @@ export function InAppDocumentPreviewDialog({
           setTextTruncated(false);
         }
       } catch (err) {
-        if (controller.signal.aborted) return;
-        setTextError(err instanceof Error ? err.message : "文本内容加载失败");
+        if (controller.signal.aborted || isAbortLikeError(err)) return;
+        const message = err instanceof Error ? err.message : "文本内容加载失败";
+        if (httpStatus === undefined || httpStatus >= 500) {
+          reportApiError({
+            path: resolvedUrl,
+            method: "GET",
+            status: httpStatus,
+            code:
+              httpStatus !== undefined
+                ? "DOCUMENT_TEXT_PREVIEW_HTTP_ERROR"
+                : "DOCUMENT_TEXT_PREVIEW_NETWORK_ERROR",
+            message,
+            requestId,
+            error: err,
+          });
+        }
+        setTextError(message);
       } finally {
         if (!controller.signal.aborted) {
           setTextLoading(false);
@@ -216,21 +238,27 @@ export function InAppDocumentPreviewDialog({
 
         <div className="min-h-0 flex-1 overflow-y-auto">
           {kind === "pdf" ? (
-            <Suspense
-              fallback={
-                <div className="flex flex-col items-center justify-center gap-2 py-16 text-xs text-ink-muted">
-                  <Loader2 className="size-6 animate-spin text-ink-you motion-reduce:animate-none" />
-                  <span>正在初始化站内 PDF 阅读器...</span>
-                </div>
-              }
+            <ErrorBoundary
+              variant="section"
+              scope="in-app-document-preview-pdf"
+              resetKeys={[resolvedUrl, initialPage, open]}
             >
-              <LazyInAppPdfViewer
-                url={resolvedUrl}
-                downloadUrl={resolvedDownloadUrl}
-                filename={resolvedFilename}
-                initialPage={initialPage}
-              />
-            </Suspense>
+              <Suspense
+                fallback={
+                  <div className="flex flex-col items-center justify-center gap-2 py-16 text-xs text-ink-muted">
+                    <Loader2 className="size-6 animate-spin text-ink-you motion-reduce:animate-none" />
+                    <span>正在初始化站内 PDF 阅读器...</span>
+                  </div>
+                }
+              >
+                <LazyInAppPdfViewer
+                  url={resolvedUrl}
+                  downloadUrl={resolvedDownloadUrl}
+                  filename={resolvedFilename}
+                  initialPage={initialPage}
+                />
+              </Suspense>
+            </ErrorBoundary>
           ) : kind === "image" ? (
             <div className="flex flex-col gap-3" data-testid="in-app-image-preview">
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-soft px-3 py-2">

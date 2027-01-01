@@ -17,6 +17,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { isAbortLikeError } from "@/lib/abort";
+import { reportClientError } from "@/lib/errorReporter";
 import {
   buildPrioritizedPdfSearchOrder,
   clampPdfPage,
@@ -75,6 +77,8 @@ export default function InAppPdfViewer({
   const [zoom, setZoom] = useState(100);
   const [rotation, setRotation] = useState(0);
   const [renderingPage, setRenderingPage] = useState(false);
+  const [pageRenderError, setPageRenderError] = useState<string | null>(null);
+  const [pageRenderNonce, setPageRenderNonce] = useState(0);
 
   const [outlineItems, setOutlineItems] = useState<PdfOutlineNode[]>([]);
   const [outlineOpen, setOutlineOpen] = useState(false);
@@ -83,6 +87,7 @@ export default function InAppPdfViewer({
   const [searching, setSearching] = useState(false);
   const [searchProgress, setSearchProgress] = useState<{ scanned: number; total: number } | null>(null);
   const [searchCompleted, setSearchCompleted] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
   const [searchMatches, setSearchMatches] = useState<PdfSearchMatch[]>([]);
   const [activeMatchIdx, setActiveMatchIdx] = useState(-1);
 
@@ -112,12 +117,14 @@ export default function InAppPdfViewer({
     searchSessionRef.current += 1;
     setLoading(true);
     setErrorMsg(null);
+    setPageRenderError(null);
     setDoc(null);
     setNumPages(null);
     setOutlineItems([]);
     setSearching(false);
     setSearchProgress(null);
     setSearchCompleted(false);
+    setSearchError(null);
     setSearchMatches([]);
     setActiveMatchIdx(-1);
     textCacheRef.current.clear();
@@ -204,6 +211,17 @@ export default function InAppPdfViewer({
           err instanceof Error && err.message
             ? err.message
             : "PDF 文件加载失败，请确认网络或文件权限后重试。";
+        if (!isAbortLikeError(err)) {
+          reportClientError({
+            error: err,
+            errorType: "PdfLoadError",
+            message,
+            metadata: {
+              scope: "in-app-pdf-viewer",
+              stage: "load-document",
+            },
+          });
+        }
         setErrorMsg(message);
         setLoading(false);
       }
@@ -230,6 +248,7 @@ export default function InAppPdfViewer({
     async function renderPage() {
       if (!doc || !canvasRef.current) return;
       setRenderingPage(true);
+      setPageRenderError(null);
       try {
         renderTaskRef.current?.cancel();
         const safePage = clampPdfPage(currentPage, doc.numPages);
@@ -268,6 +287,25 @@ export default function InAppPdfViewer({
         if (cancelled) return;
         const name = err instanceof Error ? err.name : "";
         if (name === "RenderingCancelledException") return;
+        const message =
+          err instanceof Error && err.message
+            ? err.message
+            : "当前 PDF 页面渲染失败，请点击重试。";
+        if (!isAbortLikeError(err)) {
+          reportClientError({
+            error: err,
+            errorType: "PdfRenderPageError",
+            message,
+            metadata: {
+              scope: "in-app-pdf-viewer",
+              stage: "render-page",
+              pageNumber: currentPage,
+              zoom,
+              rotation,
+            },
+          });
+        }
+        setPageRenderError(message);
         setRenderingPage(false);
       }
     }
@@ -278,7 +316,7 @@ export default function InAppPdfViewer({
       renderTaskRef.current?.cancel();
       renderTaskRef.current = null;
     };
-  }, [doc, currentPage, zoom, rotation]);
+  }, [doc, currentPage, zoom, rotation, pageRenderNonce]);
 
   const goToPage = useCallback(
     (nextPage: number) => {
@@ -318,6 +356,7 @@ export default function InAppPdfViewer({
     searchSessionRef.current += 1;
     setSearching(false);
     setSearchProgress(null);
+    setSearchError(null);
   }, []);
 
   const handleSearchSubmit = async (e: SyntheticEvent<HTMLFormElement>) => {
@@ -331,6 +370,7 @@ export default function InAppPdfViewer({
       setSearching(false);
       setSearchProgress(null);
       setSearchCompleted(false);
+      setSearchError(null);
       setSearchMatches([]);
       setActiveMatchIdx(-1);
       return;
@@ -340,6 +380,7 @@ export default function InAppPdfViewer({
     const pageOrder = buildPrioritizedPdfSearchOrder(currentPage, totalPages);
     setSearching(true);
     setSearchCompleted(false);
+    setSearchError(null);
     setSearchMatches([]);
     setActiveMatchIdx(-1);
     setSearchProgress({ scanned: 0, total: totalPages });
@@ -403,6 +444,24 @@ export default function InAppPdfViewer({
       if (searchSessionRef.current === sessionId) {
         setSearchCompleted(true);
       }
+    } catch (err) {
+      if (searchSessionRef.current !== sessionId) return;
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : "PDF 全文检索失败，请重试";
+      if (!isAbortLikeError(err)) {
+        reportClientError({
+          error: err,
+          errorType: "PdfSearchError",
+          message,
+          metadata: {
+            scope: "in-app-pdf-viewer",
+            stage: "search",
+          },
+        });
+      }
+      setSearchError("全文检索失败，请重试");
     } finally {
       if (searchSessionRef.current === sessionId) {
         setSearching(false);
@@ -619,6 +678,14 @@ export default function InAppPdfViewer({
                     <ChevronRight className="size-3.5" />
                   </Button>
                 </div>
+              ) : searchError && !searching ? (
+                <span
+                  role="alert"
+                  className="text-xs text-red"
+                  data-testid="in-app-pdf-search-error"
+                >
+                  {searchError}
+                </span>
               ) : searchCompleted && !searching && searchQuery.trim() ? (
                 <span className="text-xs text-ink-muted" data-testid="in-app-pdf-search-empty">
                   未找到匹配
@@ -731,6 +798,26 @@ export default function InAppPdfViewer({
               {renderingPage ? (
                 <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-paper/45">
                   <Loader2 className="size-5 animate-spin text-ink-you motion-reduce:animate-none" />
+                </div>
+              ) : pageRenderError ? (
+                <div
+                  role="alert"
+                  data-testid="in-app-pdf-page-render-error"
+                  className="absolute inset-0 flex min-h-[220px] flex-col items-center justify-center gap-2.5 rounded-sm border border-line-soft bg-paper/95 p-6 text-center"
+                >
+                  <AlertCircle className="size-7 text-red" />
+                  <p className="font-hand text-sm font-bold text-ink">第 {currentPage} 页渲染失败</p>
+                  <p className="max-w-xs text-xs leading-relaxed text-ink-muted">{pageRenderError}</p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="in-app-pdf-page-retry-btn"
+                    onClick={() => setPageRenderNonce((n) => n + 1)}
+                  >
+                    <RotateCcw className="size-3.5" />
+                    <span>重试渲染本页</span>
+                  </Button>
                 </div>
               ) : null}
             </div>

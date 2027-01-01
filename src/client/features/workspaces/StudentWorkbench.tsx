@@ -23,6 +23,7 @@ import {
   fetchStudentHub,
   markNotificationReadApi,
 } from "@/api";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
@@ -940,7 +941,8 @@ export function StudentWorkbench({
         </Paper>
       ) : null}
 
-      <Suspense fallback={<StudentViewFallback />}>
+      <ErrorBoundary variant="section" scope="student-tab" resetKeys={[normalizedTab]}>
+        <Suspense fallback={<StudentViewFallback />}>
         <Reveal key={normalizedTab} effect="soak" threshold={0.01} immediate>
           {normalizedTab === "assignments" ? (
             <StudentAssignmentsView
@@ -1023,7 +1025,8 @@ export function StudentWorkbench({
             />
           )}
         </Reveal>
-      </Suspense>
+        </Suspense>
+      </ErrorBoundary>
 
       {/* 全局加入班级邀请码弹窗 */}
       <JoinClassDialog
