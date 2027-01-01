@@ -1884,8 +1884,7 @@ async function auditRepresentativeSubjectTools(page, roleSpec, timeoutMs, settle
       await cmdInput.fill("课堂工具箱");
       await page.waitForTimeout(200);
       const toolkitCmd = page
-        .locator("[data-slot='dialog-content'] [cmdk-item]")
-        .filter({ hasText: /课堂工具箱/ })
+        .locator("[data-testid='command-item-action-classroom-toolkit']")
         .first();
       await toolkitCmd.waitFor({ state: "visible", timeout: Math.min(timeoutMs, 5000) });
       await toolkitCmd.click();
