@@ -8,6 +8,7 @@ import {
   FileSpreadsheet,
   MessageSquare,
   RefreshCw,
+  ShieldCheck,
   UserPlus,
   Users,
 } from "lucide-react";
@@ -47,6 +48,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Stamp } from "@/components/ui/stamp";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantContext";
+import { WorkspacePageView } from "@/features/shell/WorkspaceRouteContext";
 import type { ShellCommandGroup } from "@/features/shell/AppShell";
 import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
@@ -98,6 +100,11 @@ const ParentWeeklyReportView = lazy(() =>
 const LazySubjectToolWorkspaceModal = lazy(() =>
   import("@/features/subject-tools/SubjectToolWorkspaceModal").then((m) => ({
     default: m.SubjectToolWorkspaceModal,
+  })),
+);
+const TutorReviewGuardrailWorkspace = lazy(() =>
+  import("@/features/tutor-review/TutorReviewGuardrailWorkspace").then((m) => ({
+    default: m.TutorReviewGuardrailWorkspace,
   })),
 );
 
@@ -351,6 +358,7 @@ export function ParentWorkbench({
   const [textbooksDrawerOpen, setTextbooksDrawerOpen] = useState(false);
   const [textbooksSubjectHint, setTextbooksSubjectHint] = useState<string | null>(null);
   const [activeSubjectToolId, setActiveSubjectToolId] = useState<SubjectToolId | null>(null);
+  const [tutorReviewOpen, setTutorReviewOpen] = useState(false);
   const sectionNonceRef = useRef(0);
 
   const pendingFocusContextRef = useRef({
@@ -1124,6 +1132,15 @@ export function ParentWorkbench({
           shortcut: "家长会",
           onSelect: () => handleNavigateMessagesSection("conference"),
         },
+        {
+          id: "parent-tutor-review-guardrail",
+          label: "打开 AI 伴学审计与安全护栏",
+          description: "查看孩子近 7 日 AI 伴学记录、高频卡点知识点，并审阅签收安全护栏告警",
+          keywords: ["tutor", "review", "guardrail", "safety", "ai", "伴学", "审计", "护栏", "安全", "告警"],
+          icon: <ShieldCheck className="size-4 text-green" />,
+          shortcut: "护栏审计",
+          onSelect: () => setTutorReviewOpen(true),
+        },
       ],
     };
 
@@ -1342,6 +1359,17 @@ export function ParentWorkbench({
               </div>
 
               <div className="flex shrink-0 items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-9 shrink-0 whitespace-nowrap sm:min-h-0"
+                  data-testid="parent-tutor-review-button"
+                  onClick={() => setTutorReviewOpen(true)}
+                >
+                  <ShieldCheck className="size-4 text-green" />
+                  <span>AI 伴学审计</span>
+                </Button>
                 {activeChild ? (
                   <ManageChildRelationshipPopover
                     child={activeChild}
@@ -1391,6 +1419,17 @@ export function ParentWorkbench({
               </div>
 
               <div className="flex items-center gap-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="min-h-9 px-2.5 text-xs text-ink-muted hover:text-ink sm:min-h-0 sm:h-7 sm:px-2"
+                  data-testid="parent-tutor-review-button"
+                  onClick={() => setTutorReviewOpen(true)}
+                >
+                  <ShieldCheck className="size-3.5 text-green" />
+                  <span>AI 伴学审计</span>
+                </Button>
                 <ManageChildRelationshipPopover
                   child={activeChild}
                   triggerClassName="min-h-9 px-2.5 text-xs text-ink-muted hover:text-ink sm:min-h-0 sm:h-7 sm:px-2"
@@ -1743,6 +1782,34 @@ export function ParentWorkbench({
           />
         </Suspense>
       ) : null}
+
+      {/* 家长端 AI 伴学审计与安全护栏主工作区二级视图（复用绑定子女切换器） */}
+      <WorkspacePageView
+        open={tutorReviewOpen}
+        onClose={() => setTutorReviewOpen(false)}
+        subviewId="tutor-review"
+        testId="parent-tutor-review-workspace"
+        breadcrumbLabel="AI 伴学审计与护栏"
+        title="孩子 AI 伴学审计与安全护栏"
+        description="透明查看已绑定孩子的近 7 日 AI 伴学汇总、只读对话记录并一键签收安全护栏提醒。"
+        icon={<ShieldCheck className="size-5 text-green" />}
+      >
+        <Suspense fallback={<ParentViewFallback />}>
+          <TutorReviewGuardrailWorkspace
+            role="parent"
+            studentId={(activeChild ?? childrenList[0])?.studentId ?? ""}
+            studentName={(activeChild ?? childrenList[0])?.displayName ?? ""}
+            students={childrenList.map((child) => ({
+              studentId: child.studentId,
+              displayName: child.displayName,
+              subtitle: child.className || relationshipLabel(child.relationship),
+            }))}
+            onSelectStudentId={(nextId) => {
+              setSelectedChildId(nextId);
+            }}
+          />
+        </Suspense>
+      </WorkspacePageView>
     </div>
   );
 }

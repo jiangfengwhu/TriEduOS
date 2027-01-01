@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
   Copy,
@@ -9,6 +9,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  ShieldCheck,
 } from "lucide-react";
 import {
   fetchObservabilityErrorEventsApi,
@@ -91,6 +92,12 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { formatShortMonthDayTime } from "@/lib/datetime";
+
+const TutorReviewGuardrailWorkspace = lazy(() =>
+  import("@/features/tutor-review/TutorReviewGuardrailWorkspace").then((m) => ({
+    default: m.TutorReviewGuardrailWorkspace,
+  })),
+);
 
 export const OBSERVABILITY_PAGE_SIZE = 20;
 export const OBSERVABILITY_DETAIL_EVENTS_LIMIT = 10;
@@ -303,7 +310,9 @@ export function AdminObservabilityWorkbench({
   guardWrite,
   onOpenErrorsTotalChange,
 }: AdminObservabilityWorkbenchProps) {
-  const [subView, setSubView] = useState<"groups" | "events" | "feedback">("groups");
+  const [subView, setSubView] = useState<"groups" | "events" | "feedback" | "tutor-review">(
+    "groups",
+  );
 
   // User feedback triage state
   const [feedbackStatusFilter, setFeedbackStatusFilter] = useState<"all" | UserFeedbackStatus>("open");
@@ -937,6 +946,16 @@ export function AdminObservabilityWorkbench({
                   </Badge>
                 ) : null}
               </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={subView === "tutor-review" ? "secondary" : "ghost"}
+                data-testid="admin-obs-subview-tutor-review"
+                onClick={() => setSubView("tutor-review")}
+              >
+                <ShieldCheck className="size-3.5" />
+                <span>AI 伴学与护栏</span>
+              </Button>
             </div>
           </div>
         </div>
@@ -1423,7 +1442,7 @@ export function AdminObservabilityWorkbench({
               </div>
             ) : null}
           </div>
-        ) : (
+        ) : subView === "feedback" ? (
           <div className="space-y-4">
             {/* 反馈工单汇总指标 */}
             {feedbackSummary ? (
@@ -1670,6 +1689,20 @@ export function AdminObservabilityWorkbench({
               </div>
             ) : null}
           </div>
+        ) : (
+          <Suspense
+            fallback={
+              <div className="py-10 text-center text-sm text-ink-muted">
+                正在加载 AI 伴学审计与安全护栏看板...
+              </div>
+            }
+          >
+            <TutorReviewGuardrailWorkspace
+              role="admin"
+              allowManualStudentId
+              guardWrite={guardWrite}
+            />
+          </Suspense>
         )}
       </Paper>
 
