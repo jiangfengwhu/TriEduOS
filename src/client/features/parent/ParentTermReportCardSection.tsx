@@ -25,6 +25,7 @@ import {
   TermReportCardPrintPortal,
   triggerReportCardA4Print,
 } from "@/features/shared/TermReportCardPrintPortal";
+import { useI18nNamespace } from "@/core";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 
 export interface ParentTermReportCardSectionProps {
@@ -42,6 +43,7 @@ export function ParentTermReportCardSection({
   studentName,
   onUnreadCountChange,
 }: ParentTermReportCardSectionProps) {
+  const { tn } = useI18nNamespace("parent");
   const { guardWrite } = useRoleSandboxWriteGuard("家长");
   const [cards, setCards] = useState<TermReportCardRecord[]>([]);
   const [loading, setLoading] = useState(false);
@@ -103,9 +105,9 @@ export function ParentTermReportCardSection({
         return next;
       });
       setActiveCard((prev) => (prev?.id === res.reportCard.id ? res.reportCard : prev));
-      toast.success("已向老师同步「已阅回执」，感谢您的陪伴与关注");
+      toast.success(tn("reportCard.ackSuccess", "已向老师同步「已阅回执」，感谢您的陪伴与关注"));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "确认已阅失败，请稍后重试");
+      toast.error(err instanceof Error ? err.message : tn("reportCard.ackFailed", "确认已阅失败，请稍后重试"));
     } finally {
       setAckingId(null);
     }
@@ -131,28 +133,28 @@ export function ParentTermReportCardSection({
           <div className="space-y-0.5">
             <h3 className="flex items-center gap-1.5 font-hand text-base font-bold text-ink sm:text-lg">
               <Award className="size-4 text-marker" />
-              <span>正式学期成绩评语报告单</span>
+              <span>{tn("reportCard.title", "正式学期成绩评语报告单")}</span>
             </h3>
             <p className="text-xs text-ink-muted">
-              由任课教师正式签发并归档，记录 {studentName} 的阶段成长足迹与老师温暖寄语
+              {tn("reportCard.subtitle", "由任课教师正式签发并归档，记录 {studentName} 的阶段成长足迹与老师温暖寄语", { studentName })}
             </p>
           </div>
           <Badge variant="outline" className="tabular-nums text-xs">
-            已归档 {cards.length} 份
+            {tn("reportCard.archivedCount", "已归档 {count} 份", { count: cards.length })}
           </Badge>
         </div>
 
         {loading ? (
           <div className="flex items-center gap-2 py-4 text-xs text-ink-muted">
             <Loader2 className="size-3.5 animate-spin" />
-            <span>正在读取已签发的学期报告单...</span>
+            <span>{tn("reportCard.loading", "正在读取已签发的学期报告单...")}</span>
           </div>
         ) : cards.length === 0 ? (
           <div
             data-testid="parent-term-report-cards-empty"
             className="rounded-sm border border-dashed border-line bg-paper/70 p-3.5 text-xs leading-relaxed text-ink-soft"
           >
-            老师暂未签发本学期的正式成绩评语报告单。期中或期末签发后，报告单将第一时间自动归档到这里，支持随时查阅与 A4 打印留念。
+            {tn("reportCard.empty", "老师暂未签发本学期的正式成绩评语报告单。期中或期末签发后，报告单将第一时间自动归档到这里，支持随时查阅与 A4 打印留念。")}
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -176,25 +178,29 @@ export function ParentTermReportCardSection({
                         <p className="text-xs text-ink-muted">
                           {card.className}
                           {card.subject ? ` · ${card.subject}` : ""}
-                          {card.publishedAt ? ` · ${card.publishedAt.slice(0, 10)} 签发` : ""}
+                          {card.publishedAt
+                            ? ` · ${card.publishedAt.slice(0, 10)} ${tn("reportCard.publishedSuffix", "签发")}`
+                            : ""}
                         </p>
                       </div>
                       <Badge variant={acked ? "secondary" : "outline"} className="shrink-0 text-xs">
-                        {acked ? "已确认已阅" : "待查收"}
+                        {acked
+                          ? tn("reportCard.statusAcked", "已确认已阅")
+                          : tn("reportCard.statusPending", "待查收")}
                       </Badge>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5 text-xs">
                       <Badge variant="outline" className="tabular-nums text-xs">
-                        作业完成 {Math.round(snap?.completionRate ?? 0)}%
+                        {tn("reportCard.homeworkCompletion", "作业完成 {rate}%", { rate: Math.round(snap?.completionRate ?? 0) })}
                       </Badge>
                       <Badge variant="outline" className="tabular-nums text-xs">
-                        出勤 {Math.round(snap?.attendanceSummary?.rate ?? 100)}%
+                        {tn("reportCard.attendance", "出勤 {rate}%", { rate: Math.round(snap?.attendanceSummary?.rate ?? 100) })}
                       </Badge>
                       {(snap?.behaviorSummary?.positiveCount ?? 0) > 0 ? (
                         <Badge variant="secondary" className="gap-1 tabular-nums text-xs">
                           <Sparkles className="size-3 text-marker" />
-                          <span>课堂表扬 {snap.behaviorSummary.positiveCount} 次</span>
+                          <span>{tn("reportCard.classroomPraise", "课堂表扬 {count} 次", { count: snap.behaviorSummary.positiveCount })}</span>
                         </Badge>
                       ) : null}
                     </div>
@@ -215,7 +221,7 @@ export function ParentTermReportCardSection({
                       onClick={() => setActiveCard(card)}
                     >
                       <FileText className="size-3.5" />
-                      <span>查看详情</span>
+                      <span>{tn("reportCard.viewDetail", "查看详情")}</span>
                     </Button>
                     <div className="flex items-center gap-1.5">
                       <Button
@@ -226,7 +232,7 @@ export function ParentTermReportCardSection({
                         onClick={() => handlePrint(card)}
                       >
                         <Printer className="size-3.5" />
-                        <span>打印</span>
+                        <span>{tn("reportCard.print", "打印")}</span>
                       </Button>
                       {!acked ? (
                         <Button
@@ -241,7 +247,7 @@ export function ParentTermReportCardSection({
                           ) : (
                             <CheckCircle2 className="size-3.5" />
                           )}
-                          <span>确认已阅</span>
+                          <span>{tn("reportCard.acknowledge", "确认已阅")}</span>
                         </Button>
                       ) : null}
                     </div>
@@ -260,8 +266,8 @@ export function ParentTermReportCardSection({
         subviewId="parent-term-report-card"
         entityId={activeCard?.id}
         testId="parent-term-report-card-detail-sheet"
-        breadcrumbLabel="学期报告单详情"
-        title={activeCard?.termName ?? "正式学期成绩评语报告单"}
+        breadcrumbLabel={tn("reportCard.detailBreadcrumb", "学期报告单详情")}
+        title={activeCard?.termName ?? tn("reportCard.title", "正式学期成绩评语报告单")}
         description={
           activeCard
             ? `${activeCard.studentName} · ${activeCard.className}（${formatReportCardPeriod(activeCard.periodStart, activeCard.periodEnd)}）`
@@ -282,7 +288,7 @@ export function ParentTermReportCardSection({
             >
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                 <Paper stock="slip" seed="p-trc-m1" className="p-2.5 text-xs">
-                  <div className="text-ink-muted">综合成长评估</div>
+                  <div className="text-ink-muted">{tn("reportCard.metricGrowth", "综合成长评估")}</div>
                   <div className="mt-1 font-mono text-base font-bold tabular-nums text-ink">
                     {activeCard.snapshot?.averagePercent != null
                       ? `${activeCard.snapshot.averagePercent.toFixed(1)}%`
@@ -290,21 +296,21 @@ export function ParentTermReportCardSection({
                   </div>
                 </Paper>
                 <Paper stock="slip" seed="p-trc-m2" className="p-2.5 text-xs">
-                  <div className="text-ink-muted">作业完成率</div>
+                  <div className="text-ink-muted">{tn("reportCard.metricCompletion", "作业完成率")}</div>
                   <div className="mt-1 font-mono text-base font-bold tabular-nums text-ink">
                     {Math.round(activeCard.snapshot?.completionRate ?? 0)}%
                   </div>
                 </Paper>
                 <Paper stock="slip" seed="p-trc-m3" className="p-2.5 text-xs">
-                  <div className="text-ink-muted">阶段出勤率</div>
+                  <div className="text-ink-muted">{tn("reportCard.metricAttendance", "阶段出勤率")}</div>
                   <div className="mt-1 font-mono text-base font-bold tabular-nums text-ink">
                     {Math.round(activeCard.snapshot?.attendanceSummary?.rate ?? 100)}%
                   </div>
                 </Paper>
                 <Paper stock="slip" seed="p-trc-m4" className="p-2.5 text-xs">
-                  <div className="text-ink-muted">课堂表扬</div>
+                  <div className="text-ink-muted">{tn("reportCard.metricPraise", "课堂表扬")}</div>
                   <div className="mt-1 font-mono text-base font-bold tabular-nums text-ink">
-                    {activeCard.snapshot?.behaviorSummary?.positiveCount ?? 0} 次
+                    {tn("reportCard.timesSuffix", "{count} 次", { count: activeCard.snapshot?.behaviorSummary?.positiveCount ?? 0 })}
                   </div>
                 </Paper>
               </div>
@@ -322,25 +328,25 @@ export function ParentTermReportCardSection({
               <Separator />
 
               <Paper stock="paper" seed={`p-trc-note-${activeCard.id}`} className="space-y-3 p-4">
-                <h4 className="font-hand text-base font-bold text-ink">老师的温暖寄语</h4>
+                <h4 className="font-hand text-base font-bold text-ink">{tn("reportCard.teacherMessageTitle", "老师的温暖寄语")}</h4>
                 {activeCard.strengthsZh ? (
                   <div className="space-y-1">
-                    <p className="text-xs font-bold text-green">成长亮点</p>
+                    <p className="text-xs font-bold text-green">{tn("reportCard.strengths", "成长亮点")}</p>
                     <p className="text-xs leading-relaxed text-ink">{activeCard.strengthsZh}</p>
                   </div>
                 ) : null}
                 {activeCard.growthSuggestionsZh ? (
                   <div className="space-y-1">
-                    <p className="text-xs font-bold text-ink-you">下阶段陪伴建议</p>
+                    <p className="text-xs font-bold text-ink-you">{tn("reportCard.growthSuggestions", "下阶段陪伴建议")}</p>
                     <p className="text-xs leading-relaxed text-ink">
                       {activeCard.growthSuggestionsZh}
                     </p>
                   </div>
                 ) : null}
                 <div className="space-y-1">
-                  <p className="text-xs font-bold text-ink">教师总评</p>
+                  <p className="text-xs font-bold text-ink">{tn("reportCard.overallComment", "教师总评")}</p>
                   <p className="text-xs leading-relaxed text-ink">
-                    {activeCard.teacherCommentZh || "孩子本学期稳步成长，期待继续保持好习惯！"}
+                    {activeCard.teacherCommentZh || tn("reportCard.defaultComment", "孩子本学期稳步成长，期待继续保持好习惯！")}
                   </p>
                 </div>
                 {activeCard.teacherCommentEn ? (
@@ -359,12 +365,12 @@ export function ParentTermReportCardSection({
                 onClick={() => handlePrint(activeCard)}
               >
                 <Printer className="size-3.5" />
-                <span>A4 打印 / 保存 PDF</span>
+                <span>{tn("reportCard.printPdf", "A4 打印 / 保存 PDF")}</span>
               </Button>
               {activeCard.parentAcknowledgedAt ? (
                 <Badge variant="secondary" className="gap-1 text-xs">
                   <CheckCircle2 className="size-3.5 text-green" />
-                  <span>已于 {activeCard.parentAcknowledgedAt.slice(0, 10)} 确认已阅</span>
+                  <span>{tn("reportCard.ackedOnDate", "已于 {date} 确认已阅", { date: activeCard.parentAcknowledgedAt.slice(0, 10) })}</span>
                 </Badge>
               ) : (
                 <Button
@@ -378,7 +384,7 @@ export function ParentTermReportCardSection({
                   ) : (
                     <CheckCircle2 className="size-3.5" />
                   )}
-                  <span>确认已阅并回执老师</span>
+                  <span>{tn("reportCard.ackAndReceipt", "确认已阅并回执老师")}</span>
                 </Button>
               )}
             </div>

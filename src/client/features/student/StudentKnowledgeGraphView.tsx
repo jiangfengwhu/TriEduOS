@@ -55,6 +55,7 @@ import {
 import { Stamp } from "@/components/ui/stamp";
 import { StickyNote, StickyNoteContent, StickyNoteTitle } from "@/components/ui/sticky-note";
 import { Tally } from "@/components/ui/tally";
+import { useI18nNamespace } from "@/core";
 import { WorkbenchSectionSkeleton } from "@/features/shared/workbench-primitives";
 import {
   masteryBandLabel,
@@ -145,6 +146,7 @@ export function StudentKnowledgeGraphView({
   onLaunchTutor,
   onFocusContextChange,
 }: StudentKnowledgeGraphViewProps) {
+  const { locale, tn } = useI18nNamespace("student");
   const [loading, setLoading] = useState(true);
   const [subject, setSubject] = useState<string>("all");
   const [graph, setGraph] = useState<KnowledgeGraphResponse | null>(null);
@@ -317,8 +319,10 @@ export function StudentKnowledgeGraphView({
             className="flex min-w-0 items-center justify-between gap-2 overflow-hidden p-3.5"
           >
             <div className="shrink-0">
-              <p className="text-xs text-ink-muted">已扎实掌握</p>
-              <p className="font-hand text-2xl font-bold text-green">{summary.mastered} 个</p>
+              <p className="text-xs text-ink-muted">{tn("kg.kpiMastered", "已扎实掌握")}</p>
+              <p className="font-hand text-2xl font-bold text-green">
+                {tn("kg.unitCount", "{count} 个", { count: summary.mastered })}
+              </p>
             </div>
             {summary.mastered > 0 ? (
               <Tally count={summary.mastered} maxCount={15} size="sm" tone="green" seed="kg-t-1" />
@@ -337,8 +341,10 @@ export function StudentKnowledgeGraphView({
             className="flex min-w-0 items-center justify-between gap-2 overflow-hidden p-3.5"
           >
             <div className="shrink-0">
-              <p className="text-xs text-ink-muted">稳步巩固中</p>
-              <p className="font-hand text-2xl font-bold text-ink-you">{summary.developing} 个</p>
+              <p className="text-xs text-ink-muted">{tn("kg.kpiDeveloping", "稳步巩固中")}</p>
+              <p className="font-hand text-2xl font-bold text-ink-you">
+                {tn("kg.unitCount", "{count} 个", { count: summary.developing })}
+              </p>
             </div>
             {summary.developing > 0 ? (
               <Tally count={summary.developing} maxCount={15} size="sm" tone="blue" seed="kg-t-2" />
@@ -357,8 +363,10 @@ export function StudentKnowledgeGraphView({
             className="flex min-w-0 items-center justify-between gap-2 overflow-hidden p-3.5"
           >
             <div className="shrink-0">
-              <p className="text-xs text-ink-muted">优先待加强</p>
-              <p className="font-hand text-2xl font-bold text-red">{summary.weak} 个</p>
+              <p className="text-xs text-ink-muted">{tn("kg.kpiWeak", "优先待加强")}</p>
+              <p className="font-hand text-2xl font-bold text-red">
+                {tn("kg.unitCount", "{count} 个", { count: summary.weak })}
+              </p>
             </div>
             {summary.weak > 0 ? (
               <Tally count={summary.weak} maxCount={15} size="sm" tone="red" seed="kg-t-3" />
@@ -387,19 +395,19 @@ export function StudentKnowledgeGraphView({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <GitBranch className="size-4 text-ink-you" />
-              <h2 className="font-hand text-xl font-bold text-ink">学科知识点手绘地图</h2>
+              <h2 className="font-hand text-xl font-bold text-ink">{tn("kg.mapTitle", "学科知识点手绘地图")}</h2>
             </div>
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <Badge variant="destructive">待加强</Badge>
-              <Badge variant="secondary">巩固中</Badge>
-              <Badge variant="outline">已掌握</Badge>
+              <Badge variant="destructive">{tn("kg.badgeWeak", "待加强")}</Badge>
+              <Badge variant="secondary">{tn("kg.badgeDeveloping", "巩固中")}</Badge>
+              <Badge variant="outline">{tn("kg.badgeMastered", "已掌握")}</Badge>
             </div>
           </div>
 
           {graphError ? (
             <Alert variant="destructive" data-testid="kg-graph-error-alert">
               <AlertCircle className="size-4" />
-              <AlertTitle>知识图谱加载失败</AlertTitle>
+              <AlertTitle>{tn("kg.graphErrorTitle", "知识图谱加载失败")}</AlertTitle>
               <AlertDescription className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span>{graphError}</span>
                 <Button
@@ -410,7 +418,7 @@ export function StudentKnowledgeGraphView({
                   onClick={() => void loadData(subject)}
                 >
                   <RotateCcw className="size-3.5" />
-                  <span>重新加载</span>
+                  <span>{tn("kg.retry", "重新加载")}</span>
                 </Button>
               </AlertDescription>
             </Alert>
@@ -418,9 +426,9 @@ export function StudentKnowledgeGraphView({
             <Empty>
               <EmptyMedia pose="search" size={84} seed="student-kg-empty-mascot" />
               <EmptyHeader>
-                <EmptyTitle>当前学科暂无知识点图谱</EmptyTitle>
+                <EmptyTitle>{tn("kg.emptyTitle", "当前学科暂无知识点图谱")}</EmptyTitle>
                 <EmptyDescription>
-                  完成随堂作业或收录错题后，知识地图会自动点亮你的学习足迹。
+                  {tn("kg.emptyDesc", "完成随堂作业或收录错题后，知识地图会自动点亮你的学习足迹。")}
                 </EmptyDescription>
               </EmptyHeader>
             </Empty>
@@ -430,21 +438,21 @@ export function StudentKnowledgeGraphView({
                 [
                   {
                     key: "weak",
-                    title: "优先突破区",
+                    title: tn("kg.laneWeak", "优先突破区"),
                     items: groupedNodes.weak,
                     unpracticedItems: groupedNodes.unpracticedWeak,
                     ink: "red" as const,
                   },
                   {
                     key: "developing",
-                    title: "稳步巩固区",
+                    title: tn("kg.laneDeveloping", "稳步巩固区"),
                     items: groupedNodes.developing,
                     unpracticedItems: [] as KnowledgeGraphNode[],
                     ink: "ink-you" as const,
                   },
                   {
                     key: "mastered",
-                    title: "已掌握基石区",
+                    title: tn("kg.laneMastered", "已掌握基石区"),
                     items: groupedNodes.mastered,
                     unpracticedItems: [] as KnowledgeGraphNode[],
                     ink: "green" as const,
@@ -469,14 +477,16 @@ export function StudentKnowledgeGraphView({
                       >
                         <IndexCardHeader className="h-auto min-h-0 flex-row items-start justify-between gap-2 pb-2">
                           <div className="min-w-0 flex-1">
-                            <p className="text-xs text-ink-muted">{node.subjectZh}</p>
+                            <p className="text-xs text-ink-muted">
+                              {locale === "en" ? node.subjectEn || node.subjectZh : node.subjectZh}
+                            </p>
                             <IndexCardTitle className="whitespace-normal font-hand text-base leading-snug font-bold text-ink">
-                              {node.nameZh}
+                              {locale === "en" ? node.nameEn || node.nameZh : node.nameZh}
                             </IndexCardTitle>
                           </div>
                           <span
                             data-testid={`kg-node-mastery-badge-${node.id}`}
-                            aria-label={`掌握度 ${pct}%`}
+                            aria-label={`${tn("kg.masteryLabel", "掌握度")} ${pct}%`}
                             className={`ll-num inline-flex shrink-0 items-center rounded-sm border px-2 py-0.5 text-xs leading-tight font-bold tabular-nums ${MASTERY_BADGE_TONE_CLASS[lane.ink]}`}
                           >
                             {pct}%
@@ -485,8 +495,8 @@ export function StudentKnowledgeGraphView({
                         <IndexCardContent className="space-y-1.5 pt-0">
                           <Progress value={pct} />
                           <div className="ll-num flex items-center justify-between text-xs tabular-nums text-ink-muted">
-                            <span>练习 {node.attempts} 次</span>
-                            <span>关联错题 {node.mistakeCount ?? 0} 道</span>
+                            <span>{tn("kg.attemptsLabel", "练习 {count} 次", { count: node.attempts })}</span>
+                            <span>{tn("kg.mistakesLabel", "关联错题 {count} 道", { count: node.mistakeCount ?? 0 })}</span>
                           </div>
                         </IndexCardContent>
                       </IndexCard>
@@ -506,14 +516,14 @@ export function StudentKnowledgeGraphView({
                       </Badge>
                     </div>
                     {lane.items.length === 0 && lane.unpracticedItems.length === 0 ? (
-                      <p className="text-xs text-ink-muted">本区域暂无节点</p>
+                      <p className="text-xs text-ink-muted">{tn("kg.laneEmpty", "本区域暂无节点")}</p>
                     ) : (
                       <div className="flex flex-col gap-3">
                         {lane.items.length > 0 ? (
                           lane.items.map(renderNodeCard)
                         ) : (
                           <p className="text-xs text-ink-muted">
-                            暂无已练习或含错题的薄弱知识点，可展开下方未开始练习列表查看全部。
+                            {tn("kg.noActiveWeak", "暂无已练习或含错题的薄弱知识点，可展开下方未开始练习列表查看全部。")}
                           </p>
                         )}
                         {lane.unpracticedItems.length > 0 ? (
@@ -530,9 +540,17 @@ export function StudentKnowledgeGraphView({
                               onClick={() => setUnpracticedWeakExpanded((prev) => !prev)}
                               className="flex h-auto w-full items-center justify-between px-1.5 py-1 text-xs font-medium text-ink-soft hover:text-ink"
                             >
-                              <span>未开始练习（{lane.unpracticedItems.length} 个）</span>
+                              <span>
+                                {locale === "en" ? (
+                                  tn("kg.unpracticedToggle", "未开始练习（{count} 个）", {
+                                    count: lane.unpracticedItems.length,
+                                  })
+                                ) : (
+                                  <>未开始练习（{lane.unpracticedItems.length} 个）</>
+                                )}
+                              </span>
                               <span className="inline-flex items-center gap-1 text-ink-muted">
-                                <span>{unpracticedWeakExpanded ? "收起" : "展开查看"}</span>
+                                <span>{unpracticedWeakExpanded ? tn("kg.collapse", "收起") : tn("kg.expand", "展开查看")}</span>
                                 {unpracticedWeakExpanded ? (
                                   <ChevronUp className="size-3.5" />
                                 ) : (
@@ -564,7 +582,7 @@ export function StudentKnowledgeGraphView({
       {progressError ? (
         <Alert variant="destructive" data-testid="kg-progress-error-alert">
           <AlertCircle className="size-4" />
-          <AlertTitle>学习成长数据加载失败</AlertTitle>
+          <AlertTitle>{tn("kg.progressErrorTitle", "学习成长数据加载失败")}</AlertTitle>
           <AlertDescription className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span>{progressError}</span>
             <Button
@@ -575,7 +593,7 @@ export function StudentKnowledgeGraphView({
               onClick={() => void loadData(subject)}
             >
               <RotateCcw className="size-3.5" />
-              <span>重新加载</span>
+              <span>{tn("kg.retry", "重新加载")}</span>
             </Button>
           </AlertDescription>
         </Alert>
@@ -587,7 +605,7 @@ export function StudentKnowledgeGraphView({
             <IndexCardHeader>
               <IndexCardTitle className="flex items-center gap-2 font-hand text-lg font-bold text-ink">
                 <TrendingUp className="size-4 text-ink-you" />
-                <span>近期学习成长曲线</span>
+                <span>{tn("kg.growthCurveTitle", "近期学习成长曲线")}</span>
               </IndexCardTitle>
             </IndexCardHeader>
             <IndexCardContent>
@@ -595,9 +613,9 @@ export function StudentKnowledgeGraphView({
                 <Empty data-testid="kg-trend-empty">
                   <EmptyMedia pose="write" size={72} seed="student-kg-trend-empty" />
                   <EmptyHeader>
-                    <EmptyTitle>暂无成绩趋势记录</EmptyTitle>
+                    <EmptyTitle>{tn("kg.trendEmptyTitle", "暂无成绩趋势记录")}</EmptyTitle>
                     <EmptyDescription>
-                      完成作业或测验批改后，这里会自动绘制你的真实得分率变化曲线。
+                      {tn("kg.trendEmptyDesc", "完成作业或测验批改后，这里会自动绘制你的真实得分率变化曲线。")}
                     </EmptyDescription>
                   </EmptyHeader>
                 </Empty>
@@ -608,7 +626,7 @@ export function StudentKnowledgeGraphView({
                     xKey="label"
                     series={["percent"]}
                     showGrid
-                    label="近期作业与测验得分率变化"
+                    label={tn("kg.growthCurveTitle", "近期作业与测验得分率变化")}
                   />
                 </ChartContainer>
               )}
@@ -620,7 +638,7 @@ export function StudentKnowledgeGraphView({
           <IndexCard seed="student-subject-mastery" rules="none" className="max-w-none">
             <IndexCardHeader>
               <IndexCardTitle className="font-hand text-lg font-bold text-ink">
-                各学科掌握度分布
+                {tn("kg.subjectMasteryTitle", "各学科掌握度分布")}
               </IndexCardTitle>
             </IndexCardHeader>
             <IndexCardContent>
@@ -628,9 +646,9 @@ export function StudentKnowledgeGraphView({
                 <Empty data-testid="kg-subject-mastery-empty">
                   <EmptyMedia pose="search" size={64} seed="student-kg-mastery-empty" />
                   <EmptyHeader>
-                    <EmptyTitle>暂无学科掌握度数据</EmptyTitle>
+                    <EmptyTitle>{tn("kg.subjectMasteryEmptyTitle", "暂无学科掌握度数据")}</EmptyTitle>
                     <EmptyDescription>
-                      完成学科作业或错题复盘后，各学科真实掌握度分布将在此呈现。
+                      {tn("kg.subjectMasteryEmptyDesc", "完成学科作业或错题复盘后，各学科真实掌握度分布将在此呈现。")}
                     </EmptyDescription>
                   </EmptyHeader>
                 </Empty>
@@ -642,7 +660,7 @@ export function StudentKnowledgeGraphView({
                     series={["masteryPercent"]}
                     showValues
                     showGrid
-                    label="各学科掌握度柱状图"
+                    label={tn("kg.subjectMasteryTitle", "各学科掌握度柱状图")}
                   />
                 </ChartContainer>
               )}
@@ -652,13 +670,15 @@ export function StudentKnowledgeGraphView({
           <StickyNote color="yellow" seed="kg-advice-note" tilt={false}>
             <StickyNoteTitle className="flex items-center gap-1.5 text-base font-bold">
               <Compass className="size-4 text-marker" />
-              <span>本周巩固建议</span>
+              <span>{tn("kg.weeklyAdviceTitle", "本周巩固建议")}</span>
             </StickyNoteTitle>
             <StickyNoteContent className="space-y-3 text-sm leading-relaxed">
               <p>
                 {primaryAdviceNode
-                  ? `建议先巩固「${primaryAdviceNode.nameZh}」，再搭配 2 道同类变式练习，掌握度提升最快。`
-                  : "目前各学科基础扎实，可以尝试在苏格拉底助教中挑战一道综合拓展题！"}
+                  ? tn("kg.adviceWithNode", "建议先巩固「{name}」，再搭配 2 道同类变式练习，掌握度提升最快。", {
+                      name: locale === "en" ? primaryAdviceNode.nameEn || primaryAdviceNode.nameZh : primaryAdviceNode.nameZh,
+                    })
+                  : tn("kg.adviceAllSolid", "目前各学科基础扎实，可以尝试在苏格拉底助教中挑战一道综合拓展题！")}
               </p>
               {onLaunchTutor ? (
                 <Button
@@ -686,7 +706,7 @@ export function StudentKnowledgeGraphView({
                   }
                 >
                   <Sparkles className="size-3.5 text-marker" />
-                  <span>唤起苏格拉底助教</span>
+                  <span>{tn("kg.launchTutorBtn", "唤起苏格拉底助教")}</span>
                 </Button>
               ) : null}
             </StickyNoteContent>
@@ -705,9 +725,11 @@ export function StudentKnowledgeGraphView({
           {selectedNode ? (
             <ScrollCueContainer direction="vertical" className="min-h-0 flex-1" viewportClassName="h-full pr-1">
               <SheetHeader>
-                <SheetTitle className="font-hand text-xl">{selectedNode.nameZh}</SheetTitle>
+                <SheetTitle className="font-hand text-xl">
+                  {locale === "en" ? selectedNode.nameEn || selectedNode.nameZh : selectedNode.nameZh}
+                </SheetTitle>
                 <SheetDescription>
-                  {selectedNode.subjectZh} · {masteryBandLabel(selectedNode.masteryBand)}
+                  {locale === "en" ? selectedNode.subjectEn || selectedNode.subjectZh : selectedNode.subjectZh} · {masteryBandLabel(selectedNode.masteryBand)}
                 </SheetDescription>
               </SheetHeader>
 
@@ -715,21 +737,21 @@ export function StudentKnowledgeGraphView({
                 <IndexCard seed={`sheet-node-${selectedNode.id}`} rules="none" className="min-h-0 max-w-none">
                   <IndexCardHeader>
                     <IndexCardTitle className="text-sm font-bold text-ink">
-                      当前掌握进度评估
+                      {tn("kg.sheetMasteryCardTitle", "当前掌握进度评估")}
                     </IndexCardTitle>
                   </IndexCardHeader>
                   <IndexCardContent className="space-y-3">
                     <div className="flex items-center justify-between text-sm">
-                      <span className="text-ink-muted">掌握度</span>
+                      <span className="text-ink-muted">{tn("kg.masteryLabel", "掌握度")}</span>
                       <span className="font-hand text-xl font-bold text-ink">
                         {Math.round(selectedNode.pKnow * 100)}%
                       </span>
                     </div>
                     <Progress value={Math.round(selectedNode.pKnow * 100)} />
                     <div className="flex items-center justify-between text-xs text-ink-muted">
-                      <span>累计练习 {selectedNode.attempts} 次</span>
-                      <span>答对 {selectedNode.correctCount} 次</span>
-                      <span>关联错题 {selectedNode.mistakeCount ?? 0} 道</span>
+                      <span>{tn("kg.totalAttempts", "累计练习 {count} 次", { count: selectedNode.attempts })}</span>
+                      <span>{tn("kg.correctAttempts", "答对 {count} 次", { count: selectedNode.correctCount })}</span>
+                      <span>{tn("kg.mistakesLabel", "关联错题 {count} 道", { count: selectedNode.mistakeCount ?? 0 })}</span>
                     </div>
                   </IndexCardContent>
                   <IndexCardFooter className="flex flex-wrap gap-2">
@@ -748,7 +770,7 @@ export function StudentKnowledgeGraphView({
                         }}
                       >
                         <Sparkles className="size-4" />
-                        <span>苏格拉底启发辅导</span>
+                        <span>{tn("kg.socraticTutorBtn", "苏格拉底启发辅导")}</span>
                       </Button>
                     ) : null}
                     {onNavigateMistakes ? (
@@ -762,7 +784,7 @@ export function StudentKnowledgeGraphView({
                         }}
                       >
                         <BookMarked className="size-4" />
-                        <span>去错题本巩固</span>
+                        <span>{tn("kg.goMistakesBtn", "去错题本巩固")}</span>
                       </Button>
                     ) : null}
                   </IndexCardFooter>
@@ -770,7 +792,7 @@ export function StudentKnowledgeGraphView({
 
                 {selectedNode.description ? (
                   <Paper stock="slip" seed="node-desc-slip" className="space-y-1 p-4">
-                    <p className="text-xs font-bold text-ink-muted">知识点说明</p>
+                    <p className="text-xs font-bold text-ink-muted">{tn("kg.nodeDescriptionTitle", "知识点说明")}</p>
                     <p className="text-sm leading-relaxed text-ink-soft">
                       {selectedNode.description}
                     </p>
@@ -780,9 +802,9 @@ export function StudentKnowledgeGraphView({
                 <Separator />
 
                 <div className="space-y-2">
-                  <p className="font-hand text-base font-bold text-ink">前置基础知识点</p>
+                  <p className="font-hand text-base font-bold text-ink">{tn("kg.prerequisitesTitle", "前置基础知识点")}</p>
                   {selectedPrerequisites.length === 0 ? (
-                    <p className="text-xs text-ink-muted">这是本单元的基础起点知识点，可直接开始学习。</p>
+                    <p className="text-xs text-ink-muted">{tn("kg.noPrerequisites", "这是本单元的基础起点知识点，可直接开始学习。")}</p>
                   ) : (
                     <div className="space-y-2">
                       {selectedPrerequisites.map((pre) => (
@@ -793,9 +815,11 @@ export function StudentKnowledgeGraphView({
                           className="flex items-center justify-between p-3"
                         >
                           <div>
-                            <p className="font-hand text-sm font-bold text-ink">{pre.nameZh}</p>
+                            <p className="font-hand text-sm font-bold text-ink">
+                              {locale === "en" ? pre.nameEn || pre.nameZh : pre.nameZh}
+                            </p>
                             <p className="text-xs text-ink-muted">
-                              掌握度 {Math.round(pre.pKnow * 100)}%
+                              {tn("kg.masteryLabel", "掌握度")} {Math.round(pre.pKnow * 100)}%
                             </p>
                           </div>
                           <Button
@@ -804,7 +828,7 @@ export function StudentKnowledgeGraphView({
                             variant="ghost"
                             onClick={() => setSelectedNode(pre)}
                           >
-                            <span>查看</span>
+                            <span>{tn("kg.viewNode", "查看")}</span>
                             <ArrowRight className="size-3.5" />
                           </Button>
                         </Paper>

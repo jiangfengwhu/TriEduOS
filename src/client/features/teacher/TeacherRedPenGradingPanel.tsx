@@ -87,6 +87,7 @@ import {
   hasAnyQuestionScoreEntry,
   type GradingDraftSnapshot,
 } from "./teacherAssignmentHelpers";
+import { useI18nNamespace } from "@/i18n/context";
 
 const RETURN_REVISION_QUICK_CHIPS = [
   "解题步骤不完整",
@@ -155,9 +156,12 @@ const RedPenRubricSection = memo(function RedPenRubricSection({
   rubricScores,
   onRubricScoreChange,
 }: RedPenRubricSectionProps) {
+  const { tn } = useI18nNamespace("teacher");
   return (
     <div className="space-y-2 rounded-sm border border-line-soft/70 bg-paper/50 p-3">
-      <p className="font-hand text-xs font-bold text-ink">评分量规（Rubric）</p>
+      <p className="font-hand text-xs font-bold text-ink">
+        {tn("redpen.rubricTitle", "评分量规（Rubric）")}
+      </p>
       {rubric.map((r) => {
         const hasVal = rubricScores[r.criterion] !== undefined;
         const val = hasVal ? rubricScores[r.criterion] : "";
@@ -201,6 +205,7 @@ const RedPenPreGradeSection = memo(function RedPenPreGradeSection({
   onGenerate,
   onConfirm,
 }: RedPenPreGradeSectionProps) {
+  const { tn } = useI18nNamespace("teacher");
   const renderPreGradeDraft = useCallback(
     (
       draft: PreGradeDraft,
@@ -210,11 +215,13 @@ const RedPenPreGradeSection = memo(function RedPenPreGradeSection({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <Label htmlFor="pregrade-draft-score" className="text-xs font-bold text-ink">
-              建议得分（满分 {draft.maxScore}）
+              {tn("redpen.suggestedScore", "建议得分（满分 {max}）", { max: draft.maxScore })}
             </Label>
             {(draft.analyzedImageCount ?? 0) > 0 ? (
               <Badge variant="outline" className="text-xs">
-                视觉识图 {draft.analyzedImageCount} 页
+                {tn("redpen.visionPages", "视觉识图 {count} 页", {
+                  count: draft.analyzedImageCount ?? 0,
+                })}
               </Badge>
             ) : null}
           </div>
@@ -240,7 +247,7 @@ const RedPenPreGradeSection = memo(function RedPenPreGradeSection({
 
         {draft.strengths.length > 0 ? (
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-ink-muted">答卷亮点：</span>
+            <span className="text-ink-muted">{tn("redpen.strengthsLabel", "答卷亮点：")}</span>
             {draft.strengths.slice(0, 3).map((s, idx) => (
               <Badge key={idx} variant="secondary" className="text-xs">
                 {s}
@@ -302,7 +309,7 @@ const RedPenPreGradeSection = memo(function RedPenPreGradeSection({
         </div>
       </div>
     ),
-    [],
+    [tn],
   );
 
   return (
@@ -1177,8 +1184,11 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
   onOpenCommentLibrary,
   commentDraftSlot,
 }: RedPenGradingPanelProps) {
+  const { tn } = useI18nNamespace("teacher");
   const [returnPopoverOpen, setReturnPopoverOpen] = useState(false);
-  const [returnReasonDraft, setReturnReasonDraft] = useState("请补充关键推导步骤后重新提交。");
+  const [returnReasonDraft, setReturnReasonDraft] = useState(() =>
+    tn("redpen.defaultReturnReason", "请补充关键推导步骤后重新提交。"),
+  );
   const [returningSubmission, setReturningSubmission] = useState(false);
   const maxScore = gradingAssignment.maxScore || 100;
   const subId = activeSubmission?.id ?? null;
@@ -1267,7 +1277,7 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
 
   const handleSaveGrade = useCallback(async () => {
     if (!activeSubmission || !gradingAssignment) return;
-    if (!guardWrite("保存红笔批改成绩")) return;
+    if (!guardWrite(tn("redpen.guardSave", "保存红笔批改成绩"))) return;
     setSavingGrade(true);
     try {
       const hasRubricEntries = Object.keys(rubricScores).length > 0;
@@ -1373,6 +1383,7 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
     guardWrite,
     onSubmissionGraded,
     questionScoresMap,
+    tn,
     questionScoresTouched,
     recordedVoice,
     rubricScores,
@@ -1517,13 +1528,15 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
   const stampScore = deferredSyncedSubId === syncedSubId ? deferredScoreInput : scoreInput;
   const stampSeed = `score-stamp-${activeSubmission?.id ?? gradingAssignment.id}`;
   const scorePercent = Math.round((scoreInput / maxScore) * 100);
-  const stampText = scoreTouched ? `${stampScore}/${maxScore}` : "未打分";
+  const stampText = scoreTouched ? `${stampScore}/${maxScore}` : tn("redpen.ungraded", "未打分");
 
   return (
     <div className="flex h-full flex-col gap-4 pl-1">
       <StickyNote color="pink" seed="redpen-grading-note" tilt={false} className="w-full max-w-none space-y-4">
         <StickyNoteTitle className="flex items-center justify-between gap-2">
-          <span className="font-hand text-lg font-bold text-red">红笔批改便签</span>
+          <span className="font-hand text-lg font-bold text-red">
+            {tn("redpen.noteTitle", "红笔批改便签")}
+          </span>
           <Stamp
             text={stampText}
             shape="round"
@@ -1539,13 +1552,18 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <Label htmlFor="redpen-score" className="text-xs font-bold text-ink">
-                红笔总分（满分 {maxScore}）
+                {tn("redpen.totalScoreLabel", "红笔总分（满分 {max}）", { max: maxScore })}
               </Label>
               <span
                 data-testid="redpen-score-readout"
                 className={`font-mono text-sm font-bold tabular-nums ${scoreTouched ? "text-red" : "text-ink-muted"}`}
               >
-                {scoreTouched ? `${scoreInput} 分 (${scorePercent}%)` : "未打分"}
+                {scoreTouched
+                  ? tn("redpen.scoreReadout", "{score} 分 ({percent}%)", {
+                      score: scoreInput,
+                      percent: scorePercent,
+                    })
+                  : tn("redpen.ungraded", "未打分")}
               </span>
             </div>
             <div className="flex items-center gap-3">

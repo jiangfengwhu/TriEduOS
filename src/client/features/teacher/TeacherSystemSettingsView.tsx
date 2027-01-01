@@ -44,6 +44,7 @@ import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
+import { useI18nNamespace } from "@/i18n/context";
 import { SchoolPlanAndQuotaPanel } from "./SchoolPlanAndQuotaPanel";
 import { SchoolStaffManagementPanel } from "./SchoolStaffManagementPanel";
 import { TeacherRecycleBinPanel } from "./TeacherRecycleBinPanel";
@@ -68,6 +69,7 @@ export function TeacherSystemSettingsView({
   userId,
   userRole,
 }: TeacherSystemSettingsViewProps) {
+  const { tn } = useI18nNamespace("teacher");
   const { guardWrite } = useRoleSandboxWriteGuard("教师");
   const isAdmin = userRole === "admin";
 
@@ -118,7 +120,7 @@ export function TeacherSystemSettingsView({
   }, [loadSystemData]);
 
   const handleSaveSchoolAI = async () => {
-    if (!isAdmin || !guardWrite("保存学校级 AI 配置")) return;
+    if (!isAdmin || !guardWrite(tn("sys.guardSaveAI", "保存学校级 AI 配置"))) return;
     setSavingSchoolAI(true);
     try {
       const updated = await saveSchoolAISettings({
@@ -130,16 +132,16 @@ export function TeacherSystemSettingsView({
       });
       setSchoolAI(updated);
       setSchoolApiKey("");
-      toast.success("已加密保存学校级 AI 引擎配置");
+      toast.success(tn("sys.savedAI", "已加密保存学校级 AI 引擎配置"));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "保存学校 AI 配置失败");
+      toast.error(err instanceof Error ? err.message : tn("sys.saveAIFailed", "保存学校 AI 配置失败"));
     } finally {
       setSavingSchoolAI(false);
     }
   };
 
   const handleTestSchoolAI = async () => {
-    if (!isAdmin || !guardWrite("测试学校级 AI 连通性")) return;
+    if (!isAdmin || !guardWrite(tn("sys.guardTestAI", "测试学校级 AI 连通性"))) return;
     try {
       const res = await testSchoolAISettings({
         provider: schoolProvider,
@@ -147,10 +149,10 @@ export function TeacherSystemSettingsView({
         apiKey: schoolApiKey.trim() || undefined,
         baseUrl: schoolBaseUrl.trim() || undefined,
       });
-      if (res.ok) toast.success("学校级 AI 引擎连通正常");
-      else toast.error(res.error || "连通性检测失败");
+      if (res.ok) toast.success(tn("sys.testAIOk", "学校级 AI 引擎连通正常"));
+      else toast.error(res.error || tn("sys.testAIFailed", "连通性检测失败"));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "检测失败");
+      toast.error(err instanceof Error ? err.message : tn("sys.detectFailed", "检测失败"));
     }
   };
 
@@ -159,9 +161,14 @@ export function TeacherSystemSettingsView({
       <Paper stock="paper" rules="ruled" seed="system-header-paper" className="p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="font-hand text-2xl font-bold text-ink">回收站、AI 模型配置与校务管理</h2>
+            <h2 className="font-hand text-2xl font-bold text-ink">
+              {tn("sys.title", "回收站、AI 模型配置与校务管理")}
+            </h2>
             <p className="text-xs text-ink-muted">
-              管理教职工账号、个人与学校级 AI 密钥、恢复误删教案/作业/公告，以及管理全校 AI 配额与套餐
+              {tn(
+                "sys.subtitle",
+                "管理教职工账号、个人与学校级 AI 密钥、恢复误删教案/作业/公告，以及管理全校 AI 配额与套餐",
+              )}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
@@ -173,10 +180,10 @@ export function TeacherSystemSettingsView({
               onClick={() => openAISettingsModal("personal")}
             >
               <KeyRound className="size-3.5" />
-              <span>管理个人 AI 配置</span>
+              <span>{tn("sys.managePersonalAI", "管理个人 AI 配置")}</span>
             </Button>
             <Stamp
-              text={isAdmin ? "管理员" : "教师"}
+              text={isAdmin ? tn("sys.roleAdmin", "管理员") : tn("sys.roleTeacher", "教师")}
               shape="rect"
               ink={isAdmin ? "red" : "ink-you"}
               w={74}
@@ -193,20 +200,20 @@ export function TeacherSystemSettingsView({
           {isAdmin ? (
             <TabsTrigger value="staff" className="gap-1.5" data-testid="system-tab-staff">
               <Users className="size-4" />
-              <span>教职工管理与开通交接</span>
+              <span>{tn("sys.tabStaff", "教职工管理与开通交接")}</span>
             </TabsTrigger>
           ) : null}
           <TabsTrigger value="ai-settings" className="gap-1.5" data-testid="system-tab-ai-settings">
             <KeyRound className="size-4" />
-            <span>学校 AI 引擎配置</span>
+            <span>{tn("sys.tabAISettings", "学校 AI 引擎配置")}</span>
           </TabsTrigger>
           <TabsTrigger value="recycle-bin" className="gap-1.5" data-testid="system-tab-recycle-bin">
             <Trash2 className="size-4" />
-            <span>回收站</span>
+            <span>{tn("sys.tabRecycleBin", "回收站")}</span>
           </TabsTrigger>
           <TabsTrigger value="governance" className="gap-1.5" data-testid="system-tab-governance">
             <Activity className="size-4" />
-            <span>AI 配额与套餐管理</span>
+            <span>{tn("sys.tabGovernance", "AI 配额与套餐管理")}</span>
           </TabsTrigger>
         </TabsList>
 
@@ -229,16 +236,20 @@ export function TeacherSystemSettingsView({
                 <div className="flex items-center justify-between">
                   <h3 className="flex items-center gap-1.5 font-hand text-lg font-bold text-ink">
                     <ShieldAlert className="size-5 text-marker" />
-                    <span>学校级 AI 引擎配置</span>
+                    <span>{tn("sys.schoolAICardTitle", "学校级 AI 引擎配置")}</span>
                   </h3>
                   <Badge variant={schoolAI?.configured ? "secondary" : "outline"}>
-                    {schoolAI?.configured ? `已配置 (${schoolAI.keyHint || "加密"})` : "未配置"}
+                    {schoolAI?.configured
+                      ? tn("sys.configured", "已配置 ({hint})", {
+                          hint: schoolAI.keyHint || tn("sys.encrypted", "加密"),
+                        })
+                      : tn("sys.unconfigured", "未配置")}
                   </Badge>
                 </div>
 
                 <div className="grid gap-3">
                   <div className="grid gap-1.5">
-                    <Label>学校默认提供商</Label>
+                    <Label>{tn("sys.defaultProvider", "学校默认提供商")}</Label>
                     <Select
                       value={schoolProvider}
                       onValueChange={(v) => setSchoolProvider(v as Exclude<AIProviderId, "mock">)}
@@ -248,27 +259,29 @@ export function TeacherSystemSettingsView({
                       </SelectTrigger>
                       <SelectContent>
                         {PROVIDERS.map((p) => (
-                          <SelectItem key={p.id} value={p.id}>{p.label}</SelectItem>
+                          <SelectItem key={p.id} value={p.id}>
+                            {p.id === "custom" ? tn("sys.provider.custom", p.label) : p.label}
+                          </SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
                   </div>
                   <div className="grid gap-1.5">
-                    <Label htmlFor="sch-model">默认模型</Label>
+                    <Label htmlFor="sch-model">{tn("sys.defaultModel", "默认模型")}</Label>
                     <Input id="sch-model" value={schoolModel} onChange={(e) => setSchoolModel(e.target.value)} />
                   </div>
                   <div className="grid gap-1.5">
-                    <Label htmlFor="sch-key">新 API Key（后端 AES 加密存储）</Label>
+                    <Label htmlFor="sch-key">{tn("sys.newApiKey", "新 API Key（后端 AES 加密存储）")}</Label>
                     <Input
                       id="sch-key"
                       type="password"
                       value={schoolApiKey}
                       onChange={(e) => setSchoolApiKey(e.target.value)}
-                      placeholder={schoolAI?.keyHint || "输入新的学校 API Key"}
+                      placeholder={schoolAI?.keyHint || tn("sys.newApiKeyPlaceholder", "输入新的学校 API Key")}
                     />
                   </div>
                   <div className="grid gap-1.5">
-                    <Label htmlFor="sch-url">Base URL（选填）</Label>
+                    <Label htmlFor="sch-url">{tn("sys.baseUrl", "Base URL（选填）")}</Label>
                     <Input
                       id="sch-url"
                       value={schoolBaseUrl}
@@ -278,10 +291,12 @@ export function TeacherSystemSettingsView({
                 </div>
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <Button type="button" size="sm" disabled={savingSchoolAI} onClick={() => void handleSaveSchoolAI()}>
-                    {savingSchoolAI ? "保存中..." : "加密保存学校配置"}
+                    {savingSchoolAI
+                      ? tn("sys.saving", "保存中...")
+                      : tn("sys.saveEncrypted", "加密保存学校配置")}
                   </Button>
                   <Button type="button" size="sm" variant="outline" onClick={() => void handleTestSchoolAI()}>
-                    测试学校连通性
+                    {tn("sys.testConnection", "测试学校连通性")}
                   </Button>
                 </div>
               </Paper>
@@ -299,7 +314,9 @@ export function TeacherSystemSettingsView({
           <div className={isAdmin ? "grid grid-cols-1 gap-4 md:grid-cols-2" : "grid grid-cols-1 gap-4 md:max-w-sm"}>
             <IndexCard seed="gov-my-quota" hole>
               <IndexCardHeader>
-                <IndexCardTitle className="text-sm text-ink-muted">我的今日 AI 请求</IndexCardTitle>
+                <IndexCardTitle className="text-sm text-ink-muted">
+                  {tn("sys.myTodayAI", "我的今日 AI 请求")}
+                </IndexCardTitle>
               </IndexCardHeader>
               <IndexCardContent className="font-hand text-3xl font-bold tabular-nums text-ink">
                 {myQuota?.todayPlatformTokens ?? 0} / {myQuota?.unlimited ? "∞" : (myQuota?.dailyTokenLimit ?? "∞")}
@@ -309,7 +326,9 @@ export function TeacherSystemSettingsView({
             {isAdmin ? (
               <IndexCard seed="gov-total-req" hole data-testid="admin-kpi-total-ai-requests">
                 <IndexCardHeader>
-                  <IndexCardTitle className="text-sm text-ink-muted">全校周期 AI 调用</IndexCardTitle>
+                  <IndexCardTitle className="text-sm text-ink-muted">
+                    {tn("sys.schoolTotalAI", "全校周期 AI 调用")}
+                  </IndexCardTitle>
                 </IndexCardHeader>
                 <IndexCardContent className="font-hand text-3xl font-bold tabular-nums text-ink">
                   {usageReport?.summary?.totalRequests ?? 0}
@@ -322,7 +341,7 @@ export function TeacherSystemSettingsView({
             <div className="space-y-4">
               <div
                 role="group"
-                aria-label="AI 配额与套餐视图切换"
+                aria-label={tn("sys.governanceAria", "AI 配额与套餐视图切换")}
                 data-testid="governance-subtabs"
                 className="inline-flex flex-wrap items-center gap-1.5 rounded-sm border border-line-soft bg-paper-shade/60 p-1"
               >
@@ -336,7 +355,7 @@ export function TeacherSystemSettingsView({
                   className="h-8 gap-1.5 text-xs"
                 >
                   <CreditCard className="size-3.5" />
-                  <span>套餐与发票</span>
+                  <span>{tn("sys.subtabPlans", "套餐与发票")}</span>
                 </Button>
                 <Button
                   type="button"
@@ -348,7 +367,7 @@ export function TeacherSystemSettingsView({
                   className="h-8 gap-1.5 text-xs"
                 >
                   <ListChecks className="size-3.5" />
-                  <span>扩容审批</span>
+                  <span>{tn("sys.subtabExpansions", "扩容审批")}</span>
                 </Button>
               </div>
 

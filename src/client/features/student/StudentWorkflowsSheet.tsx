@@ -54,6 +54,7 @@ import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/sonner";
 import { Switch } from "@/components/ui/switch";
+import { useI18nNamespace } from "@/core";
 import { openGlobalAssistant } from "@/features/agent/GlobalAssistantContext";
 import { formatLocalDateTime } from "@/lib/datetime";
 import {
@@ -173,6 +174,7 @@ export function StudentWorkflowsContent({
   initialTemplates,
   initialRunsByWorkflowId,
 }: StudentWorkflowsContentProps) {
+  const { locale, tn } = useI18nNamespace("student");
   const [workflows, setWorkflows] = useState<AgentWorkflowItem[]>(initialWorkflows ?? []);
   const [templates, setTemplates] = useState<AgentWorkflowTemplateInfo[]>(
     initialTemplates ?? [DEFAULT_STUDENT_WORKFLOW_TEMPLATE],
@@ -452,7 +454,7 @@ export function StudentWorkflowsContent({
         {isLoadingRuns ? (
           <Skeleton className="h-12 w-full" />
         ) : runs.length === 0 ? (
-          <p className="text-xs text-ink-muted">暂无历史生成记录，可点击上方「生成简报」立即体验。</p>
+          <p className="text-xs text-ink-muted">{tn("workflows.emptyHistory", "暂无历史生成记录，可点击上方「生成简报」立即体验。")}</p>
         ) : (
           <div className="space-y-1.5">
             {runs.map((run) => {
@@ -467,7 +469,7 @@ export function StudentWorkflowsContent({
                       {statusMeta.label}
                     </Badge>
                     <span className="ll-num text-ink-muted">
-                      {formatLocalDateTime(run.createdAt, "zh-CN")}
+                      {formatLocalDateTime(run.createdAt, locale)}
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -481,7 +483,7 @@ export function StudentWorkflowsContent({
                         onClick={() => void handleCancelRun(wf.id, run.id)}
                       >
                         <Square className="size-3" />
-                        <span>中止运行</span>
+                        <span>{tn("workflows.abortRun", "中止运行")}</span>
                       </Button>
                     ) : null}
                     {run.sessionId ? (
@@ -494,7 +496,7 @@ export function StudentWorkflowsContent({
                         onClick={() => handleViewResult(run.sessionId!, run.id)}
                       >
                         <ExternalLink className="size-3" />
-                        <span>查看助手简报</span>
+                        <span>{tn("workflows.viewBrief", "查看助手简报")}</span>
                       </Button>
                     ) : null}
                   </div>
@@ -513,14 +515,14 @@ export function StudentWorkflowsContent({
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rule bg-paper-warm/80 px-3.5 py-2.5">
         <div className="flex min-w-0 items-start gap-2 text-xs text-ink-soft">
           <ShieldCheck className="mt-0.5 size-4 shrink-0 text-ink-you" aria-hidden="true" />
-          <span>仅基于本人学习数据生成只读复习提醒，不修改作业或对外发送消息。</span>
+          <span>{tn("workflows.readonlyNotice", "仅基于本人学习数据生成只读复习提醒，不修改作业或对外发送消息。")}</span>
         </div>
         <Badge
           variant="secondary"
           data-testid="student-workflow-quota-badge"
           className="ll-num shrink-0 text-xs tabular-nums"
         >
-          已启用 {activeCount} / {STUDENT_MAX_ACTIVE_WORKFLOWS}
+          {tn("workflows.quotaBadge", "已启用 {active} / {max}", { active: activeCount, max: STUDENT_MAX_ACTIVE_WORKFLOWS })}
         </Badge>
       </div>
 
@@ -532,7 +534,7 @@ export function StudentWorkflowsContent({
           className="flex items-start gap-2 rounded-md border border-red/40 bg-red/5 px-3.5 py-2.5 text-xs text-ink"
         >
           <Lock className="mt-0.5 size-4 shrink-0 text-red" aria-hidden="true" />
-          <span>限时测验进行中，定时学习提醒的立即生成与自动触发已临时暂停，交卷后自动恢复。</span>
+          <span>{tn("workflows.examLockNotice", "限时测验进行中，定时学习提醒的立即生成与自动触发已临时暂停，交卷后自动恢复。")}</span>
         </div>
       ) : null}
 
@@ -548,7 +550,7 @@ export function StudentWorkflowsContent({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <Sparkles className="size-4 text-marker" />
-                <span className="font-hand text-sm font-bold text-ink">选择我的学习节奏</span>
+                <span className="font-hand text-sm font-bold text-ink">{tn("workflows.chooseRhythmTitle", "选择我的学习节奏")}</span>
               </div>
               <Button
                 type="button"
@@ -559,7 +561,7 @@ export function StudentWorkflowsContent({
                 onClick={() => void loadWorkflows()}
               >
                 <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
-                <span>刷新</span>
+                <span>{tn("workflows.refresh", "刷新")}</span>
               </Button>
             </div>
 
@@ -567,11 +569,23 @@ export function StudentWorkflowsContent({
               className="grid grid-cols-1 gap-3 sm:grid-cols-3"
               data-testid="student-rhythm-cards"
               role="radiogroup"
-              aria-label="学习节奏预设"
+              aria-label={tn("workflows.rhythmGroupAria", "学习节奏预设")}
             >
               {STUDENT_SCHEDULE_PRESETS.map((preset) => {
                 const isSelected = activeRhythmId === preset.id && Boolean(presetWorkflow?.enabled);
                 const isBusy = savingKey === `rhythm:${preset.id}`;
+                const presetLabelKey =
+                  preset.id === "nightly"
+                    ? "workflows.presetNightlyLabel"
+                    : preset.id === "weekdays"
+                      ? "workflows.presetWeekdaysLabel"
+                      : "workflows.presetSundayLabel";
+                const presetSubtitleKey =
+                  preset.id === "nightly"
+                    ? "workflows.presetNightlySubtitle"
+                    : preset.id === "weekdays"
+                      ? "workflows.presetWeekdaysSubtitle"
+                      : "workflows.presetSundaySubtitle";
                 return (
                   <button
                     key={preset.id}
@@ -588,16 +602,20 @@ export function StudentWorkflowsContent({
                     }`}
                   >
                     <div className="flex w-full items-center justify-between gap-2">
-                      <span className="font-hand text-sm font-bold text-ink">{preset.label}</span>
+                      <span className="font-hand text-sm font-bold text-ink">{tn(presetLabelKey, preset.label)}</span>
                       {isSelected ? (
                         <CheckCircle2 className="size-4 shrink-0 text-ink-you" />
                       ) : (
                         <CalendarClock className="size-4 shrink-0 text-ink-muted" />
                       )}
                     </div>
-                    <p className="text-xs leading-relaxed text-ink-soft">{preset.subtitle}</p>
+                    <p className="text-xs leading-relaxed text-ink-soft">{tn(presetSubtitleKey, preset.subtitle)}</p>
                     <span className="text-xs font-medium text-ink-you">
-                      {isBusy ? "保存中…" : isSelected ? "当前节奏" : "点此选用"}
+                      {isBusy
+                        ? tn("workflows.saving", "保存中…")
+                        : isSelected
+                          ? tn("workflows.currentRhythm", "当前节奏")
+                          : tn("workflows.selectRhythm", "点此选用")}
                     </span>
                   </button>
                 );
@@ -616,9 +634,11 @@ export function StudentWorkflowsContent({
               <div className="min-w-0 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <BellRing className="size-4 shrink-0 text-ink-you" />
-                  <h4 className="text-sm font-bold text-ink">{presetTemplate.titleZh}</h4>
+                  <h4 className="text-sm font-bold text-ink">
+                    {locale === "en" ? presetTemplate.titleEn : presetTemplate.titleZh}
+                  </h4>
                   <Badge variant="secondary" className="text-xs">
-                    只读伴学
+                    {tn("workflows.readonlyTag", "只读伴学")}
                   </Badge>
                   {presetWorkflow?.lastRunStatus ? (
                     <Badge
@@ -638,7 +658,7 @@ export function StudentWorkflowsContent({
                   ) : null}
                 </div>
                 <p className="text-xs leading-relaxed text-ink-soft">
-                  {presetTemplate.descriptionZh}
+                  {locale === "en" ? presetTemplate.descriptionEn : presetTemplate.descriptionZh}
                 </p>
                 <div className="flex flex-wrap items-center gap-3 pt-0.5 text-xs text-ink-muted">
                   <span className="inline-flex items-center gap-1">
@@ -646,14 +666,17 @@ export function StudentWorkflowsContent({
                     <span>
                       {presetWorkflow
                         ? formatStudentScheduleLabel(presetWorkflow.cronExpr, presetWorkflow.timezone)
-                        : presetTemplate.scheduleHintZh}
+                        : locale === "en"
+                          ? presetTemplate.scheduleHintEn
+                          : presetTemplate.scheduleHintZh}
                     </span>
                   </span>
                   {presetWorkflow?.nextRunAt && presetWorkflow.enabled ? (
                     <span className="ll-num inline-flex items-center gap-1">
                       <Clock3 className="size-3.5" />
                       <span>
-                        下次：{formatLocalDateTime(presetWorkflow.nextRunAt, "zh-CN") || "待排期"}
+                        {tn("workflows.nextRunPrefix", "下次：")}
+                        {formatLocalDateTime(presetWorkflow.nextRunAt, locale) || tn("workflows.nextRunPending", "待排期")}
                       </span>
                     </span>
                   ) : null}
@@ -661,7 +684,7 @@ export function StudentWorkflowsContent({
               </div>
 
               <Switch
-                aria-label="开关每周个人复盘提醒"
+                aria-label={locale === "en" ? presetTemplate.titleEn : "开关每周个人复盘提醒"}
                 checked={Boolean(presetWorkflow?.enabled)}
                 disabled={savingKey === "preset-toggle"}
                 onCheckedChange={(checked) => void handleTogglePreset(checked)}
@@ -679,7 +702,7 @@ export function StudentWorkflowsContent({
                   onClick={() => void handleTriggerNow(presetWorkflow)}
                 >
                   <Play className="size-3" />
-                  <span>{triggeringKey ? "生成中…" : "立即生成简报"}</span>
+                  <span>{triggeringKey ? tn("workflows.generating", "生成中…") : tn("workflows.generateNow", "立即生成简报")}</span>
                 </Button>
                 {presetWorkflow &&
                 canCancelStudentWorkflowRun(presetWorkflow.lastRunStatus) &&
@@ -694,7 +717,7 @@ export function StudentWorkflowsContent({
                     onClick={() => void handleCancelRun(presetWorkflow.id, presetWorkflow.lastRunId!)}
                   >
                     <Square className="size-3" />
-                    <span>中止运行</span>
+                    <span>{tn("workflows.abortRun", "中止运行")}</span>
                   </Button>
                 ) : null}
                 {presetWorkflow?.lastRunStatus === "completed" && presetWorkflow.lastSessionId ? (
@@ -709,7 +732,7 @@ export function StudentWorkflowsContent({
                     }
                   >
                     <ExternalLink className="size-3" />
-                    <span>查看助手简报</span>
+                    <span>{tn("workflows.viewBrief", "查看助手简报")}</span>
                   </Button>
                 ) : null}
               </div>
@@ -723,7 +746,7 @@ export function StudentWorkflowsContent({
                   onClick={() => void handleToggleHistory(presetWorkflow.id)}
                 >
                   <History className="size-3.5" />
-                  <span>运行历史</span>
+                  <span>{tn("workflows.runHistory", "运行历史")}</span>
                 </Button>
               ) : null}
             </div>
@@ -734,7 +757,7 @@ export function StudentWorkflowsContent({
           {/* 3. 已有个人伴学任务（只读开关与运行历史，不暴露技术表单） */}
           {customWorkflows.length > 0 ? (
             <div className="space-y-3">
-              <span className="text-xs font-bold text-ink-muted">我的其他伴学提醒</span>
+              <span className="text-xs font-bold text-ink-muted">{tn("workflows.otherRemindersTitle", "我的其他伴学提醒")}</span>
               {customWorkflows.map((wf) => {
                 const cancellable = canCancelStudentWorkflowRun(wf.lastRunStatus);
                 return (
@@ -749,7 +772,7 @@ export function StudentWorkflowsContent({
                         <div className="flex flex-wrap items-center gap-2">
                           <h4 className="text-sm font-bold text-ink">{wf.name}</h4>
                           <Badge variant={wf.enabled ? "secondary" : "outline"} className="text-xs">
-                            {wf.enabled ? "已开启" : "已暂停"}
+                            {wf.enabled ? tn("workflows.enabled", "已开启") : tn("workflows.paused", "已暂停")}
                           </Badge>
                         </div>
                         <div className="flex flex-wrap items-center gap-3 text-xs text-ink-muted">
@@ -761,7 +784,7 @@ export function StudentWorkflowsContent({
                       </div>
 
                       <Switch
-                        aria-label={`开关学习提醒 ${wf.name}`}
+                        aria-label={wf.name}
                         checked={wf.enabled}
                         disabled={savingKey === `toggle:${wf.id}`}
                         onCheckedChange={(checked) => void handleToggleCustom(wf, checked)}
@@ -779,7 +802,7 @@ export function StudentWorkflowsContent({
                           onClick={() => void handleTriggerNow(wf)}
                         >
                           <Play className="size-3" />
-                          <span>{triggeringKey === wf.id ? "生成中…" : "立即生成简报"}</span>
+                          <span>{triggeringKey === wf.id ? tn("workflows.generating", "生成中…") : tn("workflows.generateNow", "立即生成简报")}</span>
                         </Button>
                         {cancellable && wf.lastRunId ? (
                           <Button
@@ -792,7 +815,7 @@ export function StudentWorkflowsContent({
                             onClick={() => void handleCancelRun(wf.id, wf.lastRunId!)}
                           >
                             <Square className="size-3" />
-                            <span>中止运行</span>
+                            <span>{tn("workflows.abortRun", "中止运行")}</span>
                           </Button>
                         ) : null}
                         {wf.lastRunStatus === "completed" && wf.lastSessionId ? (
@@ -805,7 +828,7 @@ export function StudentWorkflowsContent({
                             onClick={() => handleViewResult(wf.lastSessionId!, wf.lastRunId)}
                           >
                             <ExternalLink className="size-3" />
-                            <span>查看助手简报</span>
+                            <span>{tn("workflows.viewBrief", "查看助手简报")}</span>
                           </Button>
                         ) : null}
                       </div>
@@ -819,7 +842,7 @@ export function StudentWorkflowsContent({
                           onClick={() => void handleToggleHistory(wf.id)}
                         >
                           <History className="size-3.5" />
-                          <span>运行历史</span>
+                          <span>{tn("workflows.runHistory", "运行历史")}</span>
                         </Button>
                         <Button
                           type="button"
@@ -830,7 +853,7 @@ export function StudentWorkflowsContent({
                           onClick={() => setDeleteTarget(wf)}
                         >
                           <Trash2 className="size-3.5" />
-                          <span>删除</span>
+                          <span>{tn("workflows.delete", "删除")}</span>
                         </Button>
                       </div>
                     </div>
@@ -853,18 +876,18 @@ export function StudentWorkflowsContent({
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>确认移除这条学习提醒？</AlertDialogTitle>
+            <AlertDialogTitle>{tn("workflows.deleteDialogTitle", "确认移除这条学习提醒？")}</AlertDialogTitle>
             <AlertDialogDescription>
-              移除「{deleteTarget?.name ?? ""}」后，系统将不再按计划自动生成该提醒；过往已在学习助手中生成的复习简报仍会保留。
+              {tn("workflows.deleteDialogDesc", "移除「{name}」后，系统将不再按计划自动生成该提醒；过往已在学习助手中生成的复习简报仍会保留。", { name: deleteTarget?.name ?? "" })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={Boolean(deletingWorkflowId)}>取消</AlertDialogCancel>
+            <AlertDialogCancel disabled={Boolean(deletingWorkflowId)}>{tn("workflows.cancel", "取消")}</AlertDialogCancel>
             <AlertDialogAction
               disabled={Boolean(deletingWorkflowId)}
               onClick={() => void handleConfirmDelete()}
             >
-              {deletingWorkflowId ? "移除中…" : "确认移除"}
+              {deletingWorkflowId ? tn("workflows.removing", "移除中…") : tn("workflows.confirmRemove", "确认移除")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -884,6 +907,7 @@ export function StudentWorkflowsSheet({
   onOpenChange,
   isExamLocked = false,
 }: StudentWorkflowsSheetProps) {
+  const { tn } = useI18nNamespace("student");
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -894,10 +918,10 @@ export function StudentWorkflowsSheet({
         <DialogHeader className="shrink-0 pb-2">
           <DialogTitle className="flex items-center gap-2 font-hand text-xl text-ink">
             <BellRing className="size-5 text-ink-you" />
-            <span>学习节奏与伴学提醒</span>
+            <span>{tn("workflows.sheetTitle", "学习节奏与伴学提醒")}</span>
           </DialogTitle>
           <DialogDescription className="text-xs text-ink-soft">
-            选择适合自己的复习节奏卡片，按时在学习助手中查看只读复盘简报。
+            {tn("workflows.sheetDesc", "选择适合自己的复习节奏卡片，按时在学习助手中查看只读复盘简报。")}
           </DialogDescription>
         </DialogHeader>
         <ScrollCueContainer

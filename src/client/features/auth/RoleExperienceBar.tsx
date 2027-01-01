@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ArrowLeftRight, BookOpen, Eye, GraduationCap, HeartHandshake, Sparkles } from "lucide-react";
 import type { WorkspaceRole } from "@shared/types";
-import { useI18n } from "@/core";
+import { useI18nNamespace } from "@/core";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
 import { PeelCorner, PeelCornerPage, PeelCornerUnder } from "@/components/ui/peel-corner";
@@ -21,7 +21,7 @@ export function RoleExperienceBar({
   onStartSandbox,
   onDemoLogin,
 }: RoleExperienceBarProps) {
-  const { t } = useI18n();
+  const { t, tn } = useI18nNamespace("auth");
   const [preferredMode, setPreferredMode] = useState<"sandbox" | "demo" | null>(null);
 
   const bothEnabled = sandboxTourEnabled && demoLoginEnabled;
@@ -86,7 +86,11 @@ export function RoleExperienceBar({
                 onClick={() => onStartSandbox("teacher")}
               >
                 <GraduationCap className="size-4 shrink-0" />
-                <span>{busyKey === "sandbox:teacher" ? "进入中..." : "教师沙盒"}</span>
+                <span>
+                  {busyKey === "sandbox:teacher"
+                    ? tn("sandboxEntering", "进入中...")
+                    : tn("sandboxRoleTeacher", "教师沙盒")}
+                </span>
               </Button>
               <Button
                 type="button"
@@ -98,7 +102,11 @@ export function RoleExperienceBar({
                 onClick={() => onStartSandbox("student")}
               >
                 <BookOpen className="size-4 shrink-0" />
-                <span>{busyKey === "sandbox:student" ? "进入中..." : "学生沙盒"}</span>
+                <span>
+                  {busyKey === "sandbox:student"
+                    ? tn("sandboxEntering", "进入中...")
+                    : tn("sandboxRoleStudent", "学生沙盒")}
+                </span>
               </Button>
               <Button
                 type="button"
@@ -110,13 +118,17 @@ export function RoleExperienceBar({
                 onClick={() => onStartSandbox("parent")}
               >
                 <HeartHandshake className="size-4 shrink-0" />
-                <span>{busyKey === "sandbox:parent" ? "进入中..." : "家长沙盒"}</span>
+                <span>
+                  {busyKey === "sandbox:parent"
+                    ? tn("sandboxEntering", "进入中...")
+                    : tn("sandboxRoleParent", "家长沙盒")}
+                </span>
               </Button>
             </div>
           </div>
         </PeelCornerPage>
         <PeelCornerUnder className="flex items-end justify-end p-3 text-xs font-bold text-ink-you">
-          只读体验模式 · 安全只读保护
+          {tn("sandboxPeelNote", "只读体验模式 · 安全只读保护")}
         </PeelCornerUnder>
       </PeelCorner>
     );
@@ -167,7 +179,11 @@ export function RoleExperienceBar({
             onClick={() => onDemoLogin("teacher")}
           >
             <GraduationCap className="size-4 shrink-0" />
-            <span>{busyKey === "demo:teacher" ? "登录中..." : "林老师"}</span>
+            <span>
+              {busyKey === "demo:teacher"
+                ? tn("demoSigningIn", "登录中...")
+                : tn("demoRoleTeacher", "林老师")}
+            </span>
           </Button>
           <Button
             type="button"
@@ -179,7 +195,11 @@ export function RoleExperienceBar({
             onClick={() => onDemoLogin("student")}
           >
             <BookOpen className="size-4 shrink-0" />
-            <span>{busyKey === "demo:student" ? "登录中..." : "陈同学"}</span>
+            <span>
+              {busyKey === "demo:student"
+                ? tn("demoSigningIn", "登录中...")
+                : tn("demoRoleStudent", "陈同学")}
+            </span>
           </Button>
           <Button
             type="button"
@@ -191,7 +211,11 @@ export function RoleExperienceBar({
             onClick={() => onDemoLogin("parent")}
           >
             <HeartHandshake className="size-4 shrink-0" />
-            <span>{busyKey === "demo:parent" ? "登录中..." : "陈家长"}</span>
+            <span>
+              {busyKey === "demo:parent"
+                ? tn("demoSigningIn", "登录中...")
+                : tn("demoRoleParent", "陈家长")}
+            </span>
           </Button>
         </div>
       </div>

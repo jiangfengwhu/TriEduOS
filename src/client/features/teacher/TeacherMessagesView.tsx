@@ -90,6 +90,7 @@ import { AnnouncementFormSummarySheet } from "@/features/shared/AnnouncementForm
 import { resolveDefaultTranslationTargetLocale } from "@/lib/messaging-utils";
 import { formatShortMonthDayTime } from "@/lib/datetime";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
+import { useI18nNamespace } from "@/i18n/context";
 import type { TeacherTabId } from "./shared";
 import {
   useTeacherViewAssistantContext,
@@ -140,6 +141,7 @@ export function TeacherMessagesView({
   pendingEntityFocus,
   onClearEntityFocus,
 }: TeacherMessagesViewProps) {
+  const { tn } = useI18nNamespace("teacher");
   const { isSandbox, guardWrite } = useRoleSandboxWriteGuard("教师");
   const activeClass = useMemo(
     () => classes.find((c) => c.id === selectedClassId) ?? classes[0] ?? null,
@@ -890,19 +892,19 @@ export function TeacherMessagesView({
           <TabsList layout="scroll" className="w-max max-w-none overflow-x-visible">
             <TabsTrigger value="letters" className="gap-1.5">
               <Mail className="size-4" />
-              <span>家校书信 ({contacts.length})</span>
+              <span>{tn("msg.tabLetters", "家校书信 ({count})", { count: contacts.length })}</span>
             </TabsTrigger>
             <TabsTrigger value="announcements" className="gap-1.5">
               <Megaphone className="size-4" />
-              <span>班级公告 ({announcements.length})</span>
+              <span>{tn("msg.tabAnnouncements", "班级公告 ({count})", { count: announcements.length })}</span>
             </TabsTrigger>
             <TabsTrigger value="class-qa" className="gap-1.5" data-testid="teacher-class-qa-tab">
               <MessageSquare className="size-4" />
-              <span>班级答疑区</span>
+              <span>{tn("msg.tabClassQa", "班级答疑区")}</span>
             </TabsTrigger>
             <TabsTrigger value="conferences" className="gap-1.5" data-testid="teacher-conferences-tab">
               <CalendarClock className="size-4" />
-              <span>家长会与答疑</span>
+              <span>{tn("msg.tabConferences", "家长会与答疑")}</span>
             </TabsTrigger>
           </TabsList>
         </ScrollCueContainer>
@@ -922,15 +924,18 @@ export function TeacherMessagesView({
                 ref={contactSearchInputRef}
                 value={searchContact}
                 onChange={(e) => setSearchContact(e.target.value)}
-                placeholder="搜索家长或学生姓名..."
-                aria-label="搜索家长或学生姓名"
+                placeholder={tn("msg.searchPlaceholder", "搜索家长或学生姓名...")}
+                aria-label={tn("msg.searchAria", "搜索家长或学生姓名")}
                 data-testid="teacher-messages-contact-search"
                 className="pl-9"
               />
             </div>
             <div className="flex items-center gap-2 text-xs text-ink-muted">
               <Badge variant="outline" className="tabular-nums">
-                匹配 {filteredContacts.length} / {contacts.length} 位家长
+                {tn("msg.matchedParents", "匹配 {matched} / {total} 位家长", {
+                  matched: filteredContacts.length,
+                  total: contacts.length,
+                })}
               </Badge>
               {searchContact.trim() ? (
                 <Button
@@ -940,7 +945,7 @@ export function TeacherMessagesView({
                   className="h-7 px-2 text-xs"
                   onClick={() => setSearchContact("")}
                 >
-                  清空搜索
+                  {tn("msg.clearSearch", "清空搜索")}
                 </Button>
               ) : null}
             </div>
@@ -955,7 +960,7 @@ export function TeacherMessagesView({
               <Paper stock="index-card" rules="none" seed="msg-contacts-dir" className="flex h-[560px] flex-col p-4">
                 <div className="mb-3 flex items-center justify-between">
                   <span className="font-hand text-base font-bold text-ink">
-                    家校通讯录 ({filteredContacts.length})
+                    {tn("msg.contactsHeading", "家校通讯录 ({count})", { count: filteredContacts.length })}
                   </span>
                 </div>
                 <ScrollArea className="flex-1 pr-1">
@@ -963,8 +968,10 @@ export function TeacherMessagesView({
                     <Empty seed="contacts-empty">
                       <EmptyHeader>
                         <EmptyMedia doodle="paper-plane" size={56} />
-                        <EmptyTitle>暂无联系人</EmptyTitle>
-                        <EmptyDescription>家长绑定学生后将自动出现在此活页通讯录。</EmptyDescription>
+                        <EmptyTitle>{tn("msg.emptyContactsTitle", "暂无联系人")}</EmptyTitle>
+                        <EmptyDescription>
+                          {tn("msg.emptyContactsDesc", "家长绑定学生后将自动出现在此活页通讯录。")}
+                        </EmptyDescription>
                       </EmptyHeader>
                     </Empty>
                   ) : (
@@ -998,7 +1005,7 @@ export function TeacherMessagesView({
                                 </span>
                                 {c.unreadCount > 0 ? (
                                   <Stamp
-                                    text={`未读${c.unreadCount}`}
+                                    text={tn("msg.unreadStamp", "未读{count}", { count: c.unreadCount })}
                                     shape="rect"
                                     ink="red"
                                     w={48}
@@ -1008,7 +1015,10 @@ export function TeacherMessagesView({
                                 ) : null}
                               </div>
                               <p className="truncate text-xs text-ink-muted">
-                                {c.studentName}家长 · {c.className}
+                                {tn("msg.parentOf", "{student}家长 · {className}", {
+                                  student: c.studentName,
+                                  className: c.className,
+                                })}
                               </p>
                               {c.lastMessagePreview ? (
                                 <p className="mt-1 truncate text-xs text-ink-soft">
@@ -1032,8 +1042,10 @@ export function TeacherMessagesView({
                   <Empty seed="letter-select-empty" className="m-auto">
                     <EmptyHeader>
                       <EmptyMedia doodle="cup" size={56} />
-                      <EmptyTitle>选择一位家长开始书信沟通</EmptyTitle>
-                      <EmptyDescription>从左侧活页通讯录点选联系人，随时同步学习亮点与关怀。</EmptyDescription>
+                      <EmptyTitle>{tn("msg.selectContactTitle", "选择一位家长开始书信沟通")}</EmptyTitle>
+                      <EmptyDescription>
+                        {tn("msg.selectContactDesc", "从左侧活页通讯录点选联系人，随时同步学习亮点与关怀。")}
+                      </EmptyDescription>
                     </EmptyHeader>
                   </Empty>
                 ) : (
@@ -1048,16 +1060,19 @@ export function TeacherMessagesView({
                           onClick={() => setMobileShowDetail(false)}
                         >
                           <ArrowLeft className="size-4" />
-                          <span>返回列表</span>
+                          <span>{tn("msg.backToList", "返回列表")}</span>
                         </Button>
                         <div>
                           <h3 className="font-hand text-lg font-bold text-ink">
-                            致 {activeContact.parentName}（{activeContact.studentName}家长）
+                            {tn("msg.letterTo", "致 {parent}（{student}家长）", {
+                              parent: activeContact.parentName,
+                              student: activeContact.studentName,
+                            })}
                           </h3>
                           <p className="text-xs text-ink-muted">{activeContact.className}</p>
                         </div>
                       </div>
-                      <Badge variant="outline">纸质信笺</Badge>
+                      <Badge variant="outline">{tn("msg.paperLetterBadge", "纸质信笺")}</Badge>
                     </div>
                     <Separator />
 
@@ -1070,7 +1085,7 @@ export function TeacherMessagesView({
                       onRecall={handleRecallMessage}
                       onTranslateMessage={handleTranslateMessage}
                       translationsByMessageId={translationsByMessageId}
-                      recalledText="（已撤回一条消息）"
+                      recalledText={tn("msg.recalledText", "（已撤回一条消息）")}
                       recallIcon={<Undo2 className="size-3" />}
                       recallButtonClassName="h-auto gap-0.5 px-1 py-0 font-sans text-xs font-normal text-ink-soft hover:bg-transparent hover:text-red dark:text-ink"
                       loading={isThreadLoading}
@@ -1079,7 +1094,7 @@ export function TeacherMessagesView({
                       loadingMore={loadingMoreMessages}
                       onLoadMore={handleLoadOlderMessages}
                       loadMoreTestId="teacher-messages-load-more"
-                      emptyText="暂无书信往来，写下第一句温暖问候吧。"
+                      emptyText={tn("msg.emptyThread", "暂无书信往来，写下第一句温暖问候吧。")}
                       wrapperClassName="my-3 min-h-0 flex-1"
                       scrollerClassName="relative h-full pr-1"
                       contentClassName="flex flex-col gap-3 py-2"
@@ -1103,7 +1118,7 @@ export function TeacherMessagesView({
                       voiceRecorderWrapperClassName="mb-2 space-y-2"
                       promptStock="slip"
                       promptSeed="teacher-msg-input"
-                      placeholder="写一封温暖简洁的家校信笺（Enter 发送）..."
+                      placeholder={tn("msg.composePlaceholder", "写一封温暖简洁的家校信笺（Enter 发送）...")}
                       extraTools={
                         <InlineTextAssistTrigger
                           role="teacher"
@@ -1114,7 +1129,7 @@ export function TeacherMessagesView({
                           testIdPrefix="teacher-direct-msg-assist"
                         />
                       }
-                      footerHint="家校加密书信 · 支持消息撤回"
+                      footerHint={tn("msg.footerHint", "家校加密书信 · 支持消息撤回")}
                     />
                   </>
                 )}
@@ -1129,10 +1144,15 @@ export function TeacherMessagesView({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="font-hand text-xl font-bold text-ink">
-                  {activeClass?.className ?? "班级"} · 班级公告与家校群发
+                  {tn("msg.announcementsTitle", "{className} · 班级公告与家校群发", {
+                    className: activeClass?.className ?? tn("recycle.type.class", "班级"),
+                  })}
                 </h2>
                 <p className="text-xs text-ink-muted">
-                  同屏切换「公开班级公告」与「全班家长私信通知」，支持已读回执统计与一键催读
+                  {tn(
+                    "msg.announcementsSubtitle",
+                    "同屏切换「公开班级公告」与「全班家长私信通知」，支持已读回执统计与一键催读",
+                  )}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">

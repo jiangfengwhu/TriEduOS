@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useI18nNamespace } from "@/i18n/context";
 import {
   AlertTriangle,
   Building2,
@@ -288,6 +289,7 @@ export function SchoolPlanAndQuotaPanel({
   initialPricingTiers = [],
   initialGatewayMeta = null,
 }: SchoolPlanAndQuotaPanelProps) {
+  const { tn } = useI18nNamespace("teacher");
   const isAdmin = userRole === "admin";
   const showPlansSection = section === "all" || section === "plans";
   const showExpansionsSection = section === "all" || section === "expansions";
@@ -956,7 +958,7 @@ export function SchoolPlanAndQuotaPanel({
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <h4 className="font-hand text-base font-bold text-ink">
-                      预约周期末降级 / 取消续费
+                      {tn("plan.scheduleTitle", "预约周期末降级 / 取消续费")}
                     </h4>
                     <p className="mt-0.5 text-xs text-ink-muted">
                       变更将在当前付费周期结束（
@@ -970,7 +972,7 @@ export function SchoolPlanAndQuotaPanel({
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:items-end">
                   <div className="space-y-1.5">
                     <Label htmlFor="schedule-target-tier" className="text-xs">
-                      周期末目标档位
+                      {tn("plan.scheduleTargetTier", "周期末目标档位")}
                     </Label>
                     <Select
                       value={scheduleTargetTier}
@@ -990,7 +992,7 @@ export function SchoolPlanAndQuotaPanel({
                   {scheduleTargetTier !== "free" ? (
                     <div className="space-y-1.5">
                       <Label htmlFor="schedule-target-seats" className="text-xs">
-                        周期末目标席位上限
+                        {tn("plan.scheduleTargetSeats", "周期末目标席位上限")}
                       </Label>
                       <Input
                         id="schedule-target-seats"
@@ -1010,7 +1012,7 @@ export function SchoolPlanAndQuotaPanel({
                       variant="outline"
                       onClick={() => setScheduleDialogOpen(false)}
                     >
-                      取消
+                      {tn("plan.cancel", "取消")}
                     </Button>
                     <Button
                       type="button"
@@ -1019,7 +1021,9 @@ export function SchoolPlanAndQuotaPanel({
                       data-testid="confirm-schedule-change-btn"
                       onClick={() => void handleSchedulePlanChange()}
                     >
-                      {submittingSchedule ? "提交中..." : "确认预约变更"}
+                      {submittingSchedule
+                        ? tn("plan.submitting", "提交中...")
+                        : tn("plan.confirmSchedule", "确认预约变更")}
                     </Button>
                   </div>
                 </div>
@@ -1105,7 +1109,11 @@ export function SchoolPlanAndQuotaPanel({
                   onClick={() => void handleRevokeScheduledChange()}
                 >
                   <RotateCcw className="size-3.5" />
-                  <span>{revokingSchedule ? "撤销中..." : "撤销预约"}</span>
+                  <span>
+                    {revokingSchedule
+                      ? tn("plan.revoking", "撤销中...")
+                      : tn("plan.revokeSchedule", "撤销预约")}
+                  </span>
                 </Button>
               </div>
             ) : null}
@@ -1137,7 +1145,7 @@ export function SchoolPlanAndQuotaPanel({
                       }
                     >
                       <ExternalLink className="size-3.5" />
-                      <span>重新打开收银台</span>
+                      <span>{tn("plan.reopenCheckout", "重新打开收银台")}</span>
                     </Button>
                   ) : null}
                   {pollingOrder.isSandbox ? (
@@ -1153,7 +1161,7 @@ export function SchoolPlanAndQuotaPanel({
                         }
                       }}
                     >
-                      沙盒支付确认
+                      {tn("plan.sandboxConfirm", "沙盒支付确认")}
                     </Button>
                   ) : null}
                 </div>
@@ -1166,7 +1174,7 @@ export function SchoolPlanAndQuotaPanel({
                 <div className="flex items-center justify-between">
                   <span className="flex items-center gap-1.5 text-ink-muted">
                     <Users className="size-3.5" />
-                    <span>活跃师生席位（硬上限保护）</span>
+                    <span>{tn("plan.activeSeatsLabel", "活跃师生席位（硬上限保护）")}</span>
                   </span>
                   <span className="font-mono font-semibold text-ink tabular-nums">
                     {activeSeats} / {maxSeats} ({seatsPct}%)
@@ -1188,7 +1196,7 @@ export function SchoolPlanAndQuotaPanel({
                 <div className="flex items-center justify-between">
                   <span className="flex items-center gap-1.5 text-ink-muted">
                     <Sparkles className="size-3.5" />
-                    <span>今日平台 AI 额度</span>
+                    <span>{tn("plan.todayAiQuota", "今日平台 AI 额度")}</span>
                   </span>
                   <span className="font-mono font-semibold text-ink tabular-nums">
                     {todayTokens.toLocaleString()} /{" "}
@@ -1210,13 +1218,17 @@ export function SchoolPlanAndQuotaPanel({
               </div>
 
               <div className="flex flex-col justify-between rounded-sm border border-line-soft bg-paper-shade/40 p-3.5 text-xs">
-                <span className="text-ink-muted">周期估算成本 & 待审批扩容</span>
+                <span className="text-ink-muted">
+                  {tn("plan.costAndPending", "周期估算成本 & 待审批扩容")}
+                </span>
                 <div className="flex items-baseline justify-between pt-1">
                   <span className="font-mono text-base font-bold text-ink tabular-nums">
                     {formatEstimatedUsd(usageReport?.summary?.estimatedCostMicros)}
                   </span>
                   <Badge variant={pendingRequests.length > 0 ? "destructive" : "secondary"}>
-                    待审批 {pendingRequests.length} 条
+                    {tn("plan.pendingCount", "待审批 {count} 条", {
+                      count: pendingRequests.length,
+                    })}
                   </Badge>
                 </div>
               </div>
@@ -1228,9 +1240,14 @@ export function SchoolPlanAndQuotaPanel({
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h4 className="font-hand text-base font-bold text-ink">透明校园套餐方案</h4>
+                  <h4 className="font-hand text-base font-bold text-ink">
+                    {tn("plan.pricingTitle", "透明校园套餐方案")}
+                  </h4>
                   <p className="text-xs text-ink-muted">
-                    所有档位与单价均实时同步自服务端计费目录；升档/增席自动按剩余天数折算差价
+                    {tn(
+                      "plan.pricingSubtitle",
+                      "所有档位与单价均实时同步自服务端计费目录；升档/增席自动按剩余天数折算差价",
+                    )}
                   </p>
                 </div>
                 <div className="inline-flex items-center gap-1 rounded-sm border border-line-soft bg-paper-shade/40 p-1">
@@ -1241,7 +1258,7 @@ export function SchoolPlanAndQuotaPanel({
                     data-testid="billing-cycle-monthly"
                     onClick={() => setBillingCycle("monthly")}
                   >
-                    按月计费
+                    {tn("plan.cycleMonthly", "按月计费")}
                   </Button>
                   <Button
                     type="button"
@@ -1250,7 +1267,7 @@ export function SchoolPlanAndQuotaPanel({
                     data-testid="billing-cycle-annual"
                     onClick={() => setBillingCycle("annual")}
                   >
-                    按年计费（8 折）
+                    {tn("plan.cycleAnnual", "按年计费（8 折）")}
                   </Button>
                 </div>
               </div>
@@ -1273,7 +1290,7 @@ export function SchoolPlanAndQuotaPanel({
                     onClick={() => void loadData()}
                   >
                     <RefreshCw className="size-3.5" />
-                    <span>重新加载定价目录</span>
+                    <span>{tn("plan.reloadCatalog", "重新加载定价目录")}</span>
                   </Button>
                 </div>
               ) : catalogLoading && pricingTiers.length === 0 ? (
@@ -1281,7 +1298,7 @@ export function SchoolPlanAndQuotaPanel({
                   data-testid="billing-catalog-loading"
                   className="rounded-sm border border-line-soft bg-paper-shade/30 p-6 text-center text-xs text-ink-muted"
                 >
-                  正在从服务端同步校园套餐定价目录...
+                  {tn("plan.loadingCatalog", "正在从服务端同步校园套餐定价目录...")}
                 </div>
               ) : (
                 <div

@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useI18nNamespace } from "@/i18n/context";
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -1337,6 +1338,7 @@ export function TeacherAttendanceTimetableView({
   pendingEntityFocus,
   onClearEntityFocus,
 }: TeacherAttendanceTimetableViewProps) {
+  const { tn } = useI18nNamespace("teacher");
   const { guardWrite } = useRoleSandboxWriteGuard("教师");
   const activeClass = useMemo(
     () => classes.find((c) => c.id === selectedClassId) ?? classes[0] ?? null,
@@ -2323,15 +2325,17 @@ export function TeacherAttendanceTimetableView({
         <TabsList layout="wrap" className="w-full sm:w-auto">
           <TabsTrigger value="timetable" className="gap-1.5" data-testid="timetable-tab-grid">
             <CalendarDays className="size-4" />
-            <span>五日周课表</span>
+            <span>{tn("timetable.tabGrid", "五日周课表")}</span>
           </TabsTrigger>
           <TabsTrigger value="attendance" className="gap-1.5" data-testid="timetable-tab-attendance">
             <CalendarCheck className="size-4" />
-            <span>进班点名考勤</span>
+            <span>{tn("timetable.tabAttendance", "进班点名考勤")}</span>
           </TabsTrigger>
           <TabsTrigger value="leaves" className="gap-1.5" data-testid="timetable-tab-leaves">
             <Clock className="size-4" />
-            <span>请假审批 ({pendingLeaves.length})</span>
+            <span>
+              {tn("timetable.tabLeaves", "请假审批 ({count})", { count: pendingLeaves.length })}
+            </span>
           </TabsTrigger>
         </TabsList>
 
@@ -2341,10 +2345,15 @@ export function TeacherAttendanceTimetableView({
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="font-hand text-2xl font-bold text-ink">
-                  {activeClass?.className ?? "班级"} · 五日周课表
+                  {tn("timetable.gridHeading", "{className} · 五日周课表", {
+                    className: activeClass?.className ?? "班级",
+                  })}
                 </h2>
                 <p className="text-xs text-ink-muted">
-                  点击空白格原位快排，点击已有节次可直接编辑或发起定向调代课
+                  {tn(
+                    "timetable.gridSubtitle",
+                    "点击空白格原位快排，点击已有节次可直接编辑或发起定向调代课",
+                  )}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 print:hidden">
@@ -2365,7 +2374,7 @@ export function TeacherAttendanceTimetableView({
                       }}
                     >
                       <Copy className="size-4" />
-                      <span>复制当天</span>
+                      <span>{tn("timetable.copyDay", "复制当天")}</span>
                     </Button>
                     <Button
                       type="button"
@@ -2383,7 +2392,11 @@ export function TeacherAttendanceTimetableView({
                       }}
                     >
                       <ArrowLeftRight className="size-4" />
-                      <span>{swapMode ? "退出互换" : "互换节次"}</span>
+                      <span>
+                        {swapMode
+                          ? tn("timetable.exitSwap", "退出互换")
+                          : tn("timetable.swapSlots", "互换节次")}
+                      </span>
                     </Button>
                   </>
                 ) : null}
@@ -2396,7 +2409,7 @@ export function TeacherAttendanceTimetableView({
                   onClick={handlePrintTimetable}
                 >
                   <Printer className="size-4" />
-                  <span>打印课表</span>
+                  <span>{tn("timetable.print", "打印课表")}</span>
                 </Button>
                 <Button
                   type="button"
@@ -2426,7 +2439,7 @@ export function TeacherAttendanceTimetableView({
                   }}
                 >
                   <Download className="size-4" />
-                  <span>导出 .ics</span>
+                  <span>{tn("timetable.exportIcs", "导出 .ics")}</span>
                 </Button>
                 <Button
                   type="button"
@@ -2444,7 +2457,7 @@ export function TeacherAttendanceTimetableView({
                   }}
                 >
                   <Download className="size-4" />
-                  <span>导出 CSV</span>
+                  <span>{tn("timetable.exportCsv", "导出 CSV")}</span>
                 </Button>
                 {!isSubstituteClass ? (
                   <Button

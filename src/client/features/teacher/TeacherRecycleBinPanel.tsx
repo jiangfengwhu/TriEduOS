@@ -41,6 +41,7 @@ import {
   WorkbenchErrorState,
   useRoleSandboxWriteGuard,
 } from "@/features/shared/workbench-primitives";
+import { useI18nNamespace } from "@/i18n/context";
 
 export type RecycleBinFilterType =
   | "all"
@@ -106,11 +107,24 @@ export function TeacherRecycleBinPanel({
   active = true,
   showHeader = false,
   canPurgeExpired = false,
-  title = "教务回收站",
-  description = "误删的教案、作业、班级公告、班级与教材文档均可在此按分类筛查或一键恢复。",
+  title,
+  description,
   onRestored,
 }: TeacherRecycleBinPanelProps) {
+  const { tn } = useI18nNamespace("teacher");
   const { guardWrite } = useRoleSandboxWriteGuard("教师");
+  const resolvedTitle = title ?? tn("recycle.defaultTitle", "教务回收站");
+  const resolvedDescription =
+    description ??
+    tn(
+      "recycle.defaultDescription",
+      "误删的教案、作业、班级公告、班级与教材文档均可在此按分类筛查或一键恢复。",
+    );
+  const entityTypeLabel = useCallback(
+    (entityType: string) =>
+      tn(`recycle.type.${entityType}`, ENTITY_TYPE_LABELS[entityType] ?? entityType),
+    [tn],
+  );
   const loadRequest = useLatestAsyncRequest();
   const [entityFilter, setEntityFilter] = useState<RecycleBinFilterType>(defaultEntityType);
   const [items, setItems] = useState<RecycleBinItem[]>([]);
@@ -135,13 +149,13 @@ export function TeacherRecycleBinPanel({
     } catch (err) {
       if (isAbortLikeError(err) || !req.isCurrent()) return;
       setItems([]);
-      setLoadError(getAsyncErrorMessage(err, "加载回收站记录失败，请稍后重试"));
+      setLoadError(getAsyncErrorMessage(err, tn("recycle.loadError", "加载回收站记录失败，请稍后重试")));
     } finally {
       if (req.isCurrent()) {
         setLoading(false);
       }
     }
-  }, [loadRequest]);
+  }, [loadRequest, tn]);
 
   useEffect(() => {
     if (active) {
@@ -189,43 +203,43 @@ export function TeacherRecycleBinPanel({
   }, [items, entityFilter]);
 
   const handleRestore = async (item: RecycleBinItem) => {
-    if (!guardWrite("从回收站恢复项目")) return;
+    if (!guardWrite(tn("recycle.guardRestore", "从回收站恢复项目"))) return;
     try {
       await restoreRecycleBinItem(item.entityType, item.id);
       setItems((prev) =>
         prev.filter((i) => !(i.id === item.id && i.entityType === item.entityType)),
       );
-      toast.success(`已恢复「${item.titleZh}」`);
+      toast.success(tn("recycle.restored", "已恢复「{title}」", { title: item.titleZh }));
       dispatchRecycleBinDomainRefresh(item.entityType);
       onRestored?.(item);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "恢复失败");
+      toast.error(err instanceof Error ? err.message : tn("recycle.restoreFailed", "恢复失败"));
     }
   };
 
   const handlePermanentDelete = async () => {
-    if (!deleteTarget || !guardWrite("彻底删除回收站项目")) return;
+    if (!deleteTarget || !guardWrite(tn("recycle.guardDelete", "彻底删除回收站项目"))) return;
     try {
       await permanentDeleteRecycleBinItem(deleteTarget.entityType, deleteTarget.id);
       setItems((prev) =>
         prev.filter((i) => !(i.id === deleteTarget.id && i.entityType === deleteTarget.entityType)),
       );
-      toast.success("已彻底删除该项目");
+      toast.success(tn("recycle.deleted", "已彻底删除该项目"));
       setDeleteTarget(null);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "删除失败");
+      toast.error(err instanceof Error ? err.message : tn("recycle.deleteFailed", "删除失败"));
     }
   };
 
   const handlePurgeExpired = async () => {
     if (!canPurgeExpired) return;
-    if (!guardWrite("清理回收站过期项目")) return;
+    if (!guardWrite(tn("recycle.guardPurge", "清理回收站过期项目"))) return;
     try {
       const res = await purgeExpiredRecycleBin();
-      toast.success(`已清理 ${res.total ?? 0} 条过期记录`);
+      toast.success(tn("recycle.purged", "已清理 {count} 条过期记录", { count: res.total ?? 0 }));
       await loadItems();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "清理失败");
+      toast.error(err instanceof Error ? err.message : tn("recycle.purgeFailed", "清理失败"));
     }
   };
 
@@ -240,8 +254,8 @@ export function TeacherRecycleBinPanel({
         {showHeader ? (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="font-hand text-xl font-bold text-ink">{title}</h3>
-              <p className="text-xs text-ink-muted">{description}</p>
+              <h3 className="font-hand text-xl font-bold text-ink">{resolvedTitle}</h3>
+              <p className="text-xs text-ink-muted">{resolvedDescription}</p>
             </div>
             {canPurgeExpired ? (
               <Button
@@ -251,7 +265,7 @@ export function TeacherRecycleBinPanel({
                 data-testid="recycle-bin-purge-expired-btn"
                 onClick={() => void handlePurgeExpired()}
               >
-                清理过期项
+                {tn("recycle.purgeExpired", "清理过期项")}
               </Button>
             ) : null}
           </div>
@@ -264,26 +278,26 @@ export function TeacherRecycleBinPanel({
           >
             <TabsList className="h-8 flex-wrap">
               <TabsTrigger value="all" className="text-xs" data-testid="recycle-filter-all">
-                全部 ({counts.all})
+                {tn("recycle.filterAll", "全部 ({count})", { count: counts.all })}
               </TabsTrigger>
               <TabsTrigger value="lesson_plan" className="text-xs" data-testid="recycle-filter-lesson_plan">
-                {ENTITY_TYPE_LABELS.lesson_plan} ({counts.lesson_plan})
+                {entityTypeLabel("lesson_plan")} ({counts.lesson_plan})
               </TabsTrigger>
               <TabsTrigger value="assignment" className="text-xs" data-testid="recycle-filter-assignment">
-                {ENTITY_TYPE_LABELS.assignment} ({counts.assignment})
+                {entityTypeLabel("assignment")} ({counts.assignment})
               </TabsTrigger>
               <TabsTrigger value="announcement" className="text-xs" data-testid="recycle-filter-announcement">
-                {ENTITY_TYPE_LABELS.announcement} ({counts.announcement})
+                {entityTypeLabel("announcement")} ({counts.announcement})
               </TabsTrigger>
               <TabsTrigger value="class" className="text-xs" data-testid="recycle-filter-class">
-                {ENTITY_TYPE_LABELS.class} ({counts.class})
+                {entityTypeLabel("class")} ({counts.class})
               </TabsTrigger>
               <TabsTrigger
                 value="textbook_document"
                 className="text-xs"
                 data-testid="recycle-filter-textbook_document"
               >
-                {ENTITY_TYPE_LABELS.textbook_document} ({counts.textbook_document})
+                {entityTypeLabel("textbook_document")} ({counts.textbook_document})
               </TabsTrigger>
             </TabsList>
           </Tabs>
@@ -296,7 +310,7 @@ export function TeacherRecycleBinPanel({
               data-testid="recycle-bin-purge-expired-btn"
               onClick={() => void handlePurgeExpired()}
             >
-              清理过期项
+              {tn("recycle.purgeExpired", "清理过期项")}
             </Button>
           ) : null}
         </div>
@@ -304,10 +318,12 @@ export function TeacherRecycleBinPanel({
         <Separator />
 
         {loading ? (
-          <p className="py-10 text-center text-sm text-ink-muted">正在加载回收站记录...</p>
+          <p className="py-10 text-center text-sm text-ink-muted">
+            {tn("recycle.loading", "正在加载回收站记录...")}
+          </p>
         ) : loadError ? (
           <WorkbenchErrorState
-            title="回收站记录加载失败"
+            title={tn("recycle.errorTitle", "回收站记录加载失败")}
             error={loadError}
             onRetry={() => void loadItems()}
             seed="module-recycle-error"
@@ -318,9 +334,12 @@ export function TeacherRecycleBinPanel({
           <Empty seed="module-recycle-empty">
             <EmptyHeader>
               <EmptyMedia doodle="leaf" size={56} />
-              <EmptyTitle>当前分类暂无回收站记录</EmptyTitle>
+              <EmptyTitle>{tn("recycle.emptyTitle", "当前分类暂无回收站记录")}</EmptyTitle>
               <EmptyDescription>
-                删除的教案、作业、班级公告、班级或教材文档会暂存于此，方便随时一键恢复。
+                {tn(
+                  "recycle.emptyDesc",
+                  "删除的教案、作业、班级公告、班级或教材文档会暂存于此，方便随时一键恢复。",
+                )}
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
@@ -343,10 +362,12 @@ export function TeacherRecycleBinPanel({
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Badge variant="outline" className="text-xs">
-                      {ENTITY_TYPE_LABELS[item.entityType] ?? item.entityType}
+                      {entityTypeLabel(item.entityType)}
                     </Badge>
                     <span className="text-xs text-ink-muted">
-                      删除于 {formatShortMonthDayTime(item.deletedAt)}
+                      {tn("recycle.deletedAt", "删除于 {time}", {
+                        time: formatShortMonthDayTime(item.deletedAt),
+                      })}
                     </span>
                   </div>
                   <p className="truncate font-hand text-sm font-bold text-ink">
@@ -362,19 +383,19 @@ export function TeacherRecycleBinPanel({
                     onClick={() => void handleRestore(item)}
                   >
                     <RotateCcw className="size-3.5" />
-                    <span>恢复</span>
+                    <span>{tn("recycle.restore", "恢复")}</span>
                   </Button>
                   <Button
                     type="button"
                     size="sm"
                     variant="ghost"
                     className="text-red"
-                    aria-label={`彻底删除 ${item.titleZh}`}
+                    aria-label={tn("recycle.deleteAria", "彻底删除 {title}", { title: item.titleZh })}
                     data-testid={`recycle-delete-btn-${item.id}`}
                     onClick={() => setDeleteTarget(item)}
                   >
                     <Trash2 className="size-3.5" />
-                    <span className="hidden sm:inline">彻底删除</span>
+                    <span className="hidden sm:inline">{tn("recycle.permanentDelete", "彻底删除")}</span>
                   </Button>
                 </div>
               </Paper>
@@ -389,15 +410,17 @@ export function TeacherRecycleBinPanel({
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>确认彻底删除该项目？</AlertDialogTitle>
+            <AlertDialogTitle>{tn("recycle.confirmTitle", "确认彻底删除该项目？")}</AlertDialogTitle>
             <AlertDialogDescription>
-              彻底删除「{deleteTarget?.titleZh}」后将无法恢复，请谨慎确认。
+              {tn("recycle.confirmDesc", "彻底删除「{title}」后将无法恢复，请谨慎确认。", {
+                title: deleteTarget?.titleZh ?? "",
+              })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogCancel>{tn("recycle.cancel", "取消")}</AlertDialogCancel>
             <AlertDialogAction onClick={() => void handlePermanentDelete()}>
-              确认彻底删除
+              {tn("recycle.confirmAction", "确认彻底删除")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

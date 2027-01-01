@@ -133,6 +133,7 @@ import {
   type AssignmentTargetMode,
   type TeacherAssignmentDraftData,
 } from "./teacherAssignmentHelpers";
+import { useI18nNamespace } from "@/i18n/context";
 
 const LazyRubricTemplatePickerPopover = lazy(() =>
   import("./RubricTemplateManagerSheet").then((m) => ({
@@ -177,6 +178,7 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
   rubricTemplatesRefreshNonce = 0,
   onRubricTemplateSaved,
 }: AssignmentEditorDrawerProps) {
+  const { tn } = useI18nNamespace("teacher");
   const [editingAsg, setEditingAsg] = useState<AssignmentItem | null>(null);
   const [drawerSlot, setDrawerSlot] = useState<AssignmentDrawerSlot>("none");
   const [rubricExpanded, setRubricExpanded] = useState(false);
@@ -1089,13 +1091,18 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
             >
               <div className="min-w-0 flex-1 space-y-0.5">
                 <p className="font-hand text-sm font-bold text-ink">
-                  检测到当前班级未提交的本地草稿
+                  {tn("asgEditor.localDraftDetected", "检测到当前班级未提交的本地草稿")}
                   {formatDraftTimeLabel(pendingAssignmentDraft.savedAt)
-                    ? `（保存于 ${formatDraftTimeLabel(pendingAssignmentDraft.savedAt)}）`
+                    ? tn("asgEditor.savedAt", "（保存于 {time}）", {
+                        time: formatDraftTimeLabel(pendingAssignmentDraft.savedAt),
+                      })
                     : ""}
                 </p>
                 <p className="text-xs text-ink-muted">
-                  横幅未处理前已暂停自动覆盖，请先恢复草稿或忽略清除后再继续编辑。
+                  {tn(
+                    "asgEditor.draftBannerDesc",
+                    "横幅未处理前已暂停自动覆盖，请先恢复草稿或忽略清除后再继续编辑。",
+                  )}
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -1106,7 +1113,7 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                   onClick={restoreAssignmentDraft}
                 >
                   <RotateCcw className="size-3.5" />
-                  <span>恢复草稿</span>
+                  <span>{tn("asgEditor.restoreDraft", "恢复草稿")}</span>
                 </Button>
                 <Button
                   type="button"
@@ -1115,7 +1122,7 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                   data-testid="assignment-draft-discard-btn"
                   onClick={discardAssignmentDraft}
                 >
-                  忽略并清除
+                  {tn("asgEditor.discardDraft", "忽略并清除")}
                 </Button>
               </div>
             </Paper>
@@ -1130,7 +1137,7 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
               data-testid="assignment-slot-tab-none"
               onClick={() => handleSwitchDrawerSlot("none")}
             >
-              <span>仅表单编写</span>
+              <span>{tn("asgEditor.slotNone", "仅表单编写")}</span>
             </Button>
             <Button
               type="button"
@@ -1140,7 +1147,7 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
               onClick={() => handleSwitchDrawerSlot("bank")}
             >
               <BookOpenCheck className="size-3.5" />
-              <span>校本题库选题</span>
+              <span>{tn("asgEditor.slotBank", "校本题库选题")}</span>
             </Button>
             <Button
               type="button"
@@ -1150,7 +1157,7 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
               onClick={() => handleSwitchDrawerSlot("exam")}
             >
               <FileUp className="size-3.5" />
-              <span>AI 试卷解析</span>
+              <span>{tn("asgEditor.slotExam", "AI 试卷解析")}</span>
             </Button>
             <Button
               type="button"
@@ -1160,7 +1167,7 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
               onClick={() => handleSwitchDrawerSlot("reuse")}
             >
               <Copy className="size-3.5" />
-              <span>复用/克隆历史作业</span>
+              <span>{tn("asgEditor.slotReuse", "复用/克隆历史作业")}</span>
             </Button>
           </div>
 
@@ -1174,19 +1181,19 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
             {/* 左侧主表单 */}
             <div className={drawerSlot === "none" ? "space-y-4" : "space-y-4 lg:col-span-7"}>
               <div className="grid gap-1.5">
-                <Label htmlFor="asg-title">作业标题</Label>
+                <Label htmlFor="asg-title">{tn("asgEditor.titleLabel", "作业标题")}</Label>
                 <Input
                   id="asg-title"
                   data-testid="assignment-title-input"
                   value={formTitle}
                   onChange={(e) => setFormTitle(e.target.value)}
-                  placeholder="例如：第 22 章 二次函数顶点式分层练习"
+                  placeholder={tn("asgEditor.titlePlaceholder", "例如：第 22 章 二次函数顶点式分层练习")}
                 />
               </div>
 
               <div className="grid gap-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <Label htmlFor="asg-desc">作业要求与题目说明</Label>
+                  <Label htmlFor="asg-desc">{tn("asgEditor.descLabel", "作业要求与题目说明")}</Label>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Button
                       type="button"
@@ -1196,7 +1203,7 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                       onClick={() => setQuestionDraftNonce((n) => n + 1)}
                     >
                       <Sparkles className="size-3.5 text-marker" />
-                      <span>AI 结构化拆题</span>
+                      <span>{tn("asgEditor.aiSplitBtn", "AI 结构化拆题")}</span>
                     </Button>
                   </div>
                 </div>
@@ -1207,7 +1214,10 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                   rows={6}
                   value={formDesc}
                   onChange={(e) => setFormDesc(e.target.value)}
-                  placeholder="填写解题步骤要求、直接粘贴题干点击「AI 结构化拆题」..."
+                  placeholder={tn(
+                    "asgEditor.descPlaceholder",
+                    "填写解题步骤要求、直接粘贴题干点击「AI 结构化拆题」...",
+                  )}
                 />
 
                 {extractSubjectToolBlocks(formDesc).length > 0 ? (
@@ -1217,7 +1227,7 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                   >
                     <span className="flex items-center gap-1.5 text-xs font-bold text-ink">
                       <Wrench className="size-3.5 text-ink-you" />
-                      <span>历史作业教具块（只读兼容展示）</span>
+                      <span>{tn("asgEditor.legacyToolBlocks", "历史作业教具块（只读兼容展示）")}</span>
                     </span>
                     <SubjectToolContentRenderer
                       content={formDesc}
@@ -1234,11 +1244,14 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
 
                 {/* 原位结构化拆题草稿区 */}
                 <InlineStructuredDraftShell<StructuredQuestionDraft[]>
-                  title="AI 结构化拆题草稿"
-                  description="逐题微调题型、分值、题干与参考答案，确认后一键写入作业表单"
-                  triggerLabel="AI 结构化拆题"
-                  confirmLabel="确认写入作业"
-                  loadingLabel="正在将试卷/题干拆解为结构化题目草稿..."
+                  title={tn("asgEditor.aiDraftTitle", "AI 结构化拆题草稿")}
+                  description={tn(
+                    "asgEditor.aiDraftDesc",
+                    "逐题微调题型、分值、题干与参考答案，确认后一键写入作业表单",
+                  )}
+                  triggerLabel={tn("asgEditor.aiSplitBtn", "AI 结构化拆题")}
+                  confirmLabel={tn("asgEditor.aiDraftConfirm", "确认写入作业")}
+                  loadingLabel={tn("asgEditor.aiDraftLoading", "正在将试卷/题干拆解为结构化题目草稿...")}
                   seed="assignment-question-split-draft"
                   testIdPrefix="assignment-question-draft"
                   hideTriggerWhenIdle

@@ -495,7 +495,9 @@ export function UnifiedPreferencesDrawer({
                         <span>界面语言 / Language</span>
                       </p>
                       <p className="text-xs text-ink-muted">
-                        默认使用简体中文，支持切换 English（Beta 实验版）
+                        {locale === "en"
+                          ? "Switch between Simplified Chinese and full English bilingual interface"
+                          : "默认使用简体中文，支持切换完整双语 English 界面"}
                       </p>
                     </div>
                     <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -524,7 +526,7 @@ export function UnifiedPreferencesDrawer({
                             : "border-line-soft bg-paper/60 text-ink-muted hover:text-ink"
                         }`}
                       >
-                        <span className="text-sm">English（Beta 实验版）</span>
+                        <span className="text-sm">English</span>
                         {locale === "en" ? <Check className="size-4 text-green" /> : null}
                       </button>
                     </div>
