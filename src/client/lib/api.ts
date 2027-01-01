@@ -4310,6 +4310,8 @@ export interface ObservabilityErrorGroupsResponse {
   offset: number;
   summary?: ObservabilityErrorGroupsSummary;
   canAccessSystemScope?: boolean;
+  scope?: ObservabilityErrorScope;
+  hasBoundSchool?: boolean;
 }
 
 export interface ObservabilityErrorGroupDetailResponse {
@@ -4340,6 +4342,8 @@ export interface ObservabilityErrorEventsResponse {
   total: number;
   limit: number;
   offset: number;
+  scope?: ObservabilityErrorScope;
+  hasBoundSchool?: boolean;
 }
 
 function buildObservabilityQueryString(
