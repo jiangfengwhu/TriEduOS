@@ -993,19 +993,19 @@ export function TeacherMessagesView({
           viewportClassName="py-0.5"
         >
           <TabsList layout="scroll" className="w-max max-w-none overflow-x-visible">
-            <TabsTrigger value="letters" className="gap-1.5">
+            <TabsTrigger value="letters" className="min-h-9 gap-1.5 sm:min-h-0">
               <Mail className="size-4" />
               <span>{tn("msg.tabLetters", "家校书信 ({count})", { count: contacts.length })}</span>
             </TabsTrigger>
-            <TabsTrigger value="announcements" className="gap-1.5">
+            <TabsTrigger value="announcements" className="min-h-9 gap-1.5 sm:min-h-0">
               <Megaphone className="size-4" />
               <span>{tn("msg.tabAnnouncements", "班级公告 ({count})", { count: announcements.length })}</span>
             </TabsTrigger>
-            <TabsTrigger value="class-qa" className="gap-1.5" data-testid="teacher-class-qa-tab">
+            <TabsTrigger value="class-qa" className="min-h-9 gap-1.5 sm:min-h-0" data-testid="teacher-class-qa-tab">
               <MessageSquare className="size-4" />
               <span>{tn("msg.tabClassQa", "班级答疑区")}</span>
             </TabsTrigger>
-            <TabsTrigger value="conferences" className="gap-1.5" data-testid="teacher-conferences-tab">
+            <TabsTrigger value="conferences" className="min-h-9 gap-1.5 sm:min-h-0" data-testid="teacher-conferences-tab">
               <CalendarClock className="size-4" />
               <span>{tn("msg.tabConferences", "家长会与答疑")}</span>
             </TabsTrigger>
@@ -1040,7 +1040,7 @@ export function TeacherMessagesView({
                   type="button"
                   size="sm"
                   variant={!unreadOnlyFilter ? "default" : "outline"}
-                  className="h-7 px-2.5 text-xs"
+                  className="min-h-9 px-2.5 text-xs sm:min-h-0 sm:h-7"
                   data-testid="teacher-messages-filter-all"
                   onClick={() => {
                     setUnreadOnlyFilter(false);
@@ -1053,7 +1053,7 @@ export function TeacherMessagesView({
                   type="button"
                   size="sm"
                   variant={unreadOnlyFilter ? "default" : "outline"}
-                  className="h-7 px-2.5 text-xs tabular-nums"
+                  className="min-h-9 px-2.5 text-xs tabular-nums sm:min-h-0 sm:h-7"
                   data-testid="teacher-messages-filter-unread"
                   onClick={() => {
                     setUnreadOnlyFilter(true);
@@ -1071,7 +1071,7 @@ export function TeacherMessagesView({
                 type="button"
                 size="sm"
                 variant="outline"
-                className="h-7 gap-1 px-2.5 text-xs"
+                className="min-h-9 gap-1 px-2.5 text-xs sm:min-h-0 sm:h-7"
                 disabled={unreadContactCount === 0}
                 data-testid="teacher-messages-next-unread-btn"
                 onClick={handleJumpNextUnread}
@@ -1090,7 +1090,7 @@ export function TeacherMessagesView({
                   type="button"
                   size="sm"
                   variant="ghost"
-                  className="h-7 px-2 text-xs"
+                  className="min-h-9 px-2 text-xs sm:min-h-0 sm:h-7"
                   onClick={() => setSearchContact("")}
                 >
                   {tn("msg.clearSearch", "清空搜索")}
@@ -1099,19 +1099,22 @@ export function TeacherMessagesView({
             </div>
           </Paper>
 
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <div
+            data-testid="teacher-messages-split-pane"
+            className="grid h-[clamp(420px,calc(100dvh-16rem),640px)] grid-cols-1 gap-5 lg:h-[clamp(420px,calc(100dvh-20.5rem),720px)] lg:grid-cols-12"
+          >
             {/* 左栏联系人活页目录（纯导航零输入） */}
             <div
-              className={`${mobileShowDetail ? "hidden lg:block" : "block"} lg:col-span-4`}
+              className={`${mobileShowDetail ? "hidden lg:flex" : "flex"} min-h-0 flex-col lg:col-span-4`}
               data-testid="teacher-messages-contacts-sidebar"
             >
-              <Paper stock="index-card" rules="none" seed="msg-contacts-dir" className="flex h-[560px] flex-col p-4">
-                <div className="mb-3 flex items-center justify-between">
+              <Paper stock="index-card" rules="none" seed="msg-contacts-dir" className="flex min-h-0 flex-1 flex-col p-4">
+                <div className="mb-3 flex shrink-0 items-center justify-between">
                   <span className="font-hand text-base font-bold text-ink">
                     {tn("msg.contactsHeading", "家校通讯录 ({count})", { count: filteredContacts.length })}
                   </span>
                 </div>
-                <ScrollArea className="flex-1 pr-1">
+                <ScrollArea className="min-h-0 flex-1 pr-1">
                   {filteredContacts.length === 0 ? (
                     <Empty seed="contacts-empty">
                       <EmptyHeader>
@@ -1211,8 +1214,8 @@ export function TeacherMessagesView({
             </div>
 
             {/* 右栏纸质信笺对话区 */}
-            <div className={`${mobileShowDetail ? "block" : "hidden lg:block"} lg:col-span-8`}>
-              <Paper stock="paper" rules="none" seed="msg-letter-pane" className="flex h-[560px] flex-col p-4 sm:p-5">
+            <div className={`${mobileShowDetail ? "flex" : "hidden lg:flex"} min-h-0 flex-col lg:col-span-8`}>
+              <Paper stock="paper" rules="none" seed="msg-letter-pane" className="flex min-h-0 flex-1 flex-col p-4 sm:p-5">
                 {!activeContact ? (
                   <Empty seed="letter-select-empty" className="m-auto">
                     <EmptyHeader>
@@ -1310,7 +1313,7 @@ export function TeacherMessagesView({
                                 type="button"
                                 size="sm"
                                 variant="outline"
-                                className="h-7 gap-1 px-2 text-xs"
+                                className="min-h-9 gap-1 px-2 text-xs sm:min-h-0 sm:h-7"
                                 data-testid="teacher-msg-template-picker-btn"
                               >
                                 <FileText className="size-3.5 text-ink-you" />

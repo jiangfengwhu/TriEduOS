@@ -403,7 +403,7 @@ export const LessonInlineEditor = memo(function LessonInlineEditor({
             disabled={streaming}
             data-testid={`${testIdPrefix}-slash-btn`}
             onClick={handleOpenSlashMenuManual}
-            className="h-7 gap-1 px-2 text-xs"
+            className="min-h-9 gap-1 px-2 text-xs sm:min-h-0 sm:h-7"
           >
             {isSandbox ? <Lock className="size-3.5" /> : <Command className="size-3.5 text-marker" />}
             <span>/ 斜杠指令与教具</span>
@@ -415,7 +415,7 @@ export const LessonInlineEditor = memo(function LessonInlineEditor({
             disabled={isSandbox || streaming}
             data-testid={`${testIdPrefix}-quick-polish`}
             onClick={() => handleSelectAction("polish", "AI 润色")}
-            className="h-7 gap-1 px-2 text-xs"
+            className="min-h-9 gap-1 px-2 text-xs sm:min-h-0 sm:h-7"
           >
             <Sparkles className="size-3.5 text-marker" />
             <span>润色本层</span>
@@ -427,7 +427,7 @@ export const LessonInlineEditor = memo(function LessonInlineEditor({
             disabled={isSandbox || streaming}
             data-testid={`${testIdPrefix}-quick-board`}
             onClick={handleBoardPointsAction}
-            className="h-7 px-2 text-xs"
+            className="min-h-9 px-2 text-xs sm:min-h-0 sm:h-7"
           >
             生成板书要点
           </Button>
@@ -443,7 +443,7 @@ export const LessonInlineEditor = memo(function LessonInlineEditor({
             variant="outline"
             data-testid={`${testIdPrefix}-undo-apply`}
             onClick={handleUndoApplied}
-            className="h-7 gap-1 px-2 text-xs"
+            className="min-h-9 gap-1 px-2 text-xs sm:min-h-0 sm:h-7"
           >
             <Undo2 className="size-3.5" />
             <span>撤销上次 AI 落位</span>
@@ -474,7 +474,7 @@ export const LessonInlineEditor = memo(function LessonInlineEditor({
                 disabled={isSandbox}
                 data-testid={`${testIdPrefix}-sel-${action.id}`}
                 onClick={() => handleSelectAction(action.id, action.labelZh)}
-                className="h-7 px-2 text-xs"
+                className="min-h-9 px-2 text-xs sm:min-h-0 sm:h-7"
               >
                 {action.labelZh}
               </Button>
@@ -485,7 +485,7 @@ export const LessonInlineEditor = memo(function LessonInlineEditor({
               variant="ghost"
               disabled={isSandbox}
               onClick={handleBoardPointsAction}
-              className="h-7 px-2 text-xs"
+              className="min-h-9 px-2 text-xs sm:min-h-0 sm:h-7"
             >
               板书要点
             </Button>

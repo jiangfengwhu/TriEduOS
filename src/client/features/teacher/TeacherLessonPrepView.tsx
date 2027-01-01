@@ -1225,7 +1225,11 @@ export function TeacherLessonPrepView({
   const [cloningPlanId, setCloningPlanId] = useState<string | null>(null);
   const [exportingFormat, setExportingFormat] = useState<"docx" | "pptx" | null>(null);
   const [exportingCardKey, setExportingCardKey] = useState<string | null>(null);
-  const [metaOpen, setMetaOpen] = useState(true);
+  const [metaOpen, setMetaOpen] = useState(() =>
+    typeof window === "undefined"
+      ? true
+      : !window.matchMedia?.("(max-width: 639px)")?.matches,
+  );
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [libraryTab, setLibraryTab] = useState<"plans" | "textbook">("plans");
   const [customWizardOpen, setCustomWizardOpen] = useState(false);
@@ -2689,6 +2693,7 @@ export function TeacherLessonPrepView({
             type="button"
             size="sm"
             variant={workspaceView === "editor" ? "secondary" : "ghost"}
+            className="min-h-9 sm:min-h-0"
             data-testid="lesson-prep-subview-editor"
             onClick={() => setWorkspaceView("editor")}
           >
@@ -2699,6 +2704,7 @@ export function TeacherLessonPrepView({
             type="button"
             size="sm"
             variant={workspaceView === "pacing" ? "secondary" : "ghost"}
+            className="min-h-9 sm:min-h-0"
             data-testid="lesson-prep-subview-pacing"
             onClick={() => setWorkspaceView("pacing")}
           >
@@ -2722,7 +2728,7 @@ export function TeacherLessonPrepView({
           type="button"
           size="sm"
           variant="secondary"
-          className="min-h-9 sm:min-h-0"
+          className="hidden min-h-9 sm:inline-flex sm:min-h-0"
           data-testid="lesson-prep-to-assignment-btn"
           onClick={handleConvertPlanToAssignment}
         >
@@ -2751,7 +2757,7 @@ export function TeacherLessonPrepView({
             type="button"
             size="sm"
             variant="outline"
-            className="min-h-9 sm:min-h-0"
+            className="hidden min-h-9 sm:inline-flex sm:min-h-0"
             data-testid="lesson-textbook-toggle-bindings-btn"
             onClick={() => setBindingsPanelOpen(true)}
           >
@@ -2763,7 +2769,7 @@ export function TeacherLessonPrepView({
           type="button"
           size="sm"
           variant="outline"
-          className="min-h-9 sm:min-h-0"
+          className="hidden min-h-9 sm:inline-flex sm:min-h-0"
           data-testid="lesson-courseware-import-btn"
           onClick={() => setCoursewareImportOpen(true)}
         >
@@ -2774,7 +2780,7 @@ export function TeacherLessonPrepView({
           type="button"
           size="sm"
           variant="outline"
-          className="min-h-9 sm:min-h-0"
+          className="hidden min-h-9 sm:inline-flex sm:min-h-0"
           data-testid="lesson-textbook-upload-btn"
           onClick={() => setCustomWizardOpen(true)}
         >
@@ -2796,6 +2802,36 @@ export function TeacherLessonPrepView({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
+            <DropdownMenuItem
+              className="sm:hidden"
+              onClick={handleConvertPlanToAssignment}
+            >
+              <ClipboardCheck className="size-4" />
+              <span>一键转为结构化作业</span>
+            </DropdownMenuItem>
+            {classes.length > 0 ? (
+              <DropdownMenuItem
+                className="sm:hidden"
+                onClick={() => setBindingsPanelOpen(true)}
+              >
+                <Users className="size-4" />
+                <span>教材班级绑定</span>
+              </DropdownMenuItem>
+            ) : null}
+            <DropdownMenuItem
+              className="sm:hidden"
+              onClick={() => setCoursewareImportOpen(true)}
+            >
+              <FileUp className="size-4" />
+              <span>导入课件</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              className="sm:hidden"
+              onClick={() => setCustomWizardOpen(true)}
+            >
+              <BookPlus className="size-4" />
+              <span>上传校本 PDF</span>
+            </DropdownMenuItem>
             <DropdownMenuItem
               disabled={exportingFormat !== null}
               data-testid="lesson-prep-menu-export-word"
@@ -2988,7 +3024,13 @@ export function TeacherLessonPrepView({
               <div className="flex items-center justify-between">
                 <span className="font-hand text-sm font-bold text-ink">课程元信息与教材关联</span>
                 <CollapsibleTrigger asChild>
-                  <Button type="button" variant="ghost" size="sm">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="min-h-9 sm:min-h-0"
+                    data-testid="lesson-prep-meta-toggle-btn"
+                  >
                     {metaOpen ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
                     <span>{metaOpen ? "收起信息" : "展开信息"}</span>
                   </Button>
@@ -3147,7 +3189,7 @@ export function TeacherLessonPrepView({
               <Tabs value={tierTab} onValueChange={(v) => setTierTab(v as TierKey)}>
                 <TabsList className="w-full flex-wrap">
                   {(Object.keys(TIER_META) as TierKey[]).map((key) => (
-                    <TabsTrigger key={key} value={key} className="flex-1">
+                    <TabsTrigger key={key} value={key} className="min-h-9 flex-1 sm:min-h-0">
                       {TIER_META[key].label}
                     </TabsTrigger>
                   ))}

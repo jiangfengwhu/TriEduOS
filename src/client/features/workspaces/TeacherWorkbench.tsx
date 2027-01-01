@@ -983,7 +983,7 @@ export function TeacherWorkbench({
         size="sm"
         variant={activeTab === "assignments" ? "default" : "ghost"}
         data-testid="teacher-subnav-assignments"
-        className="h-7 flex-1 gap-1.5 px-2.5 text-xs sm:flex-none"
+        className="min-h-9 flex-1 gap-1.5 px-2.5 text-xs sm:min-h-0 sm:h-7 sm:flex-none"
         onClick={() => onSelectTab("assignments")}
       >
         <ClipboardCheck className="size-3.5" />
@@ -994,7 +994,7 @@ export function TeacherWorkbench({
         size="sm"
         variant={activeTab === "gradebook" ? "default" : "ghost"}
         data-testid="teacher-subnav-gradebook"
-        className="h-7 flex-1 gap-1.5 px-2.5 text-xs sm:flex-none"
+        className="min-h-9 flex-1 gap-1.5 px-2.5 text-xs sm:min-h-0 sm:h-7 sm:flex-none"
         onClick={() => onSelectTab("gradebook")}
       >
         <FileSpreadsheet className="size-3.5" />
@@ -1023,7 +1023,7 @@ export function TeacherWorkbench({
                 variant="secondary"
                 size="sm"
                 data-testid="teacher-toolkit-trigger"
-                className="h-8 gap-1.5 px-2.5 text-xs"
+                className="min-h-9 gap-1.5 px-2.5 text-xs sm:min-h-0 sm:h-8"
                 aria-label="课堂工具箱"
                 onClick={() => setToolkitSheetOpen(true)}
               >
