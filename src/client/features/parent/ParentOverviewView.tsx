@@ -25,6 +25,7 @@ import {
   RotateCcw,
   ShoppingBag,
   Sparkles,
+  Wrench,
 } from "lucide-react";
 import type {
   AnnouncementItem,
@@ -120,6 +121,7 @@ export interface ParentOverviewViewProps {
   ) => void;
   onNavigateMessagesSection?: (section: ParentMessagesSection) => void;
   onAskTeacherAboutHomework?: (assignment: ParentChildAssignmentItem) => void;
+  onOpenSubjectTools?: () => void;
   onRefreshChildHub?: () => void;
   sharedAckedNoticeIds?: Record<string, boolean>;
   onMarkAckedNoticeIds?: (ids: string[]) => void;
@@ -150,6 +152,7 @@ export function ParentOverviewView({
   onNavigateTimetableSection,
   onNavigateMessagesSection,
   onAskTeacherAboutHomework,
+  onOpenSubjectTools,
   onRefreshChildHub,
   sharedAckedNoticeIds,
   onMarkAckedNoticeIds,
@@ -618,6 +621,19 @@ export function ParentOverviewView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {onOpenSubjectTools ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="parent-overview-subject-tools-btn"
+                className="h-8 gap-1.5 rounded-full border-line-soft bg-paper-shade/50 px-3 text-xs text-ink print:hidden"
+                onClick={onOpenSubjectTools}
+              >
+                <Wrench className="size-3.5 text-ink-you" />
+                <span>学科互动教具</span>
+              </Button>
+            ) : null}
             <Button
               type="button"
               size="sm"

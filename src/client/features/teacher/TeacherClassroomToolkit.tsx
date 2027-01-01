@@ -1,6 +1,4 @@
 import {
-  lazy,
-  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -13,7 +11,6 @@ import {
   ChevronDown,
   ChevronRight,
   Dices,
-  Loader2,
   Pause,
   Play,
   Plus,
@@ -51,9 +48,13 @@ import {
 } from "@/lib/use-latest-async-request";
 import { useCloseOnRouteChange } from "@/hooks/use-close-on-route-change";
 import {
+  filterSubjectToolPluginsByTag,
   getSubjectTagLabel,
   partitionSubjectToolPluginsBySubject,
+  SUBJECT_FILTER_TABS,
+  type SubjectFilterKey,
 } from "@/features/subject-tools/registry";
+import { SubjectToolWorkspaceModal } from "@/features/subject-tools/SubjectToolWorkspaceModal";
 import type { SubjectToolId, SubjectToolPlugin } from "@/features/subject-tools/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -173,12 +174,6 @@ export interface TeacherClassroomToolkitProps {
   onLaunchSubjectTool?: (toolId: SubjectToolId) => void;
 }
 
-const LazySubjectToolHost = lazy(() =>
-  import("@/features/subject-tools/SubjectToolHost").then((m) => ({
-    default: m.SubjectToolHost,
-  })),
-);
-
 export function TeacherClassroomToolkit({
   classes,
   selectedClassId,
@@ -234,6 +229,7 @@ export function TeacherClassroomToolkit({
     onLaunchSubjectTool ? null : (initialSubjectToolId ?? null),
   );
   const [otherToolsExpanded, setOtherToolsExpanded] = useState(false);
+  const [subjectToolFilter, setSubjectToolFilter] = useState<SubjectFilterKey>("all");
 
   const handleOpenSubjectTool = useCallback(
     (toolId: SubjectToolId) => {
@@ -266,9 +262,9 @@ export function TeacherClassroomToolkit({
     [partitionedSubjectTools.matched, partitionedSubjectTools.others],
   );
 
-  const activeSubjectPlugin = useMemo(
-    () => allTeacherTools.find((p) => p.id === internalSubjectToolId) ?? null,
-    [allTeacherTools, internalSubjectToolId],
+  const filteredTeacherTools = useMemo(
+    () => filterSubjectToolPluginsByTag(allTeacherTools, subjectToolFilter),
+    [allTeacherTools, subjectToolFilter],
   );
 
   const renderSubjectToolButton = (plugin: SubjectToolPlugin, pinned: boolean) => {
@@ -1267,7 +1263,7 @@ export function TeacherClassroomToolkit({
                   )
                 : tn(
                     "toolkit.subjectToolsDefaultDesc",
-                    "站内原生交互式元素周期表、函数绘图与科学计算器、动态几何尺规画板与直流电路实验台，零外部跳转。",
+                    "覆盖数理化生地 10 款站内原生互动教具（函数绘图、2D/3D 几何、电路/力学/光波/电磁热力学、周期表/化学仿真、生物与地理天文），零外部跳转。",
                   )}
             </p>
           </div>
@@ -1278,156 +1274,118 @@ export function TeacherClassroomToolkit({
           ) : null}
         </div>
 
-        {partitionedSubjectTools.matched.length > 0 ? (
+        {/* 按学科标签快速筛选全部 10 款原生教具（隐藏滚动条保留横向滚动） */}
+        <div
+          className="flex items-center gap-1 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          role="tablist"
+          aria-label={tn("toolkit.switchToolAria", "切换学科教具")}
+          data-testid="toolkit-subject-filter-bar"
+        >
+          {SUBJECT_FILTER_TABS.map((tab) => {
+            const tabKey = tab.key;
+            const count =
+              tabKey === "all"
+                ? allTeacherTools.length
+                : allTeacherTools.filter((p) => p.subjects.includes(tabKey)).length;
+            const active = subjectToolFilter === tab.key;
+            return (
+              <Button
+                key={tab.key}
+                type="button"
+                size="sm"
+                role="tab"
+                aria-selected={active}
+                variant={active ? "secondary" : "ghost"}
+                data-testid={`toolkit-subject-filter-${tab.key}`}
+                className="h-7 shrink-0 gap-1 px-2.5 text-xs"
+                onClick={() => setSubjectToolFilter(tab.key)}
+              >
+                <span>{tab.label}</span>
+                <span className="tabular-nums text-ink-muted">{count}</span>
+              </Button>
+            );
+          })}
+        </div>
+
+        {subjectToolFilter !== "all" ? (
           <div
             className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
-            data-testid="toolkit-subject-tools-matched"
+            data-testid="toolkit-subject-tools-filtered"
           >
-            {partitionedSubjectTools.matched.map((plugin) =>
-              renderSubjectToolButton(plugin, Boolean(partitionedSubjectTools.normalizedSubject)),
+            {filteredTeacherTools.map((plugin) =>
+              renderSubjectToolButton(
+                plugin,
+                Boolean(
+                  partitionedSubjectTools.normalizedSubject &&
+                    plugin.subjects.includes(partitionedSubjectTools.normalizedSubject),
+                ),
+              ),
             )}
           </div>
         ) : (
-          <p className="rounded-sm border border-dashed border-line-soft bg-paper-shade/40 px-3 py-2 text-xs text-ink-muted">
-            {tn("toolkit.noMatchedTools", "当前学科暂无专属置顶教具，可展开下方其他学科教具一键打开。")}
-          </p>
-        )}
-
-        {partitionedSubjectTools.others.length > 0 ? (
-          <Collapsible open={otherToolsExpanded} onOpenChange={setOtherToolsExpanded}>
-            <CollapsibleTrigger asChild>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                data-testid="toolkit-other-subject-tools-toggle"
-                className="h-7 w-full justify-between px-2 text-xs text-ink-muted"
+          <>
+            {partitionedSubjectTools.matched.length > 0 ? (
+              <div
+                className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
+                data-testid="toolkit-subject-tools-matched"
               >
-                <span>
-                  {tn("toolkit.otherTools", "其他学科教具（{count} 款）", {
-                    count: partitionedSubjectTools.others.length,
-                  })}
-                </span>
-                {otherToolsExpanded ? (
-                  <ChevronDown className="size-3.5" />
-                ) : (
-                  <ChevronRight className="size-3.5" />
+                {partitionedSubjectTools.matched.map((plugin) =>
+                  renderSubjectToolButton(plugin, Boolean(partitionedSubjectTools.normalizedSubject)),
                 )}
-              </Button>
-            </CollapsibleTrigger>
-            <CollapsibleContent
-              className="mt-2 grid grid-cols-1 gap-2.5 sm:grid-cols-2"
-              data-testid="toolkit-subject-tools-others"
-            >
-              {partitionedSubjectTools.others.map((plugin) =>
-                renderSubjectToolButton(plugin, false),
-              )}
-            </CollapsibleContent>
-          </Collapsible>
-        ) : null}
+              </div>
+            ) : (
+              <p className="rounded-sm border border-dashed border-line-soft bg-paper-shade/40 px-3 py-2 text-xs text-ink-muted">
+                {tn("toolkit.noMatchedTools", "当前学科暂无专属置顶教具，可展开下方其他学科教具一键打开。")}
+              </p>
+            )}
+
+            {partitionedSubjectTools.others.length > 0 ? (
+              <Collapsible open={otherToolsExpanded} onOpenChange={setOtherToolsExpanded}>
+                <CollapsibleTrigger asChild>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    data-testid="toolkit-other-subject-tools-toggle"
+                    className="h-7 w-full justify-between px-2 text-xs text-ink-muted"
+                  >
+                    <span>
+                      {tn("toolkit.otherTools", "其他学科教具（{count} 款）", {
+                        count: partitionedSubjectTools.others.length,
+                      })}
+                    </span>
+                    {otherToolsExpanded ? (
+                      <ChevronDown className="size-3.5" />
+                    ) : (
+                      <ChevronRight className="size-3.5" />
+                    )}
+                  </Button>
+                </CollapsibleTrigger>
+                <CollapsibleContent
+                  className="mt-2 grid grid-cols-1 gap-2.5 sm:grid-cols-2"
+                  data-testid="toolkit-subject-tools-others"
+                >
+                  {partitionedSubjectTools.others.map((plugin) =>
+                    renderSubjectToolButton(plugin, false),
+                  )}
+                </CollapsibleContent>
+              </Collapsible>
+            ) : null}
+          </>
+        )}
       </Paper>
 
       {/* 站内原生学科教具宽居中演示工作台 */}
       {!onLaunchSubjectTool ? (
-        <SubjectToolWorkbenchDialog
-          activeSubjectToolId={internalSubjectToolId}
-          onChangeSubjectToolId={setInternalSubjectToolId}
-          allTeacherTools={allTeacherTools}
-          activeSubjectPlugin={activeSubjectPlugin}
+        <SubjectToolWorkspaceModal
+          activeToolId={internalSubjectToolId}
+          onSelectToolId={setInternalSubjectToolId}
+          role="teacher"
           subject={activeClass?.subject}
+          testId="teacher-subject-tool-workbench-dialog"
         />
       ) : null}
     </div>
-  );
-}
-
-function SubjectToolWorkbenchDialog({
-  activeSubjectToolId,
-  onChangeSubjectToolId,
-  allTeacherTools,
-  activeSubjectPlugin,
-  subject,
-}: {
-  activeSubjectToolId: SubjectToolId | null;
-  onChangeSubjectToolId: (toolId: SubjectToolId | null) => void;
-  allTeacherTools: SubjectToolPlugin[];
-  activeSubjectPlugin: SubjectToolPlugin | null;
-  subject?: string;
-}) {
-  const { tn } = useI18nNamespace("teacher");
-  return (
-    <Dialog
-      open={activeSubjectToolId !== null}
-      onOpenChange={(open) => {
-        if (!open) onChangeSubjectToolId(null);
-      }}
-    >
-      <DialogContent
-        data-testid="teacher-subject-tool-workbench-dialog"
-        data-layout-mode="workspace"
-        className="flex h-[92vh] max-h-[92vh] w-full max-w-[min(96vw,1320px)] flex-col gap-3 overflow-hidden p-5 sm:max-w-[min(96vw,1320px)]"
-      >
-        <DialogHeader className="shrink-0 space-y-1 pr-8 text-left">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <DialogTitle className="font-hand text-xl font-bold text-ink">
-              {activeSubjectPlugin?.name ?? tn("toolkit.workbenchDefaultTitle", "学科互动教具演示工作台")}
-            </DialogTitle>
-            <div
-              className="flex flex-wrap items-center gap-1"
-              role="group"
-              aria-label={tn("toolkit.switchToolAria", "切换学科教具")}
-            >
-              {allTeacherTools.map((plugin) => (
-                <Button
-                  key={plugin.id}
-                  type="button"
-                  size="sm"
-                  variant={activeSubjectToolId === plugin.id ? "secondary" : "outline"}
-                  data-testid={`workbench-switch-tool-${plugin.id}`}
-                  className="h-7 px-2 text-xs"
-                  onClick={() => onChangeSubjectToolId(plugin.id)}
-                >
-                  {plugin.name.split("与")[0]}
-                </Button>
-              ))}
-            </div>
-          </div>
-          <DialogDescription className="text-xs text-ink-muted">
-            {activeSubjectPlugin?.description ??
-              tn(
-                "toolkit.workbenchDefaultDesc",
-                "站内原生交互式学科教学演示工作台，支持课堂全屏推演与实时度量。",
-              )}
-          </DialogDescription>
-        </DialogHeader>
-
-        <ScrollCueContainer
-          direction="vertical"
-          showScrollButtons={false}
-          className="min-h-0 flex-1"
-          viewportClassName="h-full pr-1 pb-2"
-        >
-          {activeSubjectToolId ? (
-            <Suspense
-              fallback={
-                <div className="flex min-h-64 flex-col items-center justify-center gap-2 rounded-sm border border-dashed border-line-soft bg-paper-shade/40 p-8 text-xs text-ink-muted">
-                  <Loader2 className="size-5 animate-spin text-ink-you motion-reduce:animate-none" />
-                  <span>{tn("toolkit.loadingTool", "正在按需加载学科教具工作台...")}</span>
-                </div>
-              }
-            >
-              <LazySubjectToolHost
-                key={activeSubjectToolId}
-                toolId={activeSubjectToolId}
-                subject={subject}
-                mode="interactive"
-                showHeader={false}
-              />
-            </Suspense>
-          ) : null}
-        </ScrollCueContainer>
-      </DialogContent>
-    </Dialog>
   );
 }
 
@@ -1492,21 +1450,6 @@ export function TeacherClassroomToolkitSheet({
     [classes, selectedClassId],
   );
 
-  const partitionedSubjectTools = useMemo(
-    () => partitionSubjectToolPluginsBySubject(activeClass?.subject, "teacher"),
-    [activeClass?.subject],
-  );
-
-  const allTeacherTools = useMemo(
-    () => [...partitionedSubjectTools.matched, ...partitionedSubjectTools.others],
-    [partitionedSubjectTools.matched, partitionedSubjectTools.others],
-  );
-
-  const activeSubjectPlugin = useMemo(
-    () => allTeacherTools.find((p) => p.id === activeSubjectToolId) ?? null,
-    [allTeacherTools, activeSubjectToolId],
-  );
-
   return (
     <>
       <Dialog open={open && activeSubjectToolId === null} onOpenChange={onOpenChange}>
@@ -1541,12 +1484,12 @@ export function TeacherClassroomToolkitSheet({
         </DialogContent>
       </Dialog>
 
-      <SubjectToolWorkbenchDialog
-        activeSubjectToolId={activeSubjectToolId}
-        onChangeSubjectToolId={setActiveSubjectToolId}
-        allTeacherTools={allTeacherTools}
-        activeSubjectPlugin={activeSubjectPlugin}
+      <SubjectToolWorkspaceModal
+        activeToolId={activeSubjectToolId}
+        onSelectToolId={setActiveSubjectToolId}
+        role="teacher"
         subject={activeClass?.subject}
+        testId="teacher-subject-tool-workbench-dialog"
       />
     </>
   );

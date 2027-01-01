@@ -260,7 +260,7 @@ func sanitizeSubjectToolStateTexts(state map[string]any, guardCtx *subjectToolSt
 }
 
 func sanitizeSubjectToolStateValue(key string, v any, guardCtx *subjectToolStateGuardCtx) (any, bool) {
-	if key == "functions" {
+	if key == "functions" || key == "curves" {
 		return sanitizeGeometryFunctionsList(v, guardCtx)
 	}
 	switch val := v.(type) {

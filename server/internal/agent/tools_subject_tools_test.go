@@ -213,3 +213,26 @@ func TestRenderSubjectTool_PersistsGuardrailAuditEventWithoutSessionFK(t *testin
 		t.Fatalf("期望教师调用不新增学生护栏审计事件，before=%d after=%d", eventCount, afterTeacherEvents)
 	}
 }
+
+func TestRenderSubjectTool_AllTenToolsSupported(t *testing.T) {
+	reg := NewDefaultToolRegistry()
+	teacher := &auth.AuthUser{ID: "t-all-10", Role: "teacher", SchoolID: "sch-1"}
+	allIDs := subjecttool.AllowedToolIDs()
+	if len(allIDs) != 10 {
+		t.Fatalf("期望白名单包含 10 款学科教具，实际=%d", len(allIDs))
+	}
+	for _, toolID := range allIDs {
+		res := reg.Execute(context.Background(), ToolNameRenderSubjectTool, map[string]any{
+			"tool_id": toolID,
+		}, ToolExecuteOptions{User: teacher})
+		if !res.OK || res.Card.UIComponent != UIComponentSubjectTool {
+			t.Fatalf("教具 %q 调用失败: %+v", toolID, res)
+		}
+		if res.Card.UIPayload["toolId"] != toolID {
+			t.Fatalf("教具 %q 返回 toolId 不匹配: %+v", toolID, res.Card.UIPayload)
+		}
+		if len(res.Card.FollowUpChips) == 0 {
+			t.Fatalf("教具 %q 缺少配套追问胶囊", toolID)
+		}
+	}
+}
