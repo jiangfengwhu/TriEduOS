@@ -405,7 +405,27 @@ func (s *AIService) PrepareInlinePolish(ctx context.Context, authUser *auth.Auth
 			fmt.Sprintf("Unsupported inline polish language/locale: %q (allowed: zh, en)", strings.TrimSpace(req.Language+req.Locale)),
 		)
 	}
-	safeCustomInstruction, err := ValidateInlinePolishCustomInstruction(action, req.CustomInstruction)
+	role, _ := ResolveAuthoritativeChatRole(authUser, "")
+	if err := ValidateInlinePolishAccess(role, scenario, action); err != nil {
+		return nil, err
+	}
+
+	userID := ""
+	schoolID := ""
+	if authUser != nil {
+		userID = strings.TrimSpace(authUser.ID)
+		schoolID = strings.TrimSpace(authUser.SchoolID)
+	}
+	safeCustomInstruction, err := ValidateInlinePolishCustomInstructionForRole(
+		ctx,
+		role,
+		action,
+		req.CustomInstruction,
+		locale,
+		userID,
+		schoolID,
+		s.recordGuardrailEvent,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -417,11 +437,6 @@ func (s *AIService) PrepareInlinePolish(ctx context.Context, authUser *auth.Auth
 		} else if action != InlinePolishActionCustom {
 			return nil, apierror.BadRequest("INVALID_INLINE_POLISH_TEXT", "text must be a non-empty string")
 		}
-	}
-
-	role, _ := ResolveAuthoritativeChatRole(authUser, "")
-	if err := ValidateInlinePolishRoleScenario(role, scenario); err != nil {
-		return nil, err
 	}
 
 	limits := GetInlinePolishScenarioLimits(scenario)
