@@ -1943,6 +1943,11 @@ func (r *Registry) ChatWithToolsStream(
 	}
 
 	for step := 1; step <= maxSteps; step++ {
+		if req.BeforeStepHook != nil {
+			if injected := req.BeforeStepHook(ctx, step); len(injected) > 0 {
+				conv = append(conv, injected...)
+			}
+		}
 		stepReq := req
 		stepReq.SessionID = sessionID
 		stepReq.Messages = conv
@@ -2092,6 +2097,11 @@ func (r *Registry) ChatWithToolsStream(
 
 	// After reaching maxSteps with tool results, attempt a final streaming summary turn without tools.
 	if len(trace) > 0 && ctx.Err() == nil {
+		if req.BeforeStepHook != nil {
+			if injected := req.BeforeStepHook(ctx, maxSteps+1); len(injected) > 0 {
+				conv = append(conv, injected...)
+			}
+		}
 		summaryReq := req
 		summaryReq.SessionID = sessionID
 		summaryReq.Messages = conv

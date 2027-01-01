@@ -4003,6 +4003,64 @@ export interface AgentRunDetailResponse {
   lastSeq: number;
 }
 
+export interface AgentRunSteeredEvent {
+  steerId: string;
+  runId: string;
+  message: string;
+  step?: number;
+  injectedAt: string;
+}
+
+export interface AgentSteerRunRequest {
+  message: string;
+}
+
+export interface AgentSteerRunResponse {
+  runId: string;
+  sessionId?: string;
+  steerId?: string;
+  status: "buffered" | "terminal";
+  runStatus: string;
+  message?: string;
+  bufferedCount?: number;
+}
+
+export interface AgentSessionQueueItem {
+  id: string;
+  sessionId: string;
+  message: string;
+  attachments?: ChatImageAttachmentPayload[];
+  attachmentCount?: number;
+  locale?: Locale;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgentSessionQueueDispatchedRun {
+  itemId: string;
+  run: AgentRunItem;
+  dispatchedAt: string;
+}
+
+export interface AgentSessionQueueResponse {
+  sessionId: string;
+  maxSize: number;
+  items: AgentSessionQueueItem[];
+  dispatchedRun?: AgentSessionQueueDispatchedRun;
+}
+
+export interface EnqueueAgentSessionMessageRequest extends AIRequestProviderConfig {
+  studentId?: string | null;
+  message: string;
+  imageDataUrl?: string;
+  attachments?: ChatImageAttachmentPayload[];
+  locale?: Locale;
+  allowFallback?: boolean;
+  maxSteps?: number;
+  timeoutSeconds?: number;
+  agentContext?: AgentContextPayload;
+}
+
 export interface AgentSessionDetailResponse {
   session: AgentSessionItem;
   runs: AgentRunItem[];

@@ -234,6 +234,9 @@ type ChatRequest struct {
 	JSONSchema     map[string]any       `json:"jsonSchema,omitempty"`
 	MaxSteps       int                  `json:"maxSteps,omitempty"`
 	ToolLoopConfig *MultiStepConfig     `json:"toolLoopConfig,omitempty"`
+	// BeforeStepHook is an optional server-internal callback invoked at the start of each
+	// reasoning step (and before the final summary turn) to inject mid-run steering messages.
+	BeforeStepHook func(ctx context.Context, step int) []Message `json:"-"`
 }
 
 type UsageMetrics struct {
