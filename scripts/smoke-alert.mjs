@@ -17,6 +17,7 @@ export function parseAlertCliArgs(argv = [], env = {}) {
   const opts = {
     status: "failure",
     source: "live-smoke-monitor",
+    stage: "smoke",
     label: "incident/live-smoke",
     title: "",
     reportPath: "",
@@ -43,6 +44,9 @@ export function parseAlertCliArgs(argv = [], env = {}) {
       i += 1;
     } else if (arg === "--source" && next) {
       opts.source = next;
+      i += 1;
+    } else if (arg === "--stage" && next) {
+      opts.stage = next.trim().toLowerCase() || "smoke";
       i += 1;
     } else if (arg === "--label" && next) {
       opts.label = next;
@@ -82,8 +86,17 @@ export function loadSmokeReport(reportPath) {
   }
 }
 
-export function summarizeSmokeReport(report) {
+export function summarizeSmokeReport(report, stage = "smoke") {
+  const normalizedStage = String(stage || "smoke").trim().toLowerCase() || "smoke";
   if (!report || typeof report !== "object") {
+    let summaryLine = "未找到冒烟 JSON 报告（可能在前置凭据校验、部署切换或网络阶段失败）。";
+    if (normalizedStage === "build") {
+      summaryLine =
+        "生产构建或 PostgreSQL 16 集成测试阶段失败，部署已阻断（尚未进入冒烟验收阶段），请优先查看 Actions 构建与测试日志。";
+    } else if (normalizedStage === "deploy") {
+      summaryLine =
+        "裸机部署同步、服务重启或安全响应头/版本核验阶段失败（尚未进入冒烟验收阶段），请优先排查物理机部署与健康检查日志。";
+    }
     return {
       hasReport: false,
       baseUrl: null,
@@ -92,7 +105,7 @@ export function summarizeSmokeReport(report) {
       runtimeFailed: 0,
       runtimePassRate: 0,
       failedEntries: [],
-      summaryLine: "未找到冒烟 JSON 报告（可能在前置凭据校验、部署切换或网络阶段失败）。",
+      summaryLine,
     };
   }
 
@@ -164,23 +177,47 @@ export function buildAlertContent(opts, reportSummary) {
   const targetUrl = reportSummary.baseUrl || opts.baseUrl || "https://eduos.297782.xyz";
   const isRecovered = opts.status === "recovered";
   const isDeploy = opts.source === "deploy-baremetal";
+  const stage = String(opts.stage || "smoke").trim().toLowerCase() || "smoke";
   const isReverifyFailed = opts.rollbackStatus === "reverify-failed";
   const shortSha = opts.sha ? opts.sha.slice(0, 12) : "";
 
-  const defaultTitle = isDeploy
-    ? isReverifyFailed
-      ? "[P0 告警] TriEduOS 生产自动回滚后复验失败，需立即人工介入"
-      : "[告警] TriEduOS 生产发布后可用性冒烟失败并触发自动回滚"
-    : "[告警] TriEduOS 每小时线上可用性巡检异常";
+  const defaultTitle =
+    stage === "build"
+      ? isRecovered
+        ? "[恢复] TriEduOS 生产构建与 PG16 集成测试已恢复绿灯"
+        : "[P0 告警] TriEduOS 生产构建或 PG16 集成测试失败，部署已阻断"
+      : stage === "deploy"
+        ? isRecovered
+          ? "[恢复] TriEduOS 裸机生产部署流程已恢复正常"
+          : "[告警] TriEduOS 裸机生产部署流程异常失败（前置或切换阶段）"
+        : isDeploy
+          ? isReverifyFailed
+            ? "[P0 告警] TriEduOS 生产自动回滚后复验失败，需立即人工介入"
+            : "[告警] TriEduOS 生产发布后可用性冒烟失败并触发自动回滚"
+          : "[告警] TriEduOS 每小时线上可用性巡检异常";
 
   const title = opts.title || defaultTitle;
-  const severity = isRecovered ? "info" : isReverifyFailed ? "critical" : "high";
+  const severity = isRecovered ? "info" : isReverifyFailed || stage === "build" ? "critical" : "high";
+
+  const effectiveSummaryLine =
+    isRecovered && !reportSummary.hasReport && stage === "build"
+      ? "生产构建与 PG16 集成测试已恢复绿灯。"
+      : isRecovered && !reportSummary.hasReport && stage === "deploy"
+        ? "裸机生产部署切换与核验门禁已恢复通过。"
+        : reportSummary.summaryLine;
 
   const lines = [];
   if (isRecovered) {
-    lines.push(`## ✅ 线上可用性巡检已恢复正常`);
+    const recoveredHeading =
+      stage === "build"
+        ? "## ✅ 生产构建与 PG16 集成测试已恢复正常"
+        : stage === "deploy"
+          ? "## ✅ 裸机生产部署流程已恢复正常"
+          : "## ✅ 线上可用性巡检已恢复正常";
+    lines.push(recoveredHeading);
     lines.push("");
     lines.push(`- **来源工作流**：${opts.workflowName || opts.source}`);
+    lines.push(`- **触发阶段**：\`${stage}\``);
     lines.push(`- **目标域名**：\`${targetUrl}\``);
     if (opts.runNumber || opts.runId) {
       lines.push(
@@ -188,13 +225,28 @@ export function buildAlertContent(opts, reportSummary) {
       );
     }
     if (shortSha) lines.push(`- **提交版本**：\`${shortSha}\``);
-    lines.push(`- **校验摘要**：${reportSummary.summaryLine}`);
+    lines.push(`- **校验摘要**：${effectiveSummaryLine}`);
     lines.push("");
-    lines.push("系统已确认线上可用性门禁恢复通过，自动关闭本告警 Issue。");
+    lines.push(
+      stage === "build"
+        ? "系统已确认生产构建与集成测试恢复通过，自动关闭本告警 Issue。"
+        : stage === "deploy"
+          ? "系统已确认裸机生产部署恢复通过，自动关闭本告警 Issue。"
+          : "系统已确认线上可用性门禁恢复通过，自动关闭本告警 Issue。",
+    );
   } else {
-    lines.push(isReverifyFailed ? "## 🚨 生产自动回滚复验失败（高危）" : "## ❌ 线上可用性门禁失败告警");
+    const failureHeading =
+      stage === "build"
+        ? "## ❌ 生产构建与集成测试失败告警"
+        : stage === "deploy"
+          ? "## ❌ 裸机生产部署阶段失败告警"
+          : isReverifyFailed
+            ? "## 🚨 生产自动回滚复验失败（高危）"
+            : "## ❌ 线上可用性门禁失败告警";
+    lines.push(failureHeading);
     lines.push("");
     lines.push(`- **来源工作流**：${opts.workflowName || opts.source}`);
+    lines.push(`- **触发阶段**：\`${stage}\``);
     lines.push(`- **目标域名**：\`${targetUrl}\``);
     if (opts.runNumber || opts.runId) {
       lines.push(
@@ -213,7 +265,7 @@ export function buildAlertContent(opts, reportSummary) {
     if (opts.artifacts.length > 0) {
       lines.push(`- **排查工件**：${opts.artifacts.map((a) => `\`${a}\``).join("、")}`);
     }
-    lines.push(`- **失败摘要**：${reportSummary.summaryLine}`);
+    lines.push(`- **失败摘要**：${effectiveSummaryLine}`);
 
     if (reportSummary.failedEntries.length > 0) {
       lines.push("", "### 失败入口明细");
@@ -226,11 +278,12 @@ export function buildAlertContent(opts, reportSummary) {
   const markdown = `${lines.join("\n")}\n`;
   const plainText = [
     isRecovered ? `✅ [恢复] ${title}` : `❌ ${title}`,
+    `阶段：${stage}`,
     `目标：${targetUrl}`,
     opts.runNumber ? `运行编号：#${opts.runNumber}` : null,
     runUrl ? `运行链接：${runUrl}` : null,
     opts.artifacts.length > 0 ? `工件：${opts.artifacts.join(", ")}` : null,
-    `摘要：${reportSummary.summaryLine}`,
+    `摘要：${effectiveSummaryLine}`,
   ]
     .filter(Boolean)
     .join("\n");
@@ -239,6 +292,7 @@ export function buildAlertContent(opts, reportSummary) {
     event: isRecovered ? "smoke_recovered" : "smoke_alert",
     severity,
     source: opts.source,
+    stage,
     status: opts.status,
     title,
     text: plainText,
@@ -249,7 +303,7 @@ export function buildAlertContent(opts, reportSummary) {
     sha: shortSha || null,
     rollbackStatus: opts.rollbackStatus || null,
     artifacts: opts.artifacts,
-    summary: reportSummary.summaryLine,
+    summary: effectiveSummaryLine,
     runtimeTotal: reportSummary.runtimeTotal,
     runtimePassed: reportSummary.runtimePassed,
     runtimeFailed: reportSummary.runtimeFailed,
@@ -286,7 +340,7 @@ async function githubRequest(fetchImpl, opts, path, init = {}) {
 export async function dispatchSmokeAlert(opts, deps = {}) {
   const fetchImpl = deps.fetchImpl || globalThis.fetch;
   const report = deps.report !== undefined ? deps.report : loadSmokeReport(opts.reportPath);
-  const reportSummary = summarizeSmokeReport(report);
+  const reportSummary = summarizeSmokeReport(report, opts.stage);
   const { title, markdown, webhookPayload } = buildAlertContent(opts, reportSummary);
 
   const outcome = {

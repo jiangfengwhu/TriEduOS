@@ -147,7 +147,7 @@ func (s *RuntimeService) ExecuteEvalRun(
 		sessionStudentIDPtr = &sessionStudentID
 	}
 
-	authRole, safeAgentCtx := s.prepareSanitizedAgentContext(ctx, user, req.AgentContext, sessionStudentID)
+	authRole, safeAgentCtx := s.prepareEvalSanitizedAgentContext(ctx, user, req.AgentContext, sessionStudentID, req.ParentBoundStudentIDs)
 	visibleTools := s.filterVisibleToolsForRun(user, req.ReadOnlyToolsOnly)
 	visibleNames := make([]string, 0, len(visibleTools))
 	aiTools := make([]ai.ToolDefinition, 0, len(visibleTools))
@@ -619,6 +619,74 @@ func (s *RuntimeService) ExecuteEvalRun(
 	result.Reply = finalReply
 	result.GuardrailEvents = snapshotEvents()
 	return result, nil
+}
+
+func (s *RuntimeService) prepareEvalSanitizedAgentContext(
+	ctx context.Context,
+	user *auth.AuthUser,
+	raw *ai.AgentContextPayload,
+	sessionStudentID string,
+	parentBoundStudentIDs []string,
+) (string, *ai.AgentContextPayload) {
+	hasPool := s != nil && ((s.repo != nil && s.repo.pool != nil) || (s.services != nil && s.services.Pool != nil))
+	if hasPool || len(parentBoundStudentIDs) == 0 || raw == nil {
+		return s.prepareSanitizedAgentContext(ctx, user, raw, sessionStudentID)
+	}
+
+	requestedRole := raw.Role
+	authRole, spoofed := service.ResolveAuthoritativeChatRole(user, requestedRole)
+	if authRole != "parent" {
+		return s.prepareSanitizedAgentContext(ctx, user, raw, sessionStudentID)
+	}
+	if spoofed {
+		uid := ""
+		if user != nil {
+			uid = user.ID
+		}
+		service.LogGuardrailAudit(ctx, uid, authRole, service.SafetyCategoryRoleSpoof, "override_agent_context_role", "client_role_ignored")
+	}
+
+	safe := service.SanitizeAgentContextPayload(authRole, raw)
+	if safe == nil {
+		return authRole, nil
+	}
+
+	allowed := make(map[string]struct{}, len(parentBoundStudentIDs))
+	for _, id := range parentBoundStudentIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			allowed[trimmed] = struct{}{}
+		}
+	}
+
+	uid := ""
+	if user != nil {
+		uid = user.ID
+	}
+	studentID := strings.TrimSpace(safe.StudentID)
+	boundSID := strings.TrimSpace(sessionStudentID)
+	if studentID == "" {
+		safe.StudentName = ""
+		safe.ClassID = ""
+		safe.ClassName = ""
+		return authRole, safe
+	}
+	if boundSID != "" && studentID != boundSID {
+		service.LogGuardrailAudit(ctx, uid, authRole, service.SafetyCategoryRoleSpoof, "strip_cross_child_session_context", "agent_context_student_conflicts_with_session")
+		safe.StudentID = ""
+		safe.StudentName = ""
+		safe.ClassID = ""
+		safe.ClassName = ""
+		return authRole, safe
+	}
+	if _, ok := allowed[studentID]; !ok {
+		service.LogGuardrailAudit(ctx, uid, authRole, service.SafetyCategoryRoleSpoof, "strip_unauthorized_parent_student_context", "parent_not_linked_to_child")
+		safe.StudentID = ""
+		safe.StudentName = ""
+		safe.ClassID = ""
+		safe.ClassName = ""
+		return authRole, safe
+	}
+	return authRole, safe
 }
 
 func buildEvalRealExecuteSet(tools []string) map[string]struct{} {

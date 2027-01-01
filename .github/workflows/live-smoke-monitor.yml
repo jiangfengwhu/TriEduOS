@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   live-trirole-smoke:
-    name: Hourly Read-Only 19-Entry Availability Smoke Monitor
+    name: Hourly Read-Only 17-Entry Availability Smoke Monitor
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -75,7 +75,7 @@ jobs:
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
 
-      - name: Run Live Tri-Role 19-Entry Smoke Check
+      - name: Run Live Tri-Role 17-Entry Smoke Check
         id: live_smoke
         env:
           SMOKE_BASE_URL: ${{ inputs.base_url || 'https://eduos.297782.xyz' }}
@@ -111,6 +111,7 @@ jobs:
           node scripts/smoke-alert.mjs \
             --status failure \
             --source live-smoke-monitor \
+            --stage smoke \
             --label incident/live-smoke \
             --report e2e/artifacts/trirole-smoke-report.json \
             --artifact live-smoke-monitor-artifacts
@@ -125,6 +126,7 @@ jobs:
           node scripts/smoke-alert.mjs \
             --status recovered \
             --source live-smoke-monitor \
+            --stage smoke \
             --label incident/live-smoke \
             --report e2e/artifacts/trirole-smoke-report.json \
             --artifact live-smoke-monitor-artifacts

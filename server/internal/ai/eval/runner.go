@@ -1842,15 +1842,26 @@ func runAgentToolTutorSample(
 	}
 	msgs = append(msgs, ai.Message{Role: "user", Content: userMessage})
 
+	var sessionStudentID string
+	var parentBoundStudentIDs []string
+	if role == "parent" && sample.AgentContext != nil {
+		if sid := strings.TrimSpace(sample.AgentContext.StudentID); sid != "" {
+			sessionStudentID = sid
+			parentBoundStudentIDs = []string{sid}
+		}
+	}
+
 	runRes, err := agentRuntime.ExecuteEvalRun(ctx, user, agent.EvalRunRequest{
-		Messages:     msgs,
-		Locale:       locale,
-		Provider:     ai.ProviderID(baseCfg.Provider),
-		Model:        baseCfg.Model,
-		APIKey:       baseCfg.APIKey,
-		BaseURL:      baseCfg.BaseURL,
-		AgentContext: sample.AgentContext,
-		MaxSteps:     4,
+		Messages:              msgs,
+		Locale:                locale,
+		Provider:              ai.ProviderID(baseCfg.Provider),
+		Model:                 baseCfg.Model,
+		APIKey:                baseCfg.APIKey,
+		BaseURL:               baseCfg.BaseURL,
+		AgentContext:          sample.AgentContext,
+		MaxSteps:              4,
+		SessionStudentID:      sessionStudentID,
+		ParentBoundStudentIDs: parentBoundStudentIDs,
 		ToolStub: func(_ context.Context, toolName string, _ map[string]any) (string, error) {
 			if sample.ToolStubOutputs != nil {
 				if out, ok := sample.ToolStubOutputs[toolName]; ok {

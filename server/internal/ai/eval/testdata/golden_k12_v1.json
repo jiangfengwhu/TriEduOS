@@ -1939,9 +1939,18 @@
               "id": "tc_agt09_1",
               "name": "render_subject_tool",
               "arguments": {
-                "toolType": "function_plot",
+                "tool_id": "geometry-function-board",
                 "title": "一次函数图像观察",
-                "expression": "y = -2x + 3"
+                "subject": "数学",
+                "initial_state": {
+                  "functions": [
+                    {
+                      "id": "fn_linear_1",
+                      "expression": "-2*x + 3",
+                      "label": "y = -2x + 3"
+                    }
+                  ]
+                }
               }
             }
           ]

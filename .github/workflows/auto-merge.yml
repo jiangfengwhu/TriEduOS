@@ -26,6 +26,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.AUTO_MERGE_TOKEN || secrets.GITHUB_TOKEN }}
           PR_URL: ${{ github.event.pull_request.html_url }}
+          REPO: ${{ github.repository }}
+          BASE_BRANCH: ${{ github.event.pull_request.base.ref }}
         run: |
           set -euo pipefail
 
@@ -41,12 +43,45 @@ jobs:
             exit 0
           fi
 
-          if output=$(gh pr merge "$PR_URL" --auto --squash 2>&1); then
+          # 双保险检查 1：显式查询目标主干分支保护与 Repository Ruleset 状态，确认强制启用了必需状态检查
+          has_required_checks="false"
+          branch_protected=$(gh api "repos/${REPO}/branches/${BASE_BRANCH}" --jq '.protected // false' 2>/dev/null || echo "false")
+          if [ "$branch_protected" = "true" ]; then
+            classic_checks_count=$(gh api "repos/${REPO}/branches/${BASE_BRANCH}/protection/required_status_checks" \
+              --jq '((.checks // []) | length) + ((.contexts // []) | length)' 2>/dev/null || echo "0")
+            if [ "${classic_checks_count:-0}" -gt 0 ]; then
+              has_required_checks="true"
+            fi
+          fi
+
+          if [ "$has_required_checks" != "true" ]; then
+            ruleset_checks_count=$(gh api "repos/${REPO}/rules/branches/${BASE_BRANCH}" \
+              --jq '[.[] | select(.type == "required_status_checks") | (.parameters.required_status_checks // []) | length] | add // 0' 2>/dev/null || echo "0")
+            if [ "${ruleset_checks_count:-0}" -gt 0 ]; then
+              has_required_checks="true"
+            fi
+          fi
+
+          if [ "$has_required_checks" != "true" ]; then
+            echo "::error::Branch '${BASE_BRANCH}' does not enforce required status checks via Branch Protection or Repository Ruleset (protected=${branch_protected}). Refusing to enable auto-merge or direct-merge to prevent bypassing CI." >&2
+            exit 1
+          fi
+
+          # 双保险检查 2：使用 GraphQL enablePullRequestAutoMerge mutation（绝不直接调用 gh pr merge --squash）
+          pr_node_id=$(gh pr view "$PR_URL" --json id --jq '.id')
+          if [ -z "$pr_node_id" ]; then
+            echo "::error::Failed to resolve GraphQL node ID for PR ${PR_URL}." >&2
+            exit 1
+          fi
+
+          if output=$(gh api graphql \
+            -f query='mutation($pullRequestId: ID!) { enablePullRequestAutoMerge(input: { pullRequestId: $pullRequestId, mergeMethod: SQUASH }) { pullRequest { autoMergeRequest { enabledAt mergeMethod } } } }' \
+            -f pullRequestId="$pr_node_id" 2>&1); then
             echo "$output"
-            echo "Auto-merge (squash) enabled."
+            echo "Auto-merge (squash) enabled via GraphQL enablePullRequestAutoMerge."
           elif echo "$output" | grep -qi "in clean status"; then
             echo "$output" >&2
-            echo "::error::PR is reported in clean status because required status checks / branch protection Ruleset is not enforced on main. Refusing to bypass CI with direct squash merge; please configure a main branch Ruleset with required CI checks first." >&2
+            echo "::error::PR is reported in clean status because required status checks / branch protection Ruleset is not enforced on ${BASE_BRANCH}. Refusing to bypass CI with direct squash merge." >&2
             exit 1
           elif echo "$output" | grep -qi "already enabled"; then
             echo "$output"

@@ -834,6 +834,10 @@ describe("TinyASR 浏览器端本地语音转文字（STT）服务层与 UI 接�
         "nosniff",
         "Referrer-Policy",
         "strict-origin-when-cross-origin",
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:",
+        "Strict-Transport-Security",
+        "max-age=31536000; includeSubDomains",
         "Permissions-Policy",
         "camera=(), microphone=(self), geolocation=()",
       ]);
@@ -846,6 +850,10 @@ describe("TinyASR 浏览器端本地语音转文字（STT）服务层与 UI 接�
         "nosniff",
         "Referrer-Policy",
         "strict-origin-when-cross-origin",
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:",
+        "Strict-Transport-Security",
+        "max-age=31536000; includeSubDomains",
         "Permissions-Policy",
         "camera=(), microphone=(), geolocation=()",
       ]);
