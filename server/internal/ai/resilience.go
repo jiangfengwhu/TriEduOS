@@ -45,6 +45,11 @@ func DefaultRetryPolicyFromEnv() RetryPolicy {
 	}
 }
 
+// NormalizeRetryPolicy returns a sanitized RetryPolicy with safe defaults when p is nil or has non-positive durations.
+func NormalizeRetryPolicy(p *RetryPolicy) RetryPolicy {
+	return normalizeRetryPolicy(p)
+}
+
 func normalizeRetryPolicy(p *RetryPolicy) RetryPolicy {
 	if p == nil {
 		return DefaultRetryPolicyFromEnv()
@@ -247,6 +252,12 @@ func ParseRetryAfter(headerVal string, now time.Time) (time.Duration, bool) {
 	return 0, false
 }
 
+// ComputeRetryDelay computes the wait duration before the next retry attempt (0-indexed),
+// respecting Retry-After (clamped to policy.MaxBackoff) or falling back to exponential backoff with Full Jitter.
+func ComputeRetryDelay(attempt int, policy RetryPolicy, retryAfter time.Duration, hasRetryAfter bool) time.Duration {
+	return computeRetryDelay(attempt, policy, retryAfter, hasRetryAfter)
+}
+
 // computeRetryDelay computes the wait duration before the next retry attempt (0-indexed).
 // When Retry-After is provided by the upstream, it takes precedence (clamped to policy.MaxBackoff).
 // Otherwise, exponential backoff with Full Jitter in [0, min(MaxBackoff, BaseBackoff * 2^attempt)] is used.
@@ -277,6 +288,11 @@ func computeRetryDelay(attempt int, policy RetryPolicy, retryAfter time.Duration
 	}
 	// Full Jitter: uniform random duration in [0, exp].
 	return time.Duration(rand.Int64N(int64(exp) + 1))
+}
+
+// SleepWithContext blocks for duration d or returns early if ctx is canceled or expires.
+func SleepWithContext(ctx context.Context, d time.Duration) error {
+	return sleepWithContext(ctx, d)
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) error {

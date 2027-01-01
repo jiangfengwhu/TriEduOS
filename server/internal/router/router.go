@@ -373,6 +373,8 @@ func New(deps Dependencies) *gin.Engine {
 	})
 	aiMeteringSvc.SetFamilyPackReleaseCallback(billingSvc.ReleaseFamilyAIPackReservation)
 	billingSvc.SetQuotaChangedCallback(aiGovernor.InvalidateQuotaPolicy)
+	voiceTranscriptionSvc.SetAdmissionController(aiGovernor.AcquireBackgroundAdmission)
+	voiceTranscriptionSvc.SetUsageHook(aiMeteringSvc.UsageHook())
 
 	mailer := deps.Mailer
 	if mailer == nil {

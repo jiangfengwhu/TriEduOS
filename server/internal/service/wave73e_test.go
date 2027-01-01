@@ -213,11 +213,16 @@ type stubAudioTranscriber struct {
 	err  error
 }
 
-func (s *stubAudioTranscriber) Transcribe(_ context.Context, _ []byte, _, _, _ string) (string, error) {
+func (s *stubAudioTranscriber) Transcribe(_ context.Context, _ []byte, _, _, _ string) (TranscriptionResult, error) {
 	if s.err != nil {
-		return "", s.err
+		return TranscriptionResult{}, s.err
 	}
-	return s.text, nil
+	return TranscriptionResult{
+		Text:            s.text,
+		DurationSeconds: 12,
+		Model:           "whisper-1",
+		Provider:        "openai",
+	}, nil
 }
 
 func TestWave73E_VoiceTranscriptionService_LifecycleAndGuardrails(t *testing.T) {

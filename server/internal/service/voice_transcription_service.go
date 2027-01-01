@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"mime/multipart"
 	"net/http"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
@@ -34,28 +36,75 @@ const (
 	maxVoiceTranscriptErrLen  = 300
 	maxVoiceAudioReadBytes    = 10 * 1024 * 1024 // 10 MB
 	defaultVoiceMaxConcurrent = 4
+
+	voiceSTTCircuitBreakerKey           ai.ProviderID = "voice_stt"
+	defaultVoiceResponseFormat                        = "verbose_json"
+	voiceAudioEquivalentTokensPerSecond               = 25
+	voiceEndpointSubmission                           = "voice.transcribe.submission"
+	voiceEndpointMessage                              = "voice.transcribe.message"
 )
+
+// TranscriptionResult captures structured speech-to-text output and billing metadata.
+type TranscriptionResult struct {
+	Text            string
+	DurationSeconds float64
+	Model           string
+	Provider        ai.ProviderID
+	DurationGuessed bool
+}
 
 // AudioTranscriber abstracts pluggable speech-to-text providers (e.g. OpenAI Whisper-compatible HTTP endpoint).
 type AudioTranscriber interface {
-	Transcribe(ctx context.Context, audioBytes []byte, mimeType, filename, language string) (string, error)
+	Transcribe(ctx context.Context, audioBytes []byte, mimeType, filename, language string) (TranscriptionResult, error)
 }
 
-// HTTPWhisperTranscriber calls an OpenAI-compatible /audio/transcriptions multipart endpoint.
+// HTTPWhisperTranscriber calls an OpenAI-compatible /audio/transcriptions multipart endpoint
+// with unified retry/backoff (Retry-After + Full Jitter) and circuit-breaker protection.
 type HTTPWhisperTranscriber struct {
-	Endpoint string
-	APIKey   string
-	Model    string
-	Client   *http.Client
+	Endpoint       string
+	APIKey         string
+	Model          string
+	Provider       ai.ProviderID
+	ResponseFormat string
+	Client         *http.Client
+	RetryPolicy    *ai.RetryPolicy
+	Breakers       *ai.CircuitBreakerManager
+	BreakerKey     ai.ProviderID
 }
 
-// Transcribe uploads audio bytes as multipart/form-data and extracts the transcribed text.
-func (t *HTTPWhisperTranscriber) Transcribe(ctx context.Context, audioBytes []byte, mimeType, filename, language string) (string, error) {
+func (t *HTTPWhisperTranscriber) resolveProvider() ai.ProviderID {
+	if t != nil && t.Provider != "" {
+		return t.Provider
+	}
+	if t != nil && strings.Contains(strings.ToLower(strings.TrimSpace(t.Endpoint)), "openai.com") {
+		return ai.ProviderOpenAI
+	}
+	return ai.ProviderCustom
+}
+
+func (t *HTTPWhisperTranscriber) resolveBreakerKey() ai.ProviderID {
+	if t != nil && t.BreakerKey != "" {
+		return t.BreakerKey
+	}
+	return voiceSTTCircuitBreakerKey
+}
+
+func (t *HTTPWhisperTranscriber) resolveResponseFormat() string {
+	if t != nil {
+		if rf := strings.TrimSpace(t.ResponseFormat); rf != "" {
+			return rf
+		}
+	}
+	return defaultVoiceResponseFormat
+}
+
+// Transcribe uploads audio bytes as multipart/form-data and extracts structured transcript and duration metadata.
+func (t *HTTPWhisperTranscriber) Transcribe(ctx context.Context, audioBytes []byte, mimeType, filename, language string) (TranscriptionResult, error) {
 	if t == nil || strings.TrimSpace(t.Endpoint) == "" || strings.TrimSpace(t.APIKey) == "" {
-		return "", errors.New("voice transcription service is not configured")
+		return TranscriptionResult{}, errors.New("voice transcription service is not configured")
 	}
 	if len(audioBytes) == 0 {
-		return "", errors.New("empty audio payload")
+		return TranscriptionResult{}, errors.New("empty audio payload")
 	}
 	if strings.TrimSpace(filename) == "" {
 		filename = "voice_feedback" + audioExtensionForMIME(mimeType)
@@ -64,58 +113,231 @@ func (t *HTTPWhisperTranscriber) Transcribe(ctx context.Context, audioBytes []by
 	if model == "" {
 		model = config.DefaultVoiceTranscriptionModel
 	}
+	provider := t.resolveProvider()
+	endpoint := strings.TrimSpace(t.Endpoint)
+	apiKey := strings.TrimSpace(t.APIKey)
+	responseFormat := t.resolveResponseFormat()
+	breakerKey := t.resolveBreakerKey()
+
+	baseRes := TranscriptionResult{
+		Model:    model,
+		Provider: provider,
+	}
+
+	var isProbe bool
+	if t.Breakers != nil {
+		allowed, probe := t.Breakers.Allow(breakerKey)
+		if !allowed {
+			return baseRes, fmt.Errorf("voice_stt circuit breaker open for %s", breakerKey)
+		}
+		isProbe = probe
+	}
 
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 	part, err := writer.CreateFormFile("file", filepath.Base(filename))
 	if err != nil {
-		return "", fmt.Errorf("create multipart file field: %w", err)
+		if isProbe && t.Breakers != nil {
+			t.Breakers.CancelProbe(breakerKey)
+		}
+		return baseRes, fmt.Errorf("create multipart file field: %w", err)
 	}
 	if _, err := part.Write(audioBytes); err != nil {
-		return "", fmt.Errorf("write audio bytes: %w", err)
+		if isProbe && t.Breakers != nil {
+			t.Breakers.CancelProbe(breakerKey)
+		}
+		return baseRes, fmt.Errorf("write audio bytes: %w", err)
 	}
 	if err := writer.WriteField("model", model); err != nil {
-		return "", fmt.Errorf("write model field: %w", err)
+		if isProbe && t.Breakers != nil {
+			t.Breakers.CancelProbe(breakerKey)
+		}
+		return baseRes, fmt.Errorf("write model field: %w", err)
+	}
+	if err := writer.WriteField("response_format", responseFormat); err != nil {
+		if isProbe && t.Breakers != nil {
+			t.Breakers.CancelProbe(breakerKey)
+		}
+		return baseRes, fmt.Errorf("write response_format field: %w", err)
 	}
 	if strings.TrimSpace(language) != "" {
 		_ = writer.WriteField("language", strings.TrimSpace(language))
 	}
 	if err := writer.Close(); err != nil {
-		return "", fmt.Errorf("close multipart writer: %w", err)
+		if isProbe && t.Breakers != nil {
+			t.Breakers.CancelProbe(breakerKey)
+		}
+		return baseRes, fmt.Errorf("close multipart writer: %w", err)
 	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSpace(t.Endpoint), &body)
-	if err != nil {
-		return "", fmt.Errorf("create transcription request: %w", err)
-	}
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(t.APIKey))
+	payloadBytes := body.Bytes()
+	contentType := writer.FormDataContentType()
 
 	client := t.Client
 	if client == nil {
 		client = &http.Client{Timeout: config.DefaultVoiceTranscriptionTimeout}
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("transcription request failed: %w", err)
-	}
-	defer resp.Body.Close()
+	policy := ai.NormalizeRetryPolicy(t.RetryPolicy)
 
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
-	if err != nil {
-		return "", fmt.Errorf("read transcription response: %w", err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("transcription upstream returned HTTP %d: %s", resp.StatusCode, textutil.TruncateRunes(strings.TrimSpace(string(respBody)), 160))
+	cancelProbeIfNeeded := func() {
+		if isProbe && t.Breakers != nil {
+			t.Breakers.CancelProbe(breakerKey)
+		}
 	}
 
-	var parsed struct {
-		Text string `json:"text"`
+	for attempt := 0; attempt <= policy.MaxRetries; attempt++ {
+		if ctx != nil && ctx.Err() != nil {
+			cancelProbeIfNeeded()
+			return baseRes, ctx.Err()
+		}
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payloadBytes))
+		if err != nil {
+			cancelProbeIfNeeded()
+			return baseRes, fmt.Errorf("create transcription request: %s", ai.SanitizeSecret(err.Error(), apiKey))
+		}
+		req.Header.Set("Content-Type", contentType)
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+
+		resp, sendErr := client.Do(req)
+		if sendErr != nil {
+			retryable := ai.IsRetryableError(sendErr)
+			if attempt < policy.MaxRetries && (ctx == nil || ctx.Err() == nil) && retryable {
+				delay := ai.ComputeRetryDelay(attempt, policy, 0, false)
+				if waitErr := ai.SleepWithContext(ctx, delay); waitErr != nil {
+					cancelProbeIfNeeded()
+					return baseRes, waitErr
+				}
+				continue
+			}
+			sanitizedErr := ai.SanitizeSecret(sendErr.Error(), apiKey)
+			if t.Breakers != nil {
+				if retryable {
+					t.Breakers.RecordFailure(breakerKey, sanitizedErr)
+				} else if isProbe {
+					t.Breakers.CancelProbe(breakerKey)
+				}
+			}
+			if ctx != nil && ctx.Err() != nil {
+				return baseRes, ctx.Err()
+			}
+			return baseRes, fmt.Errorf("transcription request failed: %s", sanitizedErr)
+		}
+
+		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+		_ = resp.Body.Close()
+		if readErr != nil {
+			retryable := ai.IsRetryableError(readErr)
+			if attempt < policy.MaxRetries && (ctx == nil || ctx.Err() == nil) && retryable {
+				delay := ai.ComputeRetryDelay(attempt, policy, 0, false)
+				if waitErr := ai.SleepWithContext(ctx, delay); waitErr != nil {
+					cancelProbeIfNeeded()
+					return baseRes, waitErr
+				}
+				continue
+			}
+			sanitizedErr := ai.SanitizeSecret(readErr.Error(), apiKey)
+			if t.Breakers != nil {
+				if retryable {
+					t.Breakers.RecordFailure(breakerKey, sanitizedErr)
+				} else if isProbe {
+					t.Breakers.CancelProbe(breakerKey)
+				}
+			}
+			if ctx != nil && ctx.Err() != nil {
+				return baseRes, ctx.Err()
+			}
+			return baseRes, fmt.Errorf("read transcription response: %s", sanitizedErr)
+		}
+
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			retryAfter, hasRetryAfter := ai.ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
+			httpErr := &ai.UpstreamHTTPError{
+				Label:         "voice_stt",
+				StatusCode:    resp.StatusCode,
+				BodySnippet:   textutil.TruncateRunes(strings.TrimSpace(ai.SanitizeSecret(string(respBody), apiKey)), 160),
+				RetryAfter:    retryAfter,
+				HasRetryAfter: hasRetryAfter,
+			}
+			if attempt < policy.MaxRetries && (ctx == nil || ctx.Err() == nil) && ai.IsRetryableError(httpErr) {
+				delay := ai.ComputeRetryDelay(attempt, policy, httpErr.RetryAfter, httpErr.HasRetryAfter)
+				if waitErr := ai.SleepWithContext(ctx, delay); waitErr != nil {
+					cancelProbeIfNeeded()
+					return baseRes, waitErr
+				}
+				continue
+			}
+			if t.Breakers != nil {
+				if httpErr.IsRetryable() {
+					t.Breakers.RecordFailure(breakerKey, httpErr.Error())
+				} else if isProbe {
+					t.Breakers.CancelProbe(breakerKey)
+				}
+			}
+			return baseRes, httpErr
+		}
+
+		var parsed struct {
+			Text     string  `json:"text"`
+			Duration float64 `json:"duration"`
+		}
+		if err := json.Unmarshal(respBody, &parsed); err != nil {
+			cancelProbeIfNeeded()
+			return baseRes, fmt.Errorf("decode transcription response: %w", err)
+		}
+		if t.Breakers != nil {
+			t.Breakers.RecordSuccess(breakerKey)
+		}
+
+		duration := parsed.Duration
+		durationGuessed := false
+		if math.IsNaN(duration) || math.IsInf(duration, 0) || duration <= 0 {
+			duration = estimateAudioDurationSeconds(len(audioBytes), mimeType)
+			durationGuessed = true
+		}
+
+		return TranscriptionResult{
+			Text:            strings.TrimSpace(parsed.Text),
+			DurationSeconds: duration,
+			Model:           model,
+			Provider:        provider,
+			DurationGuessed: durationGuessed,
+		}, nil
 	}
-	if err := json.Unmarshal(respBody, &parsed); err != nil {
-		return "", fmt.Errorf("decode transcription response: %w", err)
+
+	cancelProbeIfNeeded()
+	return baseRes, errors.New("transcription request failed after retries")
+}
+
+func estimateAudioDurationSeconds(byteLen int, mimeType string) float64 {
+	if byteLen <= 0 {
+		return 1
 	}
-	return strings.TrimSpace(parsed.Text), nil
+	var bytesPerSecond float64
+	switch strings.ToLower(strings.TrimSpace(mimeType)) {
+	case "audio/wav", "audio/x-wav":
+		bytesPerSecond = 32_000 // ~256 kbps (16kHz 16-bit mono PCM)
+	case "audio/mpeg", "audio/mp3":
+		bytesPerSecond = 16_000 // ~128 kbps
+	case "audio/mp4", "audio/m4a", "audio/x-m4a":
+		bytesPerSecond = 12_000 // ~96 kbps AAC
+	default:
+		bytesPerSecond = 8_000 // ~64 kbps Opus/WebM/OGG voice
+	}
+	secs := float64(byteLen) / bytesPerSecond
+	if secs < 1 {
+		return 1
+	}
+	return secs
+}
+
+func audioDurationToEquivalentTokens(durationSeconds float64) int {
+	billedSeconds := 1
+	if !math.IsNaN(durationSeconds) && !math.IsInf(durationSeconds, 0) && durationSeconds > 0 {
+		if ceiled := int(math.Ceil(durationSeconds)); ceiled > billedSeconds {
+			billedSeconds = ceiled
+		}
+	}
+	return billedSeconds * voiceAudioEquivalentTokensPerSecond
 }
 
 func audioExtensionForMIME(mimeType string) string {
@@ -144,6 +366,7 @@ type VoiceTranscriptionTarget struct {
 	MimeType  string
 	ActorRole string
 	ActorID   string
+	IsDemo    bool
 }
 
 // VoiceTranscriptionStore 抽象语音转写状态与结果持久化，便于单元测试注入内存替身。
@@ -248,14 +471,16 @@ func (s *pgVoiceTranscriptionStore) LookupStudentAndClassNames(
 	return studentNames, classNames
 }
 
-// VoiceTranscriptionService 管理语音评语与家校语音消息的异步转写、安全护栏与 PII 脱敏落库。
-// 未配置或停用时自动平滑降级为 skipped，绝不阻塞批改与发信主流程。
+// VoiceTranscriptionService 管理语音评语与家校语音消息的异步转写、后台治理准入、安全护栏、用量计量与 PII 脱敏落库。
+// 未配置、停用或配额受限时自动平滑降级为 skipped，绝不阻塞批改与发信主流程。
 type VoiceTranscriptionService struct {
-	cfg           config.VoiceTranscriptionConfig
-	store         VoiceTranscriptionStore
-	blobStore     storage.Store
-	transcriber   AudioTranscriber
-	errorRecorder observability.ErrorRecorder
+	cfg                 config.VoiceTranscriptionConfig
+	store               VoiceTranscriptionStore
+	blobStore           storage.Store
+	transcriber         AudioTranscriber
+	errorRecorder       observability.ErrorRecorder
+	admissionController func(ctx context.Context, schoolID, userID, role string, isDemo bool) (release func(), forceMock bool, err error)
+	usageHook           ai.UsageHook
 
 	sem         chan struct{}
 	lifecycleMu sync.Mutex
@@ -278,11 +503,16 @@ func NewVoiceTranscriptionService(
 		if timeout <= 0 {
 			timeout = config.DefaultVoiceTranscriptionTimeout
 		}
+		retryPolicy := ai.DefaultRetryPolicyFromEnv()
 		transcriber = &HTTPWhisperTranscriber{
-			Endpoint: cfg.Endpoint,
-			APIKey:   cfg.APIKey,
-			Model:    cfg.Model,
-			Client:   &http.Client{Timeout: timeout},
+			Endpoint:       cfg.Endpoint,
+			APIKey:         cfg.APIKey,
+			Model:          cfg.Model,
+			ResponseFormat: cfg.ResponseFormat,
+			Client:         &http.Client{Timeout: timeout},
+			RetryPolicy:    &retryPolicy,
+			Breakers:       ai.NewCircuitBreakerManager(ai.DefaultCircuitBreakerConfigFromEnv()),
+			BreakerKey:     voiceSTTCircuitBreakerKey,
 		}
 	}
 	var txStore VoiceTranscriptionStore
@@ -304,6 +534,22 @@ func NewVoiceTranscriptionService(
 func (s *VoiceTranscriptionService) SetErrorRecorder(r observability.ErrorRecorder) {
 	if s != nil {
 		s.errorRecorder = r
+	}
+}
+
+// SetAdmissionController 注册统一 AI 后台治理准入控制器（如 AIGovernor.AcquireBackgroundAdmission）。
+func (s *VoiceTranscriptionService) SetAdmissionController(
+	fn func(ctx context.Context, schoolID, userID, role string, isDemo bool) (release func(), forceMock bool, err error),
+) {
+	if s != nil {
+		s.admissionController = fn
+	}
+}
+
+// SetUsageHook 注册统一 AI 用量计量钩子（如 AIMeteringService.UsageHook()）。
+func (s *VoiceTranscriptionService) SetUsageHook(hook ai.UsageHook) {
+	if s != nil {
+		s.usageHook = hook
 	}
 }
 
@@ -381,6 +627,7 @@ func (s *VoiceTranscriptionService) EnqueueSubmissionVoiceFeedback(
 		MimeType:  strings.TrimSpace(mimeType),
 		ActorID:   actorID,
 		ActorRole: actorRole,
+		IsDemo:    actor != nil && actor.IsDemo,
 	})
 }
 
@@ -410,6 +657,7 @@ func (s *VoiceTranscriptionService) EnqueueHomeSchoolAudioMessage(
 		MimeType:  strings.TrimSpace(mimeType),
 		ActorID:   actorID,
 		ActorRole: actorRole,
+		IsDemo:    actor != nil && actor.IsDemo,
 	})
 }
 
@@ -458,6 +706,27 @@ func (s *VoiceTranscriptionService) enqueue(reqCtx context.Context, target Voice
 	})
 }
 
+func voiceTranscriptionEndpoint(kind string) string {
+	if kind == "submission" {
+		return voiceEndpointSubmission
+	}
+	return voiceEndpointMessage
+}
+
+func demoMockTranscriptText(kind string) string {
+	if kind == "submission" {
+		return "【演示转写】这道题的解题思路比较清晰，建议继续巩固关键步骤并注意规范作答。"
+	}
+	return "【演示转写】家长您好，孩子近期课堂参与积极，建议在家每天坚持巩固基础练习。"
+}
+
+func (s *VoiceTranscriptionService) emitUsageEvent(ctx context.Context, ev ai.UsageEvent) {
+	if s == nil || s.usageHook == nil {
+		return
+	}
+	s.usageHook(ctx, ev)
+}
+
 func (s *VoiceTranscriptionService) processTarget(parentCtx context.Context, target VoiceTranscriptionTarget) {
 	timeout := s.cfg.Timeout
 	if timeout <= 0 {
@@ -465,6 +734,59 @@ func (s *VoiceTranscriptionService) processTarget(parentCtx context.Context, tar
 	}
 	jobCtx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
+
+	endpoint := voiceTranscriptionEndpoint(target.Kind)
+
+	// 0. Unified background governance admission (school daily quota, concurrency, RPM/TPM & demo isolation).
+	var forceMock bool
+	if s.admissionController != nil {
+		release, mockMode, admErr := s.admissionController(jobCtx, target.SchoolID, target.ActorID, target.ActorRole, target.IsDemo)
+		if admErr != nil {
+			slog.WarnContext(jobCtx, "voice_transcription_admission_denied",
+				slog.String("kind", target.Kind),
+				slog.String("record_id", target.RecordID),
+				slog.String("school_id", target.SchoolID),
+				slog.String("user_id", target.ActorID),
+				slog.String("error", admErr.Error()),
+			)
+			reason := "quota_or_rate_limited"
+			s.persistStatus(context.Background(), target, VoiceTranscriptStatusSkipped, nil, &reason, nil)
+			return
+		}
+		if release != nil {
+			defer release()
+		}
+		forceMock = mockMode
+	}
+
+	if forceMock {
+		startedAt := time.Now()
+		sanitized, blockedReason := s.sanitizeTranscript(jobCtx, target, demoMockTranscriptText(target.Kind))
+		latencyMs := max(time.Since(startedAt).Milliseconds(), 1)
+		s.emitUsageEvent(jobCtx, ai.UsageEvent{
+			SchoolID:            target.SchoolID,
+			UserID:              target.ActorID,
+			Role:                target.ActorRole,
+			Endpoint:            endpoint,
+			Provider:            ai.ProviderMock,
+			RequestedProvider:   ai.ProviderMock,
+			Model:               "mock-voice-stt",
+			Locale:              "zh-CN",
+			KeySource:           ai.KeySourceMock,
+			EstimatedCostMicros: 0,
+			LatencyMs:           latencyMs,
+			Status:              "success",
+			LLMCallsCount:       1,
+			CreatedAt:           time.Now().UTC(),
+		})
+		if blockedReason != "" {
+			s.persistStatus(context.Background(), target, VoiceTranscriptStatusFailed, nil, &blockedReason, nil)
+			return
+		}
+		now := time.Now().UTC()
+		s.persistStatus(context.Background(), target, VoiceTranscriptStatusCompleted, &sanitized, nil, &now)
+		return
+	}
 
 	// 1. Read audio bytes from storage (bounded).
 	obj, err := s.blobStore.Get(jobCtx, target.AudioKey)
@@ -492,20 +814,74 @@ func (s *VoiceTranscriptionService) processTarget(parentCtx context.Context, tar
 	}
 
 	// 2. Call pluggable speech-to-text transcriber.
-	rawText, err := s.transcriber.Transcribe(jobCtx, audioBytes, mimeType, filename, "zh")
+	startedAt := time.Now()
+	res, err := s.transcriber.Transcribe(jobCtx, audioBytes, mimeType, filename, "zh")
+	latencyMs := max(time.Since(startedAt).Milliseconds(), 1)
+
+	model := strings.TrimSpace(res.Model)
+	if model == "" {
+		model = strings.TrimSpace(s.cfg.Model)
+	}
+	if model == "" {
+		model = config.DefaultVoiceTranscriptionModel
+	}
+	provider := res.Provider
+	if provider == "" {
+		provider = ai.ProviderOpenAI
+	}
+
 	if err != nil {
+		errText := textutil.TruncateRunes(observability.RedactString(err.Error(), maxVoiceTranscriptErrLen), maxVoiceTranscriptErrLen)
+		s.emitUsageEvent(jobCtx, ai.UsageEvent{
+			SchoolID:          target.SchoolID,
+			UserID:            target.ActorID,
+			Role:              target.ActorRole,
+			Endpoint:          endpoint,
+			Provider:          provider,
+			RequestedProvider: provider,
+			Model:             model,
+			Locale:            "zh-CN",
+			KeySource:         ai.KeySourcePlatform,
+			LatencyMs:         latencyMs,
+			Status:            "error",
+			ErrorCode:         ai.ClassifyErrorCode(jobCtx, err),
+			ErrorMessage:      errText,
+			LLMCallsCount:     1,
+			CreatedAt:         time.Now().UTC(),
+		})
 		slog.WarnContext(jobCtx, "voice_transcription_failed",
 			slog.String("kind", target.Kind),
 			slog.String("record_id", target.RecordID),
 			slog.String("error", err.Error()),
 		)
-		errText := textutil.TruncateRunes(observability.RedactString(err.Error(), maxVoiceTranscriptErrLen), maxVoiceTranscriptErrLen)
 		s.persistStatus(context.Background(), target, VoiceTranscriptStatusFailed, nil, &errText, nil)
 		return
 	}
 
+	costMicros, _ := ai.DefaultPricingCatalog().EstimateAudioCostMicrosContext(jobCtx, provider, model, res.DurationSeconds)
+	eqTokens := audioDurationToEquivalentTokens(res.DurationSeconds)
+	s.emitUsageEvent(jobCtx, ai.UsageEvent{
+		SchoolID:            target.SchoolID,
+		UserID:              target.ActorID,
+		Role:                target.ActorRole,
+		Endpoint:            endpoint,
+		Provider:            provider,
+		RequestedProvider:   provider,
+		Model:               model,
+		Locale:              "zh-CN",
+		KeySource:           ai.KeySourcePlatform,
+		PromptTokens:        eqTokens,
+		TotalTokens:         eqTokens,
+		EstimatedCostMicros: costMicros,
+		LatencyMs:           latencyMs,
+		IsEstimated:         res.DurationGuessed,
+		Status:              "success",
+		LLMCallsCount:       1,
+		CreatedAt:           time.Now().UTC(),
+	})
+
 	// 3. Apply minor safety guardrail + PII sanitization + untrusted delimiter neutralization.
-	sanitized, blockedReason := s.sanitizeTranscript(jobCtx, target, rawText)
+	sanitized, blockedReason := s.sanitizeTranscript(jobCtx, target, res.Text)
 	if blockedReason != "" {
 		s.persistStatus(context.Background(), target, VoiceTranscriptStatusFailed, nil, &blockedReason, nil)
 		return
