@@ -74,6 +74,41 @@ const KNOWN_FUNCTIONS = new Set([
   "fact",
 ]);
 
+const KNOWN_FUNCTIONS_BY_LENGTH = Array.from(KNOWN_FUNCTIONS).sort(
+  (a, b) => b.length - a.length,
+);
+
+function levenshteinDistance(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  const dp: number[] = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i += 1) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j += 1) {
+      const temp = dp[j];
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost);
+      prev = temp;
+    }
+  }
+  return dp[n];
+}
+
+function findClosestKnownFunction(ident: string): string | null {
+  let best: string | null = null;
+  let bestDist = Infinity;
+  for (const fn of KNOWN_FUNCTIONS) {
+    const dist = levenshteinDistance(ident, fn);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = fn;
+    }
+  }
+  const maxAllowed = ident.length <= 3 ? 1 : 2;
+  return best && bestDist <= maxAllowed ? best : null;
+}
+
 const KNOWN_CONSTANTS: Record<string, number> = {
   pi: Math.PI,
   e: Math.E,
@@ -88,8 +123,8 @@ function tokenize(input: string): { ok: true; tokens: Token[] } | { ok: false; e
     .replace(/^y\s*=\s*/i, "")
     .replace(/^r\s*=\s*/i, "")
     .replace(/^[a-z]\s*\(\s*[xtθ]\s*\)\s*=\s*/i, "")
-    .replace(/π/g, "pi")
-    .replace(/θ/g, "theta")
+    .replace(/π/g, " pi ")
+    .replace(/θ/g, " theta ")
     .replace(/×/g, "*")
     .replace(/÷/g, "/")
     .replace(/−/g, "-")
@@ -145,9 +180,47 @@ function tokenize(input: string): { ok: true; tokens: Token[] } | { ok: false; e
       ) {
         rawTokens.push({ type: "ident", value: lower });
       } else {
-        // 支持如 "ax" / "kx" 拆分为单字母隐式乘法
-        for (const letter of ident) {
-          rawTokens.push({ type: "ident", value: letter.toLowerCase() });
+        // 检查后续非空白字符是否为左括号（表明用户意图调用函数，如 sinn(x)）
+        let lookahead = i;
+        while (lookahead < cleaned.length && /\s/.test(cleaned[lookahead])) {
+          lookahead += 1;
+        }
+        const followedByParen = cleaned[lookahead] === "(";
+        if (followedByParen) {
+          const suggestion = findClosestKnownFunction(lower);
+          return {
+            ok: false,
+            error: suggestion
+              ? `未知函数「${ident}」，请检查拼写（是否想输入 ${suggestion}(x)？）`
+              : `未知函数「${ident}」，请检查函数名拼写`,
+          };
+        }
+
+        // 检查是否漏写函数括号（如 sinx、cosx、lnx、sqrtx）
+        const matchedPrefixFn = KNOWN_FUNCTIONS_BY_LENGTH.find(
+          (fn) => lower.startsWith(fn) && lower.length > fn.length,
+        );
+        if (matchedPrefixFn) {
+          const rest = ident.slice(matchedPrefixFn.length);
+          return {
+            ok: false,
+            error: `函数「${matchedPrefixFn}」后缺少括号，请写作 ${matchedPrefixFn}(${rest})`,
+          };
+        }
+
+        // 仅允许合法的双字母参数隐式乘法（如 ax、kx、bx、xy、ex）
+        if (ident.length === 2) {
+          for (const letter of ident) {
+            rawTokens.push({ type: "ident", value: letter.toLowerCase() });
+          }
+        } else {
+          const suggestion = findClosestKnownFunction(lower);
+          return {
+            ok: false,
+            error: suggestion
+              ? `无法识别「${ident}」，你是否想输入函数 ${suggestion}(x)？`
+              : `无法识别标识符「${ident}」，若需多变量相乘请使用乘号（如 ${ident.split("").join("*")}）`,
+          };
         }
       }
       continue;

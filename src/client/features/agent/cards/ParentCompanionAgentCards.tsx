@@ -52,7 +52,8 @@ export function StudentProfile360Card(props: AgentCardRendererProps) {
 
   return (
     <Paper
-      stock="index-card"
+      stock="paper"
+      rules="none"
       seed={`genui-p360-${cardId}`}
       className="space-y-3 p-4"
       data-genui-component="student_profile_360"
@@ -155,7 +156,7 @@ export function CompanionOverviewCard(props: AgentCardRendererProps) {
   return (
     <Paper
       stock="paper"
-      rules="ruled"
+      rules="none"
       seed={`genui-comp-${cardId}`}
       className="space-y-3 p-4"
       data-genui-component="companion_overview"

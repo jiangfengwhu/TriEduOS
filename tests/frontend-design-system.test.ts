@@ -5,6 +5,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { Paper } from "../src/client/components/ui/paper";
 import { Notebook } from "../src/client/components/ui/notebook";
+import {
+  CompanionOverviewCard,
+  StudentProfile360Card,
+} from "../src/client/features/agent/cards/ParentCompanionAgentCards";
 import { rulesLayer } from "../src/client/lib/ink/paper/stocks";
 
 const ROOT = resolve(process.cwd());
@@ -371,5 +375,187 @@ describe("Looseleaf 设计系统完整性与零红线静态门禁", () => {
     );
     expect(src).not.toContain("text-emerald-700");
     expect(src).toContain('<Badge variant="secondary" className="text-xs text-green">');
+  });
+
+  it("家长端全量纸面底纹与语义色值静态门禁：禁止不对齐横线/隐式索引卡底纹及硬编码 Tailwind 调色板类", () => {
+    const extractJsxOpeningTags = (
+      content: string,
+      tagName: string,
+    ): Array<{ tag: string; lineNo: number }> => {
+      const tags: Array<{ tag: string; lineNo: number }> = [];
+      const openRe = new RegExp(`<${tagName}(?=[\\s/>])`, "g");
+      let match: RegExpExecArray | null;
+      while ((match = openRe.exec(content)) !== null) {
+        const start = match.index;
+        let i = start + tagName.length + 1;
+        let braceDepth = 0;
+        let quote: '"' | "'" | "`" | null = null;
+        while (i < content.length) {
+          const ch = content[i];
+          if (quote) {
+            if (ch === "\\") {
+              i += 2;
+              continue;
+            }
+            if (ch === quote) quote = null;
+          } else {
+            if (ch === '"' || ch === "'" || ch === "`") {
+              quote = ch;
+            } else if (ch === "{") {
+              braceDepth += 1;
+            } else if (ch === "}") {
+              braceDepth = Math.max(0, braceDepth - 1);
+            } else if (ch === ">" && braceDepth === 0) {
+              const lineNo = content.slice(0, start).split(/\r?\n/).length;
+              tags.push({ tag: content.slice(start, i + 1), lineNo });
+              break;
+            }
+          }
+          i += 1;
+        }
+      }
+      return tags;
+    };
+
+    const FORBIDDEN_RULES_RE =
+      /\brules\s*=\s*(?:"(ruled|ruled-hand|index|pad|ledger)"|'(ruled|ruled-hand|index|pad|ledger)'|\{\s*["'](ruled|ruled-hand|index|pad|ledger)["']\s*\})/;
+    const EXPLICIT_RULES_NONE_RE = /\brules\s*=\s*(?:"none"|'none'|\{\s*["']none["']\s*\})/;
+    const INDEX_CARD_STOCK_RE = /\bstock\s*=\s*(?:"index-card"|'index-card'|\{\s*["']index-card["']\s*\})/;
+    const RAW_TAILWIND_PALETTE_RE =
+      /(?:^|[\s"'`])((?:[a-z0-9-]+:)*(?:bg|text|border|ring|from|to|via|fill|stroke|divide|outline|decoration|accent|caret|shadow)-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-(?:50|100|200|300|400|500|600|700|800|900|950)(?:\/\d{1,3})?)\b/g;
+
+    const findParentDesignViolations = (content: string, label: string): string[] => {
+      const hits: string[] = [];
+
+      for (const { tag, lineNo } of extractJsxOpeningTags(content, "Paper")) {
+        const forbiddenRuleMatch = tag.match(FORBIDDEN_RULES_RE);
+        if (forbiddenRuleMatch) {
+          const ruleVal = forbiddenRuleMatch[1] ?? forbiddenRuleMatch[2] ?? forbiddenRuleMatch[3];
+          hits.push(`${label}:${lineNo} <Paper> 禁止使用横线底纹 rules="${ruleVal}"`);
+        }
+        if (INDEX_CARD_STOCK_RE.test(tag) && !EXPLICIT_RULES_NONE_RE.test(tag)) {
+          hits.push(`${label}:${lineNo} <Paper stock="index-card"> 未显式声明 rules="none"`);
+        }
+      }
+
+      for (const { tag, lineNo } of extractJsxOpeningTags(content, "IndexCard")) {
+        if (!EXPLICIT_RULES_NONE_RE.test(tag)) {
+          hits.push(`${label}:${lineNo} <IndexCard> 未显式声明 rules="none"（默认带红蓝横线）`);
+        }
+      }
+
+      const lines = content.split(/\r?\n/);
+      lines.forEach((line, idx) => {
+        const lineNo = idx + 1;
+        RAW_TAILWIND_PALETTE_RE.lastIndex = 0;
+        let m: RegExpExecArray | null;
+        while ((m = RAW_TAILWIND_PALETTE_RE.exec(line)) !== null) {
+          hits.push(`${label}:${lineNo} 禁止硬编码 Tailwind 原始调色板类 "${m[1]}"`);
+        }
+      });
+
+      return hits;
+    };
+
+    // 门禁自检：确认注入违规示例时可准确拦截，合法 Looseleaf 语义写法放行
+    expect(
+      findParentDesignViolations(
+        '<Paper stock="paper" rules="ruled" className="p-4" />',
+        "self-test",
+      ).length,
+    ).toBe(1);
+    expect(
+      findParentDesignViolations(
+        '<Paper stock="paper" rules="ledger" className="p-4" />',
+        "self-test",
+      ).length,
+    ).toBe(1);
+    expect(
+      findParentDesignViolations(
+        '<Paper stock="index-card" seed="x" className="p-4" />',
+        "self-test",
+      ).length,
+    ).toBe(1);
+    expect(
+      findParentDesignViolations(
+        '<IndexCard seed="x" hole className="p-4" />',
+        "self-test",
+      ).length,
+    ).toBe(1);
+    expect(
+      findParentDesignViolations(
+        '<Badge className="border-amber-300/80 bg-rose-50 text-emerald-700 dark:bg-amber-950/50 dark:text-rose-200" />',
+        "self-test",
+      ).length,
+    ).toBe(5);
+    expect(
+      findParentDesignViolations(
+        [
+          '<Paper stock="paper" rules="none" seed="ok" className="p-4">',
+          '<IndexCard seed="ok" rules="none" hole />',
+          '<Badge className="border-hi-deep/45 bg-sticky-yellow/45 text-ink" />',
+          '<Badge className="border-red/45 bg-sticky-pink/45 text-red" />',
+          '<Moon className="text-orange-text" /><p className="text-ink-soft" />',
+          "</Paper>",
+        ].join("\n"),
+        "self-test",
+      ),
+    ).toEqual([]);
+
+    const parentFiles = [
+      ...collectFiles(resolve(CLIENT_DIR, "features/parent"), [".ts", ".tsx"]),
+      resolve(CLIENT_DIR, "features/workspaces/ParentWorkbench.tsx"),
+      resolve(CLIENT_DIR, "features/agent/cards/ParentCompanionAgentCards.tsx"),
+    ];
+    expect(parentFiles.length).toBeGreaterThanOrEqual(10);
+
+    const violations: string[] = [];
+    for (const file of parentFiles) {
+      const content = readFileSync(file, "utf8");
+      const rel = file.slice(ROOT.length + 1);
+      violations.push(...findParentDesignViolations(content, rel));
+    }
+
+    expect(
+      violations,
+      `家长端检测到不对齐横线纸面或硬编码 Tailwind 调色板类:\n${violations.join("\n")}`,
+    ).toEqual([]);
+
+    // 运行时 SSR 校验：AI 伴学卡片容器输出 data-rules="none"
+    const baseCardProps = {
+      card: {
+        id: "c1",
+        type: "student_profile_360",
+        title: "学情画像",
+        summary: "近期表现稳定",
+        uiPayload: { studentName: "张宇涵", childName: "张宇涵" },
+      },
+      cardId: "c1",
+      title: "学情画像",
+      summary: "近期表现稳定",
+      metrics: [],
+      sources: [],
+      actions: [],
+      followUps: [],
+      invokingActionId: null,
+      onCardAction: () => {},
+      onFollowUp: () => {},
+    };
+    const profileHtml = renderToStaticMarkup(
+      React.createElement(StudentProfile360Card, baseCardProps),
+    );
+    expect(profileHtml).toMatch(
+      /<div[^>]*data-slot="paper"[^>]*data-rules="none"[^>]*data-genui-component="student_profile_360"/,
+    );
+
+    const overviewHtml = renderToStaticMarkup(
+      React.createElement(CompanionOverviewCard, {
+        ...baseCardProps,
+        card: { ...baseCardProps.card, type: "companion_overview" },
+      }),
+    );
+    expect(overviewHtml).toMatch(
+      /<div[^>]*data-slot="paper"[^>]*data-rules="none"[^>]*data-genui-component="companion_overview"/,
+    );
   });
 });

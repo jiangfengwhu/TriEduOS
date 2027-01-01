@@ -11,6 +11,7 @@ import {
   type ErrorInfo,
   type ReactNode,
 } from "react";
+import { markErrorReportedByBoundary, reportClientError } from "@/lib/errorReporter";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -23,10 +24,12 @@ import {
   ClipboardCheck,
   Copy,
   Eye,
+  EyeOff,
   FileScan,
   History,
   Layers,
   List,
+  ListChecks,
   Loader2,
   MoreHorizontal,
   Pencil,
@@ -36,6 +39,7 @@ import {
   Share2,
   Sparkles,
   Trash2,
+  Users,
   X,
 } from "lucide-react";
 import type {
@@ -50,6 +54,7 @@ import type {
   TeacherCommentTemplate,
 } from "@shared/types";
 import {
+  batchGradeQuestionScores,
   collectQuestionsFromAssignmentApi,
   createCommentTemplateApi,
   deleteAssignment,
@@ -57,6 +62,7 @@ import {
   getActiveProviderRequestConfig,
   getAssignmentQuestionAnalyticsApi,
   gradeSubmission,
+  isOfflineQueuedError,
   listAssignmentSubmissions,
   listClassAssignments,
   listCommentTemplatesApi,
@@ -151,9 +157,17 @@ import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import type { RecycleBinFilterType } from "./TeacherRecycleBinPanel";
 import {
   buildAssignmentPrefillDraftFromAgent,
+  buildBlindStudentLabelMap,
+  computeQuestionGradingProgress,
+  filterSubmissionsByQuestion,
+  findNextPendingSubmissionForQuestion,
   formatAssignmentProgressBadge,
   formatGradingVersionTriggerLabel,
+  getQuestionScoreEntry,
+  getStudentDisplayName,
+  hasQuestionScoreForSubmission,
   normalizeQuestionOptionAnalytics,
+  pickInitialGradingQuestionId,
   READONLY_QUESTION_TYPE_LABELS,
   resolveAssignmentStatusStamp,
   resolvePooledAssignmentCardSeed,
@@ -162,6 +176,8 @@ import {
   type AssignmentDrawerSlot,
   type AssignmentEditorSession,
   type GradingDraftSnapshot,
+  type GradingViewMode,
+  type QuestionQueueFilter,
 } from "./teacherAssignmentHelpers";
 
 export {
@@ -293,6 +309,7 @@ export interface GradingContentErrorBoundaryProps {
 
 interface GradingContentErrorBoundaryState {
   hasError: boolean;
+  eventId?: string;
 }
 
 /**
@@ -305,22 +322,40 @@ export class GradingContentErrorBoundary extends Component<
 > {
   override state: GradingContentErrorBoundaryState = { hasError: false };
 
-  static getDerivedStateFromError(): GradingContentErrorBoundaryState {
+  static getDerivedStateFromError(error?: Error): GradingContentErrorBoundaryState {
+    markErrorReportedByBoundary(error);
     return { hasError: true };
   }
 
   override componentDidCatch(error: Error, info: ErrorInfo): void {
-    console.error("[GradingContentErrorBoundary]", error, info.componentStack);
+    markErrorReportedByBoundary(error);
+    const eventId = reportClientError({
+      error,
+      errorType: "ReactErrorBoundary",
+      message: error?.message || "Grading content render error",
+      stack: error?.stack,
+      componentStack: info.componentStack ?? undefined,
+      metadata: {
+        scope: "grading-content",
+        resetKey: this.props.resetKey,
+        compact: Boolean(this.props.compact),
+      },
+    });
+    this.setState({ eventId });
   }
 
   override componentDidUpdate(prevProps: GradingContentErrorBoundaryProps): void {
     if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
-      this.setState({ hasError: false });
+      this.setState(
+        this.state.eventId !== undefined
+          ? { hasError: false, eventId: undefined }
+          : { hasError: false },
+      );
     }
   }
 
   private handleRetry = (): void => {
-    this.setState({ hasError: false });
+    this.setState({ hasError: false, eventId: undefined });
   };
 
   override render() {
@@ -335,6 +370,14 @@ export class GradingContentErrorBoundary extends Component<
             <div className="inline-flex items-center gap-1 text-xs text-ink-muted">
               <AlertTriangle className="size-3 shrink-0 text-red" aria-hidden="true" />
               <span>已降级纯文本</span>
+              {this.state.eventId ? (
+                <code
+                  className="font-mono text-xs text-ink-muted"
+                  data-testid="grading-content-error-event-id"
+                >
+                  {this.state.eventId}
+                </code>
+              ) : null}
             </div>
             <div
               data-testid="grading-content-fallback-text"
@@ -353,9 +396,17 @@ export class GradingContentErrorBoundary extends Component<
           className={`space-y-2.5 rounded-sm border border-line-soft bg-paper-shade/40 p-3.5 ${this.props.className ?? ""}`}
         >
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
-            <span className="flex items-center gap-1.5 font-medium text-ink">
+            <span className="flex flex-wrap items-center gap-1.5 font-medium text-ink">
               <AlertTriangle className="size-3.5 shrink-0 text-red" aria-hidden="true" />
               <span>富文本或互动教具渲染异常，已自动回退为纯文本展示，不影响继续批改。</span>
+              {this.state.eventId ? (
+                <code
+                  className="rounded-sm border border-line-soft bg-paper px-1.5 py-0.5 font-mono text-xs text-ink-muted"
+                  data-testid="grading-content-error-event-id"
+                >
+                  {this.state.eventId}
+                </code>
+              ) : null}
             </span>
             <Button
               type="button"
@@ -426,6 +477,7 @@ export interface GradingQuizAnswersDetailProps {
   resetKeyPrefix: string;
   title?: string;
   compactHeader?: boolean;
+  focusedQuestionId?: string | null;
 }
 
 export function GradingQuizAnswersDetail({
@@ -433,6 +485,7 @@ export function GradingQuizAnswersDetail({
   resetKeyPrefix,
   title = "客观题作答明细",
   compactHeader = false,
+  focusedQuestionId = null,
 }: GradingQuizAnswersDetailProps) {
   if (!answers || answers.length === 0) return null;
 
@@ -440,6 +493,7 @@ export function GradingQuizAnswersDetail({
     <Paper
       stock="slip"
       edge="cut"
+      rules="none"
       tilt={false}
       seed={`obj-answers-${resetKeyPrefix}`}
       className="space-y-2 p-3.5"
@@ -447,13 +501,19 @@ export function GradingQuizAnswersDetail({
       <p className={compactHeader ? "font-hand text-xs font-bold text-ink" : "font-hand text-sm font-bold text-ink"}>
         {title}
       </p>
-      {answers.map((qa, i) => (
+      {answers.map((qa, i) => {
+        const isFocused = Boolean(focusedQuestionId && qa.questionId === focusedQuestionId);
+        return (
         <div
           key={qa.questionId}
           data-testid={`grading-quiz-answer-${qa.questionId}`}
-          className="flex items-start justify-between gap-3 text-xs"
+          className={`flex items-start justify-between gap-3 rounded-sm px-2 py-1 text-xs ${
+            isFocused ? "border border-red/35 bg-paper font-semibold" : ""
+          }`}
         >
-          <span className="shrink-0 pt-0.5 text-ink-muted">第 {i + 1} 题</span>
+          <span className={`shrink-0 pt-0.5 ${isFocused ? "font-bold text-red" : "text-ink-muted"}`}>
+            第 {i + 1} 题{isFocused ? "（当前聚焦）" : ""}
+          </span>
           <div className="min-w-0 text-right">
             {qa.answer?.trim() ? (
               <GradingContentErrorBoundary
@@ -472,7 +532,8 @@ export function GradingQuizAnswersDetail({
             )}
           </div>
         </div>
-      ))}
+        );
+      })}
     </Paper>
   );
 }
@@ -830,6 +891,13 @@ export function TeacherAssignmentsView({
   const [loadingSubs, setLoadingSubs] = useState(false);
   const [subFilter, setSubFilter] = useState<"all" | "pending" | "graded">("all");
   const [activeSubId, setActiveSubId] = useState<string | null>(null);
+  const [gradingMode, setGradingMode] = useState<GradingViewMode>("by_student");
+  const [blindMode, setBlindMode] = useState(false);
+  const [activeQuestionId, setActiveQuestionId] = useState<string | null>(null);
+  const [questionSubFilter, setQuestionSubFilter] = useState<QuestionQueueFilter>("all");
+  const saveQuestionGradeActionRef = useRef<(() => Promise<void>) | null>(null);
+  const questionScoreInputRef = useRef<HTMLInputElement | null>(null);
+  const seedQuestionScoreDigitRef = useRef<((digit: string) => void) | null>(null);
   const [commentTemplates, setCommentTemplates] = useState<TeacherCommentTemplate[]>([]);
   const [versions, setVersions] = useState<SubmissionVersionItem[]>([]);
   const [versionsOpen, setVersionsOpen] = useState(false);
@@ -904,6 +972,10 @@ export function TeacherAssignmentsView({
       }
       gradingDraftCacheRef.current.clear();
       setGradingAssignment(asg);
+      setGradingMode("by_student");
+      setBlindMode(false);
+      setQuestionSubFilter("all");
+      setActiveQuestionId(pickInitialGradingQuestionId(asg.questions));
       setLoadingSubs(true);
       setVersions([]);
       setVersionsOpen(false);
@@ -978,15 +1050,56 @@ export function TeacherAssignmentsView({
     return base.filter((a) => a.status === statusFilter);
   }, [assignments, isSubstituteReadOnly, statusFilter]);
 
+  const assignmentQuestions = useMemo(
+    () => gradingAssignment?.questions ?? [],
+    [gradingAssignment?.questions],
+  );
+  const hasStructuredQuestions = assignmentQuestions.length > 0;
+  const effectiveGradingMode: GradingViewMode =
+    gradingMode === "by_question" && hasStructuredQuestions ? "by_question" : "by_student";
+
+  const activeQuestionIndex = useMemo(() => {
+    if (!hasStructuredQuestions) return -1;
+    const idx = activeQuestionId
+      ? assignmentQuestions.findIndex((q) => q.id === activeQuestionId)
+      : -1;
+    return idx >= 0 ? idx : 0;
+  }, [activeQuestionId, assignmentQuestions, hasStructuredQuestions]);
+
+  const activeQuestion = useMemo(
+    () => (activeQuestionIndex >= 0 ? assignmentQuestions[activeQuestionIndex] ?? null : null),
+    [activeQuestionIndex, assignmentQuestions],
+  );
+
+  const blindLabelMap = useMemo(() => buildBlindStudentLabelMap(submissions), [submissions]);
+
+  const questionProgressMap = useMemo(
+    () => computeQuestionGradingProgress(submissions, assignmentQuestions),
+    [submissions, assignmentQuestions],
+  );
+
   const filteredSubmissions = useMemo(() => {
     if (subFilter === "pending") return submissions.filter((s) => s.status !== "graded");
     if (subFilter === "graded") return submissions.filter((s) => s.status === "graded");
     return submissions;
   }, [submissions, subFilter]);
 
+  const questionFilteredSubmissions = useMemo(
+    () => filterSubmissionsByQuestion(submissions, activeQuestion?.id ?? null, questionSubFilter),
+    [submissions, activeQuestion?.id, questionSubFilter],
+  );
+
+  const activeQueueSubmissions =
+    effectiveGradingMode === "by_question" ? questionFilteredSubmissions : filteredSubmissions;
+
   const activeSubmission = useMemo(
-    () => submissions.find((s) => s.id === activeSubId) ?? filteredSubmissions[0] ?? null,
-    [submissions, activeSubId, filteredSubmissions],
+    () => submissions.find((s) => s.id === activeSubId) ?? activeQueueSubmissions[0] ?? null,
+    [submissions, activeSubId, activeQueueSubmissions],
+  );
+
+  const activeSubmissionDisplayName = useMemo(
+    () => getStudentDisplayName(activeSubmission, blindMode, blindLabelMap),
+    [activeSubmission, blindMode, blindLabelMap],
   );
 
   const assignmentsAssistantInput = useMemo<TeacherViewAssistantContextInput>(() => {
@@ -1014,7 +1127,7 @@ export function TeacherAssignmentsView({
         ? {
             id: activeSubmission.id,
             studentId: activeSubmission.studentUserId,
-            studentName: activeSubmission.studentName,
+            studentName: activeSubmissionDisplayName,
             status: activeSubmission.status,
             score: activeSubmission.score,
           }
@@ -1026,6 +1139,7 @@ export function TeacherAssignmentsView({
   }, [
     activeClass,
     activeSubmission,
+    activeSubmissionDisplayName,
     assignments.length,
     gradingAssignment,
     statusFilter,
@@ -1068,31 +1182,170 @@ export function TeacherAssignmentsView({
     setRubricManagerOpen(true);
   }, []);
 
-  // Keyboard shortcuts: J / K switch submissions, Cmd/Ctrl+Enter save grade
+  const handleSwitchQuestion = useCallback(
+    (delta: number) => {
+      if (!hasStructuredQuestions || assignmentQuestions.length === 0) return;
+      const nextIdx =
+        (activeQuestionIndex + delta + assignmentQuestions.length) % assignmentQuestions.length;
+      const nextQ = assignmentQuestions[nextIdx];
+      if (nextQ) {
+        setActiveQuestionId(nextQ.id);
+      }
+    },
+    [activeQuestionIndex, assignmentQuestions, hasStructuredQuestions],
+  );
+
+  const handleSwitchStudent = useCallback(
+    (delta: number) => {
+      if (activeQueueSubmissions.length === 0) return;
+      const idx = activeQueueSubmissions.findIndex((s) => s.id === activeSubmission?.id);
+      const baseIdx = idx >= 0 ? idx : 0;
+      const next =
+        activeQueueSubmissions[
+          (baseIdx + delta + activeQueueSubmissions.length) % activeQueueSubmissions.length
+        ];
+      if (next) selectSubmission(next);
+    },
+    [activeQueueSubmissions, activeSubmission?.id, selectSubmission],
+  );
+
+  const handleSaveQuestionGrade = useCallback(
+    async (payload: {
+      submissionId: string;
+      questionId: string;
+      score: number;
+      comment: string;
+    }): Promise<boolean> => {
+      if (!gradingAssignment) return false;
+      if (!guardWrite("按题号保存单题批改分数")) return false;
+      const targetSub = submissions.find((s) => s.id === payload.submissionId) ?? null;
+      const studentLabel = getStudentDisplayName(targetSub, blindMode, blindLabelMap) || "当前学生";
+      try {
+        const res = await batchGradeQuestionScores(
+          gradingAssignment.id,
+          payload.questionId,
+          {
+            items: [
+              {
+                submissionId: payload.submissionId,
+                score: payload.score,
+                comment: payload.comment,
+              },
+            ],
+          },
+          { offlineLabel: `按题批改「${studentLabel}」（${payload.score} 分）` },
+        );
+        const updated = res.submissions?.find((item) => item.id === payload.submissionId);
+        let nextSubmissionsSnapshot = submissions;
+        if (updated) {
+          nextSubmissionsSnapshot = submissions.map((s) =>
+            s.id === payload.submissionId
+              ? {
+                  ...s,
+                  score: updated.score,
+                  status: updated.status,
+                  gradedAt: updated.gradedAt ?? s.gradedAt,
+                  gradeReleaseStatus: updated.gradeReleaseStatus ?? s.gradeReleaseStatus,
+                  questionScores: updated.questionScores,
+                }
+              : s,
+          );
+          setSubmissions(nextSubmissionsSnapshot);
+        }
+
+        const nextPending = findNextPendingSubmissionForQuestion(
+          nextSubmissionsSnapshot,
+          payload.questionId,
+          payload.submissionId,
+        );
+        if (nextPending) {
+          selectSubmission(nextPending);
+          toast.success(`已保存「${studentLabel}」第 ${activeQuestionIndex + 1} 题：${payload.score} 分，已切至下一位`);
+        } else {
+          toast.success(`已保存「${studentLabel}」第 ${activeQuestionIndex + 1} 题：${payload.score} 分（本题全部已批）`);
+        }
+        requestAnimationFrame(() => {
+          questionScoreInputRef.current?.focus();
+          questionScoreInputRef.current?.select();
+        });
+        return true;
+      } catch (err) {
+        if (isOfflineQueuedError(err)) {
+          toast.info(err.message);
+          return true;
+        }
+        toast.error(err instanceof Error ? err.message : "保存单题分数失败");
+        return false;
+      }
+    },
+    [
+      activeQuestionIndex,
+      blindLabelMap,
+      blindMode,
+      gradingAssignment,
+      guardWrite,
+      selectSubmission,
+      submissions,
+    ],
+  );
+
+  // Keyboard shortcuts:
+  // - By student: J / K switch submissions, Cmd/Ctrl+Enter save grade
+  // - By question: 0-9 quick score focus, Enter save & advance, J / K switch student, [ / ] or ArrowLeft / ArrowRight switch question
   useEffect(() => {
     if (!gradingAssignment) return;
     function onKeyDown(e: KeyboardEvent) {
-      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      const isEditable =
+        tag === "input" || tag === "textarea" || Boolean(target?.isContentEditable);
+
       if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
         e.preventDefault();
-        void saveGradeActionRef.current?.();
+        if (effectiveGradingMode === "by_question") {
+          void saveQuestionGradeActionRef.current?.();
+        } else {
+          void saveGradeActionRef.current?.();
+        }
         return;
       }
-      if (tag === "input" || tag === "textarea") return;
-      if (filteredSubmissions.length === 0) return;
-      const idx = filteredSubmissions.findIndex((s) => s.id === activeSubmission?.id);
+
+      if (isEditable) return;
+
+      if (effectiveGradingMode === "by_question") {
+        if (!e.metaKey && !e.ctrlKey && !e.altKey && /^[0-9]$/.test(e.key)) {
+          e.preventDefault();
+          seedQuestionScoreDigitRef.current?.(e.key);
+          return;
+        }
+        if (e.key === "[" || e.key === "ArrowLeft") {
+          e.preventDefault();
+          handleSwitchQuestion(-1);
+          return;
+        }
+        if (e.key === "]" || e.key === "ArrowRight") {
+          e.preventDefault();
+          handleSwitchQuestion(1);
+          return;
+        }
+      }
+
+      if (activeQueueSubmissions.length === 0) return;
       if (e.key.toLowerCase() === "j") {
-        const next = filteredSubmissions[(idx + 1) % filteredSubmissions.length];
-        if (next) selectSubmission(next);
+        handleSwitchStudent(1);
       } else if (e.key.toLowerCase() === "k") {
-        const prev =
-          filteredSubmissions[(idx - 1 + filteredSubmissions.length) % filteredSubmissions.length];
-        if (prev) selectSubmission(prev);
+        handleSwitchStudent(-1);
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [gradingAssignment, filteredSubmissions, activeSubmission, selectSubmission]);
+  }, [
+    activeQueueSubmissions.length,
+    effectiveGradingMode,
+    gradingAssignment,
+    handleSwitchQuestion,
+    handleSwitchStudent,
+  ]);
 
   const handleLoadVersions = async () => {
     if (!activeSubmission) return;
@@ -1535,50 +1788,169 @@ export function TeacherAssignmentsView({
   // ==================== 分屏红笔批改工作台 ====================
   if (gradingAssignment) {
     const pendingCount = submissions.filter((s) => s.status !== "graded").length;
+    const activeQuestionStats = activeQuestion
+      ? questionProgressMap[activeQuestion.id] ?? { graded: 0, total: submissions.length }
+      : { graded: 0, total: submissions.length };
+    const activeQuestionPendingCount = Math.max(
+      0,
+      activeQuestionStats.total - activeQuestionStats.graded,
+    );
 
     const leftPane = (
       <div className="flex h-full flex-col gap-4 pr-1">
+        {/* 按题号模式：题号导航条（无横线语义纸面 + 隐藏滚动条） */}
+        {effectiveGradingMode === "by_question" && hasStructuredQuestions ? (
+          <Paper
+            stock="slip"
+            edge="cut"
+            rules="none"
+            tilt={false}
+            seed="grading-question-nav"
+            data-testid="grading-question-nav"
+            className="space-y-2 p-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-hand text-sm font-bold text-ink">
+                题号导航（共 {assignmentQuestions.length} 题）
+              </span>
+              <span className="text-xs text-ink-muted">
+                点击题号或按 [ / ] 切换，全班同题连批
+              </span>
+            </div>
+            <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+              {assignmentQuestions.map((q, qIdx) => {
+                const isActiveQ = q.id === activeQuestion?.id;
+                const qMax = Number(q.points) > 0 ? Number(q.points) : 10;
+                const prog = questionProgressMap[q.id] ?? { graded: 0, total: submissions.length };
+                const isAllDone = prog.total > 0 && prog.graded >= prog.total;
+                return (
+                  <Button
+                    key={q.id}
+                    type="button"
+                    size="sm"
+                    variant={isActiveQ ? "default" : "outline"}
+                    data-testid={`grading-question-nav-btn-${q.id}`}
+                    aria-pressed={isActiveQ}
+                    onClick={() => setActiveQuestionId(q.id)}
+                    className="h-8 shrink-0 gap-1.5 px-2.5 text-xs"
+                  >
+                    <span className="font-bold">第 {qIdx + 1} 题</span>
+                    <span className="tabular-nums opacity-80">{qMax}分</span>
+                    <Badge
+                      variant={isActiveQ ? "outline" : isAllDone ? "secondary" : "outline"}
+                      disableInk
+                      className={
+                        isActiveQ
+                          ? "border-ink/35 bg-paper px-1.5 py-0 text-xs font-semibold text-ink tabular-nums"
+                          : "px-1.5 py-0 text-xs tabular-nums"
+                      }
+                    >
+                      {prog.graded}/{prog.total}
+                    </Badge>
+                  </Button>
+                );
+              })}
+            </div>
+          </Paper>
+        ) : null}
+
         {/* 提交队列条 */}
-        <Paper stock="slip" edge="cut" tilt={false} seed="grading-queue-strip" className="p-3.5">
+        <Paper stock="slip" edge="cut" rules="none" tilt={false} seed="grading-queue-strip" className="p-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <span className="font-hand text-sm font-bold text-ink">
-                学生提交队列 ({submissions.length})
+                {effectiveGradingMode === "by_question" && activeQuestion
+                  ? `第 ${activeQuestionIndex + 1} 题提交队列 (${submissions.length})`
+                  : `学生提交队列 (${submissions.length})`}
               </span>
-              <Tally count={Math.min(pendingCount, 20)} size="sm" tone="red" seed="grading-pending-tally" />
+              <Tally
+                count={Math.min(
+                  effectiveGradingMode === "by_question" ? activeQuestionPendingCount : pendingCount,
+                  20,
+                )}
+                size="sm"
+                tone="red"
+                seed="grading-pending-tally"
+              />
             </div>
-            <div
-              role="group"
-              aria-label="按批改状态筛选提交"
-              data-testid="teacher-grading-submission-filter"
-              className="inline-flex flex-wrap items-center gap-1 rounded-sm border border-line-soft bg-paper-shade/60 p-0.5"
-            >
-              {(
-                [
-                  { value: "all" as const, label: "全部" },
-                  { value: "pending" as const, label: `待批(${pendingCount})` },
-                  { value: "graded" as const, label: "已批" },
-                ] as const
-              ).map((item) => (
-                <Button
-                  key={item.value}
-                  type="button"
-                  size="sm"
-                  variant={subFilter === item.value ? "default" : "ghost"}
-                  aria-pressed={subFilter === item.value}
-                  onClick={() => setSubFilter(item.value)}
-                  className="h-7 px-2.5 text-xs"
-                >
-                  {item.label}
-                </Button>
-              ))}
-            </div>
+            {effectiveGradingMode === "by_question" ? (
+              <div
+                role="group"
+                aria-label="按本题批改状态筛选提交"
+                data-testid="teacher-grading-question-filter"
+                className="inline-flex flex-wrap items-center gap-1 rounded-sm border border-line-soft bg-paper-shade/60 p-0.5"
+              >
+                {(
+                  [
+                    { value: "all" as const, label: "全部" },
+                    { value: "pending" as const, label: `本题待批(${activeQuestionPendingCount})` },
+                    { value: "graded" as const, label: `本题已批(${activeQuestionStats.graded})` },
+                  ] as const
+                ).map((item) => (
+                  <Button
+                    key={item.value}
+                    type="button"
+                    size="sm"
+                    variant={questionSubFilter === item.value ? "default" : "ghost"}
+                    aria-pressed={questionSubFilter === item.value}
+                    onClick={() => setQuestionSubFilter(item.value)}
+                    className="h-7 px-2.5 text-xs"
+                  >
+                    {item.label}
+                  </Button>
+                ))}
+              </div>
+            ) : (
+              <div
+                role="group"
+                aria-label="按批改状态筛选提交"
+                data-testid="teacher-grading-submission-filter"
+                className="inline-flex flex-wrap items-center gap-1 rounded-sm border border-line-soft bg-paper-shade/60 p-0.5"
+              >
+                {(
+                  [
+                    { value: "all" as const, label: "全部" },
+                    { value: "pending" as const, label: `待批(${pendingCount})` },
+                    { value: "graded" as const, label: "已批" },
+                  ] as const
+                ).map((item) => (
+                  <Button
+                    key={item.value}
+                    type="button"
+                    size="sm"
+                    variant={subFilter === item.value ? "default" : "ghost"}
+                    aria-pressed={subFilter === item.value}
+                    onClick={() => setSubFilter(item.value)}
+                    className="h-7 px-2.5 text-xs"
+                  >
+                    {item.label}
+                  </Button>
+                ))}
+              </div>
+            )}
           </div>
 
           <ScrollArea className="mt-3 max-h-36">
             <div className="flex flex-wrap gap-2 pb-1">
-              {filteredSubmissions.map((sub) => {
+              {activeQueueSubmissions.map((sub) => {
                 const isSelected = sub.id === activeSubmission?.id;
+                const displayName = getStudentDisplayName(sub, blindMode, blindLabelMap);
+                const qEntry =
+                  effectiveGradingMode === "by_question"
+                    ? getQuestionScoreEntry(sub, activeQuestion?.id)
+                    : null;
+                const isGradedInMode =
+                  effectiveGradingMode === "by_question"
+                    ? qEntry !== null
+                    : sub.status === "graded";
+                const scoreText =
+                  effectiveGradingMode === "by_question"
+                    ? qEntry !== null
+                      ? `${qEntry.score}分`
+                      : "本题待批"
+                    : sub.status === "graded"
+                      ? `${sub.score}分`
+                      : "待批";
                 return (
                   <Button
                     key={sub.id}
@@ -1588,7 +1960,7 @@ export function TeacherAssignmentsView({
                     onClick={() => selectSubmission(sub)}
                     className="gap-1.5"
                   >
-                    <span>{sub.studentName}</span>
+                    <span>{displayName}</span>
                     {sub.submissionSource === "paper_scan" ? (
                       <Badge
                         variant="outline"
@@ -1602,7 +1974,7 @@ export function TeacherAssignmentsView({
                         纸质扫卷
                       </Badge>
                     ) : null}
-                    {sub.status === "graded" ? (
+                    {isGradedInMode ? (
                       <Badge
                         variant={isSelected ? "outline" : "secondary"}
                         disableInk
@@ -1613,7 +1985,7 @@ export function TeacherAssignmentsView({
                             : "tabular-nums text-xs"
                         }
                       >
-                        {sub.score}分
+                        {scoreText}
                       </Badge>
                     ) : (
                       <Badge
@@ -1626,7 +1998,7 @@ export function TeacherAssignmentsView({
                             : "text-xs"
                         }
                       >
-                        待批
+                        {scoreText}
                       </Badge>
                     )}
                   </Button>
@@ -1650,16 +2022,21 @@ export function TeacherAssignmentsView({
         ) : (
           <Paper
             stock="paper"
-            rules="ruled"
+            rules="none"
             fastener="clip"
             seed={`student-paper-${activeSubmission.id}`}
             className="flex-1 space-y-4 p-5"
           >
             <div className="flex flex-wrap items-start justify-between gap-3 pr-12 sm:pr-14">
               <div className="min-w-0 flex-1">
-                <p className="text-xs text-ink-muted">学生答卷活页纸</p>
-                <h3 className="font-hand text-xl font-bold text-ink">
-                  {activeSubmission.studentName} · 《{gradingAssignment.titleZh}》
+                <p className="text-xs text-ink-muted">
+                  {blindMode ? "匿名盲评答卷活页纸" : "学生答卷活页纸"}
+                </p>
+                <h3
+                  data-testid="grading-paper-student-heading"
+                  className="font-hand text-xl font-bold text-ink"
+                >
+                  {activeSubmissionDisplayName} · 《{gradingAssignment.titleZh}》
                 </h3>
                 <p className="mt-0.5 text-xs text-ink-muted">
                   提交时间：{formatShortMonthDayTime(activeSubmission.submittedAt)}
@@ -1680,6 +2057,107 @@ export function TeacherAssignmentsView({
             </div>
 
             <Separator />
+
+            {/* 按题号模式：单题题干、参考答案与该生本题作答聚焦对照卡片 */}
+            {effectiveGradingMode === "by_question" && activeQuestion ? (
+              (() => {
+                const qMax = Number(activeQuestion.points) > 0 ? Number(activeQuestion.points) : 10;
+                const matchedQuizAns = (activeSubmission.quizAnswers ?? []).find(
+                  (qa) => qa.questionId === activeQuestion.id,
+                );
+                const qTypeLabel =
+                  READONLY_QUESTION_TYPE_LABELS[activeQuestion.type] ?? "主观/解答题";
+                return (
+                  <Paper
+                    stock="slip"
+                    edge="cut"
+                    rules="none"
+                    tilt={false}
+                    seed={`focused-q-${activeQuestion.id}`}
+                    data-testid="grading-focused-question-card"
+                    className="space-y-3 border border-red/25 p-4"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-hand text-base font-bold text-red">
+                          当前聚焦：第 {activeQuestionIndex + 1} 题
+                        </span>
+                        <Badge variant="outline" className="text-xs">
+                          {qTypeLabel}
+                        </Badge>
+                        <Badge variant="secondary" className="text-xs tabular-nums">
+                          满分 {qMax} 分
+                        </Badge>
+                      </div>
+                      {hasQuestionScoreForSubmission(activeSubmission, activeQuestion.id) ? (
+                        <Badge variant="secondary" className="text-xs tabular-nums">
+                          本题已评 {getQuestionScoreEntry(activeSubmission, activeQuestion.id)?.score} 分
+                        </Badge>
+                      ) : (
+                        <Badge variant="outline" className="text-xs">
+                          本题待批
+                        </Badge>
+                      )}
+                    </div>
+
+                    <div className="space-y-1">
+                      <p className="text-xs font-semibold text-ink-muted">题干</p>
+                      <GradingContentErrorBoundary
+                        resetKey={`focused-stem-${activeQuestion.id}`}
+                        fallbackText={activeQuestion.prompt}
+                        compact
+                      >
+                        <RichMarkdownMath
+                          content={activeQuestion.prompt}
+                          compact
+                          className="text-sm leading-6 text-ink"
+                        />
+                      </GradingContentErrorBoundary>
+                    </div>
+
+                    {activeQuestion.answerKey?.trim() ? (
+                      <div className="rounded-sm border border-line-soft bg-paper-shade/50 px-3 py-2">
+                        <p className="text-xs font-semibold text-ink-muted">参考答案</p>
+                        <GradingContentErrorBoundary
+                          resetKey={`focused-key-${activeQuestion.id}`}
+                          fallbackText={activeQuestion.answerKey}
+                          compact
+                        >
+                          <RichMarkdownMath
+                            content={activeQuestion.answerKey}
+                            compact
+                            className="mt-1 text-xs leading-5 text-ink"
+                          />
+                        </GradingContentErrorBoundary>
+                      </div>
+                    ) : null}
+
+                    <div className="rounded-sm border border-line bg-paper px-3 py-2.5">
+                      <p className="text-xs font-semibold text-ink-muted">
+                        {activeSubmissionDisplayName} 的本题作答
+                      </p>
+                      {matchedQuizAns?.answer?.trim() ? (
+                        <GradingContentErrorBoundary
+                          resetKey={`focused-ans-${activeSubmission.id}-${activeQuestion.id}-${matchedQuizAns.answer}`}
+                          fallbackText={matchedQuizAns.answer}
+                          compact
+                        >
+                          <RichMarkdownMath
+                            content={matchedQuizAns.answer}
+                            compact
+                            className="mt-1 text-sm leading-6 text-ink"
+                          />
+                        </GradingContentErrorBoundary>
+                      ) : (
+                        <p className="mt-1 text-xs text-ink-muted">
+                          未匹配到独立结构化小题作答，请直接查看下方整卷文字或手写扫卷图片。
+                        </p>
+                      )}
+                    </div>
+                  </Paper>
+                );
+              })()
+            ) : null}
 
             {(() => {
               const submissionAttachmentKeys = resolveSubmissionAttachmentKeysLocal(
@@ -1705,26 +2183,42 @@ export function TeacherAssignmentsView({
               return (
                 <>
                   {submissionAttachmentKeys.length > 0 ? (
-                    <ErrorBoundary
-                      scope="teacher-assignments-photo-annotation"
-                      variant="section"
-                      title="图片批注画布加载失败"
-                      description="请刷新或重新打开当前提交重试。"
-                      resetKeys={[activeSubmission.id]}
-                    >
-                      <Suspense
-                        fallback={<AssignmentLazyOverlayFallback label="正在按需加载图片批注画布..." />}
+                    <>
+                      {effectiveGradingMode === "by_question" && activeQuestion ? (
+                        <div
+                          data-testid="grading-photo-question-hint"
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-red/25 bg-paper-shade/60 px-3 py-2 text-xs text-ink"
+                        >
+                          <span className="font-semibold text-red">
+                            当前正在批改：第 {activeQuestionIndex + 1} 题（满分{" "}
+                            {Number(activeQuestion.points) > 0 ? Number(activeQuestion.points) : 10} 分）
+                          </span>
+                          <span className="text-ink-muted">
+                            扫卷/拍照提交保留站内红笔批注画布，可直接在下方圈画并录入本题分值
+                          </span>
+                        </div>
+                      ) : null}
+                      <ErrorBoundary
+                        scope="teacher-assignments-photo-annotation"
+                        variant="section"
+                        title="图片批注画布加载失败"
+                        description="请刷新或重新打开当前提交重试。"
+                        resetKeys={[activeSubmission.id]}
                       >
-                        <LazyPhotoAnnotationCanvas
-                          submissionId={activeSubmission.id}
-                          scopeId={currentUserId || "teacher"}
-                          attachmentKeys={submissionAttachmentKeys}
-                          annotatedAttachmentKey={activeSubmission.annotatedAttachmentKey}
-                          annotationsJson={activeSubmission.annotationsJson}
-                          onSaveAnnotation={handleSavePhotoAnnotation}
-                        />
-                      </Suspense>
-                    </ErrorBoundary>
+                        <Suspense
+                          fallback={<AssignmentLazyOverlayFallback label="正在按需加载图片批注画布..." />}
+                        >
+                          <LazyPhotoAnnotationCanvas
+                            submissionId={activeSubmission.id}
+                            scopeId={currentUserId || "teacher"}
+                            attachmentKeys={submissionAttachmentKeys}
+                            annotatedAttachmentKey={activeSubmission.annotatedAttachmentKey}
+                            annotationsJson={activeSubmission.annotationsJson}
+                            onSaveAnnotation={handleSavePhotoAnnotation}
+                          />
+                        </Suspense>
+                      </ErrorBoundary>
+                    </>
                   ) : null}
 
                   {isPaperScan && submissionAttachmentKeys.length > 0 ? (
@@ -1769,6 +2263,7 @@ export function TeacherAssignmentsView({
             <GradingQuizAnswersDetail
               answers={activeSubmission.quizAnswers}
               resetKeyPrefix={`submission-${activeSubmission.id}`}
+              focusedQuestionId={effectiveGradingMode === "by_question" ? activeQuestion?.id ?? null : null}
             />
 
             <Collapsible open={versionsOpen} onOpenChange={setVersionsOpen}>
@@ -1883,6 +2378,20 @@ export function TeacherAssignmentsView({
         onSubmissionGraded={handleSubmissionGraded}
         onAllowCommentsChanged={handleAllowCommentsChanged}
         onOpenCommentLibrary={handleOpenCommentLibrary}
+        gradingMode={effectiveGradingMode}
+        blindMode={blindMode}
+        displayStudentName={activeSubmissionDisplayName}
+        activeQuestion={activeQuestion}
+        activeQuestionIndex={Math.max(0, activeQuestionIndex)}
+        questionProgress={activeQuestionStats}
+        onSaveQuestionGrade={handleSaveQuestionGrade}
+        saveQuestionGradeActionRef={saveQuestionGradeActionRef}
+        questionScoreInputRef={questionScoreInputRef}
+        seedQuestionScoreDigitRef={seedQuestionScoreDigitRef}
+        onPrevQuestion={hasStructuredQuestions ? () => handleSwitchQuestion(-1) : undefined}
+        onNextQuestion={hasStructuredQuestions ? () => handleSwitchQuestion(1) : undefined}
+        onPrevStudent={activeQueueSubmissions.length > 1 ? () => handleSwitchStudent(-1) : undefined}
+        onNextStudent={activeQueueSubmissions.length > 1 ? () => handleSwitchStudent(1) : undefined}
         commentDraftSlot={
           commentTemplateDraftOpen ? (
             <div
@@ -2020,11 +2529,72 @@ export function TeacherAssignmentsView({
                 分屏红笔批改工作台 · 《{gradingAssignment.titleZh}》
               </h2>
               <p className="text-xs text-ink-muted">
-                快捷键：J / K 切换答卷 · ⌘/Ctrl + Enter 保存批改
+                {effectiveGradingMode === "by_question"
+                  ? "快捷键：0-9 快速录分 · Enter 保存并切下一位 · J / K 切学生 · [ / ] 或 ← / → 切题号"
+                  : "快捷键：J / K 切换答卷 · ⌘/Ctrl + Enter 保存批改"}
               </p>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {/* 双视角切换：按学生 / 按题号 */}
+            <div
+              role="group"
+              aria-label="批改视角切换"
+              data-testid="grading-mode-toggle"
+              className="inline-flex items-center gap-1 rounded-sm border border-line-soft bg-paper-shade/60 p-0.5"
+            >
+              <Button
+                type="button"
+                size="sm"
+                variant={effectiveGradingMode === "by_student" ? "default" : "ghost"}
+                aria-pressed={effectiveGradingMode === "by_student"}
+                data-testid="grading-mode-by-student"
+                onClick={() => setGradingMode("by_student")}
+                className="h-7 gap-1 px-2.5 text-xs"
+              >
+                <Users className="size-3.5" />
+                <span>按学生</span>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={effectiveGradingMode === "by_question" ? "default" : "ghost"}
+                aria-pressed={effectiveGradingMode === "by_question"}
+                disabled={!hasStructuredQuestions}
+                title={
+                  hasStructuredQuestions
+                    ? "按题号跨学生连续批改"
+                    : "纯开放式作业未配置结构化题目列表，不支持按题号模式"
+                }
+                data-testid="grading-mode-by-question"
+                onClick={() => {
+                  if (!hasStructuredQuestions) return;
+                  if (!activeQuestionId) {
+                    setActiveQuestionId(pickInitialGradingQuestionId(assignmentQuestions));
+                  }
+                  setGradingMode("by_question");
+                }}
+                className="h-7 gap-1 px-2.5 text-xs"
+              >
+                <ListChecks className="size-3.5" />
+                <span>按题号</span>
+              </Button>
+            </div>
+
+            {/* 匿名盲评开关 */}
+            <Button
+              type="button"
+              size="sm"
+              variant={blindMode ? "default" : "outline"}
+              aria-pressed={blindMode}
+              data-testid="grading-blind-mode-toggle"
+              onClick={() => setBlindMode((prev) => !prev)}
+              className="h-8 gap-1.5 text-xs"
+            >
+              {blindMode ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+              <span>{blindMode ? "匿名盲评：已开启" : "匿名盲评"}</span>
+            </Button>
+
             <Button
               type="button"
               size="sm"
@@ -2592,6 +3162,7 @@ export function TeacherAssignmentsView({
                 size="xs"
                 variant={assignmentViewMode === "list" ? "default" : "ghost"}
                 onClick={() => setAssignmentViewMode("list")}
+                className="min-h-9 px-2.5 sm:min-h-0"
                 data-testid="teacher-assignments-mode-list"
               >
                 <List className="size-3.5" />
@@ -2602,6 +3173,7 @@ export function TeacherAssignmentsView({
                 size="xs"
                 variant={assignmentViewMode === "calendar" ? "default" : "ghost"}
                 onClick={() => setAssignmentViewMode("calendar")}
+                className="min-h-9 px-2.5 sm:min-h-0"
                 data-testid="teacher-assignments-mode-calendar"
               >
                 <CalendarDays className="size-3.5" />
@@ -2631,7 +3203,7 @@ export function TeacherAssignmentsView({
                     variant={statusFilter === item.value ? "default" : "ghost"}
                     aria-pressed={statusFilter === item.value}
                     onClick={() => setStatusFilter(item.value)}
-                    className="h-7 px-2.5 text-xs"
+                    className="min-h-9 px-2.5 text-xs sm:min-h-0 sm:h-7"
                   >
                     {item.label}
                   </Button>

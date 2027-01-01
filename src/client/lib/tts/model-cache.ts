@@ -1,3 +1,5 @@
+import { createAbortError, isAbortError, isAbortLikeError } from "../abort";
+import { reportClientError } from "../errorReporter";
 import {
   PIPER_CACHE_NAME,
   PIPER_XIAOYA_CONFIG_PATH,
@@ -8,6 +10,7 @@ import {
 import type { PiperModelCacheStatus, PiperModelProgress } from "./types";
 
 const CANONICAL_CACHE_ORIGIN = "https://trieduos-piper-cache.local";
+export const DEFAULT_PIPER_SOURCE_CONNECT_TIMEOUT_MS = 10_000;
 
 function buildCanonicalCacheKey(relativePath: string): string {
   return `${CANONICAL_CACHE_ORIGIN}/${relativePath.replace(/^\/+/, "")}`;
@@ -26,6 +29,7 @@ export interface FetchPiperAssetOptions {
   asset: "config" | "model";
   customBaseUrl?: string;
   signal?: AbortSignal;
+  connectTimeoutMs?: number;
   onProgress?: (progress: PiperModelProgress) => void;
   fetchImpl?: typeof fetch;
   cacheStorage?: CacheStorage | null;
@@ -36,6 +40,7 @@ async function readResponseWithProgress(
   asset: "config" | "model",
   onProgress?: (progress: PiperModelProgress) => void,
   signal?: AbortSignal,
+  onFirstByte?: () => void,
 ): Promise<Uint8Array> {
   const contentLengthHeader = response.headers.get("content-length");
   const total = contentLengthHeader ? Number.parseInt(contentLengthHeader, 10) : 0;
@@ -43,6 +48,10 @@ async function readResponseWithProgress(
 
   if (!response.body || typeof response.body.getReader !== "function") {
     const buf = new Uint8Array(await response.arrayBuffer());
+    onFirstByte?.();
+    if (signal?.aborted) {
+      throw createAbortError("Download aborted");
+    }
     onProgress?.({
       loaded: buf.byteLength,
       total: safeTotal || buf.byteLength,
@@ -57,14 +66,19 @@ async function readResponseWithProgress(
   const chunks: Uint8Array[] = [];
   let loaded = 0;
   let lastReportedPercent = -1;
+  let firstByteSeen = false;
 
   try {
     while (true) {
       if (signal?.aborted) {
         await reader.cancel().catch(() => undefined);
-        throw new DOMException("Download aborted", "AbortError");
+        throw createAbortError("Download aborted");
       }
       const { done, value } = await reader.read();
+      if (!firstByteSeen) {
+        firstByteSeen = true;
+        onFirstByte?.();
+      }
       if (done) break;
       if (value && value.byteLength > 0) {
         chunks.push(value);
@@ -116,6 +130,7 @@ export async function fetchPiperAssetWithCache(
     asset,
     customBaseUrl,
     signal,
+    connectTimeoutMs = DEFAULT_PIPER_SOURCE_CONNECT_TIMEOUT_MS,
     onProgress,
     fetchImpl = globalThis.fetch,
     cacheStorage = getCacheStorage(),
@@ -141,8 +156,19 @@ export async function fetchPiperAssetWithCache(
           return bytes;
         }
       }
-    } catch {
+    } catch (err) {
       // Cache API may be unavailable or restricted; continue to network fetch
+      reportClientError({
+        error: err,
+        errorType: "PiperCacheError",
+        message: err instanceof Error ? err.message : "Piper model cache read failed",
+        metadata: {
+          scope: "piper-tts",
+          stage: "cache-read",
+          asset,
+          fallback: "network",
+        },
+      });
     }
   }
 
@@ -152,20 +178,54 @@ export async function fetchPiperAssetWithCache(
 
   for (const url of urls) {
     if (signal?.aborted) {
-      throw new DOMException("Download aborted", "AbortError");
+      throw createAbortError("Download aborted");
     }
+
+    const attemptController = new AbortController();
+    let timedOut = false;
+    const onExternalAbort = () => {
+      attemptController.abort();
+    };
+    signal?.addEventListener("abort", onExternalAbort, { once: true });
+
+    let connectTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearConnectTimer = () => {
+      if (connectTimer !== null) {
+        clearTimeout(connectTimer);
+        connectTimer = null;
+      }
+    };
+    if (Number.isFinite(connectTimeoutMs) && connectTimeoutMs > 0) {
+      connectTimer = setTimeout(() => {
+        timedOut = true;
+        attemptController.abort();
+      }, connectTimeoutMs);
+    }
+
     try {
       const response = await fetchImpl(url, {
         mode: "cors",
         credentials: "omit",
-        signal,
+        signal: attemptController.signal,
       });
       if (!response.ok) {
+        clearConnectTimer();
+        await response.body?.cancel().catch(() => undefined);
         lastError = new Error(`HTTP ${response.status} fetching ${url}`);
         continue;
       }
 
-      const bytes = await readResponseWithProgress(response, asset, onProgress, signal);
+      const bytes = await readResponseWithProgress(
+        response,
+        asset,
+        onProgress,
+        attemptController.signal,
+        clearConnectTimer,
+      );
+      clearConnectTimer();
+      if (signal?.aborted) {
+        throw createAbortError("Download aborted");
+      }
       if (bytes.byteLength === 0) {
         lastError = new Error(`Empty response body from ${url}`);
         continue;
@@ -189,23 +249,60 @@ export async function fetchPiperAssetWithCache(
               },
             }),
           );
-        } catch {
+        } catch (err) {
           // Ignore quota or Cache API write errors; synthesis still succeeds in-memory
+          reportClientError({
+            error: err,
+            errorType: "PiperCacheError",
+            message: err instanceof Error ? err.message : "Piper model cache write failed",
+            metadata: {
+              scope: "piper-tts",
+              stage: "cache-write",
+              asset,
+              fallback: "in-memory",
+            },
+          });
         }
       }
 
       return bytes;
     } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") {
+      clearConnectTimer();
+      if (signal?.aborted) {
+        throw createAbortError("Download aborted");
+      }
+      if (timedOut) {
+        lastError = new Error(`Timeout (${connectTimeoutMs}ms) fetching ${url}`);
+        continue;
+      }
+      if (isAbortError(err)) {
         throw err;
       }
       lastError = err;
+    } finally {
+      clearConnectTimer();
+      signal?.removeEventListener("abort", onExternalAbort);
     }
   }
 
-  throw lastError instanceof Error
-    ? lastError
-    : new Error(`Failed to fetch Piper asset: ${relativePath}`);
+  const finalError =
+    lastError instanceof Error
+      ? lastError
+      : new Error(`Failed to fetch Piper asset: ${relativePath}`);
+  if (!isAbortLikeError(finalError)) {
+    reportClientError({
+      error: finalError,
+      errorType: "PiperModelFetchError",
+      message: finalError.message,
+      metadata: {
+        scope: "piper-tts",
+        stage: "model-download",
+        asset,
+        fallback: "browser-speech",
+      },
+    });
+  }
+  throw finalError;
 }
 
 export async function getCachedPiperModelStatus(
@@ -251,7 +348,17 @@ export async function getCachedPiperModelStatus(
       sizeBytes: modelSize + configSize,
       voiceId: PIPER_XIAOYA_VOICE_ID,
     };
-  } catch {
+  } catch (err) {
+    reportClientError({
+      error: err,
+      errorType: "PiperCacheError",
+      message: err instanceof Error ? err.message : "Piper model cache status failed",
+      metadata: {
+        scope: "piper-tts",
+        stage: "cache-status",
+        fallback: "uncached",
+      },
+    });
     return {
       cached: false,
       sizeBytes: 0,
@@ -266,7 +373,17 @@ export async function clearCachedPiperModel(
   if (!cacheStorage) return false;
   try {
     return await cacheStorage.delete(PIPER_CACHE_NAME);
-  } catch {
+  } catch (err) {
+    reportClientError({
+      error: err,
+      errorType: "PiperCacheError",
+      message: err instanceof Error ? err.message : "Piper model cache clear failed",
+      metadata: {
+        scope: "piper-tts",
+        stage: "cache-clear",
+        fallback: "ignore",
+      },
+    });
     return false;
   }
 }

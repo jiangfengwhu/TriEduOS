@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
+  ArrowRight,
   BarChart3,
   BellRing,
+  Building2,
   CalendarClock,
   CheckCheck,
   ClipboardList,
   Clock,
+  FileText,
   Mail,
   Megaphone,
   MessageSquare,
@@ -15,9 +18,11 @@ import {
   Plus,
   Search,
   Send,
+  Settings2,
   Share2,
   Trash2,
   Undo2,
+  User,
   Users,
   X,
 } from "lucide-react";
@@ -30,6 +35,8 @@ import type {
   HomeSchoolContactParent,
   HomeSchoolThreadMessage,
   SchoolClassSummary,
+  TeacherMessageTemplateCategory,
+  TeacherMessageTemplateItem,
 } from "@shared/types";
 import {
   createAnnouncement,
@@ -41,6 +48,7 @@ import {
   getActiveProviderRequestConfig,
   isOfflineQueuedError,
   listAnnouncements,
+  listMessageTemplatesApi,
   loadClientAISettings,
   remindAnnouncementUnread,
   restoreRecycleBinItem,
@@ -63,6 +71,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
@@ -90,6 +99,7 @@ import { AnnouncementFormSummarySheet } from "@/features/shared/AnnouncementForm
 import { resolveDefaultTranslationTargetLocale } from "@/lib/messaging-utils";
 import { formatShortMonthDayTime } from "@/lib/datetime";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
+import { useI18nNamespace } from "@/i18n/context";
 import type { TeacherTabId } from "./shared";
 import {
   useTeacherViewAssistantContext,
@@ -97,6 +107,16 @@ import {
 } from "./useTeacherViewAssistantContext";
 import type { RecycleBinFilterType } from "./TeacherRecycleBinPanel";
 import { TeacherConferencePanel } from "./TeacherConferencePanel";
+import { TeacherMessageTemplateManagerDialog } from "./TeacherMessageTemplateManagerDialog";
+import {
+  applyMessageTemplatePlaceholders,
+  filterAndSortTeacherContacts,
+  findNextUnreadContact,
+  getContactKey,
+  getMessageTemplateCategoryLabel,
+  mergeMessageTemplatesWithDefaults,
+  MESSAGE_TEMPLATE_CATEGORIES,
+} from "./messageTemplateHelpers";
 import { ShareLinkDialog, type ShareLinkDialogTarget } from "@/features/share/ShareLinkDialog";
 import { exportAnnouncementReceiptsCsv } from "@/lib/wechat-share";
 
@@ -107,6 +127,7 @@ export interface TeacherMessagesViewProps {
   classes: SchoolClassSummary[];
   initialAnnouncements: AnnouncementItem[];
   currentUserId: string;
+  isAdmin?: boolean;
   selectedClassId: string;
   onSelectClassId: (classId: string) => void;
   onNavigateTab?: (tab: TeacherTabId) => void;
@@ -127,6 +148,7 @@ export function TeacherMessagesView({
   classes,
   initialAnnouncements,
   currentUserId,
+  isAdmin = false,
   selectedClassId,
   onRefreshWorkspace,
   onOpenRecycleBin,
@@ -140,6 +162,7 @@ export function TeacherMessagesView({
   pendingEntityFocus,
   onClearEntityFocus,
 }: TeacherMessagesViewProps) {
+  const { tn } = useI18nNamespace("teacher");
   const { isSandbox, guardWrite } = useRoleSandboxWriteGuard("教师");
   const activeClass = useMemo(
     () => classes.find((c) => c.id === selectedClassId) ?? classes[0] ?? null,
@@ -149,7 +172,21 @@ export function TeacherMessagesView({
   // Direct Messages State
   const [contacts, setContacts] = useState<HomeSchoolContactParent[]>([]);
   const [searchContact, setSearchContact] = useState("");
+  const [unreadOnlyFilter, setUnreadOnlyFilter] = useState(false);
+  const unreadOnlyFilterRef = useRef(false);
+  unreadOnlyFilterRef.current = unreadOnlyFilter;
+  const [retainedUnreadKey, setRetainedUnreadKey] = useState<string | null>(null);
   const [activeContact, setActiveContact] = useState<HomeSchoolContactParent | null>(null);
+
+  // Quick Reply Message Templates State
+  const [messageTemplates, setMessageTemplates] = useState<TeacherMessageTemplateItem[]>([]);
+  const [templatesLoaded, setTemplatesLoaded] = useState(false);
+  const [loadingTemplates, setLoadingTemplates] = useState(false);
+  const [templatePopoverOpen, setTemplatePopoverOpen] = useState(false);
+  const [templateCategoryFilter, setTemplateCategoryFilter] = useState<
+    "all" | TeacherMessageTemplateCategory
+  >("all");
+  const [templateManagerOpen, setTemplateManagerOpen] = useState(false);
   const activeContactRef = useRef<HomeSchoolContactParent | null>(null);
   const contactSearchInputRef = useRef<HTMLInputElement | null>(null);
   const loadSeqRef = useRef(0);
@@ -349,6 +386,22 @@ export function TeacherMessagesView({
         setThreadMessages(res.messages ?? []);
         setHasMoreMessages(Boolean(res.hasMore && res.nextCursor));
         setNextCursor(res.nextCursor ?? null);
+        // 打开会话后服务端已标记已读，即时清零本地未读计数，并在仅看未读模式下保留当前会话以便继续回复
+        let clearedUnread = false;
+        setContacts((prev) =>
+          prev.map((c) => {
+            if (c.studentId === contact.studentId && c.parentId === contact.parentId) {
+              if ((c.unreadCount ?? 0) > 0) {
+                clearedUnread = true;
+                return { ...c, unreadCount: 0 };
+              }
+            }
+            return c;
+          }),
+        );
+        if (unreadOnlyFilterRef.current && (clearedUnread || (contact.unreadCount ?? 0) > 0)) {
+          setRetainedUnreadKey(key);
+        }
       } catch {
         if (seq !== threadSeqRef.current) return;
         setThreadMessages([]);
@@ -602,16 +655,68 @@ export function TeacherMessagesView({
     [currentUserId],
   );
 
-  const filteredContacts = useMemo(() => {
-    const q = searchContact.trim().toLowerCase();
-    if (!q) return contacts;
-    return contacts.filter(
-      (c) =>
-        c.parentName.toLowerCase().includes(q) ||
-        c.studentName.toLowerCase().includes(q) ||
-        c.className.toLowerCase().includes(q),
-    );
-  }, [contacts, searchContact]);
+  const unreadContactCount = useMemo(
+    () => contacts.filter((c) => (c.unreadCount ?? 0) > 0).length,
+    [contacts],
+  );
+
+  const filteredContacts = useMemo(
+    () =>
+      filterAndSortTeacherContacts(contacts, {
+        searchQuery: searchContact,
+        unreadOnly: unreadOnlyFilter,
+        retainedUnreadKey,
+      }),
+    [contacts, retainedUnreadKey, searchContact, unreadOnlyFilter],
+  );
+
+  const handleJumpNextUnread = useCallback(() => {
+    const next = findNextUnreadContact(contacts, activeContact, searchContact);
+    if (!next) {
+      toast.info(tn("msg.noUnreadToast", "当前已无未读家校私信"));
+      return;
+    }
+    setActiveContactSync(next);
+    setMobileShowDetail(true);
+  }, [activeContact, contacts, searchContact, setActiveContactSync, tn]);
+
+  const loadMessageTemplates = useCallback(async () => {
+    if (templatesLoaded || loadingTemplates) return;
+    if (typeof listMessageTemplatesApi !== "function") {
+      setTemplatesLoaded(true);
+      return;
+    }
+    setLoadingTemplates(true);
+    try {
+      const res = await listMessageTemplatesApi();
+      setMessageTemplates(res.templates ?? []);
+      setTemplatesLoaded(true);
+    } catch {
+      setTemplatesLoaded(true);
+    } finally {
+      setLoadingTemplates(false);
+    }
+  }, [loadingTemplates, templatesLoaded]);
+
+  const allQuickTemplates = useMemo(
+    () => mergeMessageTemplatesWithDefaults(messageTemplates),
+    [messageTemplates],
+  );
+
+  const visibleQuickTemplates = useMemo(() => {
+    if (templateCategoryFilter === "all") return allQuickTemplates;
+    return allQuickTemplates.filter((tpl) => tpl.category === templateCategoryFilter);
+  }, [allQuickTemplates, templateCategoryFilter]);
+
+  const handleApplyQuickTemplate = useCallback(
+    (tpl: TeacherMessageTemplateItem) => {
+      const filled = applyMessageTemplatePlaceholders(tpl.content, activeContact);
+      setMessageDraft((prev) => (prev.trim() ? `${prev.trimEnd()}\n${filled}` : filled));
+      setTemplatePopoverOpen(false);
+      toast.success(`已填入模板「${tpl.title}」`);
+    },
+    [activeContact],
+  );
 
   const handleSendDirect = async (rawText: string) => {
     const body = rawText.trim();
@@ -888,21 +993,21 @@ export function TeacherMessagesView({
           viewportClassName="py-0.5"
         >
           <TabsList layout="scroll" className="w-max max-w-none overflow-x-visible">
-            <TabsTrigger value="letters" className="gap-1.5">
+            <TabsTrigger value="letters" className="min-h-9 gap-1.5 sm:min-h-0">
               <Mail className="size-4" />
-              <span>家校书信 ({contacts.length})</span>
+              <span>{tn("msg.tabLetters", "家校书信 ({count})", { count: contacts.length })}</span>
             </TabsTrigger>
-            <TabsTrigger value="announcements" className="gap-1.5">
+            <TabsTrigger value="announcements" className="min-h-9 gap-1.5 sm:min-h-0">
               <Megaphone className="size-4" />
-              <span>班级公告 ({announcements.length})</span>
+              <span>{tn("msg.tabAnnouncements", "班级公告 ({count})", { count: announcements.length })}</span>
             </TabsTrigger>
-            <TabsTrigger value="class-qa" className="gap-1.5" data-testid="teacher-class-qa-tab">
+            <TabsTrigger value="class-qa" className="min-h-9 gap-1.5 sm:min-h-0" data-testid="teacher-class-qa-tab">
               <MessageSquare className="size-4" />
-              <span>班级答疑区</span>
+              <span>{tn("msg.tabClassQa", "班级答疑区")}</span>
             </TabsTrigger>
-            <TabsTrigger value="conferences" className="gap-1.5" data-testid="teacher-conferences-tab">
+            <TabsTrigger value="conferences" className="min-h-9 gap-1.5 sm:min-h-0" data-testid="teacher-conferences-tab">
               <CalendarClock className="size-4" />
-              <span>家长会与答疑</span>
+              <span>{tn("msg.tabConferences", "家长会与答疑")}</span>
             </TabsTrigger>
           </TabsList>
         </ScrollCueContainer>
@@ -912,6 +1017,7 @@ export function TeacherMessagesView({
           {/* 顶部全宽联系人检索工具栏（确保左侧联系人目录纯导航零输入） */}
           <Paper
             stock="slip"
+            rules="none"
             seed="msg-contacts-toolbar"
             data-testid="teacher-messages-contact-toolbar"
             className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
@@ -922,50 +1028,129 @@ export function TeacherMessagesView({
                 ref={contactSearchInputRef}
                 value={searchContact}
                 onChange={(e) => setSearchContact(e.target.value)}
-                placeholder="搜索家长或学生姓名..."
-                aria-label="搜索家长或学生姓名"
+                placeholder={tn("msg.searchPlaceholder", "搜索家长或学生姓名...")}
+                aria-label={tn("msg.searchAria", "搜索家长或学生姓名")}
                 data-testid="teacher-messages-contact-search"
                 className="pl-9"
               />
             </div>
-            <div className="flex items-center gap-2 text-xs text-ink-muted">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
+              <div className="flex items-center gap-1" role="group" aria-label="未读筛选">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={!unreadOnlyFilter ? "default" : "outline"}
+                  className="min-h-9 px-2.5 text-xs sm:min-h-0 sm:h-7"
+                  data-testid="teacher-messages-filter-all"
+                  onClick={() => {
+                    setUnreadOnlyFilter(false);
+                    setRetainedUnreadKey(null);
+                  }}
+                >
+                  {tn("msg.filterAll", "全部")}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={unreadOnlyFilter ? "default" : "outline"}
+                  className="min-h-9 px-2.5 text-xs tabular-nums sm:min-h-0 sm:h-7"
+                  data-testid="teacher-messages-filter-unread"
+                  onClick={() => {
+                    setUnreadOnlyFilter(true);
+                    if (activeContact && (activeContact.unreadCount ?? 0) > 0) {
+                      setRetainedUnreadKey(getContactKey(activeContact));
+                    } else {
+                      setRetainedUnreadKey(null);
+                    }
+                  }}
+                >
+                  {tn("msg.filterUnread", "仅看未读 ({count})", { count: unreadContactCount })}
+                </Button>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-h-9 gap-1 px-2.5 text-xs sm:min-h-0 sm:h-7"
+                disabled={unreadContactCount === 0}
+                data-testid="teacher-messages-next-unread-btn"
+                onClick={handleJumpNextUnread}
+              >
+                <span>{tn("msg.nextUnread", "下一条未读")}</span>
+                <ArrowRight className="size-3.5" />
+              </Button>
               <Badge variant="outline" className="tabular-nums">
-                匹配 {filteredContacts.length} / {contacts.length} 位家长
+                {tn("msg.matchedParents", "匹配 {matched} / {total} 位家长", {
+                  matched: filteredContacts.length,
+                  total: contacts.length,
+                })}
               </Badge>
               {searchContact.trim() ? (
                 <Button
                   type="button"
                   size="sm"
                   variant="ghost"
-                  className="h-7 px-2 text-xs"
+                  className="min-h-9 px-2 text-xs sm:min-h-0 sm:h-7"
                   onClick={() => setSearchContact("")}
                 >
-                  清空搜索
+                  {tn("msg.clearSearch", "清空搜索")}
                 </Button>
               ) : null}
             </div>
           </Paper>
 
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <div
+            data-testid="teacher-messages-split-pane"
+            className="grid h-[clamp(420px,calc(100dvh-16rem),640px)] grid-cols-1 gap-5 lg:h-[clamp(420px,calc(100dvh-20.5rem),720px)] lg:grid-cols-12"
+          >
             {/* 左栏联系人活页目录（纯导航零输入） */}
             <div
-              className={`${mobileShowDetail ? "hidden lg:block" : "block"} lg:col-span-4`}
+              className={`${mobileShowDetail ? "hidden lg:flex" : "flex"} min-h-0 flex-col lg:col-span-4`}
               data-testid="teacher-messages-contacts-sidebar"
             >
-              <Paper stock="index-card" rules="none" seed="msg-contacts-dir" className="flex h-[560px] flex-col p-4">
-                <div className="mb-3 flex items-center justify-between">
+              <Paper stock="index-card" rules="none" seed="msg-contacts-dir" className="flex min-h-0 flex-1 flex-col p-4">
+                <div className="mb-3 flex shrink-0 items-center justify-between">
                   <span className="font-hand text-base font-bold text-ink">
-                    家校通讯录 ({filteredContacts.length})
+                    {tn("msg.contactsHeading", "家校通讯录 ({count})", { count: filteredContacts.length })}
                   </span>
                 </div>
-                <ScrollArea className="flex-1 pr-1">
+                <ScrollArea className="min-h-0 flex-1 pr-1">
                   {filteredContacts.length === 0 ? (
                     <Empty seed="contacts-empty">
                       <EmptyHeader>
                         <EmptyMedia doodle="paper-plane" size={56} />
-                        <EmptyTitle>暂无联系人</EmptyTitle>
-                        <EmptyDescription>家长绑定学生后将自动出现在此活页通讯录。</EmptyDescription>
+                        <EmptyTitle>
+                          {unreadOnlyFilter
+                            ? tn("msg.emptyUnreadTitle", "已全部处理完未读私信")
+                            : tn("msg.emptyContactsTitle", "暂无联系人")}
+                        </EmptyTitle>
+                        <EmptyDescription>
+                          {unreadOnlyFilter
+                            ? tn(
+                                "msg.emptyUnreadDesc",
+                                "所有家长来信均已阅读，可点击下方按钮查看全部联系人。",
+                              )
+                            : tn(
+                                "msg.emptyContactsDesc",
+                                "家长绑定学生后将自动出现在此活页通讯录。",
+                              )}
+                        </EmptyDescription>
                       </EmptyHeader>
+                      {unreadOnlyFilter ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="mt-2 text-xs"
+                          data-testid="teacher-messages-empty-show-all-btn"
+                          onClick={() => {
+                            setUnreadOnlyFilter(false);
+                            setRetainedUnreadKey(null);
+                          }}
+                        >
+                          {tn("msg.showAllContacts", "查看全部联系人")}
+                        </Button>
+                      ) : null}
                     </Empty>
                   ) : (
                     <div className="flex flex-col gap-2">
@@ -998,7 +1183,7 @@ export function TeacherMessagesView({
                                 </span>
                                 {c.unreadCount > 0 ? (
                                   <Stamp
-                                    text={`未读${c.unreadCount}`}
+                                    text={tn("msg.unreadStamp", "未读{count}", { count: c.unreadCount })}
                                     shape="rect"
                                     ink="red"
                                     w={48}
@@ -1008,7 +1193,10 @@ export function TeacherMessagesView({
                                 ) : null}
                               </div>
                               <p className="truncate text-xs text-ink-muted">
-                                {c.studentName}家长 · {c.className}
+                                {tn("msg.parentOf", "{student}家长 · {className}", {
+                                  student: c.studentName,
+                                  className: c.className,
+                                })}
                               </p>
                               {c.lastMessagePreview ? (
                                 <p className="mt-1 truncate text-xs text-ink-soft">
@@ -1026,14 +1214,16 @@ export function TeacherMessagesView({
             </div>
 
             {/* 右栏纸质信笺对话区 */}
-            <div className={`${mobileShowDetail ? "block" : "hidden lg:block"} lg:col-span-8`}>
-              <Paper stock="paper" rules="none" seed="msg-letter-pane" className="flex h-[560px] flex-col p-4 sm:p-5">
+            <div className={`${mobileShowDetail ? "flex" : "hidden lg:flex"} min-h-0 flex-col lg:col-span-8`}>
+              <Paper stock="paper" rules="none" seed="msg-letter-pane" className="flex min-h-0 flex-1 flex-col p-4 sm:p-5">
                 {!activeContact ? (
                   <Empty seed="letter-select-empty" className="m-auto">
                     <EmptyHeader>
                       <EmptyMedia doodle="cup" size={56} />
-                      <EmptyTitle>选择一位家长开始书信沟通</EmptyTitle>
-                      <EmptyDescription>从左侧活页通讯录点选联系人，随时同步学习亮点与关怀。</EmptyDescription>
+                      <EmptyTitle>{tn("msg.selectContactTitle", "选择一位家长开始书信沟通")}</EmptyTitle>
+                      <EmptyDescription>
+                        {tn("msg.selectContactDesc", "从左侧活页通讯录点选联系人，随时同步学习亮点与关怀。")}
+                      </EmptyDescription>
                     </EmptyHeader>
                   </Empty>
                 ) : (
@@ -1048,16 +1238,19 @@ export function TeacherMessagesView({
                           onClick={() => setMobileShowDetail(false)}
                         >
                           <ArrowLeft className="size-4" />
-                          <span>返回列表</span>
+                          <span>{tn("msg.backToList", "返回列表")}</span>
                         </Button>
                         <div>
                           <h3 className="font-hand text-lg font-bold text-ink">
-                            致 {activeContact.parentName}（{activeContact.studentName}家长）
+                            {tn("msg.letterTo", "致 {parent}（{student}家长）", {
+                              parent: activeContact.parentName,
+                              student: activeContact.studentName,
+                            })}
                           </h3>
                           <p className="text-xs text-ink-muted">{activeContact.className}</p>
                         </div>
                       </div>
-                      <Badge variant="outline">纸质信笺</Badge>
+                      <Badge variant="outline">{tn("msg.paperLetterBadge", "纸质信笺")}</Badge>
                     </div>
                     <Separator />
 
@@ -1070,7 +1263,7 @@ export function TeacherMessagesView({
                       onRecall={handleRecallMessage}
                       onTranslateMessage={handleTranslateMessage}
                       translationsByMessageId={translationsByMessageId}
-                      recalledText="（已撤回一条消息）"
+                      recalledText={tn("msg.recalledText", "（已撤回一条消息）")}
                       recallIcon={<Undo2 className="size-3" />}
                       recallButtonClassName="h-auto gap-0.5 px-1 py-0 font-sans text-xs font-normal text-ink-soft hover:bg-transparent hover:text-red dark:text-ink"
                       loading={isThreadLoading}
@@ -1079,7 +1272,7 @@ export function TeacherMessagesView({
                       loadingMore={loadingMoreMessages}
                       onLoadMore={handleLoadOlderMessages}
                       loadMoreTestId="teacher-messages-load-more"
-                      emptyText="暂无书信往来，写下第一句温暖问候吧。"
+                      emptyText={tn("msg.emptyThread", "暂无书信往来，写下第一句温暖问候吧。")}
                       wrapperClassName="my-3 min-h-0 flex-1"
                       scrollerClassName="relative h-full pr-1"
                       contentClassName="flex flex-col gap-3 py-2"
@@ -1103,18 +1296,159 @@ export function TeacherMessagesView({
                       voiceRecorderWrapperClassName="mb-2 space-y-2"
                       promptStock="slip"
                       promptSeed="teacher-msg-input"
-                      placeholder="写一封温暖简洁的家校信笺（Enter 发送）..."
+                      placeholder={tn("msg.composePlaceholder", "写一封温暖简洁的家校信笺（Enter 发送）...")}
                       extraTools={
-                        <InlineTextAssistTrigger
-                          role="teacher"
-                          scenario="direct_message"
-                          value={messageDraft}
-                          onChange={setMessageDraft}
-                          contextHint={`发送给 ${activeContact.parentName}（${activeContact.studentName}家长，${activeContact.className}）的家校私信`}
-                          testIdPrefix="teacher-direct-msg-assist"
-                        />
+                        <>
+                          <Popover
+                            open={templatePopoverOpen}
+                            onOpenChange={(nextOpen) => {
+                              setTemplatePopoverOpen(nextOpen);
+                              if (nextOpen) {
+                                void loadMessageTemplates();
+                              }
+                            }}
+                          >
+                            <PopoverTrigger asChild>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="min-h-9 gap-1 px-2 text-xs sm:min-h-0 sm:h-7"
+                                data-testid="teacher-msg-template-picker-btn"
+                              >
+                                <FileText className="size-3.5 text-ink-you" />
+                                <span>{tn("msg.quickTemplates", "快捷模板")}</span>
+                              </Button>
+                            </PopoverTrigger>
+                            <PopoverContent
+                              align="start"
+                              side="top"
+                              tilt={false}
+                              seed="teacher-msg-template-popover"
+                              data-testid="teacher-msg-template-popover"
+                              className="w-[340px] p-3 sm:w-[380px]"
+                            >
+                              <div className="space-y-2.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-hand text-sm font-bold text-ink">
+                                    家校快捷回复模板
+                                  </span>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-7 gap-1 px-2 text-xs text-ink-you"
+                                    data-testid="teacher-msg-manage-templates-btn"
+                                    onClick={() => {
+                                      setTemplatePopoverOpen(false);
+                                      setTemplateManagerOpen(true);
+                                      void loadMessageTemplates();
+                                    }}
+                                  >
+                                    <Settings2 className="size-3.5" />
+                                    <span>{tn("msg.manageTemplates", "管理模板")}</span>
+                                  </Button>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant={templateCategoryFilter === "all" ? "secondary" : "ghost"}
+                                    className="h-6 px-2 text-xs"
+                                    onClick={() => setTemplateCategoryFilter("all")}
+                                  >
+                                    全部
+                                  </Button>
+                                  {MESSAGE_TEMPLATE_CATEGORIES.map((cat) => (
+                                    <Button
+                                      key={cat.value}
+                                      type="button"
+                                      size="sm"
+                                      variant={
+                                        templateCategoryFilter === cat.value ? "secondary" : "ghost"
+                                      }
+                                      className="h-6 px-2 text-xs"
+                                      onClick={() => setTemplateCategoryFilter(cat.value)}
+                                    >
+                                      {cat.label}
+                                    </Button>
+                                  ))}
+                                </div>
+                                <ScrollArea className="h-[220px] pr-1">
+                                  <div className="flex flex-col gap-1.5">
+                                    {loadingTemplates ? (
+                                      <p className="py-6 text-center text-xs text-ink-muted">
+                                        正在加载模板库...
+                                      </p>
+                                    ) : (
+                                      visibleQuickTemplates.map((tpl) => (
+                                        <Button
+                                          key={tpl.id}
+                                          type="button"
+                                          variant="ghost"
+                                          data-testid={`teacher-msg-quick-tpl-${tpl.id}`}
+                                          onClick={() => handleApplyQuickTemplate(tpl)}
+                                          className="h-auto w-full flex-col items-start gap-1 rounded-sm border border-line-soft bg-paper/75 p-2.5 text-left font-normal whitespace-normal hover:bg-paper-shade/60"
+                                        >
+                                          <div className="flex w-full flex-wrap items-center justify-between gap-1">
+                                            <span className="font-hand text-xs font-bold text-ink">
+                                              {tpl.title}
+                                            </span>
+                                            <div className="flex items-center gap-1">
+                                              <Badge variant="outline" className="text-xs">
+                                                {getMessageTemplateCategoryLabel(tpl.category)}
+                                              </Badge>
+                                              <Badge
+                                                variant={
+                                                  tpl.isDefault
+                                                    ? "outline"
+                                                    : tpl.scope === "school"
+                                                      ? "secondary"
+                                                      : "outline"
+                                                }
+                                                className="gap-0.5 text-xs"
+                                              >
+                                                {tpl.isDefault ? (
+                                                  <span>预置</span>
+                                                ) : tpl.scope === "school" ? (
+                                                  <>
+                                                    <Building2 className="size-3" />
+                                                    <span>校本</span>
+                                                  </>
+                                                ) : (
+                                                  <>
+                                                    <User className="size-3" />
+                                                    <span>个人</span>
+                                                  </>
+                                                )}
+                                              </Badge>
+                                            </div>
+                                          </div>
+                                          <p className="line-clamp-2 text-xs text-ink-muted">
+                                            {applyMessageTemplatePlaceholders(
+                                              tpl.content,
+                                              activeContact,
+                                            )}
+                                          </p>
+                                        </Button>
+                                      ))
+                                    )}
+                                  </div>
+                                </ScrollArea>
+                              </div>
+                            </PopoverContent>
+                          </Popover>
+                          <InlineTextAssistTrigger
+                            role="teacher"
+                            scenario="direct_message"
+                            value={messageDraft}
+                            onChange={setMessageDraft}
+                            contextHint={`发送给 ${activeContact.parentName}（${activeContact.studentName}家长，${activeContact.className}）的家校私信`}
+                            testIdPrefix="teacher-direct-msg-assist"
+                          />
+                        </>
                       }
-                      footerHint="家校加密书信 · 支持消息撤回"
+                      footerHint={tn("msg.footerHint", "家校加密书信 · 支持消息撤回")}
                     />
                   </>
                 )}
@@ -1129,10 +1463,15 @@ export function TeacherMessagesView({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="font-hand text-xl font-bold text-ink">
-                  {activeClass?.className ?? "班级"} · 班级公告与家校群发
+                  {tn("msg.announcementsTitle", "{className} · 班级公告与家校群发", {
+                    className: activeClass?.className ?? tn("recycle.type.class", "班级"),
+                  })}
                 </h2>
                 <p className="text-xs text-ink-muted">
-                  同屏切换「公开班级公告」与「全班家长私信通知」，支持已读回执统计与一键催读
+                  {tn(
+                    "msg.announcementsSubtitle",
+                    "同屏切换「公开班级公告」与「全班家长私信通知」，支持已读回执统计与一键催读",
+                  )}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1728,6 +2067,20 @@ export function TeacherMessagesView({
           />
         </TabsContent>
       </Tabs>
+
+      {/* 宽幅居中：家校沟通模板库管理弹窗 */}
+      {templateManagerOpen ? (
+        <TeacherMessageTemplateManagerDialog
+          open={templateManagerOpen}
+          onOpenChange={setTemplateManagerOpen}
+          templates={messageTemplates}
+          currentUserId={currentUserId}
+          isAdmin={isAdmin}
+          isSandbox={isSandbox}
+          guardWrite={guardWrite}
+          onTemplatesChange={setMessageTemplates}
+        />
+      ) : null}
 
       {/* 微信群免登录分享与接龙文案弹窗 */}
       <ShareLinkDialog

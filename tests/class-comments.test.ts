@@ -371,7 +371,8 @@ describe("PR #356 班级问答与私密批改评论前端交互缺陷回归测�
 
   it("7. notification-router 三端公告评论通知对齐 timetable/messages/schedule 并兼容历史 notices", () => {
     expect(resolveNotificationNavigation("parent", "timetable").tab).toBe("timetable");
-    expect(resolveNotificationNavigation("parent", "notices").tab).toBe("timetable");
+    expect(resolveNotificationNavigation("parent", "notices").tab).toBe("messages");
+    expect(resolveNotificationNavigation("parent", "notices").section).toBe("notices");
     expect(resolveNotificationNavigation("teacher", "messages").tab).toBe("messages");
     expect(resolveNotificationNavigation("teacher", "notices").tab).toBe("messages");
     expect(resolveNotificationNavigation("student", "schedule").tab).toBe("schedule");

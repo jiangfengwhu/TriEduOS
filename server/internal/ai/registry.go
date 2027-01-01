@@ -334,14 +334,40 @@ func (r *Registry) HasConfiguredExternalEnvProvider() (ProviderID, string, bool)
 	return "", "", false
 }
 
-func (r *Registry) emitUsage(ctx context.Context, ev UsageEvent, extraSecrets ...string) {
-	if r == nil || shouldSkipUsageEmit(ctx) {
+func (r *Registry) warnMissingCallMeta(ctx context.Context, stage, eventEndpoint, eventSchoolID string) {
+	meta := CallMetaFromContext(ctx)
+	metaEndpoint := strings.TrimSpace(meta.Endpoint)
+	evEndpoint := strings.TrimSpace(eventEndpoint)
+	if metaEndpoint == "ai.test" || evEndpoint == "ai.test" {
 		return
 	}
-	r.usageHookMu.RLock()
-	hook := r.usageHook
-	r.usageHookMu.RUnlock()
-	if hook == nil {
+	schoolID := strings.TrimSpace(eventSchoolID)
+	if schoolID == "" {
+		schoolID = strings.TrimSpace(meta.SchoolID)
+	}
+	missingEndpoint := metaEndpoint == ""
+	missingSchoolID := schoolID == ""
+	if !missingEndpoint && !missingSchoolID {
+		return
+	}
+	logCtx := ctx
+	if logCtx == nil {
+		logCtx = context.Background()
+	}
+	slog.WarnContext(logCtx, "ai_call_meta_missing",
+		slog.String("stage", stage),
+		slog.String("meta_endpoint", metaEndpoint),
+		slog.String("event_endpoint", evEndpoint),
+		slog.String("school_id", schoolID),
+		slog.String("user_id", strings.TrimSpace(meta.UserID)),
+		slog.String("role", strings.TrimSpace(meta.Role)),
+		slog.Bool("missing_endpoint", missingEndpoint),
+		slog.Bool("missing_school_id", missingSchoolID),
+	)
+}
+
+func (r *Registry) emitUsage(ctx context.Context, ev UsageEvent, extraSecrets ...string) {
+	if r == nil || shouldSkipUsageEmit(ctx) {
 		return
 	}
 	meta := CallMetaFromContext(ctx)
@@ -356,6 +382,13 @@ func (r *Registry) emitUsage(ctx context.Context, ev UsageEvent, extraSecrets ..
 	}
 	if ev.Endpoint == "" {
 		ev.Endpoint = meta.Endpoint
+	}
+	r.warnMissingCallMeta(ctx, "emit_usage", ev.Endpoint, ev.SchoolID)
+	r.usageHookMu.RLock()
+	hook := r.usageHook
+	r.usageHookMu.RUnlock()
+	if hook == nil {
+		return
 	}
 	if ev.AgentRunID == "" {
 		ev.AgentRunID = meta.AgentRunID
@@ -1304,6 +1337,9 @@ func (r *Registry) executeWithFailover(ctx context.Context, cfg failoverConfig) 
 
 func (r *Registry) Chat(ctx context.Context, req ChatRequest) (resp ChatResponse, err error) {
 	startedAt := time.Now()
+	if !shouldSkipUsageEmit(ctx) {
+		r.warnMissingCallMeta(ctx, "chat", "", "")
+	}
 	var (
 		schoolSecret       string
 		effectiveKey       = strings.TrimSpace(req.APIKey)
@@ -1369,6 +1405,9 @@ func (r *Registry) chatStreamWithKeySource(
 	onDelta func(delta string, meta StreamDeltaMeta),
 ) (resp ChatResponse, usedKeySource string, err error) {
 	startedAt := time.Now()
+	if !shouldSkipUsageEmit(ctx) {
+		r.warnMissingCallMeta(ctx, "chat_stream", "", "")
+	}
 	var (
 		schoolSecret       string
 		effectiveKey       = strings.TrimSpace(req.APIKey)
@@ -1785,6 +1824,9 @@ func (r *Registry) ChatWithToolsStream(
 	}
 
 	startedAt := time.Now()
+	if !shouldSkipUsageEmit(ctx) {
+		r.warnMissingCallMeta(ctx, "chat_with_tools_stream", "", "")
+	}
 	var (
 		schoolSecret       string
 		schoolProvider     ProviderID

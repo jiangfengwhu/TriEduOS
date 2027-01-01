@@ -98,3 +98,18 @@ export {
   openSubjectToolWorkbench,
   type SubjectToolWorkbenchLaunchPayload,
 } from "./workbench-bus";
+export {
+  SubjectToolWorkspaceLayout,
+  type SubjectToolWorkspaceLayoutProps,
+} from "./SubjectToolWorkspaceLayout";
+export {
+  clientDeltaToMathDelta,
+  clientPointToMath,
+  clientPointToSvgPoint,
+  svgPointToMath,
+  useSvgCanvasInteraction,
+  type Point2D,
+  type SvgElementCoordinateSource,
+  type SvgScreenCtmLike,
+  type UseSvgCanvasInteractionOptions,
+} from "./useSvgCanvasInteraction";

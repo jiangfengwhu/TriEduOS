@@ -19,6 +19,8 @@
   --app-shell-header-height: 53px;
   --app-shell-top-offset: 53px;
   --ll-ink-muted: #463f38;
+  --ll-ink-you: #1f448c;
+  --ll-link: #1f448c;
   --ll-pencil: #5b564f;
   --ll-pencil-text: #4f4a43;
   --ll-orange-text: #964420;
@@ -397,11 +399,72 @@
   }
 }
 
-/* Dedicated white paper surface exclusively for PDF textbook page rendering */
+/* Dedicated paper surface for PDF textbook page rendering (light warm paper + dark warm charcoal) */
 .pdf-page-surface {
   background-color: #ffffff;
   color: #1c1917;
   box-shadow: 0 2px 10px rgb(0 0 0 / 0.14);
+  transition: background-color 180ms ease, color 180ms ease, filter 180ms ease;
+}
+
+[data-theme="dark"] .pdf-page-surface,
+.dark .pdf-page-surface {
+  background-color: #1c1b18;
+  color: #efe9dc;
+  border-color: rgb(239 233 220 / 0.14);
+  box-shadow: 0 4px 18px rgb(0 0 0 / 0.42);
+}
+
+/* Eye-care paper tint filters for embedded PDF <canvas> */
+canvas.pdf-page-surface[data-paper-tint="warm-charcoal"] {
+  background-color: #1c1b18;
+  filter: invert(0.88) hue-rotate(180deg) sepia(0.14) brightness(0.92) contrast(0.95);
+}
+
+canvas.pdf-page-surface[data-paper-tint="eye-care-cream"] {
+  background-color: #f3ead6;
+  filter: sepia(0.24) brightness(0.94) contrast(0.96);
+}
+
+[data-theme="dark"] canvas.pdf-page-surface[data-paper-tint="eye-care-cream"],
+.dark canvas.pdf-page-surface[data-paper-tint="eye-care-cream"] {
+  background-color: #d8ccb4;
+  filter: sepia(0.28) brightness(0.84) contrast(0.95);
+}
+
+canvas.pdf-page-surface[data-paper-tint="original"] {
+  background-color: #ffffff;
+  filter: none;
+}
+
+[data-theme="dark"] canvas.pdf-page-surface:not([data-paper-tint]),
+.dark canvas.pdf-page-surface:not([data-paper-tint]) {
+  filter: brightness(0.92) contrast(0.98);
+}
+
+/* Transparent selectable PDF text layer overlaid on <canvas> */
+.in-app-pdf-text-layer {
+  user-select: text;
+  -webkit-user-select: text;
+  line-height: 1;
+}
+
+.in-app-pdf-text-layer span {
+  color: transparent;
+  cursor: text;
+  white-space: pre;
+  transform-origin: 0% 0%;
+}
+
+.in-app-pdf-text-layer span::selection {
+  background: rgb(224 178 82 / 0.36);
+  color: transparent;
+}
+
+[data-theme="dark"] .in-app-pdf-text-layer span::selection,
+.dark .in-app-pdf-text-layer span::selection {
+  background: rgb(224 178 82 / 0.42);
+  color: transparent;
 }
 
 /* Dedicated print handout container: hidden on screen, revealed exclusively in @media print */
@@ -921,6 +984,39 @@
   opacity: 0.72;
 }
 
+@keyframes student-goal-celebrate-pulse {
+  0% {
+    transform: scale(0.96);
+    box-shadow: 0 0 0 0 rgb(40 107 71 / 0.3);
+  }
+  55% {
+    transform: scale(1.04);
+    box-shadow: 0 0 0 7px rgb(40 107 71 / 0.08);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgb(40 107 71 / 0);
+  }
+}
+
+.student-goal-celebrate-pulse {
+  animation: student-goal-celebrate-pulse 1.2s ease-out 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .student-goal-celebrate-pulse {
+    animation: none;
+    transform: none;
+    box-shadow: none;
+  }
+}
+
+[data-motion="reduced"] .student-goal-celebrate-pulse {
+  animation: none;
+  transform: none;
+  box-shadow: none;
+}
+
 /* 防止 ll-paper 的 position: relative 覆盖 Sonner 原生定位并导致移动端 Toast 高度膨胀 */
 [data-sonner-toaster] [data-sonner-toast].ll-paper {
   position: absolute;
@@ -944,6 +1040,36 @@
   .ll-paper[data-rules="ruled"]:not([data-slot="notebook"]):not(:where([data-density="calm"], [data-density="calm"] *)) {
     padding-inline-start: var(--ll-ruled-safe-ps, 3.5rem);
   }
+}
+
+/* ==========================================================================
+ * 底垫素纸托盘规范（Desk Paper Tray Surface Norm）
+ * - 所有直接落在彩色 --ll-desk 底垫上的交互文本（登录顶栏/建校通知条、学生作业面包屑、
+ *   家长单孩子栏等）均置于高对比度无格线浅色素纸托盘内，保障日间/夜间 WCAG AA >= 4.5:1。
+ * ========================================================================== */
+.ll-desk-paper-tray {
+  background-color: var(--ll-paper);
+  color: var(--ll-ink);
+  border: 1px solid color-mix(in srgb, var(--ll-ink) 14%, var(--ll-paper-shade));
+  border-radius: 0.5rem;
+  box-shadow:
+    0 1px 2px rgb(var(--ll-shade, 24 20 16) / 0.08),
+    0 4px 10px -2px rgb(var(--ll-shade, 24 20 16) / 0.06);
+}
+
+.ll-desk-paper-tray a,
+.ll-desk-paper-tray [data-slot="breadcrumb-link"] {
+  color: var(--ll-ink-you);
+}
+
+[data-theme="dark"] .ll-desk-paper-tray,
+.dark .ll-desk-paper-tray {
+  background-color: var(--ll-paper);
+  color: var(--ll-ink);
+  border-color: var(--ll-pencil-mark);
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.28),
+    0 4px 12px -2px rgb(0 0 0 / 0.22);
 }
 
 

@@ -4,7 +4,6 @@ import {
   useRef,
   useState,
   type PointerEvent,
-  type WheelEvent,
 } from "react";
 import {
   Grid3X3,
@@ -20,6 +19,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Paper } from "@/components/ui/paper";
 import { deserializeGeometryBoardState } from "../../state";
+import { SubjectToolWorkspaceLayout } from "../../SubjectToolWorkspaceLayout";
+import { useSvgCanvasInteraction } from "../../useSvgCanvasInteraction";
 import type {
   BoardViewport,
   FunctionCurveItem,
@@ -285,20 +286,35 @@ export function GeometryFunctionBoardPlugin({
     [state.viewport.yMax, state.viewport.yMin],
   );
 
-  const clientToMath = useCallback(
-    (clientX: number, clientY: number): GeoPoint2D | null => {
-      if (!svgRef.current) return null;
-      const rect = svgRef.current.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return null;
-      const relX = (clientX - rect.left) / rect.width;
-      const relY = (clientY - rect.top) / rect.height;
-      return {
-        x: Number((state.viewport.xMin + relX * (state.viewport.xMax - state.viewport.xMin)).toFixed(2)),
-        y: Number((state.viewport.yMax - relY * (state.viewport.yMax - state.viewport.yMin)).toFixed(2)),
-      };
+  const handleZoom = useCallback(
+    (factor: number) => {
+      updateState((prev) => {
+        const cx = (prev.viewport.xMin + prev.viewport.xMax) / 2;
+        const cy = (prev.viewport.yMin + prev.viewport.yMax) / 2;
+        const halfW = Math.min(80, Math.max(1, ((prev.viewport.xMax - prev.viewport.xMin) / 2) * factor));
+        const halfH = Math.min(80, Math.max(1, ((prev.viewport.yMax - prev.viewport.yMin) / 2) * factor));
+        return {
+          ...prev,
+          viewport: {
+            xMin: Number((cx - halfW).toFixed(2)),
+            xMax: Number((cx + halfW).toFixed(2)),
+            yMin: Number((cy - halfH).toFixed(2)),
+            yMax: Number((cy + halfH).toFixed(2)),
+          },
+        };
+      });
     },
-    [state.viewport],
+    [updateState],
   );
+
+  const { clientToMath, clientDeltaToMath } = useSvgCanvasInteraction({
+    svgRef,
+    svgWidth: SVG_WIDTH,
+    svgHeight: SVG_HEIGHT,
+    viewport: state.viewport,
+    onWheelZoom: handleZoom,
+    precision: 2,
+  });
 
   // 网格刻度
   const gridTicks = useMemo(() => {
@@ -671,22 +687,18 @@ export function GeometryFunctionBoardPlugin({
       return;
     }
 
-    if (panOrigin && svgRef.current) {
-      const rect = svgRef.current.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
+    if (panOrigin) {
       const dxPx = e.clientX - panOrigin.clientX;
       const dyPx = e.clientY - panOrigin.clientY;
-      const xSpan = panOrigin.viewport.xMax - panOrigin.viewport.xMin;
-      const ySpan = panOrigin.viewport.yMax - panOrigin.viewport.yMin;
-      const dxMath = (-dxPx / rect.width) * xSpan;
-      const dyMath = (dyPx / rect.height) * ySpan;
+      const delta = clientDeltaToMath(dxPx, dyPx, panOrigin.viewport);
+      if (!delta) return;
       updateState((prev) => ({
         ...prev,
         viewport: {
-          xMin: Number((panOrigin.viewport.xMin + dxMath).toFixed(2)),
-          xMax: Number((panOrigin.viewport.xMax + dxMath).toFixed(2)),
-          yMin: Number((panOrigin.viewport.yMin + dyMath).toFixed(2)),
-          yMax: Number((panOrigin.viewport.yMax + dyMath).toFixed(2)),
+          xMin: Number((panOrigin.viewport.xMin + delta.x).toFixed(2)),
+          xMax: Number((panOrigin.viewport.xMax + delta.x).toFixed(2)),
+          yMin: Number((panOrigin.viewport.yMin + delta.y).toFixed(2)),
+          yMax: Number((panOrigin.viewport.yMax + delta.y).toFixed(2)),
         },
       }));
     }
@@ -695,29 +707,6 @@ export function GeometryFunctionBoardPlugin({
   const handleCanvasPointerUp = () => {
     setDraggingPointId(null);
     setPanOrigin(null);
-  };
-
-  const handleZoom = (factor: number) => {
-    updateState((prev) => {
-      const cx = (prev.viewport.xMin + prev.viewport.xMax) / 2;
-      const cy = (prev.viewport.yMin + prev.viewport.yMax) / 2;
-      const halfW = Math.min(80, Math.max(1, ((prev.viewport.xMax - prev.viewport.xMin) / 2) * factor));
-      const halfH = Math.min(80, Math.max(1, ((prev.viewport.yMax - prev.viewport.yMin) / 2) * factor));
-      return {
-        ...prev,
-        viewport: {
-          xMin: Number((cx - halfW).toFixed(2)),
-          xMax: Number((cx + halfW).toFixed(2)),
-          yMin: Number((cy - halfH).toFixed(2)),
-          yMax: Number((cy + halfH).toFixed(2)),
-        },
-      };
-    });
-  };
-
-  const handleWheel = (e: WheelEvent<SVGSVGElement>) => {
-    e.preventDefault();
-    handleZoom(e.deltaY > 0 ? 1.15 : 0.85);
   };
 
   const handleApplyPreset = (presetId: GeometryPresetId) => {
@@ -901,7 +890,10 @@ export function GeometryFunctionBoardPlugin({
       ) : null}
 
       {/* 主区域：宽幅动态几何画布 + 下方双栏度量与对象控制区 */}
-      <div className="space-y-4">
+      <SubjectToolWorkspaceLayout
+        controlsTestId="geo-controls-panel"
+        controlsClassName="gap-3"
+        stage={
         <div className="overflow-hidden rounded-sm border border-line-soft bg-paper">
           <div className="flex items-center justify-between border-b border-line-soft bg-paper-shade/40 px-3 py-1.5">
             <span
@@ -981,7 +973,6 @@ export function GeometryFunctionBoardPlugin({
             onPointerMove={handleCanvasPointerMove}
             onPointerUp={handleCanvasPointerUp}
             onPointerLeave={handleCanvasPointerUp}
-            onWheel={handleWheel}
           >
             {/* 严格对齐坐标网格 */}
             {showGrid ? (
@@ -1311,12 +1302,9 @@ export function GeometryFunctionBoardPlugin({
             })}
           </svg>
         </div>
-
-        {/* 下方宽屏双栏：实时度量与参数滑块 + 对象列表 */}
-        <div
-          data-testid="geo-controls-panel"
-          className="grid grid-cols-1 gap-3 lg:grid-cols-2"
-        >
+        }
+        controls={
+          <>
           {/* 兼容旧版参数滑块（如二次函数预设的 a/b/c） */}
           {state.parameters.length > 0 ? (
             <Paper stock="paper" seed="geo-legacy-params" className="space-y-2 p-3">
@@ -1469,8 +1457,9 @@ export function GeometryFunctionBoardPlugin({
               })}
             </div>
           </Paper>
-        </div>
-      </div>
+          </>
+        }
+      />
     </div>
   );
 }

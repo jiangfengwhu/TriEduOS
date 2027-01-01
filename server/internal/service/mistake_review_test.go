@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -237,5 +238,118 @@ func TestDueMistakes_OrderingFilteringAndExactCount_Postgres(t *testing.T) {
 		if it["masteryStatus"] == "mastered" {
 			t.Fatalf("mastered item leaked into GetDueMistakes queue: %v", it["id"])
 		}
+	}
+}
+
+func TestReviewMistake_ConcurrentRowLock_Postgres(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping Postgres concurrency test")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("pgxpool.New: %v", err)
+	}
+	defer pool.Close()
+
+	if _, err := db.RunMigrations(ctx, pool, filepath.Join("..", "..", "migrations")); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+
+	var schoolID string
+	if err := pool.QueryRow(ctx, `SELECT id FROM schools LIMIT 1`).Scan(&schoolID); err != nil {
+		t.Fatalf("load school: %v", err)
+	}
+
+	testStuID := auth.NewID("usr", 10)
+	testEmail := fmt.Sprintf("conc_review_%s@trieduos.test", testStuID)
+	if _, err := pool.Exec(
+		ctx,
+		`INSERT INTO users (id, school_id, email, display_name, display_name_en, role, status)
+		 VALUES ($1, $2, $3, '并发复习测试生', 'Concurrent Review Student', 'student', 'active')`,
+		testStuID, schoolID, testEmail,
+	); err != nil {
+		t.Fatalf("insert test student: %v", err)
+	}
+	defer func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM mistake_review_logs WHERE student_user_id = $1`, testStuID)
+		_, _ = pool.Exec(ctx, `DELETE FROM student_mistakes WHERE student_user_id = $1`, testStuID)
+		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, testStuID)
+	}()
+
+	repo := repository.NewMistakeRepository(pool)
+	svc := NewMistakeService(repo, nil, nil)
+	student := &auth.AuthUser{ID: testStuID, SchoolID: schoolID, Role: "student"}
+
+	created, err := svc.CreateMistake(ctx, student, MistakeInput{
+		Subject:        "数学",
+		KnowledgePoint: "并发锁验证知识点",
+		QuestionText:   "求一次函数 $y = -2x + 3$ 的单调性",
+	})
+	if err != nil {
+		t.Fatalf("CreateMistake: %v", err)
+	}
+	mistakeID, _ := created["id"].(string)
+	if mistakeID == "" {
+		t.Fatalf("expected non-empty mistakeID")
+	}
+
+	const workers = 4
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	start := make(chan struct{})
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, revErr := svc.ReviewMistake(ctx, student, mistakeID, FSRSRatingGood, nil, "flashcard")
+			if revErr != nil {
+				errs <- revErr
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+
+	for revErr := range errs {
+		t.Fatalf("concurrent ReviewMistake failed: %v", revErr)
+	}
+
+	row, err := repo.GetMistakeByID(ctx, mistakeID)
+	if err != nil {
+		t.Fatalf("GetMistakeByID: %v", err)
+	}
+	if row.PracticeCount != workers {
+		t.Fatalf("expected PracticeCount=%d after %d concurrent reviews, got %d", workers, workers, row.PracticeCount)
+	}
+	if row.FSRSReps != workers {
+		t.Fatalf("expected FSRSReps=%d after %d concurrent reviews (serialized by FOR UPDATE), got %d", workers, workers, row.FSRSReps)
+	}
+
+	var logCount int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM mistake_review_logs WHERE mistake_id = $1`, mistakeID).Scan(&logCount); err != nil {
+		t.Fatalf("count review logs: %v", err)
+	}
+	if logCount != workers {
+		t.Fatalf("expected %d review logs, got %d", workers, logCount)
+	}
+
+	// Verify CreateMistake negative BKT idempotency key deduplicates repeated calls
+	idemKey := "mistake_create:" + mistakeID
+	svc.updateBKTForKnowledgePoint(ctx, student, "", "并发锁验证知识点", "数学", "", "", false, idemKey)
+	svc.updateBKTForKnowledgePoint(ctx, student, "", "并发锁验证知识点", "数学", "", "", false, idemKey)
+	var obsCount int
+	if err := pool.QueryRow(
+		ctx,
+		`SELECT COUNT(*) FROM student_knowledge_observations WHERE student_user_id = $1 AND idempotency_key = $2`,
+		testStuID, idemKey,
+	).Scan(&obsCount); err != nil {
+		t.Fatalf("count bkt observations: %v", err)
+	}
+	if obsCount > 1 {
+		t.Fatalf("expected at most 1 BKT observation for idempotency_key=%s, got %d", idemKey, obsCount)
 	}
 }

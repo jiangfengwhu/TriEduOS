@@ -2,6 +2,8 @@ package config
 
 import (
 	"log/slog"
+	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -78,8 +80,11 @@ type BillingConfig struct {
 	AlipayPrivateKey           string
 	AlipayPublicKey            string
 	AlipayGatewayURL           string
-	SchoolRefundWindowDays     int
-	FamilyPackRefundWindowDays int
+	SchoolRefundWindowDays       int
+	FamilyPackRefundWindowDays   int
+	PlatformFinanceEmails        []string
+	PlatformFinanceUserIDs       []string
+	AllowSandboxCorporateConfirm bool
 }
 
 // VoiceTranscriptionConfig holds optional async speech-to-text transcription settings.
@@ -211,9 +216,12 @@ type Config struct {
 	SchoolBootstrapToken  string
 	EnableDemoLogin       bool
 	EnableSandboxTour     bool
-	TrustedProxies        []string
-	CORSAllowOrigins      []string
-	LogLevel              string
+	TrustedProxies           []string
+	CORSAllowOrigins         []string
+	TrustedConferenceDomains []string
+	TrustedCheckoutDomains   []string
+	CSPFrameSrcDomains       []string
+	LogLevel                 string
 	ObsEventRetentionDays int
 	ObsGroupRetentionDays int
 	ObsCleanupInterval    time.Duration
@@ -261,6 +269,18 @@ func Load() Config {
 	if len(corsOrigins) == 0 {
 		corsOrigins = defaultCORSOrigins(appDomain, appEnv)
 	}
+	trustedConferenceDomains := NormalizeTrustedDomains(parseCSV(os.Getenv("TRUSTED_CONFERENCE_DOMAINS")))
+	if len(trustedConferenceDomains) == 0 {
+		trustedConferenceDomains = DefaultTrustedConferenceDomains()
+	}
+	trustedCheckoutDomains := NormalizeTrustedDomains(parseCSV(os.Getenv("TRUSTED_CHECKOUT_DOMAINS")))
+	if len(trustedCheckoutDomains) == 0 {
+		trustedCheckoutDomains = DefaultTrustedCheckoutDomains()
+	}
+	cspFrameSrcDomains := NormalizeTrustedDomains(parseCSV(firstNonEmpty(
+		os.Getenv("CSP_FRAME_SRC_DOMAINS"),
+		os.Getenv("TRUSTED_PREVIEW_FRAME_DOMAINS"),
+	)))
 
 	aiCfg := AIConfig{
 		DefaultProvider:       firstNonEmpty(os.Getenv("AI_DEFAULT_PROVIDER"), DefaultAIDefaultProvider),
@@ -369,7 +389,7 @@ func Load() Config {
 		ClientErrorWindow:    parsePositiveDurationWithWarn("OBS_ALERT_CLIENT_WINDOW", os.Getenv("OBS_ALERT_CLIENT_WINDOW"), DefaultObsAlertClientWindow),
 		ClientErrorThreshold: parsePositiveIntWithWarn("OBS_ALERT_CLIENT_THRESHOLD", os.Getenv("OBS_ALERT_CLIENT_THRESHOLD"), DefaultObsAlertClientThreshold),
 		DropThreshold:        parsePositiveInt64WithWarn("OBS_ALERT_DROP_THRESHOLD", os.Getenv("OBS_ALERT_DROP_THRESHOLD"), DefaultObsAlertDropThreshold),
-		HTTPTimeout:          DefaultObsAlertHTTPTimeout,
+		HTTPTimeout:          parsePositiveDurationWithWarn("OBS_ALERT_HTTP_TIMEOUT", os.Getenv("OBS_ALERT_HTTP_TIMEOUT"), DefaultObsAlertHTTPTimeout),
 	}
 	assignmentAutoRemindInterval := parsePositiveDuration(os.Getenv("ASSIGNMENT_AUTO_REMIND_INTERVAL"), DefaultAssignmentAutoRemindInterval)
 	agentWorkflowScanInterval := parsePositiveDuration(os.Getenv("AGENT_WORKFLOW_SCAN_INTERVAL"), DefaultAgentWorkflowScanInterval)
@@ -403,8 +423,11 @@ func Load() Config {
 		AlipayPrivateKey:           strings.TrimSpace(os.Getenv("ALIPAY_PRIVATE_KEY")),
 		AlipayPublicKey:            strings.TrimSpace(os.Getenv("ALIPAY_PUBLIC_KEY")),
 		AlipayGatewayURL:           firstNonEmpty(os.Getenv("ALIPAY_GATEWAY_URL"), DefaultBillingAlipayGatewayURL),
-		SchoolRefundWindowDays:     parsePositiveIntWithWarn("BILLING_SCHOOL_REFUND_WINDOW_DAYS", os.Getenv("BILLING_SCHOOL_REFUND_WINDOW_DAYS"), DefaultBillingRefundWindowDays),
-		FamilyPackRefundWindowDays: parsePositiveIntWithWarn("BILLING_FAMILY_PACK_REFUND_WINDOW_DAYS", os.Getenv("BILLING_FAMILY_PACK_REFUND_WINDOW_DAYS"), DefaultBillingRefundWindowDays),
+		SchoolRefundWindowDays:       parsePositiveIntWithWarn("BILLING_SCHOOL_REFUND_WINDOW_DAYS", os.Getenv("BILLING_SCHOOL_REFUND_WINDOW_DAYS"), DefaultBillingRefundWindowDays),
+		FamilyPackRefundWindowDays:   parsePositiveIntWithWarn("BILLING_FAMILY_PACK_REFUND_WINDOW_DAYS", os.Getenv("BILLING_FAMILY_PACK_REFUND_WINDOW_DAYS"), DefaultBillingRefundWindowDays),
+		PlatformFinanceEmails:        parseCSV(os.Getenv("BILLING_PLATFORM_FINANCE_EMAILS")),
+		PlatformFinanceUserIDs:       parseCSV(os.Getenv("BILLING_PLATFORM_FINANCE_USER_IDS")),
+		AllowSandboxCorporateConfirm: !isProd && parseBool(os.Getenv("BILLING_ALLOW_SANDBOX_CORPORATE_CONFIRM"), false),
 	}
 
 	return Config{
@@ -426,9 +449,12 @@ func Load() Config {
 		SchoolBootstrapToken:  schoolBootstrapToken,
 		EnableDemoLogin:       enableDemoLogin,
 		EnableSandboxTour:     enableSandboxTour,
-		TrustedProxies:        trustedProxies,
-		CORSAllowOrigins:      corsOrigins,
-		LogLevel:              logLevel,
+		TrustedProxies:           trustedProxies,
+		CORSAllowOrigins:         corsOrigins,
+		TrustedConferenceDomains: trustedConferenceDomains,
+		TrustedCheckoutDomains:   trustedCheckoutDomains,
+		CSPFrameSrcDomains:       cspFrameSrcDomains,
+		LogLevel:                 logLevel,
 		ObsEventRetentionDays: obsEventRetentionDays,
 		ObsGroupRetentionDays: obsGroupRetentionDays,
 		ObsCleanupInterval:    obsCleanupInterval,
@@ -460,6 +486,138 @@ func (c Config) EffectiveTrustedProxies() (proxies []string, explicit bool) {
 		return out, true
 	}
 	return []string{"127.0.0.1", "::1"}, false
+}
+
+// DefaultTrustedConferenceDomains returns the built-in trusted HTTPS meeting service domains.
+func DefaultTrustedConferenceDomains() []string {
+	return []string{
+		"meeting.tencent.com",
+		"voovmeeting.com",
+		"zoom.us",
+		"zoom.com.cn",
+		"teams.microsoft.com",
+		"meet.google.com",
+		"meeting.dingtalk.com",
+		"vc.feishu.cn",
+		"meetings.feishu.cn",
+		"meeting.feishu.cn",
+		"webex.com",
+		"meet.jit.si",
+		"classin.com",
+		"eeo.cn",
+	}
+}
+
+// DefaultTrustedCheckoutDomains returns the built-in trusted HTTPS payment gateway domains.
+func DefaultTrustedCheckoutDomains() []string {
+	return []string{
+		"checkout.stripe.com",
+		"pay.stripe.com",
+		"billing.stripe.com",
+		"openapi.alipay.com",
+		"mapi.alipay.com",
+		"excashier.alipay.com",
+		"pay.weixin.qq.com",
+		"wx.tenpay.com",
+	}
+}
+
+// NormalizeTrustedDomains cleans, lowercases, deduplicates, and validates domain allowlist entries.
+// Entries may be specified as bare domains ("zoom.us"), wildcard subdomains ("*.zoom.us"),
+// or HTTPS URLs ("https://meeting.tencent.com"); insecure, IP, localhost, or wildcard-only values are dropped.
+func NormalizeTrustedDomains(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		d := normalizeSingleTrustedDomain(entry)
+		if d == "" {
+			continue
+		}
+		if _, exists := seen[d]; exists {
+			continue
+		}
+		seen[d] = struct{}{}
+		out = append(out, d)
+	}
+	return out
+}
+
+func normalizeSingleTrustedDomain(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, "://") {
+		parsed, err := url.Parse(s)
+		if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.User != nil {
+			return ""
+		}
+		s = parsed.Hostname()
+	} else {
+		if idx := strings.IndexAny(s, "/?#"); idx >= 0 {
+			s = s[:idx]
+		}
+		if host, _, err := net.SplitHostPort(s); err == nil {
+			s = host
+		}
+	}
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = strings.TrimPrefix(s, "*.")
+	s = strings.TrimSuffix(s, ".")
+	if s == "" || strings.Contains(s, "*") || !strings.Contains(s, ".") {
+		return ""
+	}
+	if net.ParseIP(s) != nil {
+		return ""
+	}
+	if s == "localhost" || strings.HasSuffix(s, ".localhost") || strings.HasSuffix(s, ".local") || strings.HasSuffix(s, ".internal") {
+		return ""
+	}
+	for _, label := range strings.Split(s, ".") {
+		if label == "" || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return ""
+		}
+		for i := 0; i < len(label); i++ {
+			ch := label[i]
+			if !((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-') {
+				return ""
+			}
+		}
+	}
+	return s
+}
+
+// EffectiveTrustedConferenceDomains returns the active trusted conference domain list.
+func (c Config) EffectiveTrustedConferenceDomains() []string {
+	if normalized := NormalizeTrustedDomains(c.TrustedConferenceDomains); len(normalized) > 0 {
+		return normalized
+	}
+	return DefaultTrustedConferenceDomains()
+}
+
+// EffectiveTrustedCheckoutDomains returns the active trusted payment checkout domain list,
+// automatically including any custom HTTPS Alipay gateway host if configured.
+func (c Config) EffectiveTrustedCheckoutDomains() []string {
+	base := NormalizeTrustedDomains(c.TrustedCheckoutDomains)
+	if len(base) == 0 {
+		base = DefaultTrustedCheckoutDomains()
+	}
+	if gw := strings.TrimSpace(c.Billing.AlipayGatewayURL); gw != "" {
+		base = append(base, gw)
+	}
+	return NormalizeTrustedDomains(base)
+}
+
+// EffectiveCSPFrameDomains returns the merged trusted HTTPS domain allowlist used for CSP frame-src and child-src.
+func (c Config) EffectiveCSPFrameDomains() []string {
+	merged := make([]string, 0, len(c.TrustedConferenceDomains)+len(c.TrustedCheckoutDomains)+len(c.CSPFrameSrcDomains)+16)
+	merged = append(merged, c.EffectiveTrustedConferenceDomains()...)
+	merged = append(merged, c.EffectiveTrustedCheckoutDomains()...)
+	merged = append(merged, c.CSPFrameSrcDomains...)
+	return NormalizeTrustedDomains(merged)
 }
 
 // ResetPasswordBaseURL returns the normalized site base URL used for password reset links.

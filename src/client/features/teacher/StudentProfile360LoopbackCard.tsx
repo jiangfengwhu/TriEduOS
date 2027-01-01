@@ -69,6 +69,7 @@ export function StudentProfile360LoopbackCard({
   return (
     <Paper
       stock="index-card"
+      rules="none"
       seed="teacher-profile360-loopback-card"
       data-testid="student-profile360-loopback-card"
       className="space-y-4 p-4 sm:p-5"

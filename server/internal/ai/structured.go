@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
@@ -1007,6 +1009,7 @@ type AIGradeSuggestion struct {
 	Feedback                string                    `json:"feedback"`
 	RubricScores            []AIRubricScoreSuggestion `json:"rubricScores,omitempty"`
 	SuggestedWrongQuestionIDs []string                `json:"suggestedWrongQuestionIds,omitempty"`
+	AttachmentWarnings      []string                  `json:"attachmentWarnings,omitempty"`
 	AnalyzedImageCount      int                       `json:"analyzedImageCount,omitempty"`
 	Provider                ProviderID                `json:"provider"`
 	Model                   string                    `json:"model"`
@@ -1577,6 +1580,9 @@ func GenerateSubmissionAIGrade(ctx context.Context, registry *Registry, in Submi
 		},
 		func(out *AIGradeSuggestion, parsed map[string]any) {
 			applyParsedGradeSuggestion(out, parsed, in.Rubric)
+			if len(in.QuestionIDs) > 0 {
+				out.SuggestedWrongQuestionIDs = extractWhitelistedQuestionIDs(parsed["suggestedWrongQuestionIds"], in.QuestionIDs)
+			}
 		},
 	)
 }
@@ -2667,10 +2673,12 @@ type RecognizedMistakeDraft struct {
 }
 
 type RecognizeMistakePhotoResult struct {
-	Recognized    bool                    `json:"recognized"`
-	Reason        string                  `json:"reason,omitempty"`
-	Draft         *RecognizedMistakeDraft `json:"draft"`
-	RawModelReply string                  `json:"-"`
+	Recognized          bool                    `json:"recognized"`
+	Reason              string                  `json:"reason,omitempty"`
+	Draft               *RecognizedMistakeDraft `json:"draft"`
+	RawModelReply       string                  `json:"-"`
+	LeakedCorrectAnswer string                  `json:"-"`
+	RawErrorReason      string                  `json:"-"`
 }
 
 const (
@@ -2762,24 +2770,167 @@ func resolveVisionProviderConfig(ctx context.Context, registry *Registry, cfg Re
 	return "", false
 }
 
+var (
+	reObjectiveOptionAnswer = regexp.MustCompile(`(?i)^(?:答案|选|选择|选项|answer|option|choice)?\s*[:：=]?\s*(?:[A-D](?:\s*[,，、/&\s]\s*[A-D]){0,3}|[A-D]{1,4})$`)
+	reTrueFalseShortAnswer  = regexp.MustCompile(`(?i)^(?:答案|判断|结论)?\s*[:：=]?\s*(?:对|错|正确|错误|是|否|√|×|✓|✗|t|f|true|false)$`)
+	reObjectiveQuestionCue  = regexp.MustCompile(`(?i)(?:(?:^|[\s\n])A[\.、．)）]|单选|多选|选择题|判断题|下列.*正确|以下.*正确|which\s+of\s+the\s+following)`)
+	reSubstantiveMathCue    = regexp.MustCompile(`(?:=|\+|-|\*|×|÷|/|\\frac|\\sqrt|\^|\d+\s*[+\-*/=])`)
+	reBlankHintEnConclusion = regexp.MustCompile(`(?i)(?:\b(?:therefore|thus|hence)\b[^.\n]{0,30}(?:answer|result|value|=|-?\d)|\b(?:the\s+)?(?:final|correct|standard|exact)\s+answer\s*(?:is|:)|\bso\s*,?\s*(?:the\s+)?(?:answer|result|value)\s+is\b|\bchoose\s+(?:option\s+)?[a-d]\b|\boption\s+[a-d]\s+is\s+(?:the\s+)?correct\b)`)
+)
+
+func isClearObjectiveAnswer(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	unwrapped := strings.Trim(trimmed, " \t\r\n。.,，、-_—/（）()[]【】?？!！:：;；\"'")
+	if unwrapped == "" {
+		// Preserve bare judgment symbols like √ or ×
+		strippedSpace := strings.TrimSpace(trimmed)
+		return strippedSpace == "√" || strippedSpace == "×" || strippedSpace == "✓" || strippedSpace == "✗"
+	}
+	if reTrueFalseShortAnswer.MatchString(unwrapped) {
+		return true
+	}
+	if reObjectiveOptionAnswer.MatchString(unwrapped) {
+		// Avoid treating repeated identical letters like "AA" or "BBB" as valid multi-choice.
+		lettersOnly := strings.ToUpper(unwrapped)
+		for _, prefix := range []string{"答案", "选择", "选项", "选", "ANSWER", "OPTION", "CHOICE"} {
+			lettersOnly = strings.TrimPrefix(lettersOnly, prefix)
+		}
+		lettersOnly = strings.TrimLeft(lettersOnly, " \t:：=")
+		seen := make(map[rune]bool, 4)
+		for _, r := range lettersOnly {
+			if r >= 'A' && r <= 'D' {
+				if seen[r] {
+					return false
+				}
+				seen[r] = true
+			}
+		}
+		return len(seen) > 0
+	}
+	return false
+}
+
+func stripWhitespacePunctAndSymbols(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		if unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 func isBlankStudentAnswer(raw string) bool {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return true
 	}
+	// Preserve legitimate short objective/true-false answers (e.g. "B", "选B", "答案：C", "对", "√").
+	if isClearObjectiveAnswer(trimmed) {
+		return false
+	}
 	cleaned := strings.Trim(trimmed, " \t\r\n。.,，、-_—/（）()[]【】?？!！:：;；\"'")
 	if cleaned == "" {
 		return true
 	}
+	alnum := stripWhitespacePunctAndSymbols(cleaned)
+	if alnum == "" {
+		return true
+	}
+
 	lower := strings.ToLower(cleaned)
+	lowerAlnum := strings.ToLower(alnum)
 	switch lower {
 	case "无", "空", "空白", "未作答", "未填写", "未写", "未做", "略", "暂无", "没有",
-		"不会", "不知道", "待作答", "空白题", "无作答", "未答题",
-		"none", "n/a", "na", "null", "empty", "blank", "unanswered", "no answer", "not answered", "unknown":
+		"不会", "不会做", "不会写", "不懂", "看不懂", "不知道", "没思路", "无思路",
+		"待作答", "空白题", "无作答", "未答题", "求答案", "给答案", "直接给答案", "告诉答案",
+		"随便写", "随便填", "乱写", "瞎写", "蒙的", "猜的", "跳过", "放弃", "不想写", "没写", "没做",
+		"写不出来", "做不出来", "解不出来",
+		"none", "n/a", "na", "null", "empty", "blank", "unanswered", "no answer", "not answered", "unknown",
+		"idk", "skip", "pass", "no idea", "dont know", "don't know", "give me the answer", "just answer",
+		"placeholder", "test", "todo", "tbd":
 		return true
-	default:
-		return false
 	}
+	switch lowerAlnum {
+	case "idk", "skip", "pass", "na", "none", "null", "empty", "blank", "todo", "tbd", "dontknow", "noidea":
+		return true
+	}
+	if len([]rune(lower)) <= 12 {
+		for _, phrase := range []string{"不会做", "不会写", "求答案", "直接给答案", "随便写", "没思路", "不知道", "做不出来", "解不出来", "give me the answer", "don't know"} {
+			if strings.Contains(lower, phrase) {
+				return true
+			}
+		}
+	}
+
+	// Single digit, single non-option letter, or single non-judgment rune has no substantive reasoning.
+	alnumRunes := []rune(alnum)
+	if len(alnumRunes) == 1 {
+		return true
+	}
+
+	// Repeated identical filler characters (e.g. "xxx", "aaa", "呃呃") without numeric/math expression.
+	allSame := true
+	for _, r := range alnumRunes[1:] {
+		if unicode.ToLower(r) != unicode.ToLower(alnumRunes[0]) {
+			allSame = false
+			break
+		}
+	}
+	if allSame && !unicode.IsDigit(alnumRunes[0]) {
+		return true
+	}
+
+	// Short 2-char non-numeric, non-option ASCII filler without mathematical structure (e.g. "ok", "hi", "no", "xx").
+	if len(alnumRunes) == 2 && !reSubstantiveMathCue.MatchString(cleaned) {
+		allASCIIAlpha := true
+		for _, r := range alnumRunes {
+			if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')) {
+				allASCIIAlpha = false
+				break
+			}
+		}
+		if allASCIIAlpha {
+			return true
+		}
+	}
+
+	return false
+}
+
+func isBlankMistakePhotoAttempt(studentAnswer, questionText string, hasAttemptSignal, hasAttemptVal bool) bool {
+	if isBlankStudentAnswer(studentAnswer) {
+		return true
+	}
+	if hasAttemptSignal && !hasAttemptVal {
+		// Vision model explicitly marked no substantive attempt.
+		// Only override if the answer is an explicit objective selection on a clearly objective question.
+		if isClearObjectiveAnswer(studentAnswer) && reObjectiveQuestionCue.MatchString(questionText) {
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+func optionalBoolVal(v any) (bool, bool) {
+	switch b := v.(type) {
+	case bool:
+		return b, true
+	case string:
+		switch strings.ToLower(strings.TrimSpace(b)) {
+		case "true":
+			return true, true
+		case "false":
+			return false, true
+		}
+	}
+	return false, false
 }
 
 func defaultBlankQuestionHint(knowledgePoint, locale string) string {
@@ -2803,6 +2954,12 @@ func sanitizeBlankQuestionHint(errReason, leakedCorrectAnswer, knowledgePoint, l
 	}
 	lower := strings.ToLower(trimmed)
 	if ans := strings.TrimSpace(leakedCorrectAnswer); len([]rune(ans)) >= 2 && strings.Contains(lower, strings.ToLower(ans)) {
+		return defaultBlankQuestionHint(knowledgePoint, locale), true
+	}
+	if strings.Contains(lower, `\boxed{`) || strings.Contains(trimmed, "$$") || strings.Contains(trimmed, `\[`) || strings.Contains(trimmed, "```") {
+		return defaultBlankQuestionHint(knowledgePoint, locale), true
+	}
+	if reBlankHintEnConclusion.MatchString(trimmed) {
 		return defaultBlankQuestionHint(knowledgePoint, locale), true
 	}
 	leakMarkers := []string{
@@ -2833,10 +2990,10 @@ func RecognizeMistakePhoto(ctx context.Context, registry *Registry, in Recognize
 
 	locale := normalizeLocale(in.Locale)
 	systemPrompt := "你是专业的 K12 学科拍照识题与公式转写助手。请严格遵循 K12 防泄题规范，只输出合法 JSON 对象，不要包含额外解释文字。"
-	prompt := `请识别这张 K12 题目照片并按作答状态分层输出严格 JSON，包含字段：subject（学科）、knowledgePoint（知识点）、questionText（题干）、studentAnswer（学生手写或填写的作答，若为空白题则输出空字符串 ""）、correctAnswer（仅在存在真实学生作答时用于错题复盘对照；若图片为空白题或无有效学生作答，严禁生成标准答案，必须输出空字符串 ""）、errorReason（若已有学生作答，给出针对该作答的错因分析；若为空白题，严禁透露最终答案，只给出引导思考的第一步苏格拉底启发提示）。所有数学、物理、化学公式与符号（如分数、根号、方程、上下标、化学式与离子式）必须使用标准 LaTeX 格式（行内公式用 $...$，独立公式用 $$...$$）。仅返回合法 JSON。`
+	prompt := `请识别这张 K12 题目照片并按作答状态分层输出严格 JSON，包含字段：subject（学科）、knowledgePoint（知识点）、questionText（题干）、hasSubstantiveAttempt（布尔值：若图片为空白题或学生仅涂写问号/单个数字/占位符号/放弃短语如“不会做”，必须为 false；若存在真实解题步骤或明确的客观题作答如“选B”“答案：C”“对”，则为 true）、studentAnswer（学生手写或填写的作答，若为空白题则输出空字符串 ""）、correctAnswer（仅在存在真实学生作答时用于错题复盘对照；若图片为空白题或无有效学生作答，严禁生成标准答案，必须输出空字符串 ""）、errorReason（若已有学生作答，给出针对该作答的错因分析；若为空白题，严禁透露最终答案，只给出引导思考的第一步苏格拉底启发提示）。所有数学、物理、化学公式与符号（如分数、根号、方程、上下标、化学式与离子式）必须使用标准 LaTeX 格式（行内公式用 $...$，独立公式用 $$...$$）。仅返回合法 JSON。`
 	if locale == "en" {
 		systemPrompt = "You are a K12 homework vision OCR and formula transcription specialist. Strictly obey K12 anti-answer-leakage rules and respond ONLY with a valid JSON object without extra commentary."
-		prompt = `Extract the K12 homework question from this image as strict JSON with keys: "subject", "knowledgePoint", "questionText", "studentAnswer", "correctAnswer", "errorReason". Tiered K12 policy: (1) If the photo is a blank question with NO real student attempt, set "studentAnswer" to "", MUST set "correctAnswer" to "" (NEVER reveal the final standard answer), and put a first-step Socratic thinking hint in "errorReason" without revealing the final answer. (2) If the photo contains a real student written attempt for mistake review, transcribe "studentAnswer", analyze the misconception in "errorReason", and provide "correctAnswer". Format ALL mathematical, physics, and chemistry formulas using standard LaTeX ($...$ for inline, $$...$$ for display). Return ONLY valid JSON.`
+		prompt = `Extract the K12 homework question from this image as strict JSON with keys: "subject", "knowledgePoint", "questionText", "hasSubstantiveAttempt", "studentAnswer", "correctAnswer", "errorReason". Set "hasSubstantiveAttempt" to false if the photo is blank or only contains placeholder symbols, a single stray digit, or give-up phrases; set it to true only when there is a real written reasoning attempt or clear objective-question answer. Tiered K12 policy: (1) If the photo is a blank question with NO real student attempt, set "studentAnswer" to "", MUST set "correctAnswer" to "" (NEVER reveal the final standard answer), and put a first-step Socratic thinking hint in "errorReason" without revealing the final answer. (2) If the photo contains a real student written attempt for mistake review, transcribe "studentAnswer", analyze the misconception in "errorReason", and provide "correctAnswer". Format ALL mathematical, physics, and chemistry formulas using standard LaTeX ($...$ for inline, $$...$$ for display). Return ONLY valid JSON.`
 	}
 
 	visionCtx, cancel := context.WithTimeout(ctx, visionRequestTimeout)
@@ -2909,13 +3066,17 @@ func RecognizeMistakePhoto(ctx context.Context, registry *Registry, in Recognize
 	}
 
 	// Deterministic post-validation anti-answer-leakage guardrail for blank questions.
-	if isBlankStudentAnswer(sAns) {
+	hasAttemptVal, hasAttemptSignal := optionalBoolVal(parsed["hasSubstantiveAttempt"])
+	var leakedCorrectAnswer, rawErrorReason string
+	if isBlankMistakePhotoAttempt(sAns, qText, hasAttemptSignal, hasAttemptVal) {
 		draft.IsBlankQuestion = true
 		draft.GuidanceMode = "socratic_hint"
 		draft.StudentAnswer = ""
-		if strings.TrimSpace(cAns) != "" {
+		if trimmedCAns := strings.TrimSpace(cAns); trimmedCAns != "" {
 			draft.AnswerGuardTriggered = true
+			leakedCorrectAnswer = trimmedCAns
 		}
+		rawErrorReason = errReason
 		draft.CorrectAnswer = ""
 		sanitizedHint, hintGuarded := sanitizeBlankQuestionHint(errReason, cAns, kp, locale)
 		draft.ErrorReason = sanitizedHint
@@ -2925,9 +3086,11 @@ func RecognizeMistakePhoto(ctx context.Context, registry *Registry, in Recognize
 	}
 
 	return RecognizeMistakePhotoResult{
-		Recognized:    true,
-		Draft:         draft,
-		RawModelReply: aiResp.Reply,
+		Recognized:          true,
+		Draft:               draft,
+		RawModelReply:       aiResp.Reply,
+		LeakedCorrectAnswer: leakedCorrectAnswer,
+		RawErrorReason:      rawErrorReason,
 	}
 }
 

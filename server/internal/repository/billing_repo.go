@@ -16,47 +16,79 @@ import (
 
 // ==================== 学校账单订单、发票抬头、凭证与家庭 AI 加量包模型 ====================
 
+type CorporateProofRejectionRecord struct {
+	RejectedAt       string `json:"rejectedAt"`
+	RejectedBy       string `json:"rejectedBy"`
+	RejectedByName   string `json:"rejectedByName,omitempty"`
+	Reason           string `json:"reason"`
+	RejectedProofRef string `json:"rejectedProofRef,omitempty"`
+}
+
 type SchoolBillingOrder struct {
-	ID                     string         `json:"id"`
-	SchoolID               string         `json:"schoolId"`
-	OrderNo                string         `json:"orderNo"`
-	PlanCode               string         `json:"planCode"`
-	PlanName               string         `json:"planName"`
-	BillingCycle           string         `json:"billingCycle"` // "monthly" | "annual"
-	SeatCount              int            `json:"seatCount"`
-	DailyTokenLimit        int64          `json:"dailyTokenLimit"`
-	UnitPriceCents         int            `json:"unitPriceCents"`
-	SubtotalCents          int            `json:"subtotalCents"`
-	DiscountCents          int            `json:"discountCents"`
-	ProrationCreditCents   int            `json:"prorationCreditCents,omitempty"`
-	ProrationRemainingDays int            `json:"prorationRemainingDays,omitempty"`
-	ProrationDetail        map[string]any `json:"prorationDetail,omitempty"`
-	TotalCents             int            `json:"totalCents"`
-	Currency               string         `json:"currency"`
-	PaymentMethod          string         `json:"paymentMethod"` // "online" | "corporate_po"
-	PaymentProvider        string         `json:"paymentProvider"`
-	ProviderTradeNo        string         `json:"providerTradeNo,omitempty"`
-	CheckoutURL            string         `json:"checkoutUrl,omitempty"`
-	Status                 string         `json:"status"` // "pending_payment" | "quote_issued" | "proof_submitted" | "paid" | "cancelled" | "refunded"
-	QuoteNo                string         `json:"quoteNo,omitempty"`
-	PaymentProofRef        string         `json:"paymentProofRef,omitempty"`
-	PaymentProofNote       string         `json:"paymentProofNote,omitempty"`
-	BuyerUserID            *string        `json:"buyerUserId,omitempty"`
-	BuyerName              string         `json:"buyerName,omitempty"`
-	ConfirmedBy            *string        `json:"confirmedBy,omitempty"`
-	PaidAt                 *string        `json:"paidAt,omitempty"`
-	PeriodStart            *string        `json:"periodStart,omitempty"`
-	PeriodEnd              *string        `json:"periodEnd,omitempty"`
-	CancelledAt            *string        `json:"cancelledAt,omitempty"`
-	CancelledBy            *string        `json:"cancelledBy,omitempty"`
-	CancelReason           string         `json:"cancelReason,omitempty"`
-	RefundedAt             *string        `json:"refundedAt,omitempty"`
-	RefundedBy             *string        `json:"refundedBy,omitempty"`
-	RefundAmountCents      int            `json:"refundAmountCents,omitempty"`
-	RefundReason           string         `json:"refundReason,omitempty"`
-	GatewayRefundID        string         `json:"gatewayRefundId,omitempty"`
-	CreatedAt              string         `json:"createdAt"`
-	UpdatedAt              string         `json:"updatedAt"`
+	ID                     string                          `json:"id"`
+	SchoolID               string                          `json:"schoolId"`
+	OrderNo                string                          `json:"orderNo"`
+	PlanCode               string                          `json:"planCode"`
+	PlanName               string                          `json:"planName"`
+	BillingCycle           string                          `json:"billingCycle"` // "monthly" | "annual"
+	SeatCount              int                             `json:"seatCount"`
+	DailyTokenLimit        int64                           `json:"dailyTokenLimit"`
+	UnitPriceCents         int                             `json:"unitPriceCents"`
+	SubtotalCents          int                             `json:"subtotalCents"`
+	DiscountCents          int                             `json:"discountCents"`
+	ProrationCreditCents   int                             `json:"prorationCreditCents,omitempty"`
+	ProrationRemainingDays int                             `json:"prorationRemainingDays,omitempty"`
+	ProrationDetail        map[string]any                  `json:"prorationDetail,omitempty"`
+	TotalCents             int                             `json:"totalCents"`
+	Currency               string                          `json:"currency"`
+	PaymentMethod          string                          `json:"paymentMethod"` // "online" | "corporate_po"
+	PaymentProvider        string                          `json:"paymentProvider"`
+	ProviderTradeNo        string                          `json:"providerTradeNo,omitempty"`
+	CheckoutURL            string                          `json:"checkoutUrl,omitempty"`
+	Status                 string                          `json:"status"` // "pending_payment" | "quote_issued" | "proof_submitted" | "proof_rejected" | "paid" | "cancelled" | "refunded"
+	QuoteNo                string                          `json:"quoteNo,omitempty"`
+	PaymentProofRef        string                          `json:"paymentProofRef,omitempty"`
+	PaymentProofNote       string                          `json:"paymentProofNote,omitempty"`
+	ProofSubmittedBy       *string                         `json:"proofSubmittedBy,omitempty"`
+	ProofSubmittedAt       *string                         `json:"proofSubmittedAt,omitempty"`
+	BuyerUserID            *string                         `json:"buyerUserId,omitempty"`
+	BuyerName              string                          `json:"buyerName,omitempty"`
+	ConfirmedBy            *string                         `json:"confirmedBy,omitempty"`
+	FinanceReviewedBy      *string                         `json:"financeReviewedBy,omitempty"`
+	FinanceReviewedAt      *string                         `json:"financeReviewedAt,omitempty"`
+	BankTransactionNo      string                          `json:"bankTransactionNo,omitempty"`
+	ProofRejectedAt        *string                         `json:"proofRejectedAt,omitempty"`
+	ProofRejectedBy        *string                         `json:"proofRejectedBy,omitempty"`
+	ProofRejectionReason   string                          `json:"proofRejectionReason,omitempty"`
+	ProofRejectionHistory  []CorporateProofRejectionRecord `json:"proofRejectionHistory,omitempty"`
+	PaidAt                 *string                         `json:"paidAt,omitempty"`
+	PeriodStart            *string                         `json:"periodStart,omitempty"`
+	PeriodEnd              *string                         `json:"periodEnd,omitempty"`
+	CancelledAt            *string                         `json:"cancelledAt,omitempty"`
+	CancelledBy            *string                         `json:"cancelledBy,omitempty"`
+	CancelReason           string                          `json:"cancelReason,omitempty"`
+	RefundedAt             *string                         `json:"refundedAt,omitempty"`
+	RefundedBy             *string                         `json:"refundedBy,omitempty"`
+	RefundAmountCents      int                             `json:"refundAmountCents,omitempty"`
+	RefundReason           string                          `json:"refundReason,omitempty"`
+	GatewayRefundID        string                          `json:"gatewayRefundId,omitempty"`
+	CreatedAt              string                          `json:"createdAt"`
+	UpdatedAt              string                          `json:"updatedAt"`
+}
+
+type CorporatePOReviewFilter struct {
+	SchoolID string
+	Status   string
+	Limit    int
+}
+
+type RejectOrderPaymentProofInput struct {
+	SchoolID       string
+	OrderID        string
+	RejectedBy     string
+	RejectedByName string
+	Reason         string
+	RejectedAt     time.Time
 }
 
 type CreateBillingOrderInput struct {
@@ -211,15 +243,19 @@ type CreateBillingVoucherInput struct {
 }
 
 type CompleteBillingOrderInput struct {
-	SchoolID        string
-	OrderID         string
-	ProviderTradeNo string
-	ConfirmedBy     string
-	PaidAt          time.Time
-	PeriodStart     time.Time
-	PeriodEnd       time.Time
-	VoucherNo       string
-	VoucherType     string
+	SchoolID          string
+	OrderID           string
+	ProviderTradeNo   string
+	ConfirmedBy       string
+	FinanceReviewedBy string
+	FinanceReviewedAt *time.Time
+	BankTransactionNo string
+	FinanceReviewNote string
+	PaidAt            time.Time
+	PeriodStart       time.Time
+	PeriodEnd         time.Time
+	VoucherNo         string
+	VoucherType       string
 }
 
 type CompleteBillingOrderResult struct {
@@ -282,9 +318,12 @@ type BillingStore interface {
 	CreateBillingOrder(ctx context.Context, in CreateBillingOrderInput) (*SchoolBillingOrder, error)
 	UpdateOrderCheckoutSession(ctx context.Context, schoolID, orderID, provider, tradeNo, checkoutURL string) (*SchoolBillingOrder, error)
 	GetBillingOrder(ctx context.Context, schoolID, orderID string) (*SchoolBillingOrder, error)
+	GetBillingOrderByID(ctx context.Context, orderID string) (*SchoolBillingOrder, error)
 	GetBillingOrderByNo(ctx context.Context, orderNo string) (*SchoolBillingOrder, error)
 	ListSchoolBillingOrders(ctx context.Context, schoolID string, limit int) ([]SchoolBillingOrder, error)
-	SubmitOrderPaymentProof(ctx context.Context, schoolID, orderID, proofRef, proofNote string) (*SchoolBillingOrder, error)
+	ListCorporatePOOrdersForReview(ctx context.Context, filter CorporatePOReviewFilter) ([]SchoolBillingOrder, error)
+	SubmitOrderPaymentProof(ctx context.Context, schoolID, orderID, proofRef, proofNote, submittedBy string) (*SchoolBillingOrder, error)
+	RejectOrderPaymentProof(ctx context.Context, in RejectOrderPaymentProofInput) (*SchoolBillingOrder, error)
 	CompleteBillingOrderAndApplyPlan(ctx context.Context, in CompleteBillingOrderInput) (*CompleteBillingOrderResult, error)
 	CancelBillingOrder(ctx context.Context, schoolID, orderID, actorID, reason string) (*SchoolBillingOrder, error)
 	RefundBillingOrderAndRollbackPlan(ctx context.Context, in RefundBillingOrderInput) (*RefundBillingOrderResult, error)
@@ -327,14 +366,19 @@ const billingOrderSelectColumns = `
 	proration_credit_cents, proration_remaining_days, proration_detail_json,
 	total_cents, currency, payment_method, payment_provider, provider_trade_no,
 	checkout_url, status, quote_no, payment_proof_ref, payment_proof_note,
-	buyer_user_id, buyer_name, confirmed_by, paid_at, period_start, period_end,
+	proof_submitted_by, proof_submitted_at,
+	buyer_user_id, buyer_name, confirmed_by,
+	finance_reviewed_by, finance_reviewed_at, bank_transaction_no,
+	proof_rejected_at, proof_rejected_by, proof_rejection_reason, proof_rejection_history_json,
+	paid_at, period_start, period_end,
 	cancelled_at, cancelled_by, cancel_reason, refunded_at, refunded_by,
 	refund_amount_cents, refund_reason, gateway_refund_id, created_at, updated_at
 `
 
 func scanBillingOrder(row pgx.Row) (*SchoolBillingOrder, error) {
 	var o SchoolBillingOrder
-	var prorationRaw []byte
+	var prorationRaw, rejectionHistoryRaw []byte
+	var proofSubmittedAt, financeReviewedAt, proofRejectedAt *time.Time
 	var paidAt, periodStart, periodEnd, cancelledAt, refundedAt *time.Time
 	var createdAt, updatedAt time.Time
 	err := row.Scan(
@@ -343,7 +387,11 @@ func scanBillingOrder(row pgx.Row) (*SchoolBillingOrder, error) {
 		&o.ProrationCreditCents, &o.ProrationRemainingDays, &prorationRaw,
 		&o.TotalCents, &o.Currency, &o.PaymentMethod, &o.PaymentProvider, &o.ProviderTradeNo,
 		&o.CheckoutURL, &o.Status, &o.QuoteNo, &o.PaymentProofRef, &o.PaymentProofNote,
-		&o.BuyerUserID, &o.BuyerName, &o.ConfirmedBy, &paidAt, &periodStart, &periodEnd,
+		&o.ProofSubmittedBy, &proofSubmittedAt,
+		&o.BuyerUserID, &o.BuyerName, &o.ConfirmedBy,
+		&o.FinanceReviewedBy, &financeReviewedAt, &o.BankTransactionNo,
+		&proofRejectedAt, &o.ProofRejectedBy, &o.ProofRejectionReason, &rejectionHistoryRaw,
+		&paidAt, &periodStart, &periodEnd,
 		&cancelledAt, &o.CancelledBy, &o.CancelReason, &refundedAt, &o.RefundedBy,
 		&o.RefundAmountCents, &o.RefundReason, &o.GatewayRefundID, &createdAt, &updatedAt,
 	)
@@ -356,6 +404,15 @@ func scanBillingOrder(row pgx.Row) (*SchoolBillingOrder, error) {
 			o.ProrationDetail = m
 		}
 	}
+	if len(rejectionHistoryRaw) > 0 {
+		var hist []CorporateProofRejectionRecord
+		if json.Unmarshal(rejectionHistoryRaw, &hist) == nil && len(hist) > 0 {
+			o.ProofRejectionHistory = hist
+		}
+	}
+	o.ProofSubmittedAt = formatOptionalRFC3339(proofSubmittedAt)
+	o.FinanceReviewedAt = formatOptionalRFC3339(financeReviewedAt)
+	o.ProofRejectedAt = formatOptionalRFC3339(proofRejectedAt)
 	o.PaidAt = formatOptionalRFC3339(paidAt)
 	o.PeriodStart = formatOptionalRFC3339(periodStart)
 	o.PeriodEnd = formatOptionalRFC3339(periodEnd)
@@ -733,6 +790,25 @@ func (r *BillingRepository) GetBillingOrder(ctx context.Context, schoolID, order
 	return o, nil
 }
 
+func (r *BillingRepository) GetBillingOrderByID(ctx context.Context, orderID string) (*SchoolBillingOrder, error) {
+	if r == nil || r.pool == nil {
+		return nil, nil
+	}
+	o, err := scanBillingOrder(r.pool.QueryRow(ctx,
+		`SELECT `+billingOrderSelectColumns+`
+		 FROM school_billing_orders
+		 WHERE id = $1`,
+		strings.TrimSpace(orderID),
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, apierror.Internal("按订单编号查询账单失败")
+	}
+	return o, nil
+}
+
 func (r *BillingRepository) GetBillingOrderByNo(ctx context.Context, orderNo string) (*SchoolBillingOrder, error) {
 	if r == nil || r.pool == nil {
 		return nil, nil
@@ -783,28 +859,127 @@ func (r *BillingRepository) ListSchoolBillingOrders(ctx context.Context, schoolI
 	return res, nil
 }
 
-func (r *BillingRepository) SubmitOrderPaymentProof(ctx context.Context, schoolID, orderID, proofRef, proofNote string) (*SchoolBillingOrder, error) {
+func (r *BillingRepository) ListCorporatePOOrdersForReview(ctx context.Context, filter CorporatePOReviewFilter) ([]SchoolBillingOrder, error) {
+	if r == nil || r.pool == nil {
+		return []SchoolBillingOrder{}, nil
+	}
+	limit := filter.Limit
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	sid := strings.TrimSpace(filter.SchoolID)
+	status := strings.TrimSpace(filter.Status)
+	rows, err := r.pool.Query(ctx,
+		`SELECT `+billingOrderSelectColumns+`
+		 FROM school_billing_orders
+		 WHERE payment_method = 'corporate_po'
+		   AND ($1 = '' OR school_id = $1)
+		   AND ($2 = '' OR status = $2)
+		 ORDER BY created_at DESC
+		 LIMIT $3`,
+		sid, status, limit,
+	)
+	if err != nil {
+		return nil, apierror.Internal("查询平台财务对公审核列表失败")
+	}
+	defer rows.Close()
+
+	res := make([]SchoolBillingOrder, 0)
+	for rows.Next() {
+		o, err := scanBillingOrder(rows)
+		if err != nil {
+			return nil, apierror.Internal("解析对公审核订单记录失败")
+		}
+		res = append(res, *o)
+	}
+	return res, nil
+}
+
+func (r *BillingRepository) SubmitOrderPaymentProof(ctx context.Context, schoolID, orderID, proofRef, proofNote, submittedBy string) (*SchoolBillingOrder, error) {
 	if r == nil || r.pool == nil {
 		return nil, apierror.Internal("数据库未就绪，无法提交付款凭证")
+	}
+	var submittedByPtr *string
+	if sb := strings.TrimSpace(submittedBy); sb != "" {
+		submittedByPtr = &sb
 	}
 	o, err := scanBillingOrder(r.pool.QueryRow(ctx,
 		`UPDATE school_billing_orders
 		 SET payment_proof_ref = $3,
 		     payment_proof_note = $4,
+		     proof_submitted_by = COALESCE($5::text, proof_submitted_by),
+		     proof_submitted_at = NOW(),
+		     proof_rejection_reason = '',
 		     status = 'proof_submitted',
 		     updated_at = NOW()
-		 WHERE school_id = $1 AND id = $2 AND status IN ('quote_issued', 'pending_payment', 'proof_submitted')
+		 WHERE school_id = $1 AND id = $2
+		   AND payment_method = 'corporate_po'
+		   AND status IN ('quote_issued', 'pending_payment', 'proof_submitted', 'proof_rejected')
 		 RETURNING `+billingOrderSelectColumns,
 		strings.TrimSpace(schoolID),
 		strings.TrimSpace(orderID),
 		strings.TrimSpace(proofRef),
 		strings.TrimSpace(proofNote),
+		submittedByPtr,
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, apierror.Conflict("ORDER_STATE_INVALID", "订单不存在或当前状态不允许上传付款凭证")
 	}
 	if err != nil {
 		return nil, apierror.Internal("保存对公付款凭证失败")
+	}
+	return o, nil
+}
+
+func (r *BillingRepository) RejectOrderPaymentProof(ctx context.Context, in RejectOrderPaymentProofInput) (*SchoolBillingOrder, error) {
+	if r == nil || r.pool == nil {
+		return nil, apierror.Internal("数据库未就绪，无法驳回付款凭证")
+	}
+	rejectedAt := in.RejectedAt.UTC()
+	if rejectedAt.IsZero() {
+		rejectedAt = time.Now().UTC()
+	}
+	var rejectedByPtr *string
+	if rb := strings.TrimSpace(in.RejectedBy); rb != "" {
+		rejectedByPtr = &rb
+	}
+	reason := strings.TrimSpace(in.Reason)
+	rejectedByName := strings.TrimSpace(in.RejectedByName)
+
+	o, err := scanBillingOrder(r.pool.QueryRow(ctx,
+		`UPDATE school_billing_orders
+		 SET status = 'proof_rejected',
+		     proof_rejected_at = $3,
+		     proof_rejected_by = $4,
+		     proof_rejection_reason = $5,
+		     finance_reviewed_by = $4,
+		     finance_reviewed_at = $3,
+		     proof_rejection_history_json = COALESCE(proof_rejection_history_json, '[]'::jsonb) || jsonb_build_array(
+		       jsonb_build_object(
+		         'rejectedAt', to_char($3 AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+		         'rejectedBy', COALESCE($4::text, ''),
+		         'rejectedByName', $6::text,
+		         'reason', $5::text,
+		         'rejectedProofRef', payment_proof_ref
+		       )
+		     ),
+		     updated_at = NOW()
+		 WHERE school_id = $1 AND id = $2
+		   AND payment_method = 'corporate_po'
+		   AND status = 'proof_submitted'
+		 RETURNING `+billingOrderSelectColumns,
+		strings.TrimSpace(in.SchoolID),
+		strings.TrimSpace(in.OrderID),
+		rejectedAt,
+		rejectedByPtr,
+		reason,
+		rejectedByName,
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, apierror.Conflict("ORDER_STATE_INVALID", "订单不存在或当前不处于待财务核验状态，无法驳回回单")
+	}
+	if err != nil {
+		return nil, apierror.Internal("保存回单驳回记录失败")
 	}
 	return o, nil
 }
@@ -830,12 +1005,25 @@ func (r *BillingRepository) CompleteBillingOrderAndApplyPlan(ctx context.Context
 	if cb := strings.TrimSpace(in.ConfirmedBy); cb != "" {
 		confirmedBy = &cb
 	}
+	var financeReviewedBy *string
+	if frb := strings.TrimSpace(in.FinanceReviewedBy); frb != "" {
+		financeReviewedBy = &frb
+	}
+	var financeReviewedAt *time.Time
+	if in.FinanceReviewedAt != nil && !in.FinanceReviewedAt.IsZero() {
+		ts := in.FinanceReviewedAt.UTC()
+		financeReviewedAt = &ts
+	}
+	bankTxnNo := strings.TrimSpace(in.BankTransactionNo)
 
 	order, err := scanBillingOrder(tx.QueryRow(ctx,
 		`UPDATE school_billing_orders
 		 SET status = 'paid',
 		     provider_trade_no = CASE WHEN $3 <> '' THEN $3 ELSE provider_trade_no END,
-		     confirmed_by = COALESCE($4, confirmed_by),
+		     confirmed_by = COALESCE($4::text, confirmed_by),
+		     finance_reviewed_by = COALESCE($8::text, finance_reviewed_by),
+		     finance_reviewed_at = COALESCE($9::timestamptz, finance_reviewed_at),
+		     bank_transaction_no = CASE WHEN $10 <> '' THEN $10 ELSE bank_transaction_no END,
 		     paid_at = $5,
 		     period_start = $6,
 		     period_end = $7,
@@ -844,6 +1032,7 @@ func (r *BillingRepository) CompleteBillingOrderAndApplyPlan(ctx context.Context
 		 RETURNING `+billingOrderSelectColumns,
 		sid, oid, strings.TrimSpace(in.ProviderTradeNo), confirmedBy,
 		in.PaidAt.UTC(), in.PeriodStart.UTC(), in.PeriodEnd.UTC(),
+		financeReviewedBy, financeReviewedAt, bankTxnNo,
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
 		// 幂等检查：若同订单号与同流水号已支付，返回当前已生效结果
@@ -926,7 +1115,7 @@ func (r *BillingRepository) CompleteBillingOrderAndApplyPlan(ctx context.Context
 			voucherType = "receipt"
 		}
 	}
-	voucherPayload, _ := json.Marshal(map[string]any{
+	voucherPayloadMap := map[string]any{
 		"orderNo":       order.OrderNo,
 		"planCode":      order.PlanCode,
 		"planName":      order.PlanName,
@@ -935,7 +1124,23 @@ func (r *BillingRepository) CompleteBillingOrderAndApplyPlan(ctx context.Context
 		"paymentMethod": order.PaymentMethod,
 		"periodStart":   formatRFC3339(in.PeriodStart),
 		"periodEnd":     formatRFC3339(in.PeriodEnd),
-	})
+	}
+	if financeReviewedBy != nil {
+		voucherPayloadMap["financeReviewedBy"] = *financeReviewedBy
+	}
+	if financeReviewedAt != nil {
+		voucherPayloadMap["financeReviewedAt"] = formatRFC3339(*financeReviewedAt)
+	}
+	if bankTxnNo != "" {
+		voucherPayloadMap["bankTransactionNo"] = bankTxnNo
+	}
+	if strings.TrimSpace(order.PaymentProofRef) != "" {
+		voucherPayloadMap["paymentProofRef"] = strings.TrimSpace(order.PaymentProofRef)
+	}
+	if note := strings.TrimSpace(in.FinanceReviewNote); note != "" {
+		voucherPayloadMap["financeReviewNote"] = note
+	}
+	voucherPayload, _ := json.Marshal(voucherPayloadMap)
 
 	voucherID := "vch_" + ai.RandomHex(6)
 	voucher, err := scanBillingVoucher(tx.QueryRow(ctx,
@@ -988,12 +1193,12 @@ func (r *BillingRepository) CancelBillingOrder(ctx context.Context, schoolID, or
 		     cancelled_by = $3,
 		     cancel_reason = $4,
 		     updated_at = NOW()
-		 WHERE school_id = $1 AND id = $2 AND status IN ('pending_payment', 'quote_issued')
+		 WHERE school_id = $1 AND id = $2 AND status IN ('pending_payment', 'quote_issued', 'proof_rejected')
 		 RETURNING `+billingOrderSelectColumns,
 		sid, oid, cancelledBy, strings.TrimSpace(reason),
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, apierror.Conflict("ORDER_CANCEL_NOT_ALLOWED", "仅待支付或已发报价单状态的订单允许取消")
+		return nil, apierror.Conflict("ORDER_CANCEL_NOT_ALLOWED", "仅待支付、已发报价单或回单已驳回状态的订单允许取消")
 	}
 	if err != nil {
 		return nil, apierror.Internal("取消订单失败")

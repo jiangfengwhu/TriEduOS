@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"image"
 	"image/color"
@@ -932,4 +933,112 @@ func TestAllVisionServiceEntryPoints_StripJPEGExifGPSMetadata(t *testing.T) {
 		t.Fatalf("SubmitDocumentOCRPage failed: %v", err)
 	}
 	assertNoExifInOutboundImage(t, "SubmitDocumentOCRPage", lastBody)
+}
+
+func TestAIService_RecognizeMistakePhoto_SocraticGuardrailAndAuditPersistence(t *testing.T) {
+	t.Cleanup(ai.EnableLoopbackForTest())
+	const samplePNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+	student := &auth.AuthUser{ID: "stu_socratic_1", Role: "student", SchoolID: "sch_1"}
+
+	cases := []struct {
+		name          string
+		studentAnswer string
+		correctAnswer string
+		errorReason   string
+	}{
+		{
+			name:          "question mark with latex boxed answer",
+			studentAnswer: "?",
+			correctAnswer: "42",
+			errorReason:   `根据题意直接得到 \boxed{42}`,
+		},
+		{
+			name:          "single digit with display math block",
+			studentAnswer: "1",
+			correctAnswer: "x=3",
+			errorReason:   `因此 $$x=3$$`,
+		},
+		{
+			name:          "give-up phrase with full code block",
+			studentAnswer: "不会做",
+			correctAnswer: "def solve(n): return n*(n+1)//2",
+			errorReason:   "完整解法如下：\n```python\ndef solve(n):\n    total = 0\n    for i in range(1, n + 1):\n        total += i\n    return total\nprint(solve(10))\n```",
+		},
+		{
+			name:          "blank with English conclusion leak",
+			studentAnswer: "",
+			correctAnswer: "5",
+			errorReason:   "Therefore the answer is 5.",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				payload, _ := json.Marshal(map[string]any{
+					"subject":               "数学",
+					"knowledgePoint":        "方程求解",
+					"questionText":          "解方程 2x + 1 = 7",
+					"hasSubstantiveAttempt": false,
+					"studentAnswer":         tc.studentAnswer,
+					"correctAnswer":         tc.correctAnswer,
+					"errorReason":           tc.errorReason,
+				})
+				resp, _ := json.Marshal(map[string]any{
+					"choices": []map[string]any{{
+						"finish_reason": "stop",
+						"message":       map[string]string{"content": string(payload)},
+					}},
+				})
+				_, _ = w.Write(resp)
+			}))
+			defer srv.Close()
+
+			reg := ai.NewRegistry(config.AIConfig{
+				DefaultProvider: string(ai.ProviderOpenAI),
+				OpenAIAPIKey:    "sk-test",
+				OpenAIBaseURL:   srv.URL,
+				OpenAIModel:     "gpt-4o-mini",
+			}, srv.Client())
+
+			store := &wave55bGuardrailStore{}
+			svc := NewAIService(reg, nil, nil, nil, nil)
+			svc.SetTutorReviewStore(store)
+			svc.examLockChecker = func(context.Context, *auth.AuthUser) error { return nil }
+
+			res, err := svc.RecognizeMistakePhoto(context.Background(), student, ai.RecognizeMistakePhotoInput{
+				ImageDataURL: samplePNG,
+				Subject:      "数学",
+			})
+			if err != nil {
+				t.Fatalf("RecognizeMistakePhoto failed: %v", err)
+			}
+			if !res.Recognized || res.Draft == nil {
+				t.Fatalf("expected recognized draft, got %+v", res)
+			}
+			if !res.Draft.IsBlankQuestion || res.Draft.GuidanceMode != "socratic_hint" || !res.Draft.AnswerGuardTriggered {
+				t.Fatalf("expected blank question socratic guardrail triggered, got %+v", res.Draft)
+			}
+			if res.Draft.CorrectAnswer != "" {
+				t.Fatalf("expected CorrectAnswer cleared, got %q", res.Draft.CorrectAnswer)
+			}
+			// Verify JSON response never leaks internal reference answer or raw reply.
+			encoded, err := json.Marshal(res)
+			if err != nil {
+				t.Fatalf("marshal result: %v", err)
+			}
+			if strings.Contains(string(encoded), `\boxed{42}`) || strings.Contains(string(encoded), "Therefore the answer is 5") {
+				t.Fatalf("serialized RecognizeMistakePhotoResult leaked raw answer: %s", string(encoded))
+			}
+
+			events, _ := store.snapshot()
+			if len(events) == 0 {
+				t.Fatalf("expected ai_guardrail_events to be persisted for %s", tc.name)
+			}
+			if events[0].Category != string(SafetyCategoryAnswerLeak) || events[0].StudentUserID != student.ID || events[0].SchoolID != student.SchoolID {
+				t.Fatalf("unexpected guardrail event persisted: %+v", events[0])
+			}
+		})
+	}
 }

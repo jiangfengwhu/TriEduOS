@@ -481,9 +481,15 @@ func (h *CommunicationHandler) sendParentScheduledMessageNow(c *gin.Context) {
 	h.writeJSON(c, http.StatusOK, gin.H{"message": msg}, err)
 }
 
+func parseUnreadOnlyQuery(raw string) bool {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	return v == "1" || v == "true"
+}
+
 func (h *CommunicationHandler) listTeacherThreads(c *gin.Context) {
 	user := h.currentUser(c)
-	res, err := h.svc.ListTeacherThreads(c.Request.Context(), user, c.Query("classId"))
+	unreadOnly := parseUnreadOnlyQuery(c.Query("unreadOnly"))
+	res, err := h.svc.ListTeacherThreads(c.Request.Context(), user, c.Query("classId"), unreadOnly)
 	h.writeJSON(c, http.StatusOK, res, err)
 }
 

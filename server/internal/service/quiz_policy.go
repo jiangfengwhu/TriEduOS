@@ -186,6 +186,76 @@ type TimeLimitEvaluation struct {
 	TimeoutReason   string
 }
 
+func normalizeTimeLimitGraceSeconds(graceSec int) int {
+	if graceSec < 0 {
+		return DefaultTimeLimitGraceSeconds
+	}
+	return graceSec
+}
+
+func timedQuizGraceDeadline(startedAt time.Time, timeLimitMinutes int, graceSeconds int) time.Time {
+	graceSec := normalizeTimeLimitGraceSeconds(graceSeconds)
+	limitDuration := time.Duration(timeLimitMinutes)*time.Minute + time.Duration(graceSec)*time.Second
+	return startedAt.UTC().Add(limitDuration)
+}
+
+func normalizeTimedQuizLatePolicy(raw string) string {
+	policy := strings.ToLower(strings.TrimSpace(raw))
+	if policy == "" {
+		return "allow"
+	}
+	return policy
+}
+
+// TimedQuizLockPolicyInput carries the authoritative assignment and attempt fields needed
+// to determine whether a student's unsubmitted timed quiz still holds an active AI lock.
+type TimedQuizLockPolicyInput struct {
+	StartedAt             time.Time
+	TimeLimitMinutes      int
+	TimeLimitGraceSeconds int
+	LatePolicy            string
+	LateWindowMinutes     int
+	DueAt                 time.Time
+}
+
+// TimedQuizLockDeadline computes the authoritative UTC cutoff until which an unsubmitted
+// timed quiz keeps student AI access locked, aligned with EvaluateTimeLimitPolicy:
+//   - Always locked until grace deadline (started_at + time_limit_minutes + time_limit_grace_seconds).
+//   - late_policy == "block": unlocks immediately after grace deadline.
+//   - late_policy == "window": extends through grace deadline + late_window_minutes.
+//   - late_policy == "allow" / "deduct": extends through max(due_at, grace deadline) so normal
+//     late submissions remain covered while abandoned attempts cannot lock students forever.
+func TimedQuizLockDeadline(in TimedQuizLockPolicyInput) (time.Time, bool) {
+	if in.TimeLimitMinutes <= 0 || in.StartedAt.IsZero() {
+		return time.Time{}, false
+	}
+	graceDeadline := timedQuizGraceDeadline(in.StartedAt, in.TimeLimitMinutes, in.TimeLimitGraceSeconds)
+	switch normalizeTimedQuizLatePolicy(in.LatePolicy) {
+	case "block":
+		return graceDeadline, true
+	case "window":
+		if in.LateWindowMinutes > 0 {
+			return graceDeadline.Add(time.Duration(in.LateWindowMinutes) * time.Minute), true
+		}
+		return graceDeadline, true
+	default:
+		if !in.DueAt.IsZero() && in.DueAt.UTC().After(graceDeadline) {
+			return in.DueAt.UTC(), true
+		}
+		return graceDeadline, true
+	}
+}
+
+// IsTimedQuizLockActive reports whether an unsubmitted timed quiz attempt is still within
+// its authoritative AI-lock window at the given UTC timestamp.
+func IsTimedQuizLockActive(in TimedQuizLockPolicyInput, now time.Time) bool {
+	deadline, ok := TimedQuizLockDeadline(in)
+	if !ok {
+		return false
+	}
+	return !now.UTC().After(deadline)
+}
+
 // EvaluateTimeLimitPolicy enforces server-side UTC time limits on timed quiz submissions and drafts.
 func EvaluateTimeLimitPolicy(rec repository.AssignmentRecord, startedAt *time.Time, now time.Time) (TimeLimitEvaluation, error) {
 	if rec.TimeLimitMinutes == nil || *rec.TimeLimitMinutes <= 0 {
@@ -194,12 +264,8 @@ func EvaluateTimeLimitPolicy(rec repository.AssignmentRecord, startedAt *time.Ti
 	if startedAt == nil {
 		return TimeLimitEvaluation{}, apierror.BadRequest("QUIZ_NOT_STARTED", "Please start the timed quiz before saving drafts or submitting")
 	}
-	graceSec := rec.TimeLimitGraceSeconds
-	if graceSec < 0 {
-		graceSec = DefaultTimeLimitGraceSeconds
-	}
-	limitDuration := time.Duration(*rec.TimeLimitMinutes)*time.Minute + time.Duration(graceSec)*time.Second
-	hardDeadline := startedAt.UTC().Add(limitDuration)
+	graceSec := normalizeTimeLimitGraceSeconds(rec.TimeLimitGraceSeconds)
+	hardDeadline := timedQuizGraceDeadline(*startedAt, *rec.TimeLimitMinutes, graceSec)
 	nowUTC := now.UTC()
 	if !nowUTC.After(hardDeadline) {
 		return TimeLimitEvaluation{}, nil
@@ -213,11 +279,7 @@ func EvaluateTimeLimitPolicy(rec repository.AssignmentRecord, startedAt *time.Ti
 		TimeoutReason:   reason,
 	}
 
-	policy := strings.ToLower(strings.TrimSpace(rec.LatePolicy))
-	if policy == "" {
-		policy = "allow"
-	}
-	switch policy {
+	switch normalizeTimedQuizLatePolicy(rec.LatePolicy) {
 	case "block":
 		return eval, apierror.BadRequest("TIME_LIMIT_EXCEEDED", "Timed quiz time limit has expired and late submissions are blocked")
 	case "window":

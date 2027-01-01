@@ -148,6 +148,8 @@ vi.mock("@/features/shared/workbench-primitives", async () => {
 
 vi.mock("@/features/agent/GlobalAssistantContext", () => ({
   useRegisterAssistantContext: () => {},
+  useGlobalAssistantExamLocked: () => false,
+  useGlobalAssistantState: () => ({ context: { userId: "stu-1" } }),
 }));
 
 vi.mock("@/features/shared/ClassCommentThread", () => ({

@@ -704,9 +704,8 @@ func buildErrorGroupWhere(filter ErrorGroupFilter) (string, []any) {
 	case ErrorScopeAll:
 		if sid != "" {
 			where = append(where, "(school_id = "+addArg(sid)+" OR school_id = '')")
-		} else {
-			where = append(where, "school_id = ''")
 		}
+		// Pure platform super-admin (sid == "") with scope="all" queries across all schools and system scope.
 	default:
 		if sid != "" {
 			where = append(where, "school_id = "+addArg(sid))
@@ -948,9 +947,8 @@ func (r *ObservabilityRepository) ListErrorEvents(ctx context.Context, filter Er
 	case ErrorScopeAll:
 		if sid != "" {
 			where = append(where, "(school_id = "+addArg(sid)+" OR school_id = '')")
-		} else {
-			where = append(where, "school_id = ''")
 		}
+		// Pure platform super-admin (sid == "") with scope="all" queries across all schools and system scope.
 	default:
 		if sid != "" {
 			where = append(where, "school_id = "+addArg(sid))

@@ -21,10 +21,19 @@ import (
 )
 
 type MistakeService struct {
-	repo             *repository.MistakeRepository
-	aiRegistry       *ai.Registry
-	examLockChecker  func(ctx context.Context, user *auth.AuthUser) error
-	bktBatchInTxFunc func(ctx context.Context, tx pgx.Tx, observations []KnowledgeObservationInput) ([]*MasteryUpdateResult, error)
+	repo               *repository.MistakeRepository
+	aiRegistry         *ai.Registry
+	examLockChecker    func(ctx context.Context, user *auth.AuthUser) error
+	bktBatchInTxFunc   func(ctx context.Context, tx pgx.Tx, observations []KnowledgeObservationInput) ([]*MasteryUpdateResult, error)
+	guardrailEventSink GuardrailEventSink
+}
+
+// SetGuardrailEventSink 注入主观题护栏事件持久化与危机告警回调（如 aiSvc.RecordGuardrailEvent）。
+func (s *MistakeService) SetGuardrailEventSink(sink GuardrailEventSink) {
+	if s == nil {
+		return
+	}
+	s.guardrailEventSink = sink
 }
 
 // CheckExamAILock 校验学生是否处于活跃限时测验倒计时中；命中时返回 403 EXAM_IN_PROGRESS_AI_LOCKED。
@@ -243,7 +252,7 @@ func (s *MistakeService) CreateMistake(ctx context.Context, student *auth.AuthUs
 		return nil, apierror.Internal("Failed to create mistake entry")
 	}
 	// Non-blocking negative BKT observation when student logs a new mistake
-	s.updateBKTForKnowledgePoint(ctx, student, "", kp, subj, derefStr(in.TextbookID), derefStr(in.ChapterID), false)
+	s.updateBKTForKnowledgePoint(ctx, student, "", kp, subj, derefStr(in.TextbookID), derefStr(in.ChapterID), false, "mistake_create:"+id)
 
 	row, err := s.repo.GetMistakeByID(ctx, id)
 	if err != nil {
@@ -915,52 +924,60 @@ func (s *MistakeService) ReviewMistake(ctx context.Context, student *auth.AuthUs
 		source = "flashcard"
 	}
 	elapsedMs = clampElapsedMs(elapsedMs)
-	existing, err := s.repo.GetMistakeByID(ctx, mistakeID)
-	if err != nil {
-		return nil, err
-	}
-	if existing.StudentUserID != student.ID {
-		return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to review this mistake entry")
-	}
 
-	previousSnapshot := PreviousFSRSSnapshot{
-		DueAt:           repository.FormatISOPtr(existing.DueAt),
-		State:           existing.FSRSState,
-		Stability:       existing.FSRSStability,
-		Difficulty:      existing.FSRSDifficulty,
-		Reps:            existing.FSRSReps,
-		Lapses:          existing.FSRSLapses,
-		ScheduledDays:   existing.FSRSScheduledDays,
-		LearningSteps:   existing.FSRSLearningSteps,
-		LastReviewAt:    repository.FormatISOPtr(existing.FSRSLastReviewAt),
-		MasteryStatus:   existing.MasteryStatus,
-		PracticeCount:   existing.PracticeCount,
-		LastPracticedAt: repository.FormatISOPtr(existing.LastPracticedAt),
-	}
-
-	now := time.Now().UTC()
-	outcome := ReviewMistakeCard(FSRSCardInput{
-		DueAt:         existing.DueAt,
-		State:         existing.FSRSState,
-		Stability:     existing.FSRSStability,
-		Difficulty:    existing.FSRSDifficulty,
-		Reps:          existing.FSRSReps,
-		Lapses:        existing.FSRSLapses,
-		ScheduledDays: existing.FSRSScheduledDays,
-		LearningSteps: existing.FSRSLearningSteps,
-		LastReviewAt:  existing.FSRSLastReviewAt,
-	}, rating, now)
-
-	prevSnapBytes, _ := json.Marshal(previousSnapshot)
-	prevSnapJSON := string(prevSnapBytes)
-
-	logID := auth.NewID("mrl", 10)
+	var (
+		existing         *repository.MistakeRow
+		previousSnapshot PreviousFSRSSnapshot
+		outcome          FSRSReviewOutcome
+		now              time.Time
+		logID            = auth.NewID("mrl", 10)
+	)
 	if err := repository.WithTxInternal(
 		ctx,
 		s.repo.Pool(),
 		"Failed to begin review transaction",
 		"Failed to commit FSRS review",
 		func(tx pgx.Tx) error {
+			locked, err := s.repo.GetMistakeByIDForUpdateTx(ctx, tx, mistakeID)
+			if err != nil {
+				return err
+			}
+			if locked.StudentUserID != student.ID {
+				return apierror.Forbidden("FORBIDDEN", "Not authorized to review this mistake entry")
+			}
+			existing = locked
+
+			previousSnapshot = PreviousFSRSSnapshot{
+				DueAt:           repository.FormatISOPtr(locked.DueAt),
+				State:           locked.FSRSState,
+				Stability:       locked.FSRSStability,
+				Difficulty:      locked.FSRSDifficulty,
+				Reps:            locked.FSRSReps,
+				Lapses:          locked.FSRSLapses,
+				ScheduledDays:   locked.FSRSScheduledDays,
+				LearningSteps:   locked.FSRSLearningSteps,
+				LastReviewAt:    repository.FormatISOPtr(locked.FSRSLastReviewAt),
+				MasteryStatus:   locked.MasteryStatus,
+				PracticeCount:   locked.PracticeCount,
+				LastPracticedAt: repository.FormatISOPtr(locked.LastPracticedAt),
+			}
+
+			now = time.Now().UTC()
+			outcome = ReviewMistakeCard(FSRSCardInput{
+				DueAt:         locked.DueAt,
+				State:         locked.FSRSState,
+				Stability:     locked.FSRSStability,
+				Difficulty:    locked.FSRSDifficulty,
+				Reps:          locked.FSRSReps,
+				Lapses:        locked.FSRSLapses,
+				ScheduledDays: locked.FSRSScheduledDays,
+				LearningSteps: locked.FSRSLearningSteps,
+				LastReviewAt:  locked.FSRSLastReviewAt,
+			}, rating, now)
+
+			prevSnapBytes, _ := json.Marshal(previousSnapshot)
+			prevSnapJSON := string(prevSnapBytes)
+
 			if _, err := tx.Exec(
 				ctx,
 				`UPDATE student_mistakes SET
@@ -1305,7 +1322,7 @@ func (s *MistakeService) UndoReviewMistake(ctx context.Context, student *auth.Au
 	}, nil
 }
 
-func (s *MistakeService) updateBKTForKnowledgePoint(ctx context.Context, student *auth.AuthUser, nodeID, kp, subject, textbookID, chapterID string, isCorrect bool) {
+func (s *MistakeService) updateBKTForKnowledgePoint(ctx context.Context, student *auth.AuthUser, nodeID, kp, subject, textbookID, chapterID string, isCorrect bool, idempotencyKey string) {
 	if strings.TrimSpace(nodeID) == "" && strings.TrimSpace(kp) == "" && strings.TrimSpace(chapterID) == "" {
 		return
 	}
@@ -1317,6 +1334,7 @@ func (s *MistakeService) updateBKTForKnowledgePoint(ctx context.Context, student
 		Subject:            subject,
 		TextbookID:         textbookID,
 		ChapterID:          chapterID,
+		IdempotencyKey:     strings.TrimSpace(idempotencyKey),
 		Source:             "mistake",
 		IsCorrect:          isCorrect,
 	}}, "mistake")
@@ -2460,15 +2478,17 @@ func (s *MistakeService) SubmitPracticeSession(ctx context.Context, student *aut
 			}
 		} else {
 			graded := GradeSubjectiveAnswerSafely(ctx, SafeSubjectiveGradeInput{
-				ProviderConfig: in.RequestProviderConfig,
-				Registry:       s.aiRegistry,
-				Student:        student,
-				Subject:        sess.Subject,
-				Question:       q,
-				StudentAnswer:  studentAns,
-				MaxPoints:      pts,
-				AuditDetail:    sessionID + ":" + q.ID,
-				Endpoint:       "student.practice.subjective_grade",
+				ProviderConfig:   in.RequestProviderConfig,
+				Registry:         s.aiRegistry,
+				Student:          student,
+				SessionID:        derefStr(sess.TutorSessionID),
+				Subject:          sess.Subject,
+				Question:         q,
+				StudentAnswer:    studentAns,
+				MaxPoints:        pts,
+				AuditDetail:      sessionID + ":" + q.ID,
+				Endpoint:         "student.practice.subjective_grade",
+				OnGuardrailEvent: s.guardrailEventSink,
 			})
 			isCorrect = graded.IsCorrect
 			earned = graded.EarnedPoints

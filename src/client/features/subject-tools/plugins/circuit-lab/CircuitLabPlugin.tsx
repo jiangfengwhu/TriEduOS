@@ -17,6 +17,7 @@ import {
   createDefaultCircuitLabState,
   deserializeCircuitLabState,
 } from "../../state";
+import { SubjectToolWorkspaceLayout } from "../../SubjectToolWorkspaceLayout";
 import type {
   CircuitLabToolState,
   CircuitPresetId,
@@ -263,18 +264,21 @@ export function CircuitLabPlugin({
         </div>
       ) : null}
 
-      {/* 主体：交互式 SVG 电路原理图 + 双通道示波器 + 参数控制面板 */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        <div className="space-y-3 lg:col-span-7">
-          {/* SVG 电路原理图 */}
-          <div className="overflow-hidden rounded-sm border border-line-soft bg-paper-shade/25 p-2">
-            <svg
-              viewBox="0 0 560 300"
-              role="img"
-              aria-label={`${presetMeta.labelZh}交互式${sourceMode === "ac" ? "交流" : "直流"}电路原理图`}
-              data-testid="circuit-svg-diagram"
-              className="block h-auto w-full select-none"
-            >
+      {/* 主体：上方全宽（原理图 + 双通道示波器并排 + 功率表），下方等宽双栏（电源开关参数 + 各支路负载阻值） */}
+      <SubjectToolWorkspaceLayout
+        controlsTestId="circuit-controls-panel"
+        stage={
+          <>
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-[7fr_5fr]">
+              {/* 左侧：SVG 电路原理图 */}
+              <div className="flex items-center justify-center overflow-hidden rounded-sm border border-line-soft bg-paper-shade/25 p-2">
+                <svg
+                  viewBox="0 0 560 300"
+                  role="img"
+                  aria-label={`${presetMeta.labelZh}交互式${sourceMode === "ac" ? "交流" : "直流"}电路原理图`}
+                  data-testid="circuit-svg-diagram"
+                  className="block h-auto max-h-[300px] w-full select-none"
+                >
               {/* 外圈主回路导线 */}
               <path
                 d="M 80 230 L 80 70 L 480 70 L 480 230 L 80 230"
@@ -756,10 +760,11 @@ export function CircuitLabPlugin({
               </div>
               <span className="font-mono">时基：{msPerDiv} ms/格（总窗 {msPerDiv * SCOPE_DIVS_X} ms）</span>
             </div>
-          </Paper>
+            </Paper>
+            </div>
 
-          {/* 实时功率表与有效值读数面板 */}
-          <Paper stock="paper" rules="none" seed="cir-power-meter" className="space-y-2.5 p-3" data-testid="circuit-power-meter">
+            {/* 实时功率表与有效值读数面板 */}
+            <Paper stock="paper" rules="none" seed="cir-power-meter" className="space-y-2.5 p-3" data-testid="circuit-power-meter">
             <div className="flex items-center justify-between gap-2">
               <span className="flex items-center gap-1.5 text-xs font-bold text-ink">
                 <Gauge className="size-3.5 text-green" />
@@ -808,11 +813,12 @@ export function CircuitLabPlugin({
               </div>
             </div>
           </Paper>
-        </div>
-
-        {/* 右侧：开关与交直流电源/阻值交互调节区 */}
-        <div className="space-y-3 lg:col-span-5">
-          <Paper stock="paper" rules="none" seed="cir-controls" className="space-y-3 p-3.5">
+          </>
+        }
+        controls={
+          <>
+            {/* 左卡：电路开关与电源参数 */}
+            <Paper stock="paper" rules="none" seed="cir-controls" className="space-y-3 p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="flex items-center gap-1.5 text-xs font-bold text-ink">
                 <Power className="size-3.5 text-ink-you" />
@@ -954,10 +960,11 @@ export function CircuitLabPlugin({
                 </>
               ) : null}
             </div>
+          </Paper>
 
-            {/* 各元件阻值调节与支路分压分流功率明细 */}
-            <div className="space-y-2.5 border-t border-line-soft pt-2.5">
-              <div className="text-xs font-bold text-ink">各支路 / 负载分压分流与功率明细</div>
+          {/* 右卡：各元件阻值调节与支路分压分流功率明细 */}
+          <Paper stock="paper" rules="none" seed="cir-loads" className="space-y-2.5 p-3.5">
+            <div className="text-xs font-bold text-ink">各支路 / 负载分压分流与功率明细</div>
               {state.components.map((comp) => {
                 const reading = result.readings.find((r) => r.id === comp.id);
                 return (
@@ -1011,10 +1018,10 @@ export function CircuitLabPlugin({
                   </div>
                 );
               })}
-            </div>
-          </Paper>
-        </div>
-      </div>
+            </Paper>
+          </>
+        }
+      />
     </div>
   );
 }

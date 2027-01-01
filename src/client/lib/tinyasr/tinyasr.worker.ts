@@ -1,4 +1,6 @@
+import { createAbortError, isAbortError } from "../abort";
 import { getCachedBuffer, putCachedBuffer } from "./cache";
+import { DEFAULT_TINYASR_SOURCE_CONNECT_TIMEOUT_MS } from "./config";
 import type {
   TinyAsrErrorCode,
   TinyAsrLanguageModelKey,
@@ -102,57 +104,156 @@ export async function decompressGzip(compressed: ArrayBuffer): Promise<Uint8Arra
 }
 
 async function fetchWithProgress(
-  url: string,
+  urls: readonly string[],
   cacheKey: string,
   fileLabel: string,
   expectedBytes: number,
   onProgress: (loadedBytes: number, totalBytes: number, fromCache: boolean) => void,
+  signal?: AbortSignal,
+  connectTimeoutMs: number = DEFAULT_TINYASR_SOURCE_CONNECT_TIMEOUT_MS,
 ): Promise<ArrayBuffer> {
+  if (signal?.aborted) {
+    throw createAbortError(`Download aborted for ${fileLabel}`);
+  }
+
   const cached = await getCachedBuffer(cacheKey);
+  if (signal?.aborted) {
+    throw createAbortError(`Download aborted for ${fileLabel}`);
+  }
   if (cached && cached.byteLength > 0) {
     onProgress(cached.byteLength, cached.byteLength, true);
     return cached;
   }
 
-  const response = await fetch(url, { mode: "cors", credentials: "omit" });
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status} while downloading ${fileLabel}`);
-  }
+  const candidateUrls = urls.filter((u) => typeof u === "string" && u.trim().length > 0);
+  let lastError: unknown = null;
 
-  const headerTotal = Number(response.headers.get("content-length") ?? "0");
-  const totalBytes = Number.isFinite(headerTotal) && headerTotal > 0 ? headerTotal : expectedBytes;
+  for (const url of candidateUrls) {
+    if (signal?.aborted) {
+      throw createAbortError(`Download aborted for ${fileLabel}`);
+    }
 
-  if (!response.body) {
-    const buf = await response.arrayBuffer();
-    onProgress(buf.byteLength, Math.max(totalBytes, buf.byteLength), false);
-    await putCachedBuffer(cacheKey, buf);
-    return buf;
-  }
+    const attemptController = new AbortController();
+    let timedOut = false;
+    const onExternalAbort = () => {
+      attemptController.abort();
+    };
+    signal?.addEventListener("abort", onExternalAbort, { once: true });
 
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let loadedBytes = 0;
+    let connectTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearConnectTimer = () => {
+      if (connectTimer !== null) {
+        clearTimeout(connectTimer);
+        connectTimer = null;
+      }
+    };
+    if (Number.isFinite(connectTimeoutMs) && connectTimeoutMs > 0) {
+      connectTimer = setTimeout(() => {
+        timedOut = true;
+        attemptController.abort();
+      }, connectTimeoutMs);
+    }
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value && value.byteLength > 0) {
-      chunks.push(value);
-      loadedBytes += value.byteLength;
-      onProgress(loadedBytes, Math.max(totalBytes, loadedBytes), false);
+    try {
+      const response = await fetch(url, {
+        mode: "cors",
+        credentials: "omit",
+        signal: attemptController.signal,
+      });
+      if (!response.ok) {
+        clearConnectTimer();
+        await response.body?.cancel().catch(() => {});
+        lastError = new Error(`HTTP ${response.status} while downloading ${fileLabel} from ${url}`);
+        continue;
+      }
+
+      const headerTotal = Number(response.headers.get("content-length") ?? "0");
+      const totalBytes =
+        Number.isFinite(headerTotal) && headerTotal > 0 ? headerTotal : expectedBytes;
+
+      if (!response.body) {
+        const buf = await response.arrayBuffer();
+        clearConnectTimer();
+        if (signal?.aborted) {
+          throw createAbortError(`Download aborted for ${fileLabel}`);
+        }
+        if (buf.byteLength === 0) {
+          lastError = new Error(`Empty response body while downloading ${fileLabel} from ${url}`);
+          continue;
+        }
+        onProgress(buf.byteLength, Math.max(totalBytes, buf.byteLength), false);
+        await putCachedBuffer(cacheKey, buf);
+        return buf;
+      }
+
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let loadedBytes = 0;
+
+      try {
+        while (true) {
+          if (signal?.aborted) {
+            await reader.cancel().catch(() => {});
+            throw createAbortError(`Download aborted for ${fileLabel}`);
+          }
+          const { done, value } = await reader.read();
+          clearConnectTimer();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            chunks.push(value);
+            loadedBytes += value.byteLength;
+            onProgress(loadedBytes, Math.max(totalBytes, loadedBytes), false);
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+
+      if (signal?.aborted) {
+        throw createAbortError(`Download aborted for ${fileLabel}`);
+      }
+      if (loadedBytes === 0) {
+        lastError = new Error(`Empty response body while downloading ${fileLabel} from ${url}`);
+        continue;
+      }
+
+      const merged = new Uint8Array(loadedBytes);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+
+      const buffer = merged.buffer;
+      if (signal?.aborted) {
+        throw createAbortError(`Download aborted for ${fileLabel}`);
+      }
+      await putCachedBuffer(cacheKey, buffer);
+      return buffer;
+    } catch (err) {
+      clearConnectTimer();
+      if (signal?.aborted) {
+        throw createAbortError(`Download aborted for ${fileLabel}`);
+      }
+      if (timedOut) {
+        lastError = new Error(
+          `Timeout (${connectTimeoutMs}ms) while downloading ${fileLabel} from ${url}`,
+        );
+        continue;
+      }
+      if (isAbortError(err)) {
+        throw err;
+      }
+      lastError = err;
+    } finally {
+      clearConnectTimer();
+      signal?.removeEventListener("abort", onExternalAbort);
     }
   }
 
-  const merged = new Uint8Array(loadedBytes);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-
-  const buffer = merged.buffer;
-  await putCachedBuffer(cacheKey, buffer);
-  return buffer;
+  throw lastError instanceof Error
+    ? lastError
+    : new Error(`Failed to download ${fileLabel}`);
 }
 
 export function createTinyAsrWorkerRuntime(
@@ -162,10 +263,18 @@ export function createTinyAsrWorkerRuntime(
   let loadedModelKey: TinyAsrLanguageModelKey | null = null;
   let modelHandle = 0;
   let activeSessionPtr = 0;
+  let activeDownloadController: AbortController | null = null;
   let committedWords: TinyAsrWord[] = [];
   let openWords: TinyAsrWord[] = [];
   let tailWords: TinyAsrWord[] = [];
   let lastPartialText = "";
+
+  function abortActiveDownload(): void {
+    if (activeDownloadController) {
+      activeDownloadController.abort();
+      activeDownloadController = null;
+    }
+  }
 
   function postProgress(progress: TinyAsrLoadProgress): void {
     postMessageOut({ type: "progress", progress });
@@ -284,13 +393,31 @@ export function createTinyAsrWorkerRuntime(
       percent: 2,
     });
 
+    abortActiveDownload();
+    const downloadController = new AbortController();
+    activeDownloadController = downloadController;
+    const downloadSignal = downloadController.signal;
+    const connectTimeoutMs =
+      typeof payload.sourceConnectTimeoutMs === "number" &&
+      Number.isFinite(payload.sourceConnectTimeoutMs) &&
+      payload.sourceConnectTimeoutMs > 0
+        ? payload.sourceConnectTimeoutMs
+        : DEFAULT_TINYASR_SOURCE_CONNECT_TIMEOUT_MS;
+
+    const wasmCandidates =
+      payload.wasmUrls && payload.wasmUrls.length > 0 ? payload.wasmUrls : [payload.wasmUrl];
+    const vadCandidates =
+      payload.vadUrls && payload.vadUrls.length > 0 ? payload.vadUrls : [payload.vadUrl];
+    const modelCandidates =
+      payload.modelUrls && payload.modelUrls.length > 0 ? payload.modelUrls : [payload.modelUrl];
+
     let wasmBytes: ArrayBuffer;
     let vadCompressed: ArrayBuffer;
     let modelCompressed: ArrayBuffer;
 
     try {
       wasmBytes = await fetchWithProgress(
-        payload.wasmUrl,
+        wasmCandidates,
         payload.wasmCacheKey,
         "tinyasr.wasm",
         payload.expectedWasmBytes,
@@ -298,10 +425,12 @@ export function createTinyAsrWorkerRuntime(
           wasmLoaded = loaded;
           reportAggregate("downloading", "tinyasr.wasm", fromCache);
         },
+        downloadSignal,
+        connectTimeoutMs,
       );
 
       vadCompressed = await fetchWithProgress(
-        payload.vadUrl,
+        vadCandidates,
         payload.vadCacheKey,
         "silero_vad.onnx.gz",
         payload.expectedVadBytes,
@@ -309,10 +438,12 @@ export function createTinyAsrWorkerRuntime(
           vadLoaded = loaded;
           reportAggregate("downloading", "silero_vad.onnx.gz", fromCache);
         },
+        downloadSignal,
+        connectTimeoutMs,
       );
 
       modelCompressed = await fetchWithProgress(
-        payload.modelUrl,
+        modelCandidates,
         payload.modelCacheKey,
         `${payload.modelKey}.tzf.gz`,
         payload.expectedModelBytes,
@@ -320,13 +451,26 @@ export function createTinyAsrWorkerRuntime(
           modelLoaded = loaded;
           reportAggregate("downloading", `${payload.modelKey}.tzf.gz`, fromCache);
         },
+        downloadSignal,
+        connectTimeoutMs,
       );
     } catch (err) {
+      if (downloadSignal.aborted || isAbortError(err)) {
+        return;
+      }
       postError(
         "model-download-failed",
         err instanceof Error ? err.message : "Failed to download TinyASR model assets",
         payload.requestId,
       );
+      return;
+    } finally {
+      if (activeDownloadController === downloadController) {
+        activeDownloadController = null;
+      }
+    }
+
+    if (downloadSignal.aborted) {
       return;
     }
 
@@ -346,11 +490,18 @@ export function createTinyAsrWorkerRuntime(
         decompressGzip(modelCompressed),
       ]);
     } catch (err) {
+      if (downloadSignal.aborted) {
+        return;
+      }
       postError(
         "worker-init-failed",
         err instanceof Error ? err.message : "Failed to decompress TinyASR model",
         payload.requestId,
       );
+      return;
+    }
+
+    if (downloadSignal.aborted) {
       return;
     }
 
@@ -562,9 +713,11 @@ export function createTinyAsrWorkerRuntime(
         handleFinish(msg.requestId);
         break;
       case "cancel":
+        abortActiveDownload();
         releaseActiveSession();
         break;
       case "dispose":
+        abortActiveDownload();
         releaseActiveSession();
         wasmExports = null;
         loadedModelKey = null;

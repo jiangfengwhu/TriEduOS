@@ -28,6 +28,7 @@ import {
   isTeacherCommandAllowedForClassRole,
 } from "@/lib/class-role-capabilities";
 import { normalizeRemediationContext } from "@/lib/remediation-context";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
 import { Reveal } from "@/components/ui/reveal";
@@ -41,6 +42,7 @@ import {
 import { openAIAutomationHub } from "@/features/shell/ai-automation-hub-events";
 import { WorkspacePageView } from "@/features/shell/WorkspaceRouteContext";
 import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
+import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import type { ShellCommandGroup } from "@/features/shell/AppShell";
 import { TeacherOverviewView } from "@/features/teacher/TeacherOverviewView";
 import type { RecycleBinFilterType } from "@/features/teacher/TeacherRecycleBinPanel";
@@ -390,6 +392,10 @@ export function TeacherWorkbench({
   const assignments = useMemo(() => workspace?.assignments ?? [], [workspace?.assignments]);
   const announcements = workspace?.announcements ?? [];
   const isAdmin = workspace?.currentUser?.role === "admin";
+
+  useAgentWorkspaceRefresh(["classes"], () => {
+    onRefreshWorkspace?.();
+  });
 
   const [selectedClassId, setSelectedClassId] = useState<string>(
     () => workspace?.defaultClassId || classes[0]?.id || "",
@@ -977,7 +983,7 @@ export function TeacherWorkbench({
         size="sm"
         variant={activeTab === "assignments" ? "default" : "ghost"}
         data-testid="teacher-subnav-assignments"
-        className="h-7 flex-1 gap-1.5 px-2.5 text-xs sm:flex-none"
+        className="min-h-9 flex-1 gap-1.5 px-2.5 text-xs sm:min-h-0 sm:h-7 sm:flex-none"
         onClick={() => onSelectTab("assignments")}
       >
         <ClipboardCheck className="size-3.5" />
@@ -988,7 +994,7 @@ export function TeacherWorkbench({
         size="sm"
         variant={activeTab === "gradebook" ? "default" : "ghost"}
         data-testid="teacher-subnav-gradebook"
-        className="h-7 flex-1 gap-1.5 px-2.5 text-xs sm:flex-none"
+        className="min-h-9 flex-1 gap-1.5 px-2.5 text-xs sm:min-h-0 sm:h-7 sm:flex-none"
         onClick={() => onSelectTab("gradebook")}
       >
         <FileSpreadsheet className="size-3.5" />
@@ -1017,7 +1023,7 @@ export function TeacherWorkbench({
                 variant="secondary"
                 size="sm"
                 data-testid="teacher-toolkit-trigger"
-                className="h-8 gap-1.5 px-2.5 text-xs"
+                className="min-h-9 gap-1.5 px-2.5 text-xs sm:min-h-0 sm:h-8"
                 aria-label="课堂工具箱"
                 onClick={() => setToolkitSheetOpen(true)}
               >
@@ -1030,7 +1036,8 @@ export function TeacherWorkbench({
         </div>
       ) : null}
 
-      <Suspense fallback={<TeacherViewFallback />}>
+      <ErrorBoundary variant="section" scope="teacher-tab" resetKeys={[activeTab]}>
+        <Suspense fallback={<TeacherViewFallback />}>
         <Reveal key={activeTab} effect="soak" threshold={0.01} immediate>
         {activeTabAccess.level === "restricted" && activeClass ? (
           <SubstituteAccessGuardPanel
@@ -1182,6 +1189,7 @@ export function TeacherWorkbench({
             classes={classes}
             initialAnnouncements={announcements}
             currentUserId={currentUserId}
+            isAdmin={isAdmin}
             selectedClassId={effectiveClassId}
             onSelectClassId={setSelectedClassId}
             onNavigateTab={handleNavigateTab}
@@ -1225,7 +1233,8 @@ export function TeacherWorkbench({
           />
         )}
         </Reveal>
-      </Suspense>
+        </Suspense>
+      </ErrorBoundary>
 
       {/* 全局快捷课堂工具箱与学科教具工作台（单层互斥弹窗） */}
       {toolkitSheetOpen || activeSubjectToolId !== null ? (
@@ -1250,13 +1259,18 @@ export function TeacherWorkbench({
         testId="teacher-recycle-bin-workspace"
         breadcrumbLabel="教务回收站"
         title="教务回收站"
-        description="误删的教案、作业、班级公告与班级均可在此按分类筛查、一键恢复或清理过期项。"
+        description={
+          isAdmin
+            ? "误删的教案、作业、班级公告、班级与教材文档均可在此按分类筛查、一键恢复或清理过期项。"
+            : "误删的教案、作业、班级公告、班级与教材文档均可在此按分类筛查或一键恢复。"
+        }
         icon={<Trash2 className="size-5 text-ink-you" />}
       >
         <Suspense fallback={<TeacherViewFallback />}>
           <TeacherRecycleBinPanel
             defaultEntityType={recycleBinFilter}
             active={recycleBinOpen}
+            canPurgeExpired={isAdmin}
             onRestored={onRefreshWorkspace}
           />
         </Suspense>

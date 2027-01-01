@@ -23,6 +23,7 @@ import {
   fetchStudentHub,
   markNotificationReadApi,
 } from "@/api";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
@@ -49,6 +50,7 @@ import {
   STUDENT_FOCUS_MODE_EVENT,
   STUDENT_FOCUS_MODE_STORAGE_KEY,
   writeStudentFocusMode,
+  type MistakeNavigationFilter,
   type StudentNotificationFocus,
   type StudentScheduleSection,
   type StudentScheduleSectionFocus,
@@ -371,6 +373,8 @@ export function StudentWorkbench({
   const [pendingMistakeMode, setPendingMistakeMode] = useState<
     "catalog" | "review" | "knowledge" | undefined
   >(undefined);
+  const [pendingMistakeFilter, setPendingMistakeFilter] =
+    useState<MistakeNavigationFilter | null>(null);
   const [pendingScheduleSection, setPendingScheduleSection] =
     useState<StudentScheduleSectionFocus | null>(null);
   const [viewExamLocked, setViewExamLocked] = useState(false);
@@ -585,9 +589,16 @@ export function StudentWorkbench({
     setPendingAssignmentId(null);
   }, []);
 
-  const handleNavigateMistakes = useCallback(() => {
-    onSelectTab("mistakes");
-  }, [onSelectTab]);
+  const handleNavigateMistakes = useCallback(
+    (filter?: MistakeNavigationFilter) => {
+      if (filter && (filter.subject || filter.knowledgePoint || filter.nodeId)) {
+        setPendingMistakeFilter(filter);
+        setPendingMistakeMode("catalog");
+      }
+      onSelectTab("mistakes");
+    },
+    [onSelectTab],
+  );
 
   const handleOpenMistakeReview = useCallback(() => {
     setPendingMistakeMode("review");
@@ -940,7 +951,8 @@ export function StudentWorkbench({
         </Paper>
       ) : null}
 
-      <Suspense fallback={<StudentViewFallback />}>
+      <ErrorBoundary variant="section" scope="student-tab" resetKeys={[normalizedTab]}>
+        <Suspense fallback={<StudentViewFallback />}>
         <Reveal key={normalizedTab} effect="soak" threshold={0.01} immediate>
           {normalizedTab === "assignments" ? (
             <StudentAssignmentsView
@@ -968,6 +980,8 @@ export function StudentWorkbench({
               isExamLocked={examLocked}
               initialMode={pendingMistakeMode}
               onClearInitialMode={() => setPendingMistakeMode(undefined)}
+              initialFilter={pendingMistakeFilter}
+              onClearInitialFilter={() => setPendingMistakeFilter(null)}
               pendingAgentPrefill={pendingAgentPrefill}
               onClearPendingPrefill={onClearPendingPrefill}
               pendingEntityFocus={pendingEntityFocus}
@@ -978,6 +992,8 @@ export function StudentWorkbench({
             />
           ) : normalizedTab === "textbooks" ? (
             <StudentTextbooksView
+              userRole={workspace?.currentUser?.role}
+              currentUserId={currentUserId}
               isExamLocked={examLocked}
               studentGradeLevel={hub?.enrolledClasses?.[0]?.gradeLevel ?? null}
               onLaunchTutor={handleLaunchTutor}
@@ -1023,7 +1039,8 @@ export function StudentWorkbench({
             />
           )}
         </Reveal>
-      </Suspense>
+        </Suspense>
+      </ErrorBoundary>
 
       {/* 全局加入班级邀请码弹窗 */}
       <JoinClassDialog

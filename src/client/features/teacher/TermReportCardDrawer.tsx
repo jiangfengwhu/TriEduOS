@@ -46,6 +46,7 @@ import {
   triggerReportCardA4Print,
 } from "@/features/shared/TermReportCardPrintPortal";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
+import { useI18nNamespace } from "@/i18n/context";
 
 export interface TermReportCardDrawerProps {
   open: boolean;
@@ -90,8 +91,14 @@ export function TermReportCardDrawer({
   className,
   initialStudentId,
 }: TermReportCardDrawerProps) {
+  const { tn } = useI18nNamespace("teacher");
   const { guardWrite } = useRoleSandboxWriteGuard("教师");
-  const [termName, setTermName] = useState(DEFAULT_TERM_NAME);
+  const [termName, setTermName] = useState(() => tn("trc.defaultTermName", DEFAULT_TERM_NAME));
+  const statusLabel = useCallback(
+    (status: TermReportCardRecord["status"]) =>
+      tn(`trc.status.${status}`, STATUS_META[status]?.label ?? status),
+    [tn],
+  );
   const [termType, setTermType] = useState<TermReportCardTermType>("final");
   const [periodStart, setPeriodStart] = useState("");
   const [periodEnd, setPeriodEnd] = useState("");
@@ -144,11 +151,11 @@ export function TermReportCardDrawer({
         }
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "读取学期报告单失败");
+      toast.error(err instanceof Error ? err.message : tn("trc.loadFailed", "读取学期报告单失败"));
     } finally {
       setLoading(false);
     }
-  }, [classId, initialStudentId]);
+  }, [classId, initialStudentId, tn]);
 
   useEffect(() => {
     if (open && classId) {
@@ -191,10 +198,10 @@ export function TermReportCardDrawer({
 
   const handleGenerate = async (onlyStudentId?: string) => {
     if (!classId) return;
-    if (!guardWrite("生成学期评语报告单草稿")) return;
+    if (!guardWrite(tn("trc.guardGenerate", "生成学期评语报告单草稿"))) return;
     const trimmedTerm = termName.trim();
     if (!trimmedTerm) {
-      toast.error("请先填写学期报告单名称");
+      toast.error(tn("trc.termNameRequired", "请先填写学期报告单名称"));
       return;
     }
     setGenerating(true);
@@ -217,11 +224,17 @@ export function TermReportCardDrawer({
       const skipped = res.skippedPublished ?? 0;
       toast.success(
         skipped > 0
-          ? `已更新 ${res.updatedCount ?? list.length} 份草稿（已签发 ${skipped} 份快照保持冻结）`
-          : `已生成/刷新 ${res.updatedCount ?? list.length} 份学期报告单草稿`,
+          ? tn(
+              "trc.generatedWithSkipped",
+              "已更新 {updated} 份草稿（已签发 {skipped} 份快照保持冻结）",
+              { updated: res.updatedCount ?? list.length, skipped },
+            )
+          : tn("trc.generated", "已生成/刷新 {updated} 份学期报告单草稿", {
+              updated: res.updatedCount ?? list.length,
+            }),
       );
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "生成学期报告单失败");
+      toast.error(err instanceof Error ? err.message : tn("trc.generateFailed", "生成学期报告单失败"));
     } finally {
       setGenerating(false);
     }
@@ -229,7 +242,7 @@ export function TermReportCardDrawer({
 
   const handleSaveComment = async () => {
     if (!activeCard || !classId) return;
-    if (!guardWrite("保存学期报告单评语")) return;
+    if (!guardWrite(tn("trc.guardSave", "保存学期报告单评语"))) return;
     setSaving(true);
     try {
       const res = await updateTermReportCardCommentApi(classId, activeCard.id, {
@@ -239,9 +252,9 @@ export function TermReportCardDrawer({
         teacherCommentEn,
       });
       setCards((prev) => prev.map((c) => (c.id === res.reportCard.id ? res.reportCard : c)));
-      toast.success(`已保存 ${activeCard.studentName} 的学期评语`);
+      toast.success(tn("trc.saved", "已保存 {name} 的学期评语", { name: activeCard.studentName }));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "保存评语失败");
+      toast.error(err instanceof Error ? err.message : tn("trc.saveFailed", "保存评语失败"));
     } finally {
       setSaving(false);
     }
@@ -249,7 +262,7 @@ export function TermReportCardDrawer({
 
   const handleAiDraft = async () => {
     if (!activeCard || !classId) return;
-    if (!guardWrite("AI 草拟学期双语评语")) return;
+    if (!guardWrite(tn("trc.guardAiDraft", "AI 草拟学期双语评语"))) return;
     setAiDrafting(true);
     try {
       const res = await draftTermReportCardCommentAiApi(classId, activeCard.id);
@@ -259,11 +272,11 @@ export function TermReportCardDrawer({
       setTeacherCommentEn(res.draft.teacherCommentEn);
       toast.success(
         res.draft.source === "ai"
-          ? "已结合学情快照草拟中英文评语，请审阅后保存"
-          : "已按学情模板生成双语评语初稿，可直接微调",
+          ? tn("trc.aiDraftSuccess", "已结合学情快照草拟中英文评语，请审阅后保存")
+          : tn("trc.templateDraftSuccess", "已按学情模板生成双语评语初稿，可直接微调"),
       );
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "草拟评语失败");
+      toast.error(err instanceof Error ? err.message : tn("trc.aiDraftFailed", "草拟评语失败"));
     } finally {
       setAiDrafting(false);
     }
@@ -271,14 +284,18 @@ export function TermReportCardDrawer({
 
   const handlePublish = async (cardIds: string[]) => {
     if (!classId || cardIds.length === 0) return;
-    if (!guardWrite("签发学期评语报告单")) return;
+    if (!guardWrite(tn("trc.guardPublish", "签发学期评语报告单"))) return;
     setPublishing(true);
     try {
       const res = await publishTermReportCardsApi(classId, { cardIds });
       setCards(res.reportCards ?? []);
-      toast.success(`已正式签发 ${res.publishedCount} 份学期报告单并推送至家长与学生端`);
+      toast.success(
+        tn("trc.published", "已正式签发 {count} 份学期报告单并推送至家长与学生端", {
+          count: res.publishedCount,
+        }),
+      );
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "签发报告单失败");
+      toast.error(err instanceof Error ? err.message : tn("trc.publishFailed", "签发报告单失败"));
     } finally {
       setPublishing(false);
     }
@@ -286,14 +303,14 @@ export function TermReportCardDrawer({
 
   const handleRecall = async () => {
     if (!activeCard || !classId) return;
-    if (!guardWrite("撤回学期报告单以修订")) return;
+    if (!guardWrite(tn("trc.guardRecall", "撤回学期报告单以修订"))) return;
     setRecalling(true);
     try {
       const res = await recallTermReportCardApi(classId, activeCard.id);
       setCards((prev) => prev.map((c) => (c.id === res.reportCard.id ? res.reportCard : c)));
-      toast.success("已撤回该生报告单，修订后可重新签发");
+      toast.success(tn("trc.recalled", "已撤回该生报告单，修订后可重新签发"));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "撤回报告单失败");
+      toast.error(err instanceof Error ? err.message : tn("trc.recallFailed", "撤回报告单失败"));
     } finally {
       setRecalling(false);
     }
@@ -319,9 +336,12 @@ export function TermReportCardDrawer({
         subviewId="term-report-card"
         entityId={activeCard?.studentId ?? initialStudentId ?? undefined}
         testId="term-report-card-drawer"
-        breadcrumbLabel="学期成绩评语报告单"
-        title={`${className} · 学期成绩评语报告单`}
-        description="基于已放分加权成绩册与 360° 学情画像自动汇总，支持双语评语编辑、A4 分页打印与一键签发归档。"
+        breadcrumbLabel={tn("trc.breadcrumb", "学期成绩评语报告单")}
+        title={tn("trc.title", "{className} · 学期成绩评语报告单", { className })}
+        description={tn(
+          "trc.description",
+          "基于已放分加权成绩册与 360° 学情画像自动汇总，支持双语评语编辑、A4 分页打印与一键签发归档。",
+        )}
         icon={<FileCheck2 className="size-5 text-ink-you" />}
       >
         <Paper
@@ -331,23 +351,23 @@ export function TermReportCardDrawer({
         >
 
           {/* 周期配置与全班生成栏 */}
-          <Paper stock="index-card" seed="trc-config-bar" className="space-y-3 p-3.5">
+          <Paper stock="index-card" rules="none" seed="trc-config-bar" className="space-y-3 p-3.5">
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
               <div className="space-y-1 sm:col-span-5">
                 <Label htmlFor="trc-term-name" className="text-xs font-bold text-ink">
-                  学期名称
+                  {tn("trc.termName", "学期名称")}
                 </Label>
                 <Input
                   id="trc-term-name"
                   data-testid="trc-term-name-input"
                   value={termName}
                   onChange={(e) => setTermName(e.target.value)}
-                  placeholder="例如：2026年秋季学期 · 期末评语"
+                  placeholder={tn("trc.termNamePlaceholder", "例如：2026年秋季学期 · 期末评语")}
                   className="h-8 text-xs"
                 />
               </div>
               <div className="space-y-1 sm:col-span-3">
-                <Label className="text-xs font-bold text-ink">报告类型</Label>
+                <Label className="text-xs font-bold text-ink">{tn("trc.reportType", "报告类型")}</Label>
                 <Select
                   value={termType}
                   onValueChange={(v) => setTermType(v as TermReportCardTermType)}
@@ -356,16 +376,16 @@ export function TermReportCardDrawer({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="midterm">期中报告单</SelectItem>
-                    <SelectItem value="final">期末报告单</SelectItem>
-                    <SelectItem value="monthly">阶段月度评语</SelectItem>
-                    <SelectItem value="custom">自定义周期</SelectItem>
+                    <SelectItem value="midterm">{tn("trc.type.midterm", "期中报告单")}</SelectItem>
+                    <SelectItem value="final">{tn("trc.type.final", "期末报告单")}</SelectItem>
+                    <SelectItem value="monthly">{tn("trc.type.monthly", "阶段月度评语")}</SelectItem>
+                    <SelectItem value="custom">{tn("trc.type.custom", "自定义周期")}</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
               <div className="space-y-1 sm:col-span-2">
                 <Label htmlFor="trc-period-start" className="text-xs font-bold text-ink">
-                  起始日期
+                  {tn("trc.periodStart", "起始日期")}
                 </Label>
                 <Input
                   id="trc-period-start"
@@ -377,7 +397,7 @@ export function TermReportCardDrawer({
               </div>
               <div className="space-y-1 sm:col-span-2">
                 <Label htmlFor="trc-period-end" className="text-xs font-bold text-ink">
-                  截止日期
+                  {tn("trc.periodEnd", "截止日期")}
                 </Label>
                 <Input
                   id="trc-period-end"
@@ -392,16 +412,16 @@ export function TermReportCardDrawer({
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 <Badge variant="outline" className="tabular-nums">
-                  共 {summary.total} 份
+                  {tn("trc.totalCount", "共 {count} 份", { count: summary.total })}
                 </Badge>
                 <Badge variant="outline" className="tabular-nums">
-                  草稿 {summary.draft + summary.recalled}
+                  {tn("trc.draftCount", "草稿 {count}", { count: summary.draft + summary.recalled })}
                 </Badge>
                 <Badge variant="secondary" className="tabular-nums">
-                  已签发 {summary.published}
+                  {tn("trc.publishedCount", "已签发 {count}", { count: summary.published })}
                 </Badge>
                 <Badge variant="secondary" className="tabular-nums">
-                  家长已阅 {summary.acknowledged}
+                  {tn("trc.acknowledgedCount", "家长已阅 {count}", { count: summary.acknowledged })}
                 </Badge>
               </div>
 
@@ -419,7 +439,11 @@ export function TermReportCardDrawer({
                   ) : (
                     <RefreshCw className="size-3.5" />
                   )}
-                  <span>{cards.length > 0 ? "刷新全班草稿" : "生成全班草稿"}</span>
+                  <span>
+                    {cards.length > 0
+                      ? tn("trc.refreshDrafts", "刷新全班草稿")
+                      : tn("trc.generateDrafts", "生成全班草稿")}
+                  </span>
                 </Button>
                 <Button
                   type="button"
@@ -430,7 +454,7 @@ export function TermReportCardDrawer({
                   onClick={() => handlePrintCards(cards)}
                 >
                   <Printer className="size-3.5" />
-                  <span>全班分页打印</span>
+                  <span>{tn("trc.printAll", "全班分页打印")}</span>
                 </Button>
                 <Button
                   type="button"
@@ -444,7 +468,7 @@ export function TermReportCardDrawer({
                   ) : (
                     <Send className="size-3.5" />
                   )}
-                  <span>批量签发 ({unpublishedIds.length})</span>
+                  <span>{tn("trc.publishAll", "批量签发 ({count})", { count: unpublishedIds.length })}</span>
                 </Button>
               </div>
             </div>
@@ -453,15 +477,18 @@ export function TermReportCardDrawer({
           {loading ? (
             <div className="flex items-center justify-center gap-2 py-12 text-sm text-ink-muted">
               <Loader2 className="size-4 animate-spin" />
-              <span>正在读取班级学期报告单...</span>
+              <span>{tn("trc.loading", "正在读取班级学期报告单...")}</span>
             </div>
           ) : cards.length === 0 ? (
             <Empty seed="trc-empty">
               <EmptyHeader>
                 <EmptyMedia doodle="pencil" size={56} />
-                <EmptyTitle>尚未生成本学期评语报告单</EmptyTitle>
+                <EmptyTitle>{tn("trc.emptyTitle", "尚未生成本学期评语报告单")}</EmptyTitle>
                 <EmptyDescription>
-                  点击上方「生成全班草稿」，系统将自动聚合成绩册加权总评、考勤与课堂表现生成每生报告单。
+                  {tn(
+                    "trc.emptyDesc",
+                    "点击上方「生成全班草稿」，系统将自动聚合成绩册加权总评、考勤与课堂表现生成每生报告单。",
+                  )}
                 </EmptyDescription>
               </EmptyHeader>
             </Empty>
@@ -469,7 +496,9 @@ export function TermReportCardDrawer({
             <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
               {/* 学生列表 */}
               <div className="space-y-1.5 md:col-span-4">
-                <p className="text-xs font-bold text-ink-muted">学生名单（{cards.length} 人）</p>
+                <p className="text-xs font-bold text-ink-muted">
+                  {tn("trc.studentList", "学生名单（{count} 人）", { count: cards.length })}
+                </p>
                 <div className="max-h-[460px] space-y-1.5 overflow-y-auto pr-1">
                   {cards.map((card) => {
                     const active = card.id === activeCard?.id;
@@ -490,15 +519,15 @@ export function TermReportCardDrawer({
                         <div className="min-w-0">
                           <div className="truncate text-ink">{card.studentName}</div>
                           <div className="truncate text-xs text-ink-muted">
-                            总评{" "}
+                            {tn("trc.overallLabel", "总评")}{" "}
                             {card.snapshot?.averagePercent != null
                               ? `${card.snapshot.averagePercent.toFixed(1)}%`
                               : "--"}
-                            {card.parentAcknowledgedAt ? " · 家长已阅" : ""}
+                            {card.parentAcknowledgedAt ? tn("trc.parentAckSuffix", " · 家长已阅") : ""}
                           </div>
                         </div>
                         <Badge variant={meta.variant} className="shrink-0 text-xs">
-                          {meta.label}
+                          {statusLabel(card.status)}
                         </Badge>
                       </button>
                     );
@@ -513,23 +542,25 @@ export function TermReportCardDrawer({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <h3 className="font-hand text-lg font-bold text-ink">
-                          {activeCard.studentName} · 学情快照
+                          {tn("trc.snapshotTitle", "{name} · 学情快照", { name: activeCard.studentName })}
                         </h3>
                         <p className="text-xs text-ink-muted">
                           {activeCard.termName}
                           {activeCard.parentAcknowledgedAt
-                            ? ` · 家长已于 ${activeCard.parentAcknowledgedAt.slice(0, 10)} 签收`
+                            ? tn("trc.parentAckDate", " · 家长已于 {date} 签收", {
+                                date: activeCard.parentAcknowledgedAt.slice(0, 10),
+                              })
                             : ""}
                         </p>
                       </div>
                       <div className="flex items-center gap-1.5">
                         <Badge variant={STATUS_META[activeCard.status].variant} className="text-xs">
-                          {STATUS_META[activeCard.status].label}
+                          {statusLabel(activeCard.status)}
                         </Badge>
                         {activeCard.parentAcknowledgedAt ? (
                           <Badge variant="secondary" className="gap-1 text-xs">
                             <CheckCircle2 className="size-3 text-green" />
-                            <span>已阅回执</span>
+                            <span>{tn("trc.ackReceipt", "已阅回执")}</span>
                           </Badge>
                         ) : null}
                       </div>
@@ -537,27 +568,29 @@ export function TermReportCardDrawer({
 
                     <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                       <div className="rounded-sm border border-line-soft bg-paper-soft/60 p-2 text-xs">
-                        <div className="text-ink-muted">综合总评</div>
+                        <div className="text-ink-muted">{tn("trc.metricOverall", "综合总评")}</div>
                         <div className="mt-0.5 font-mono text-base font-bold tabular-nums text-ink">
                           {snap?.averagePercent != null ? `${snap.averagePercent.toFixed(1)}%` : "--"}
                         </div>
                       </div>
                       <div className="rounded-sm border border-line-soft bg-paper-soft/60 p-2 text-xs">
-                        <div className="text-ink-muted">作业完成率</div>
+                        <div className="text-ink-muted">{tn("trc.metricCompletion", "作业完成率")}</div>
                         <div className="mt-0.5 font-mono text-base font-bold tabular-nums text-ink">
                           {Math.round(snap?.completionRate ?? 0)}%
                         </div>
                       </div>
                       <div className="rounded-sm border border-line-soft bg-paper-soft/60 p-2 text-xs">
-                        <div className="text-ink-muted">出勤率</div>
+                        <div className="text-ink-muted">{tn("trc.metricAttendance", "出勤率")}</div>
                         <div className="mt-0.5 font-mono text-base font-bold tabular-nums text-ink">
                           {Math.round(snap?.attendanceSummary?.rate ?? 100)}%
                         </div>
                       </div>
                       <div className="rounded-sm border border-line-soft bg-paper-soft/60 p-2 text-xs">
-                        <div className="text-ink-muted">课堂表扬</div>
+                        <div className="text-ink-muted">{tn("trc.metricPraise", "课堂表扬")}</div>
                         <div className="mt-0.5 font-mono text-base font-bold tabular-nums text-ink">
-                          {snap?.behaviorSummary?.positiveCount ?? 0} 次
+                          {tn("trc.timesCount", "{count} 次", {
+                            count: snap?.behaviorSummary?.positiveCount ?? 0,
+                          })}
                         </div>
                       </div>
                     </div>
@@ -574,14 +607,18 @@ export function TermReportCardDrawer({
 
                     {(snap?.weakKnowledgePoints?.length ?? 0) > 0 ? (
                       <p className="text-xs text-ink-muted">
-                        建议重点巩固：{snap?.weakKnowledgePoints.join("、")}
+                        {tn("trc.weakPoints", "建议重点巩固：{points}", {
+                          points: snap?.weakKnowledgePoints.join("、") ?? "",
+                        })}
                       </p>
                     ) : null}
                   </Paper>
 
                   <div className="space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-hand text-base font-bold text-ink">结构化阶段性评语</span>
+                      <span className="font-hand text-base font-bold text-ink">
+                        {tn("trc.structuredComment", "结构化阶段性评语")}
+                      </span>
                       <Button
                         type="button"
                         size="sm"
@@ -595,13 +632,13 @@ export function TermReportCardDrawer({
                         ) : (
                           <Sparkles className="size-3.5 text-marker" />
                         )}
-                        <span>AI 草拟双语评语</span>
+                        <span>{tn("trc.aiDraftBtn", "AI 草拟双语评语")}</span>
                       </Button>
                     </div>
 
                     <div className="space-y-1">
                       <Label htmlFor="trc-strengths" className="text-xs font-bold text-ink">
-                        成长亮点
+                        {tn("trc.strengths", "成长亮点")}
                       </Label>
                       <Textarea
                         id="trc-strengths"
@@ -609,14 +646,17 @@ export function TermReportCardDrawer({
                         disabled={isPublished}
                         value={strengthsZh}
                         onChange={(e) => setStrengthsZh(e.target.value)}
-                        placeholder="记录孩子本阶段的专注度、课堂亮点与学习习惯优势..."
+                        placeholder={tn(
+                          "trc.strengthsPlaceholder",
+                          "记录孩子本阶段的专注度、课堂亮点与学习习惯优势...",
+                        )}
                         className="text-xs"
                       />
                     </div>
 
                     <div className="space-y-1">
                       <Label htmlFor="trc-suggestions" className="text-xs font-bold text-ink">
-                        下阶段家校协同建议
+                        {tn("trc.suggestions", "下阶段家校协同建议")}
                       </Label>
                       <Textarea
                         id="trc-suggestions"
@@ -624,14 +664,14 @@ export function TermReportCardDrawer({
                         disabled={isPublished}
                         value={growthSuggestionsZh}
                         onChange={(e) => setGrowthSuggestionsZh(e.target.value)}
-                        placeholder="给出温和、可执行的小步巩固方向..."
+                        placeholder={tn("trc.suggestionsPlaceholder", "给出温和、可执行的小步巩固方向...")}
                         className="text-xs"
                       />
                     </div>
 
                     <div className="space-y-1">
                       <Label htmlFor="trc-comment-zh" className="text-xs font-bold text-ink">
-                        中文总评
+                        {tn("trc.commentZh", "中文总评")}
                       </Label>
                       <Textarea
                         id="trc-comment-zh"
@@ -640,14 +680,14 @@ export function TermReportCardDrawer({
                         disabled={isPublished}
                         value={teacherCommentZh}
                         onChange={(e) => setTeacherCommentZh(e.target.value)}
-                        placeholder="面向学生与家长的正式学期评语..."
+                        placeholder={tn("trc.commentZhPlaceholder", "面向学生与家长的正式学期评语...")}
                         className="text-xs"
                       />
                     </div>
 
                     <div className="space-y-1">
                       <Label htmlFor="trc-comment-en" className="text-xs font-bold text-ink">
-                        英文总评（可选）
+                        {tn("trc.commentEn", "英文总评（可选）")}
                       </Label>
                       <Textarea
                         id="trc-comment-en"
@@ -655,7 +695,7 @@ export function TermReportCardDrawer({
                         disabled={isPublished}
                         value={teacherCommentEn}
                         onChange={(e) => setTeacherCommentEn(e.target.value)}
-                        placeholder="Optional bilingual teacher comment..."
+                        placeholder={tn("trc.commentEnPlaceholder", "Optional bilingual teacher comment...")}
                         className="text-xs"
                       />
                     </div>
@@ -672,7 +712,7 @@ export function TermReportCardDrawer({
                       onClick={() => handlePrintCards([activeCard])}
                     >
                       <Printer className="size-3.5" />
-                      <span>A4 打印当前报告单</span>
+                      <span>{tn("trc.printSingle", "A4 打印当前报告单")}</span>
                     </Button>
 
                     <div className="flex flex-wrap items-center gap-2">
@@ -690,7 +730,7 @@ export function TermReportCardDrawer({
                           ) : (
                             <RotateCcw className="size-3.5" />
                           )}
-                          <span>撤回修订</span>
+                          <span>{tn("trc.recall", "撤回修订")}</span>
                         </Button>
                       ) : (
                         <>
@@ -707,7 +747,7 @@ export function TermReportCardDrawer({
                             ) : (
                               <Save className="size-3.5" />
                             )}
-                            <span>保存草稿</span>
+                            <span>{tn("trc.saveDraft", "保存草稿")}</span>
                           </Button>
                           <Button
                             type="button"
@@ -721,7 +761,7 @@ export function TermReportCardDrawer({
                             ) : (
                               <Send className="size-3.5" />
                             )}
-                            <span>签发给家长与学生</span>
+                            <span>{tn("trc.publishSingle", "签发给家长与学生")}</span>
                           </Button>
                         </>
                       )}

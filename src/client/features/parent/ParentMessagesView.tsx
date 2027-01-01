@@ -37,7 +37,6 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Paper } from "@/components/ui/paper";
-import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -242,6 +241,8 @@ export interface ParentMessagesViewProps {
   notificationFocus?: {
     targetEntityId: string | null;
     category?: string | null;
+    section?: ParentMessagesSection | null;
+    childStudentId?: string | null;
     nonce: number;
   } | null;
   onClearNotificationFocus?: () => void;
@@ -313,6 +314,8 @@ export function ParentMessagesView({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const threadReqSeqRef = useRef<number>(0);
   const activeStudentIdRef = useRef<string>(activeChild.studentId);
+  const notificationFocusRef = useRef(notificationFocus);
+  notificationFocusRef.current = notificationFocus;
 
   const clearPendingAttachment = useCallback(() => {
     setPendingAttachment((prev) => {
@@ -334,15 +337,37 @@ export function ParentMessagesView({
     };
   }, [pendingAttachment]);
 
-  // 切换子女时清空当前选中的教师会话、子页签状态、高亮与未发送草稿，确保发信对象始终归属当前子女
+  // 切换子女时清空当前选中的教师会话、子页签状态、高亮与未发送草稿，确保发信对象始终归属当前子女；
+  // 若当次切换由家长会或班级公告通知深链触发且匹配当前子女，则保留对应子页签与待消费的高亮实体 ID。
   useEffect(() => {
     threadReqSeqRef.current += 1;
     activeStudentIdRef.current = activeChild.studentId;
-    setActiveSection("letters");
+    const pendingNotif = notificationFocusRef.current;
+    const pendingNotifChildId = (pendingNotif?.childStudentId ?? "").trim();
+    const matchesPendingChild =
+      !pendingNotifChildId || pendingNotifChildId === activeChild.studentId;
+    const pendingNotifCategory = (pendingNotif?.category ?? "").trim().toLowerCase();
+    const preserveConferenceFocus =
+      matchesPendingChild &&
+      (pendingNotif?.section === "conference" ||
+        pendingNotifCategory === "conference" ||
+        pendingNotifCategory === "parent_conference");
+    const preserveNoticeFocus =
+      matchesPendingChild &&
+      (pendingNotif?.section === "notices" ||
+        pendingNotifCategory === "announcement" ||
+        pendingNotifCategory === "notice");
+    setActiveSection(
+      preserveConferenceFocus ? "conference" : preserveNoticeFocus ? "notices" : "letters",
+    );
     setNoticeFilter("all");
-    setHighlightedNoticeId(null);
+    setHighlightedNoticeId(
+      preserveNoticeFocus ? pendingNotif?.targetEntityId?.trim() || null : null,
+    );
     setOpenConferenceCount(0);
-    setHighlightedConferenceId(null);
+    setHighlightedConferenceId(
+      preserveConferenceFocus ? pendingNotif?.targetEntityId?.trim() || null : null,
+    );
     setSelectedTeacherId(null);
     setMobileShowDetail(false);
     setMessages([]);
@@ -740,10 +765,17 @@ export function ParentMessagesView({
   // 消费来自顶部通知收件箱的公告与家长会深链聚焦
   useEffect(() => {
     if (!notificationFocus) return;
+    const targetChildId = (notificationFocus.childStudentId ?? "").trim();
+    if (targetChildId && targetChildId !== activeChild.studentId) {
+      return undefined;
+    }
     const targetId = notificationFocus.targetEntityId?.trim();
     const category = (notificationFocus.category ?? "").trim().toLowerCase();
 
-    if (category === "conference") {
+    if (
+      notificationFocus.section === "conference" ||
+      category === "conference" || category === "parent_conference"
+    ) {
       setActiveSection("conference");
       setHighlightedConferenceId(targetId || null);
       setHighlightedNoticeId(null);
@@ -754,9 +786,22 @@ export function ParentMessagesView({
       return () => clearTimeout(timer);
     }
 
+    if (notificationFocus.section === "letters") {
+      setActiveSection("letters");
+      setHighlightedNoticeId(null);
+      setHighlightedConferenceId(null);
+      onClearNotificationFocus?.();
+      return undefined;
+    }
+
     const matchedNotice =
       targetId && scopedHub ? announcements.find((ann) => ann.id === targetId) : undefined;
-    if (category === "announcement" || matchedNotice) {
+    if (
+      notificationFocus.section === "notices" ||
+      category === "announcement" ||
+      category === "notice" ||
+      matchedNotice
+    ) {
       setActiveSection("notices");
       if (!targetId) {
         onClearNotificationFocus?.();
@@ -777,6 +822,7 @@ export function ParentMessagesView({
     }
     return undefined;
   }, [
+    activeChild.studentId,
     announcements,
     filteredAnnouncements,
     noticeFilter,
@@ -1049,57 +1095,64 @@ export function ParentMessagesView({
         data-testid="parent-messages-section-tabs"
         className="flex flex-col gap-5"
       >
-        <ScrollCueContainer
-          direction="horizontal"
-          className="w-full sm:w-fit sm:max-w-full print:hidden"
-          viewportClassName="py-0.5"
+        <TabsList
+          layout="wrap"
+          className="grid w-full grid-cols-3 gap-1.5 overflow-x-visible sm:inline-flex sm:w-fit sm:gap-1 print:hidden"
         >
-          <TabsList layout="scroll" className="w-max max-w-none overflow-x-visible">
-            <TabsTrigger value="letters" data-testid="parent-messages-tab-letters" className="gap-1.5">
-              <Mail className="size-4" />
-              <span>家校书信</span>
-              {totalUnreadMessages > 0 ? (
-                <Badge
-                  variant="secondary"
-                  className="ll-num ml-0.5 px-1.5 py-0 text-xs tabular-nums"
-                  data-testid="parent-messages-badge-unread-letters"
-                >
-                  {totalUnreadMessages}
-                </Badge>
-              ) : null}
-            </TabsTrigger>
-            <TabsTrigger value="notices" data-testid="parent-messages-tab-notices" className="gap-1.5">
-              <Bell className="size-4" />
-              <span>班级通知回执</span>
-              {unreadAnnouncements.length > 0 ? (
-                <Badge
-                  variant="secondary"
-                  className="ll-num ml-0.5 px-1.5 py-0 text-xs tabular-nums"
-                  data-testid="parent-messages-badge-unread-notices"
-                >
-                  {unreadAnnouncements.length}
-                </Badge>
-              ) : null}
-            </TabsTrigger>
-            <TabsTrigger
-              value="conference"
-              data-testid="parent-messages-tab-conference"
-              className="gap-1.5"
-            >
-              <CalendarClock className="size-4" />
-              <span>家长会预约</span>
-              {openConferenceCount > 0 ? (
-                <Badge
-                  variant="secondary"
-                  className="ll-num ml-0.5 px-1.5 py-0 text-xs tabular-nums"
-                  data-testid="parent-messages-badge-open-conferences"
-                >
-                  {openConferenceCount}
-                </Badge>
-              ) : null}
-            </TabsTrigger>
-          </TabsList>
-        </ScrollCueContainer>
+          <TabsTrigger
+            value="letters"
+            data-testid="parent-messages-tab-letters"
+            className="min-h-11 w-full justify-center gap-1 px-1.5 text-sm sm:min-h-9 sm:w-auto sm:gap-1.5 sm:px-4 sm:text-[15px]"
+          >
+            <Mail className="size-4" />
+            <span>家校书信</span>
+            {totalUnreadMessages > 0 ? (
+              <Badge
+                variant="secondary"
+                className="ll-num ml-0.5 px-1.5 py-0 text-xs tabular-nums"
+                data-testid="parent-messages-badge-unread-letters"
+              >
+                {totalUnreadMessages}
+              </Badge>
+            ) : null}
+          </TabsTrigger>
+          <TabsTrigger
+            value="notices"
+            data-testid="parent-messages-tab-notices"
+            className="min-h-11 w-full justify-center gap-1 px-1.5 text-sm sm:min-h-9 sm:w-auto sm:gap-1.5 sm:px-4 sm:text-[15px]"
+          >
+            <Bell className="size-4" />
+            <span className="sm:hidden">通知回执</span>
+            <span className="hidden sm:inline">班级通知回执</span>
+            {unreadAnnouncements.length > 0 ? (
+              <Badge
+                variant="secondary"
+                className="ll-num ml-0.5 px-1.5 py-0 text-xs tabular-nums"
+                data-testid="parent-messages-badge-unread-notices"
+              >
+                {unreadAnnouncements.length}
+              </Badge>
+            ) : null}
+          </TabsTrigger>
+          <TabsTrigger
+            value="conference"
+            data-testid="parent-messages-tab-conference"
+            className="min-h-11 w-full justify-center gap-1 px-1.5 text-sm sm:min-h-9 sm:w-auto sm:gap-1.5 sm:px-4 sm:text-[15px]"
+          >
+            <CalendarClock className="size-4" />
+            <span className="sm:hidden">家长会</span>
+            <span className="hidden sm:inline">家长会预约</span>
+            {openConferenceCount > 0 ? (
+              <Badge
+                variant="secondary"
+                className="ll-num ml-0.5 px-1.5 py-0 text-xs tabular-nums"
+                data-testid="parent-messages-badge-open-conferences"
+              >
+                {openConferenceCount}
+              </Badge>
+            ) : null}
+          </TabsTrigger>
+        </TabsList>
 
         <TabsContent value="letters" className="mt-0 flex flex-col gap-5">
       {teachers.length === 0 ? (
@@ -1158,7 +1211,7 @@ export function ParentMessagesView({
                               <Badge
                                 variant="outline"
                                 data-testid={`teacher-quiet-hours-badge-${teacher.teacherId}`}
-                                className="h-5 gap-1 border-amber-300/80 bg-amber-50/90 px-1.5 text-xs font-normal text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/50 dark:text-amber-200"
+                                className="h-5 gap-1 border-hi-deep/45 bg-sticky-yellow/45 px-1.5 text-xs font-normal text-ink"
                               >
                                 <Moon className="size-2.5 shrink-0" />
                                 <span>免打扰中</span>
@@ -1225,7 +1278,7 @@ export function ParentMessagesView({
                           <Badge
                             variant="outline"
                             data-testid="thread-header-quiet-hours-badge"
-                            className="h-5 gap-1 border-amber-300/80 bg-amber-50/90 px-2 text-xs font-normal text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/50 dark:text-amber-200"
+                            className="h-5 gap-1 border-hi-deep/45 bg-sticky-yellow/45 px-2 text-xs font-normal text-ink"
                           >
                             <Moon className="size-3 shrink-0" />
                             <span>
@@ -1361,17 +1414,17 @@ export function ParentMessagesView({
                 {selectedTeacherInQuietHours ? (
                   <div
                     data-testid="parent-quiet-hours-banner"
-                    className="flex flex-col gap-2.5 rounded-sm border border-amber-300/80 bg-amber-50/80 px-3.5 py-2.5 text-xs text-amber-950 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-100"
+                    className="flex flex-col gap-2.5 rounded-sm border border-hi-deep/45 bg-sticky-yellow/35 px-3.5 py-2.5 text-xs text-ink"
                   >
                     <div className="flex items-start gap-2">
-                      <Moon className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-300" />
+                      <Moon className="mt-0.5 size-4 shrink-0 text-orange-text" />
                       <div className="min-w-0 space-y-0.5">
                         <p className="font-medium">
                           {selectedTeacherSalutation}当前处于免打扰时段
                           {selectedTeacherQuietWindow ? `（${selectedTeacherQuietWindow}）` : ""}
                           ，预计 {selectedTeacherNextAvailableLabel} 恢复办公
                         </p>
-                        <p className="text-amber-900/80 dark:text-amber-200/80">
+                        <p className="text-ink-soft">
                           默认将定时至办公时段送达，不打扰老师休息；如遇紧急情况也可选择立即发送。
                         </p>
                       </div>

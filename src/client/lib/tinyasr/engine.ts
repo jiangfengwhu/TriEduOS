@@ -1,4 +1,5 @@
 import type { Locale } from "../../../shared/types";
+import { reportClientError } from "../errorReporter";
 import { startPcmMicrophoneCapture, type PcmCaptureSession, type StartPcmCaptureOptions } from "./audio-capture";
 import {
   buildTinyAsrAssetUrls,
@@ -30,10 +31,23 @@ export interface TinyAsrSessionCallbacks {
   onError?: (err: TinyAsrError) => void;
 }
 
+export interface TinyAsrRequestTimeouts {
+  init: number;
+  start: number;
+  finish: number;
+}
+
+export const DEFAULT_TINYASR_REQUEST_TIMEOUTS: Readonly<TinyAsrRequestTimeouts> = {
+  init: 180_000,
+  start: 15_000,
+  finish: 15_000,
+};
+
 export interface TinyAsrClientDependencies {
   createWorker?: () => TinyAsrWorkerLike;
   startMicCapture?: (options: StartPcmCaptureOptions) => Promise<PcmCaptureSession>;
   config?: Partial<TinyAsrRuntimeConfig>;
+  timeouts?: Partial<TinyAsrRequestTimeouts>;
 }
 
 function defaultCreateWorker(): TinyAsrWorkerLike {
@@ -46,6 +60,7 @@ export class TinyAsrClient {
   private readonly createWorkerFn: () => TinyAsrWorkerLike;
   private readonly startMicCaptureFn: (options: StartPcmCaptureOptions) => Promise<PcmCaptureSession>;
   private readonly runtimeConfig: TinyAsrRuntimeConfig;
+  private readonly requestTimeouts: TinyAsrRequestTimeouts;
 
   private worker: TinyAsrWorkerLike | null = null;
   private loadedModelKey: TinyAsrLanguageModelKey | null = null;
@@ -58,6 +73,7 @@ export class TinyAsrClient {
     {
       resolve: (msg: TinyAsrWorkerOutMessage) => void;
       reject: (err: TinyAsrError) => void;
+      timer: ReturnType<typeof setTimeout> | null;
     }
   >();
 
@@ -65,6 +81,11 @@ export class TinyAsrClient {
     this.createWorkerFn = deps.createWorker ?? defaultCreateWorker;
     this.startMicCaptureFn = deps.startMicCapture ?? startPcmMicrophoneCapture;
     this.runtimeConfig = resolveTinyAsrRuntimeConfig(deps.config);
+    this.requestTimeouts = {
+      init: deps.timeouts?.init ?? DEFAULT_TINYASR_REQUEST_TIMEOUTS.init,
+      start: deps.timeouts?.start ?? DEFAULT_TINYASR_REQUEST_TIMEOUTS.start,
+      finish: deps.timeouts?.finish ?? DEFAULT_TINYASR_REQUEST_TIMEOUTS.finish,
+    };
   }
 
   private ensureWorker(): TinyAsrWorkerLike {
@@ -73,11 +94,23 @@ export class TinyAsrClient {
     try {
       worker = this.createWorkerFn();
     } catch (err) {
-      throw new TinyAsrError(
+      const error = new TinyAsrError(
         "worker-init-failed",
         err instanceof Error ? err.message : "Failed to spawn TinyASR Web Worker",
         true,
       );
+      reportClientError({
+        error: err instanceof Error ? err : error,
+        errorType: "TinyAsrWorkerInitError",
+        message: error.message,
+        metadata: {
+          scope: "tinyasr",
+          stage: "worker-init",
+          code: error.code,
+          fallback: "browser-speech",
+        },
+      });
+      throw error;
     }
 
     worker.onmessage = (event: MessageEvent<TinyAsrWorkerOutMessage>) => {
@@ -101,9 +134,23 @@ export class TinyAsrClient {
 
       if (msg.type === "error") {
         const error = new TinyAsrError(msg.code, msg.message, msg.code !== "not-allowed");
+        reportClientError({
+          error,
+          errorType: "TinyAsrWorkerError",
+          message: error.message || "TinyASR Web Worker error",
+          metadata: {
+            scope: "tinyasr",
+            stage: "worker-message",
+            code: msg.code,
+            fallback: error.recoverableWithBrowserFallback ? "browser-speech" : "none",
+          },
+        });
         if (typeof msg.requestId === "number" && this.pendingRequests.has(msg.requestId)) {
           const pending = this.pendingRequests.get(msg.requestId);
           this.pendingRequests.delete(msg.requestId);
+          if (pending?.timer !== null && pending?.timer !== undefined) {
+            clearTimeout(pending.timer);
+          }
           pending?.reject(error);
         } else {
           this.activeCallbacks?.onError?.(error);
@@ -117,6 +164,9 @@ export class TinyAsrClient {
       ) {
         const pending = this.pendingRequests.get(msg.requestId);
         this.pendingRequests.delete(msg.requestId);
+        if (pending?.timer !== null && pending?.timer !== undefined) {
+          clearTimeout(pending.timer);
+        }
         pending?.resolve(msg);
       }
     };
@@ -127,7 +177,18 @@ export class TinyAsrClient {
         event?.message || "TinyASR Web Worker runtime error",
         true,
       );
-      this.rejectAllPending(error);
+      reportClientError({
+        error: event?.error instanceof Error ? event.error : error,
+        errorType: "TinyAsrWorkerRuntimeError",
+        message: error.message,
+        metadata: {
+          scope: "tinyasr",
+          stage: "worker-runtime",
+          code: error.code,
+          fallback: "browser-speech",
+        },
+      });
+      this.teardownWorker(error);
       this.activeCallbacks?.onError?.(error);
     };
 
@@ -135,18 +196,96 @@ export class TinyAsrClient {
     return worker;
   }
 
-  private rejectAllPending(error: TinyAsrError): void {
-    for (const [, pending] of this.pendingRequests) {
-      pending.reject(error);
+  private async releaseCaptureSession(): Promise<void> {
+    const capture = this.captureSession;
+    this.captureSession = null;
+    if (capture) {
+      await capture.stop().catch(() => {});
     }
-    this.pendingRequests.clear();
   }
 
-  private sendRequest(message: TinyAsrWorkerInMessage & { requestId: number }): Promise<TinyAsrWorkerOutMessage> {
+  private teardownWorker(error?: TinyAsrError): void {
+    const worker = this.worker;
+    this.worker = null;
+    this.loadedModelKey = null;
+
+    if (worker) {
+      worker.onmessage = null;
+      worker.onerror = null;
+      try {
+        worker.terminate();
+      } catch {
+        // 忽略销毁异常
+      }
+    }
+
+    if (error) {
+      this.rejectAllPending(error);
+    } else if (this.pendingRequests.size > 0) {
+      this.rejectAllPending(new TinyAsrError("worker-init-failed", "TinyASR worker torn down", true));
+    }
+
+    void this.releaseCaptureSession();
+  }
+
+  private rejectAllPending(error: TinyAsrError): void {
+    const entries = Array.from(this.pendingRequests.values());
+    this.pendingRequests.clear();
+    for (const pending of entries) {
+      if (pending.timer !== null) {
+        clearTimeout(pending.timer);
+      }
+      pending.reject(error);
+    }
+  }
+
+  private resolveTimeoutMs(type: "init" | "start" | "finish"): number {
+    return this.requestTimeouts[type];
+  }
+
+  private sendRequest(
+    message: Extract<TinyAsrWorkerInMessage, { requestId: number }>,
+  ): Promise<TinyAsrWorkerOutMessage> {
     const worker = this.ensureWorker();
+    const timeoutMs = this.resolveTimeoutMs(message.type);
+
     return new Promise<TinyAsrWorkerOutMessage>((resolve, reject) => {
-      this.pendingRequests.set(message.requestId, { resolve, reject });
-      worker.postMessage(message);
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+        timer = setTimeout(() => {
+          if (!this.pendingRequests.has(message.requestId)) return;
+          const timeoutError = new TinyAsrError(
+            message.type === "init" ? "worker-init-failed" : "recognition-failed",
+            `TinyASR worker request "${message.type}" timed out after ${timeoutMs}ms`,
+            true,
+          );
+          reportClientError({
+            error: timeoutError,
+            errorType: "TinyAsrWorkerTimeoutError",
+            message: timeoutError.message,
+            metadata: {
+              scope: "tinyasr",
+              stage: `worker-${message.type}-timeout`,
+              code: timeoutError.code,
+              timeoutMs,
+              fallback: "browser-speech",
+            },
+          });
+          this.teardownWorker(timeoutError);
+        }, timeoutMs);
+      }
+
+      this.pendingRequests.set(message.requestId, { resolve, reject, timer });
+      try {
+        worker.postMessage(message);
+      } catch (err) {
+        const postError = new TinyAsrError(
+          "worker-init-failed",
+          err instanceof Error ? err.message : "Failed to post message to TinyASR worker",
+          true,
+        );
+        this.teardownWorker(postError);
+      }
     });
   }
 
@@ -182,27 +321,40 @@ export class TinyAsrClient {
     };
 
     const requestId = this.nextRequestId++;
-    await this.sendRequest({
-      type: "init",
-      requestId,
-      locale,
-      modelKey: assets.modelKey,
-      modelUrl: assets.modelUrl,
-      vadUrl: assets.vadUrl,
-      wasmUrl: assets.wasmUrl,
-      modelCacheKey: assets.modelCacheKey,
-      vadCacheKey: assets.vadCacheKey,
-      wasmCacheKey: assets.wasmCacheKey,
-      expectedModelBytes: assets.expectedModelBytes,
-      expectedVadBytes: assets.expectedVadBytes,
-      expectedWasmBytes: assets.expectedWasmBytes,
-    });
+    try {
+      await this.sendRequest({
+        type: "init",
+        requestId,
+        locale,
+        modelKey: assets.modelKey,
+        modelUrl: assets.modelUrl,
+        vadUrl: assets.vadUrl,
+        wasmUrl: assets.wasmUrl,
+        modelUrls: assets.modelUrls,
+        vadUrls: assets.vadUrls,
+        wasmUrls: assets.wasmUrls,
+        sourceConnectTimeoutMs: assets.sourceConnectTimeoutMs,
+        modelCacheKey: assets.modelCacheKey,
+        vadCacheKey: assets.vadCacheKey,
+        wasmCacheKey: assets.wasmCacheKey,
+        expectedModelBytes: assets.expectedModelBytes,
+        expectedVadBytes: assets.expectedVadBytes,
+        expectedWasmBytes: assets.expectedWasmBytes,
+      });
+    } catch (err) {
+      if (err instanceof TinyAsrError && err.code === "worker-init-failed") {
+        this.teardownWorker(err);
+      }
+      throw err;
+    }
     this.loadedModelKey = assets.modelKey;
   }
 
   async start(locale: Locale, callbacks: TinyAsrSessionCallbacks): Promise<void> {
     const runToken = ++this.activeRunToken;
     this.activeCallbacks = callbacks;
+    await this.releaseCaptureSession();
+    if (runToken !== this.activeRunToken) return;
 
     await this.ensureLoaded(locale, callbacks.onProgress);
     if (runToken !== this.activeRunToken) return;
@@ -242,11 +394,7 @@ export class TinyAsrClient {
   }
 
   async stop(): Promise<string> {
-    const capture = this.captureSession;
-    this.captureSession = null;
-    if (capture) {
-      await capture.stop();
-    }
+    await this.releaseCaptureSession();
 
     if (!this.worker) return "";
     const requestId = this.nextRequestId++;
@@ -259,11 +407,7 @@ export class TinyAsrClient {
 
   async cancel(): Promise<void> {
     this.activeRunToken += 1;
-    const capture = this.captureSession;
-    this.captureSession = null;
-    if (capture) {
-      await capture.stop();
-    }
+    await this.releaseCaptureSession();
     this.rejectAllPending(new TinyAsrError("recognition-failed", "Cancelled", false));
     if (this.worker) {
       try {
@@ -279,12 +423,10 @@ export class TinyAsrClient {
     if (this.worker) {
       try {
         this.worker.postMessage({ type: "dispose" });
-        this.worker.terminate();
       } catch {
         // 忽略销毁异常
       }
-      this.worker = null;
-      this.loadedModelKey = null;
+      this.teardownWorker();
     }
   }
 }

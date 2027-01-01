@@ -4,6 +4,7 @@ import type {
   AIRubricScoreSuggestion,
   AssignmentQuestion,
   AssignmentRubricItem,
+  OerQuestionItem,
   SchoolQuestionItem,
   TextbookChapterNode,
   TextbookDetailResponse,
@@ -338,6 +339,166 @@ export function convertSchoolQuestionsToAssignmentQuestions(
     });
     if (Array.isArray(item.knowledgePoints)) {
       rawKnowledgePoints.push(...item.knowledgePoints);
+    }
+  }
+
+  return {
+    questions,
+    knowledgePoints: mergeUniqueKnowledgePoints([], rawKnowledgePoints),
+  };
+}
+
+const SUBJECT_ZH_TO_CODE_MAP: Record<string, string> = {
+  数学: "math",
+  语文: "chinese",
+  英语: "english",
+  物理: "physics",
+  化学: "chemistry",
+  生物: "biology",
+  历史: "history",
+  地理: "geography",
+  政治: "politics",
+  道德与法治: "politics",
+  科学: "science",
+  信息技术: "it",
+};
+
+const SUBJECT_CODE_TO_ZH_MAP: Record<string, string> = {
+  math: "数学",
+  mathematics: "数学",
+  chinese: "语文",
+  english: "英语",
+  physics: "物理",
+  chemistry: "化学",
+  biology: "生物",
+  history: "历史",
+  geography: "地理",
+  politics: "道德与法治",
+  science: "科学",
+  it: "信息技术",
+};
+
+/**
+ * 将中文学科名或英文学科代码归一化为 OER 后端使用的 subjectCode（小写英文）。
+ */
+export function normalizeSubjectCodeForOer(subject?: string | null): string {
+  const raw = (subject ?? "").trim();
+  if (!raw) return "";
+  if (SUBJECT_ZH_TO_CODE_MAP[raw]) {
+    return SUBJECT_ZH_TO_CODE_MAP[raw];
+  }
+  const lower = raw.toLowerCase();
+  if (lower === "mathematics") return "math";
+  if (SUBJECT_CODE_TO_ZH_MAP[lower]) {
+    return lower;
+  }
+  for (const [zh, code] of Object.entries(SUBJECT_ZH_TO_CODE_MAP)) {
+    if (raw.includes(zh)) return code;
+  }
+  return lower;
+}
+
+/**
+ * 将 OER 学科代码或中文学科名展示为统一中文学科标签。
+ */
+export function formatOerSubjectLabel(subject?: string | null): string {
+  const raw = (subject ?? "").trim();
+  if (!raw) return "通用学科";
+  const lower = raw.toLowerCase();
+  return SUBJECT_CODE_TO_ZH_MAP[lower] ?? raw;
+}
+
+/**
+ * 根据 OER 题目的选项与答案形态推断题型。
+ */
+export function inferOerQuestionType(
+  item: Pick<OerQuestionItem, "options" | "answerKey">,
+): SchoolQuestionItem["questionType"] {
+  const options = cleanNonEmptyStrings(item.options);
+  const answer = (item.answerKey ?? "").trim();
+  if (options.length === 0) {
+    return "short_answer";
+  }
+  if (
+    options.length === 2 &&
+    options.every((opt) =>
+      /^(对|错|正确|错误|true|false|t|f|是|否)$/i.test(
+        opt.replace(/^[A-B][.、:：\s]+/i, "").trim(),
+      ),
+    )
+  ) {
+    return "true_false";
+  }
+  const multiTokens = answer
+    .replace(/\s+/g, "")
+    .split(/[,，;；/、|]+/)
+    .filter(Boolean);
+  if (multiTokens.length > 1 || /^[A-F]{2,}$/i.test(answer.replace(/\s+/g, ""))) {
+    return "multiple_choice";
+  }
+  return "single_choice";
+}
+
+/**
+ * 根据 OER 题目难度映射默认分值。
+ */
+export function getDefaultPointsForOerDifficulty(difficulty?: string | null): number {
+  const norm = (difficulty ?? "").trim().toLowerCase();
+  if (norm === "hard") return 10;
+  if (norm === "medium") return 8;
+  return 5;
+}
+
+/**
+ * 将 OER 公共题库选中的题目统一转换为 AssignmentQuestion[]，并聚合去重知识点。
+ */
+export function convertOerQuestionsToAssignmentQuestions(
+  items: OerQuestionItem[],
+  existingIds: Iterable<string> = [],
+): { questions: AssignmentQuestion[]; knowledgePoints: string[] } {
+  const usedIds = new Set<string>();
+  for (const id of existingIds) {
+    const trimmed = id.trim();
+    if (trimmed) usedIds.add(trimmed);
+  }
+
+  const questions: AssignmentQuestion[] = [];
+  const rawKnowledgePoints: string[] = [];
+
+  for (let idx = 0; idx < items.length; idx += 1) {
+    const item = items[idx];
+    const basePrompt = (item.questionText ?? "").trim();
+    if (!basePrompt) continue;
+
+    const options = cleanNonEmptyStrings(item.options);
+    const answerKey = (item.answerKey ?? "").trim();
+    const explanation = (item.explanation ?? "").trim();
+    const questionType = inferOerQuestionType(item);
+    const sourceMeta = [item.sourceName?.trim(), item.contentLicense?.trim()]
+      .filter(Boolean)
+      .join(" · ");
+    const promptWithSource = sourceMeta ? `${basePrompt} [OER: ${sourceMeta}]` : basePrompt;
+    const combinedAnswerKey =
+      answerKey && explanation
+        ? `${answerKey}（解析：${explanation}）`
+        : answerKey || (explanation ? `解析：${explanation}` : "");
+    const preferredId = item.id ? `q-oer-${item.id}` : `q-oer-${idx + 1}`;
+
+    questions.push({
+      id: allocateUniqueQuestionId(preferredId, usedIds, `q-oer-${idx + 1}`),
+      prompt: promptWithSource,
+      points: getDefaultPointsForOerDifficulty(item.difficulty),
+      type: questionType,
+      ...(options.length > 0 ? { options } : {}),
+      ...(questionType === "multiple_choice" ? { allowMultiple: true } : {}),
+      ...(combinedAnswerKey ? { answerKey: combinedAnswerKey } : {}),
+    });
+
+    if (Array.isArray(item.knowledgePointRoutes)) {
+      for (const route of item.knowledgePointRoutes) {
+        const cleaned = (route ?? "").trim();
+        if (cleaned) rawKnowledgePoints.push(cleaned);
+      }
     }
   }
 

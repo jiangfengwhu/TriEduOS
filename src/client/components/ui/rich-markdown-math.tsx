@@ -15,29 +15,35 @@ const LazyRichMarkdownMathCore = lazy(() => import("./rich-markdown-math-core"))
 export const RichMarkdownMath = memo(function RichMarkdownMath({
   content,
   compact = false,
+  inline = false,
   className,
   isStreaming = false,
 }: RichMarkdownMathProps) {
   if (!content) return null;
 
+  const FallbackTag = inline ? "span" : "div";
+
   return (
     <Suspense
       fallback={
-        <div
+        <FallbackTag
           data-rich-markdown-fallback="true"
           className={cn(
-            "min-w-0 max-w-full whitespace-pre-wrap break-words font-sans text-ink",
-            compact ? "text-xs leading-relaxed" : "text-sm leading-relaxed",
+            inline
+              ? "inline min-w-0 max-w-full whitespace-pre-wrap break-words font-sans text-current"
+              : "min-w-0 max-w-full whitespace-pre-wrap break-words font-sans text-ink",
+            compact || inline ? "text-xs leading-relaxed" : "text-sm leading-relaxed",
             className,
           )}
         >
           {content}
-        </div>
+        </FallbackTag>
       }
     >
       <LazyRichMarkdownMathCore
         content={content}
         compact={compact}
+        inline={inline}
         className={className}
         isStreaming={isStreaming}
       />

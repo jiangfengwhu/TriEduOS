@@ -37,7 +37,7 @@ import {
   clearPendingCodeFromBrowser,
   readPendingLinkCodeFromStorage,
 } from "@/lib/invite-codes";
-import { useI18n, useTheme } from "@/core";
+import { useI18nNamespace, useTheme } from "@/core";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
@@ -78,43 +78,14 @@ export interface AuthScreenProps {
   initialOnboardingStatus?: SchoolOnboardingStatus | null;
 }
 
-const ROLE_HIGHLIGHTS: Array<{
-  role: WorkspaceRole;
-  title: string;
-  color: "yellow" | "green" | "blue";
-  note: string;
-  tag: string;
-}> = [
-  {
-    role: "teacher",
-    title: "教师端 · 备课批改台",
-    color: "yellow",
-    note: "花名册、课表考勤、作业批改与成绩册一页摊开，AI 助教随手润色与出题。",
-    tag: "教研手账",
-  },
-  {
-    role: "student",
-    title: "学生端 · 沉浸自习本",
-    color: "blue",
-    note: "作业作答、教材精读、间隔错题复习与苏格拉底追问，帮你把薄弱点嚼透。",
-    tag: "自习活页",
-  },
-  {
-    role: "parent",
-    title: "家长端 · 温暖陪伴笺",
-    color: "green",
-    note: "低焦虑成长周报、课堂正向亮点与请假家校对话，告别冷冰冰的分数排名。",
-    tag: "家校信笺",
-  },
-];
-
 function LazyPanelFallback() {
+  const { tn } = useI18nNamespace("auth");
   return (
     <div
       className="rounded-md border border-dashed border-ink/20 bg-paper-soft/50 p-5 text-center text-sm text-ink-muted"
       data-testid="auth-lazy-panel-loading"
     >
-      正在展开活页表单...
+      {tn("lazyPanelLoading", "正在展开活页表单...")}
     </div>
   );
 }
@@ -128,7 +99,7 @@ export function AuthScreen({
   initialOnboardingStatus = null,
 }: AuthScreenProps) {
   const { theme, setTheme } = useTheme();
-  const { t, locale, setLocale } = useI18n();
+  const { t, tn, locale, setLocale } = useI18nNamespace("auth");
 
   const [authTab, setAuthTab] = useState<"login" | "register">("login");
   const [panelMode, setPanelMode] = useState<
@@ -351,7 +322,7 @@ export function AuthScreen({
     const trimmedIdentifier = identifier.trim();
     const trimmedClassCode = classCode.trim().toUpperCase();
     if (!trimmedIdentifier || !password) {
-      setErrorMsg("请输入邮箱、手机号或学号以及登录密码。");
+      setErrorMsg(tn("missingCredentialsErr", "请输入邮箱、手机号或学号以及登录密码。"));
       setErrorCode("MISSING_CREDENTIALS");
       return;
     }
@@ -375,7 +346,7 @@ export function AuthScreen({
       );
       onAuthenticated(res.user);
     } catch (err) {
-      const info = getLocalizedErrorInfo(err, t, "登录失败，请检查账号或密码。");
+      const info = getLocalizedErrorInfo(err, t, tn("loginFailedFallback", "登录失败，请检查账号或密码。"));
       setErrorCode(info.code ?? null);
       if (info.code === "AMBIGUOUS_STUDENT_NO") {
         setShowOptionalClassCode(true);
@@ -391,7 +362,7 @@ export function AuthScreen({
   async function handleRegisterSubmit(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!displayName.trim() || !registerEmail.trim() || registerPassword.length < 8) {
-      setErrorMsg("请填写姓名、有效邮箱及至少 8 位密码。");
+      setErrorMsg(tn("registerValidationErr", "请填写姓名、有效邮箱及至少 8 位密码。"));
       setErrorCode("VALIDATION_ERROR");
       return;
     }
@@ -420,7 +391,7 @@ export function AuthScreen({
       }
       onAuthenticated(res.user);
     } catch (err) {
-      const info = getLocalizedErrorInfo(err, t, "注册失败，请稍后重试。");
+      const info = getLocalizedErrorInfo(err, t, tn("registerFailedFallback", "注册失败，请稍后重试。"));
       setErrorCode(info.code ?? null);
       setErrorMsg(info.message);
     } finally {
@@ -435,7 +406,7 @@ export function AuthScreen({
       const res = await loginDemoAccount(role);
       onAuthenticated(res.user);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "演示账号登录暂不可用，请尝试只读沙盒或正式登录。");
+      setErrorMsg(err instanceof Error ? err.message : tn("demoFailedFallback", "演示账号登录暂不可用，请尝试只读沙盒或正式登录。"));
     } finally {
       setBusyKey(null);
     }
@@ -448,50 +419,80 @@ export function AuthScreen({
       const res = await startSandboxTour(role);
       onAuthenticated(res.user);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "无法启动 30 秒只读沙盒体验，请稍后再试。");
+      setErrorMsg(err instanceof Error ? err.message : tn("sandboxFailedFallback", "无法启动 30 秒只读沙盒体验，请稍后再试。"));
     } finally {
       setBusyKey(null);
     }
   }
+
+  const roleHighlights: Array<{
+    role: WorkspaceRole;
+    title: string;
+    color: "yellow" | "green" | "blue";
+    note: string;
+    tag: string;
+  }> = [
+    {
+      role: "teacher",
+      title: tn("highlightTeacherTitle", "教师端 · 备课批改台"),
+      color: "yellow",
+      note: tn("highlightTeacherNote", "花名册、课表考勤、作业批改与成绩册一页摊开，AI 助教随手润色与出题。"),
+      tag: tn("highlightTeacherTag", "教研手账"),
+    },
+    {
+      role: "student",
+      title: tn("highlightStudentTitle", "学生端 · 沉浸自习本"),
+      color: "blue",
+      note: tn("highlightStudentNote", "作业作答、教材精读、间隔错题复习与苏格拉底追问，帮你把薄弱点嚼透。"),
+      tag: tn("highlightStudentTag", "自习活页"),
+    },
+    {
+      role: "parent",
+      title: tn("highlightParentTitle", "家长端 · 温暖陪伴笺"),
+      color: "green",
+      note: tn("highlightParentNote", "低焦虑成长周报、课堂正向亮点与请假家校对话，告别冷冰冰的分数排名。"),
+      tag: tn("highlightParentTag", "家校信笺"),
+    },
+  ];
 
   return (
     <Desk
       as="main"
       seed="trieduos-auth-desk"
       data-testid="auth-screen"
-      className="min-h-svh w-full overflow-x-clip px-4 py-4 sm:px-8 sm:py-6"
+      className="min-h-svh w-full overflow-x-clip px-4 py-3 sm:px-6 sm:py-4"
     >
-      <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 sm:gap-5">
+      <div className="mx-auto flex w-full max-w-6xl flex-col gap-3 sm:gap-3.5">
         {/* Top Desk Strip */}
         <header className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2.5">
+          <div className="ll-desk-paper-tray flex items-center gap-2.5 px-3 py-1.5">
             <Seal
               variant="scallop"
               text="TriEduOS"
               sub="K12"
               tone="marker"
-              size={48}
+              size={42}
               seed="auth-brand-seal"
               decorative
             />
-            <div>
-              <p className="font-hand text-lg font-bold tracking-tight text-ink sm:text-xl">
-                三元教育活页工作台
+            <div className="leading-tight">
+              <p className="font-hand text-base font-bold tracking-tight text-ink sm:text-lg">
+                {tn("brandTitle", "三元教育活页工作台")}
               </p>
-              <p className="text-xs text-ink-muted sm:text-sm">
-                TriEduOS · 教师 · 学生 · 家长 · 真实纸墨手感
+              <p className="text-xs text-ink-muted">
+                {tn("brandSubtitle", "TriEduOS · 教师 · 学生 · 家长 · 真实纸墨手感")}
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <Stamp
-              text="活页纸墨"
+              text={tn("stampLooseLeaf", "活页纸墨")}
               shape="rect"
               ink="ink-you"
-              w={112}
+              w={128}
               h={34}
-              tilt={-3}
+              tilt={-2}
               seed="auth-stamp-ll"
               className="hidden sm:inline-flex"
             />
@@ -501,17 +502,17 @@ export function AuthScreen({
                   type="button"
                   variant="outline"
                   size="sm"
-                  className="min-h-9 sm:min-h-0"
+                  className="min-h-9 bg-paper sm:min-h-0"
                   data-testid="auth-locale-trigger"
-                  aria-label={locale === "en" ? "Switch language" : "切换界面语言"}
+                  aria-label={tn("localeSwitchAria", "切换界面语言")}
                 >
                   <Globe className="size-4" />
-                  <span>{locale === "en" ? "EN (Beta)" : "简体中文"}</span>
+                  <span>{locale === "en" ? "English" : "简体中文"}</span>
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-56">
+              <DropdownMenuContent align="end" className="w-52">
                 <DropdownMenuLabel className="text-xs text-ink-muted">
-                  界面语言 / Language
+                  {tn("localeMenuLabel", "界面语言 / Language")}
                 </DropdownMenuLabel>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
@@ -519,7 +520,7 @@ export function AuthScreen({
                   className="flex items-center justify-between gap-2 whitespace-nowrap"
                   onSelect={() => setLocale("zh-CN")}
                 >
-                  <span>简体中文（默认）</span>
+                  <span>{tn("localeZhLabel", "简体中文（默认）")}</span>
                   {locale === "zh-CN" ? <Check className="size-4 text-green" /> : null}
                 </DropdownMenuItem>
                 <DropdownMenuItem
@@ -527,7 +528,7 @@ export function AuthScreen({
                   className="flex items-center justify-between gap-2 whitespace-nowrap"
                   onSelect={() => setLocale("en")}
                 >
-                  <span>English（Beta 实验版）</span>
+                  <span>{tn("localeEnLabel", "English")}</span>
                   {locale === "en" ? <Check className="size-4 text-green" /> : null}
                 </DropdownMenuItem>
               </DropdownMenuContent>
@@ -536,138 +537,172 @@ export function AuthScreen({
               type="button"
               variant="outline"
               size="sm"
-              className="min-h-9 sm:min-h-0"
+              className="min-h-9 bg-paper sm:min-h-0"
               data-testid="auth-theme-toggle"
               onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-              aria-label={theme === "dark" ? "切换到日间暖纸模式" : "切换到夜间暖炭模式"}
+              aria-label={
+                theme === "dark"
+                  ? tn("themeToLightAria", "切换到日间暖纸模式")
+                  : tn("themeToDarkAria", "切换到夜间暖炭模式")
+              }
             >
               {theme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
-              <span>{theme === "dark" ? "日间暖纸" : "夜间暖炭"}</span>
+              <span>
+                {theme === "dark"
+                  ? tn("themeLightLabel", "日间暖纸")
+                  : tn("themeDarkLabel", "夜间暖炭")}
+              </span>
             </Button>
           </div>
         </header>
 
+        {/* Compact Single-Row Cold-Start School Bootstrap Paper Notification Bar (above 2-col spread) */}
+        {onboardingStatus && !onboardingStatus.initialized && panelMode === "standard" ? (
+          canBootstrapSchool ? (
+            <section
+              aria-label={t.staffOnboarding.bootstrapBannerTitle}
+              className="ll-desk-paper-tray flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2 sm:flex-nowrap"
+              data-testid="auth-school-bootstrap-banner"
+            >
+              <div className="flex min-w-0 items-center gap-2 text-xs text-ink">
+                <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-full border border-line bg-paper-shade">
+                  <Building2 className="size-3.5 text-ink-muted" />
+                </span>
+                <p className="min-w-0 truncate sm:whitespace-normal">
+                  <strong className="font-semibold text-ink">
+                    {t.staffOnboarding.bootstrapBannerTitle}
+                  </strong>
+                  <span className="text-ink-muted">
+                    {" — "}
+                    {t.staffOnboarding.bootstrapBannerDesc}
+                  </span>
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                className="min-h-9 shrink-0 whitespace-nowrap sm:min-h-0 sm:h-8"
+                data-testid="auth-open-bootstrap-btn"
+                onClick={() => {
+                  setErrorMsg(null);
+                  setErrorCode(null);
+                  setPanelMode("bootstrap");
+                }}
+              >
+                <Building2 className="size-3.5" />
+                <span>{t.staffOnboarding.bootstrapOpenBtn}</span>
+              </Button>
+            </section>
+          ) : (
+            <section
+              aria-label={t.staffOnboarding.bootstrapLockedTitle}
+              className="ll-desk-paper-tray flex flex-col gap-2 px-3.5 py-2"
+              data-testid="auth-school-bootstrap-locked-banner"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2 text-xs text-ink">
+                  <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-full border border-line bg-paper-shade">
+                    <ShieldAlert className="size-3.5 text-ink-muted" />
+                  </span>
+                  <p className="min-w-0">
+                    <strong className="font-semibold text-ink">
+                      {t.staffOnboarding.bootstrapLockedTitle}
+                    </strong>
+                    <span className="text-ink-muted">
+                      {" — "}
+                      {t.staffOnboarding.bootstrapLockedSummary}
+                    </span>
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {sandboxTourEnabled ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-9 text-xs sm:min-h-0 sm:h-7"
+                      data-testid="auth-bootstrap-locked-sandbox-btn"
+                      disabled={isBusy}
+                      onClick={() => void handleSandboxStart("teacher")}
+                    >
+                      <Sparkles className="size-3.5 text-marker" />
+                      <span>{t.staffOnboarding.bootstrapLockedSandboxBtn}</span>
+                    </Button>
+                  ) : null}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="min-h-9 px-2 text-xs font-medium text-ink-you sm:min-h-0 sm:h-7"
+                    data-testid="auth-bootstrap-admin-hint-toggle"
+                    aria-expanded={showBootstrapAdminHint}
+                    onClick={() => setShowBootstrapAdminHint((prev) => !prev)}
+                  >
+                    <span>{t.staffOnboarding.bootstrapAdminHintToggle}</span>
+                    {showBootstrapAdminHint ? (
+                      <ChevronUp className="size-3.5" />
+                    ) : (
+                      <ChevronDown className="size-3.5" />
+                    )}
+                  </Button>
+                </div>
+              </div>
+              {showBootstrapAdminHint ? (
+                <p
+                  data-testid="auth-bootstrap-admin-hint-detail"
+                  className="rounded-sm border border-line-soft bg-paper-shade/60 px-3 py-2 text-xs leading-relaxed text-ink-muted"
+                >
+                  {t.staffOnboarding.bootstrapLockedDesc}
+                </p>
+              ) : null}
+            </section>
+          )
+        ) : null}
+
         {/* Main Spread: Balanced 6:6 on Desktop; Auth Card + Single Role Bar First on Mobile */}
-        <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12 lg:gap-7">
+        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12 lg:gap-6">
           {/* Primary Column: Auth Card + Unified Single Role Experience Bar */}
           <section
-            className="order-first flex flex-col gap-4 lg:order-2 lg:col-span-6"
-            aria-label="登录与注册"
+            className="order-first flex flex-col gap-3 lg:order-2 lg:col-span-6"
+            aria-label={tn("sectionAuthAria", "登录与注册")}
           >
             <Paper
               stock="paper"
               tape="top"
               seed="auth-form-paper"
-              className="w-full p-5 sm:p-6"
+              className="w-full p-4 sm:p-5"
             >
-              <div className="mb-4 flex items-center justify-between gap-2">
+              <div className="mb-3 flex items-center justify-between gap-2">
                 <div>
-                  <h1 className="font-hand text-2xl font-bold text-ink">欢迎回到书桌</h1>
-                  <p className="text-sm text-ink-muted">使用正式账号登录，或创建新的学习档案</p>
+                  <h1 className="font-hand text-xl font-bold text-ink sm:text-2xl">
+                    {tn("welcomeTitle", "欢迎回到书桌")}
+                  </h1>
+                  <p className="text-xs text-ink-muted sm:text-sm">
+                    {tn("welcomeSubtitle", "使用正式账号登录，或创建新的学习档案")}
+                  </p>
                 </div>
                 <Stamp
                   text={locale === "en" ? "WELCOME" : "欢迎"}
                   shape="round"
                   ink="red"
-                  size={56}
+                  size={52}
                   tilt={6}
                   seed="auth-checkin"
                 />
               </div>
 
               {initialNotice ? (
-                <Alert className="mb-4">
-                  <AlertTitle>提示</AlertTitle>
+                <Alert className="mb-3">
+                  <AlertTitle>{tn("noticeTitle", "提示")}</AlertTitle>
                   <AlertDescription>{initialNotice}</AlertDescription>
                 </Alert>
               ) : null}
 
               {errorMsg && panelMode === "standard" ? (
-                <Alert variant="destructive" className="mb-4" data-testid="auth-error-alert">
-                  <AlertTitle>操作未完成</AlertTitle>
+                <Alert variant="destructive" className="mb-3" data-testid="auth-error-alert">
+                  <AlertTitle>{tn("errorTitle", "操作未完成")}</AlertTitle>
                   <AlertDescription>{errorMsg}</AlertDescription>
                 </Alert>
-              ) : null}
-
-              {onboardingStatus && !onboardingStatus.initialized && panelMode === "standard" ? (
-                canBootstrapSchool ? (
-                  <Alert
-                    className="mb-4 border-amber-500/40 bg-amber-50/70 dark:bg-amber-950/30"
-                    data-testid="auth-school-bootstrap-banner"
-                  >
-                    <Building2 className="size-4" />
-                    <AlertTitle>{t.staffOnboarding.bootstrapBannerTitle}</AlertTitle>
-                    <AlertDescription className="space-y-2.5">
-                      <p>{t.staffOnboarding.bootstrapBannerDesc}</p>
-                      <Button
-                        type="button"
-                        size="sm"
-                        data-testid="auth-open-bootstrap-btn"
-                        onClick={() => {
-                          setErrorMsg(null);
-                          setErrorCode(null);
-                          setPanelMode("bootstrap");
-                        }}
-                      >
-                        <Building2 className="size-3.5" />
-                        <span>{t.staffOnboarding.bootstrapOpenBtn}</span>
-                      </Button>
-                    </AlertDescription>
-                  </Alert>
-                ) : (
-                  <Alert
-                    className="mb-4 border-line bg-paper-soft/70"
-                    data-testid="auth-school-bootstrap-locked-banner"
-                  >
-                    <ShieldAlert className="size-4" />
-                    <AlertTitle>{t.staffOnboarding.bootstrapLockedTitle}</AlertTitle>
-                    <AlertDescription className="space-y-2.5">
-                      <p className="text-xs leading-relaxed text-ink-soft">
-                        {t.staffOnboarding.bootstrapLockedSummary}
-                      </p>
-                      <div className="flex flex-wrap items-center gap-2">
-                        {sandboxTourEnabled ? (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            className="min-h-9 text-xs sm:min-h-0 sm:h-7"
-                            data-testid="auth-bootstrap-locked-sandbox-btn"
-                            disabled={isBusy}
-                            onClick={() => void handleSandboxStart("teacher")}
-                          >
-                            <Sparkles className="size-3.5 text-marker" />
-                            <span>{t.staffOnboarding.bootstrapLockedSandboxBtn}</span>
-                          </Button>
-                        ) : null}
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="min-h-9 px-2 text-xs font-medium text-ink-you sm:min-h-0 sm:h-7"
-                          data-testid="auth-bootstrap-admin-hint-toggle"
-                          aria-expanded={showBootstrapAdminHint}
-                          onClick={() => setShowBootstrapAdminHint((prev) => !prev)}
-                        >
-                          <span>{t.staffOnboarding.bootstrapAdminHintToggle}</span>
-                          {showBootstrapAdminHint ? (
-                            <ChevronUp className="size-3.5" />
-                          ) : (
-                            <ChevronDown className="size-3.5" />
-                          )}
-                        </Button>
-                      </div>
-                      {showBootstrapAdminHint ? (
-                        <p
-                          data-testid="auth-bootstrap-admin-hint-detail"
-                          className="rounded-sm border border-line-soft bg-paper px-3 py-2 text-xs leading-relaxed text-ink-muted"
-                        >
-                          {t.staffOnboarding.bootstrapLockedDesc}
-                        </p>
-                      ) : null}
-                    </AlertDescription>
-                  </Alert>
-                )
               ) : null}
 
               {panelMode === "activate" ? (
@@ -715,19 +750,19 @@ export function AuthScreen({
                     setErrorCode(null);
                   }}
                 >
-                  <TabsList className="mb-4 grid w-full grid-cols-2 overflow-x-visible">
+                  <TabsList className="mb-3 grid w-full grid-cols-2 overflow-x-visible">
                     <TabsTrigger value="login" className="min-w-0 flex-1" data-testid="auth-tab-login">
                       <LogIn className="size-4" />
-                      <span>账号登录</span>
+                      <span>{tn("tabLogin", "账号登录")}</span>
                     </TabsTrigger>
                     <TabsTrigger value="register" className="min-w-0 flex-1" data-testid="auth-tab-register">
                       <UserPlus className="size-4" />
-                      <span>新用户注册</span>
+                      <span>{tn("tabRegister", "新用户注册")}</span>
                     </TabsTrigger>
                   </TabsList>
 
                   <TabsContent value="login">
-                    <form className="flex flex-col gap-3.5" onSubmit={(e) => void handleLoginSubmit(e)}>
+                    <form className="flex flex-col gap-3" onSubmit={(e) => void handleLoginSubmit(e)}>
                       <div className="flex flex-col gap-1.5">
                         <Label htmlFor="auth-login-email">{t.auth.identifierAllLabel}</Label>
                         <Input
@@ -763,7 +798,7 @@ export function AuthScreen({
                                   setShowOptionalClassCode(false);
                                 }}
                               >
-                                收起
+                                {tn("collapseBtn", "收起")}
                               </Button>
                             ) : null}
                           </div>
@@ -785,7 +820,7 @@ export function AuthScreen({
                         </div>
                       ) : (
                         <div className="flex items-center justify-between gap-2 text-xs text-ink-muted">
-                          <span>支持邮箱、手机号、学号或「学校码:学号」</span>
+                          <span>{tn("identifierFormatsHint", "支持邮箱、手机号、学号或「学校码:学号」")}</span>
                           <Button
                             type="button"
                             variant="link"
@@ -794,14 +829,14 @@ export function AuthScreen({
                             data-testid="auth-toggle-optional-class-code"
                             onClick={() => setShowOptionalClassCode(true)}
                           >
-                            填写班级码
+                            {tn("enterClassCodeBtn", "填写班级码")}
                           </Button>
                         </div>
                       )}
 
                       <div className="flex flex-col gap-1.5">
                         <div className="flex items-center justify-between gap-2">
-                          <Label htmlFor="auth-login-password">密码</Label>
+                          <Label htmlFor="auth-login-password">{tn("passwordLabel", "密码")}</Label>
                           <Button
                             type="button"
                             variant="link"
@@ -825,7 +860,7 @@ export function AuthScreen({
                           type="password"
                           autoComplete="current-password"
                           data-testid="auth-login-password-input"
-                          placeholder="请输入登录密码"
+                          placeholder={tn("passwordPlaceholder", "请输入登录密码")}
                           value={password}
                           onChange={(e) => setPassword(e.target.value)}
                           disabled={isBusy}
@@ -840,7 +875,11 @@ export function AuthScreen({
                         disabled={isBusy}
                       >
                         <LogIn className="size-4" />
-                        <span>{busyKey === "login" ? "正在打开工作台..." : "登录工作台"}</span>
+                        <span>
+                          {busyKey === "login"
+                            ? tn("loginSubmittingBtn", "正在打开工作台...")
+                            : tn("loginSubmitBtn", "登录工作台")}
+                        </span>
                       </Button>
                     </form>
 
@@ -849,7 +888,7 @@ export function AuthScreen({
                         <div className="relative flex items-center justify-center">
                           <Separator className="w-full" />
                           <span className="absolute bg-paper px-2.5 text-xs text-ink-muted">
-                            或使用校园 / 社交账号免登
+                            {tn("oauthDivider", "或使用校园 / 社交账号免登")}
                           </span>
                         </div>
                         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -873,8 +912,9 @@ export function AuthScreen({
                               <KeyRound className="size-3.5" />
                               <span>
                                 {busyKey === `oauth-${provider.id}`
-                                  ? "正在跳转..."
-                                  : provider.displayName || `${getOAuthProviderDisplayName(provider.id)} 登录`}
+                                  ? tn("oauthRedirecting", "正在跳转...")
+                                  : provider.displayName ||
+                                    `${getOAuthProviderDisplayName(provider.id)} ${tn("oauthLoginSuffix", "登录")}`}
                               </span>
                             </Button>
                           ))}
@@ -883,8 +923,8 @@ export function AuthScreen({
                     ) : null}
 
                     {/* Secondary Footer Action: First-Time Student Card Claim */}
-                    <div className="mt-4 flex items-center justify-between gap-2 border-t border-dashed border-ink/15 pt-3 text-xs text-ink-muted">
-                      <span>持有班主任发放的纸质账号卡？</span>
+                    <div className="mt-3 flex items-center justify-between gap-2 border-t border-dashed border-ink/15 pt-2.5 text-xs text-ink-muted">
+                      <span>{tn("studentCardPrompt", "持有班主任发放的纸质账号卡？")}</span>
                       <Button
                         type="button"
                         variant="link"
@@ -905,17 +945,20 @@ export function AuthScreen({
                   </TabsContent>
 
                   <TabsContent value="register">
-                    <form className="flex flex-col gap-3.5" onSubmit={(e) => void handleRegisterSubmit(e)}>
+                    <form className="flex flex-col gap-3" onSubmit={(e) => void handleRegisterSubmit(e)}>
                       {pendingParentLinkCode ? (
                         <Alert data-testid="auth-parent-link-lock-banner">
                           <Link2 className="size-4" />
-                          <AlertTitle>已识别家长直达绑定码：{pendingParentLinkCode}</AlertTitle>
+                          <AlertTitle>
+                            {tn("parentLinkLockTitlePrefix", "已识别家长直达绑定码：")}
+                            {pendingParentLinkCode}
+                          </AlertTitle>
                           <AlertDescription className="space-y-2">
-                            <p>系统已自动锁定家长注册身份，完成注册后将自动关联孩子档案。</p>
+                            <p>{tn("parentLinkLockDesc", "系统已自动锁定家长注册身份，完成注册后将自动关联孩子档案。")}</p>
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div className="flex items-center gap-2">
                                 <Label htmlFor="auth-parent-link-rel" className="text-xs">
-                                  与孩子关系
+                                  {tn("relationshipLabel", "与孩子关系")}
                                 </Label>
                                 <select
                                   id="auth-parent-link-rel"
@@ -929,9 +972,9 @@ export function AuthScreen({
                                   }
                                   disabled={isBusy}
                                 >
-                                  <option value="mother">妈妈</option>
-                                  <option value="father">爸爸</option>
-                                  <option value="guardian">监护人</option>
+                                  <option value="mother">{tn("relMother", "妈妈")}</option>
+                                  <option value="father">{tn("relFather", "爸爸")}</option>
+                                  <option value="guardian">{tn("relGuardian", "监护人")}</option>
                                 </select>
                               </div>
                               <Button
@@ -945,7 +988,7 @@ export function AuthScreen({
                                   setPendingParentLinkCode(null);
                                 }}
                               >
-                                清除绑定码
+                                {tn("clearLinkCodeBtn", "清除绑定码")}
                               </Button>
                             </div>
                           </AlertDescription>
@@ -953,7 +996,7 @@ export function AuthScreen({
                       ) : null}
 
                       <div className="flex flex-col gap-1.5">
-                        <Label>选择身份</Label>
+                        <Label>{tn("chooseRoleLabel", "选择身份")}</Label>
                         <div className="grid grid-cols-2 gap-2">
                           <Button
                             type="button"
@@ -962,7 +1005,7 @@ export function AuthScreen({
                             disabled={isBusy || Boolean(pendingParentLinkCode)}
                           >
                             <BookOpen className="size-4" />
-                            <span>我是学生</span>
+                            <span>{tn("roleStudentBtn", "我是学生")}</span>
                           </Button>
                           <Button
                             type="button"
@@ -971,17 +1014,17 @@ export function AuthScreen({
                             disabled={isBusy}
                           >
                             <HeartHandshake className="size-4" />
-                            <span>我是家长</span>
+                            <span>{tn("roleParentBtn", "我是家长")}</span>
                           </Button>
                         </div>
                       </div>
 
                       <div className="flex flex-col gap-1.5">
-                        <Label htmlFor="auth-reg-name">姓名</Label>
+                        <Label htmlFor="auth-reg-name">{tn("nameLabel", "姓名")}</Label>
                         <Input
                           id="auth-reg-name"
                           type="text"
-                          placeholder="请输入真实姓名"
+                          placeholder={tn("namePlaceholder", "请输入真实姓名")}
                           value={displayName}
                           onChange={(e) => setDisplayName(e.target.value)}
                           disabled={isBusy}
@@ -990,7 +1033,7 @@ export function AuthScreen({
                       </div>
 
                       <div className="flex flex-col gap-1.5">
-                        <Label htmlFor="auth-reg-email">电子邮箱</Label>
+                        <Label htmlFor="auth-reg-email">{tn("emailLabel", "电子邮箱")}</Label>
                         <Input
                           id="auth-reg-email"
                           type="email"
@@ -1004,12 +1047,12 @@ export function AuthScreen({
                       </div>
 
                       <div className="flex flex-col gap-1.5">
-                        <Label htmlFor="auth-reg-password">设置密码（至少 8 位）</Label>
+                        <Label htmlFor="auth-reg-password">{tn("setPasswordLabel", "设置密码（至少 8 位）")}</Label>
                         <Input
                           id="auth-reg-password"
                           type="password"
                           autoComplete="new-password"
-                          placeholder="请设置登录密码（至少 8 位）"
+                          placeholder={tn("setPasswordPlaceholder", "请设置登录密码（至少 8 位）")}
                           value={registerPassword}
                           onChange={(e) => setRegisterPassword(e.target.value)}
                           disabled={isBusy}
@@ -1020,7 +1063,11 @@ export function AuthScreen({
 
                       <Button type="submit" className="mt-1 w-full" disabled={isBusy}>
                         <UserPlus className="size-4" />
-                        <span>{busyKey === "register" ? "正在创建档案..." : "创建并进入工作台"}</span>
+                        <span>
+                          {busyKey === "register"
+                            ? tn("registerSubmittingBtn", "正在创建档案...")
+                            : tn("registerSubmitBtn", "创建并进入工作台")}
+                        </span>
                       </Button>
                       <p className="text-xs text-ink-muted" data-testid="teacher-admin-provision-notice">
                         {t.auth.teacherAccountAdminOnlyHint}
@@ -1044,21 +1091,21 @@ export function AuthScreen({
           {/* Secondary Column: Compact Looseleaf Notebook Highlights (collapsible on mobile) */}
           <section
             className="order-last flex flex-col gap-3 lg:order-1 lg:col-span-6"
-            aria-label="产品亮点与三端活页"
+            aria-label={tn("highlightsAria", "产品亮点与三端活页")}
           >
             <div className="lg:hidden">
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                className="min-h-10 w-full justify-between sm:min-h-0"
+                className="min-h-10 w-full justify-between bg-paper sm:min-h-0"
                 data-testid="auth-mobile-highlights-toggle"
                 aria-expanded={showMobileHighlights}
                 onClick={() => setShowMobileHighlights((prev) => !prev)}
               >
                 <span className="inline-flex items-center gap-1.5 text-sm font-medium text-ink">
                   <Sparkles className="size-4 text-marker" />
-                  <span>了解三端活页工作台（教师 · 学生 · 家长）</span>
+                  <span>{tn("mobileHighlightsToggle", "了解三端活页工作台（教师 · 学生 · 家长）")}</span>
                 </span>
                 {showMobileHighlights ? (
                   <ChevronUp className="size-4 text-ink-muted" />
@@ -1081,11 +1128,11 @@ export function AuthScreen({
                   <div className="flex flex-wrap items-start justify-between gap-2.5">
                     <div className="space-y-1.5">
                       <NotebookTitle className="text-xl sm:text-2xl">
-                        把教研、自习与家校陪伴，摊开在{" "}
-                        <Highlight tone="yellow">同一张书桌上</Highlight>
+                        {tn("heroTitlePrefix", "把教研、自习与家校陪伴，摊开在")}{" "}
+                        <Highlight tone="yellow">{tn("heroTitleHighlight", "同一张书桌上")}</Highlight>
                       </NotebookTitle>
                       <p className="max-w-lg text-sm leading-relaxed text-ink-soft">
-                        远离冰冷繁杂的后台报表。每一页教案、每一张作业纸、每一封家长周报，都以真实纸张与手绘墨线的温度呈现。
+                        {tn("heroSubtitle", "远离冰冷繁杂的后台报表。每一页教案、每一张作业纸、每一封家长周报，都以真实纸张与手绘墨线的温度呈现。")}
                       </p>
                     </div>
                     <Doodle name="sparkle" size={34} accent="hi" seed="auth-hero-doodle" />
@@ -1095,16 +1142,16 @@ export function AuthScreen({
                     <BubbleContent className="text-sm">
                       <span className="inline-flex items-center gap-1.5 font-bold text-ink">
                         <Sparkles className="size-4 text-marker" />
-                        全局个人 AI 助手（⌘J）：
+                        {tn("heroAiTitle", "全局个人 AI 助手（⌘J）：")}
                       </span>{" "}
-                      随时在当前活页展开全局个人助手，自动感知上下文，提供备课灵感、苏格拉底追问与成长解读。
+                      {tn("heroAiDesc", "随时在当前活页展开全局个人助手，自动感知上下文，提供备课灵感、苏格拉底追问与成长解读。")}
                     </BubbleContent>
                   </Bubble>
 
                   <Separator />
 
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                    {ROLE_HIGHLIGHTS.map((item) => (
+                    {roleHighlights.map((item) => (
                       <StickyNote
                         key={item.role}
                         color={item.color}

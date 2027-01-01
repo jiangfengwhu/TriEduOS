@@ -20,9 +20,11 @@ import {
 import { AdminObservabilityWorkbench } from "./AdminObservabilityWorkbench";
 
 function PlatformOpsSubViewCanvas({
+  hasBoundSchool,
   guardWrite,
   onOpenErrorsTotalChange,
 }: {
+  hasBoundSchool: boolean;
   guardWrite: (actionLabel: string) => boolean;
   onOpenErrorsTotalChange: (total: number) => void;
 }) {
@@ -38,6 +40,7 @@ function PlatformOpsSubViewCanvas({
       />
       <div className={hasActiveSubView ? "hidden" : "contents"}>
         <AdminObservabilityWorkbench
+          hasBoundSchool={hasBoundSchool}
           guardWrite={guardWrite}
           onOpenErrorsTotalChange={onOpenErrorsTotalChange}
         />
@@ -210,6 +213,7 @@ export function PlatformObservabilityPage({ onBackToWorkspace }: PlatformObserva
                 activeTabLabel="平台内部运维台"
               >
                 <PlatformOpsSubViewCanvas
+                  hasBoundSchool={Boolean(user.schoolId?.trim())}
                   guardWrite={guardWrite}
                   onOpenErrorsTotalChange={setOpenErrorsTotal}
                 />

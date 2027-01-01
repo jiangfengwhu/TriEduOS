@@ -12,10 +12,13 @@ import {
   BookOpenCheck,
   BookmarkPlus,
   ChevronDown,
+  ChevronUp,
   Copy,
   Eye,
   FileUp,
   FolderOpen,
+  Globe,
+  Library,
   Plus,
   RotateCcw,
   Search,
@@ -33,6 +36,7 @@ import type {
   ClassStudyGroup,
   GradeReleasePolicy,
   LessonPlanToAssignmentDraft,
+  OerQuestionItem,
   RubricTemplateItem,
   SchoolClassSummary,
   SchoolQuestionItem,
@@ -42,7 +46,9 @@ import type {
 import {
   buildStorageDownloadUrl,
   cloneAssignment,
+  collectQuestionsFromAssignmentApi,
   createClassAssignment,
+  fetchOerQuestionsApi,
   fetchTextbookDetail,
   fetchTextbooks,
   generateAssignmentAI,
@@ -62,11 +68,16 @@ import { WorkspacePageView } from "@/features/shell/WorkspaceRouteContext";
 import {
   convertAssignmentQuestionsToDrafts,
   convertDraftsToAssignmentQuestions,
+  convertOerQuestionsToAssignmentQuestions,
   convertSchoolQuestionsToAssignmentQuestions,
   formatAssignmentQuestionTypeLabel,
+  formatOerSubjectLabel,
   formatQuestionsToAssignmentDescription,
   formatTextbookChapterOptionLabel,
+  getDefaultPointsForOerDifficulty,
+  inferOerQuestionType,
   mergeUniqueKnowledgePoints,
+  normalizeSubjectCodeForOer,
   parseExamQuestionsDraft,
   parseRubricDraft,
   QUESTION_TYPE_LABELS,
@@ -133,6 +144,7 @@ import {
   type AssignmentTargetMode,
   type TeacherAssignmentDraftData,
 } from "./teacherAssignmentHelpers";
+import { useI18nNamespace } from "@/i18n/context";
 
 const LazyRubricTemplatePickerPopover = lazy(() =>
   import("./RubricTemplateManagerSheet").then((m) => ({
@@ -177,6 +189,7 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
   rubricTemplatesRefreshNonce = 0,
   onRubricTemplateSaved,
 }: AssignmentEditorDrawerProps) {
+  const { tn } = useI18nNamespace("teacher");
   const [editingAsg, setEditingAsg] = useState<AssignmentItem | null>(null);
   const [drawerSlot, setDrawerSlot] = useState<AssignmentDrawerSlot>("none");
   const [rubricExpanded, setRubricExpanded] = useState(false);
@@ -245,11 +258,22 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
   const [textbooks, setTextbooks] = useState<TextbookSummary[]>([]);
   const [textbookChapters, setTextbookChapters] = useState<TextbookChapterNode[]>([]);
 
-  // Built-in Question Bank slot state
+  // Built-in Question Bank slot state (School Bank + OER Public Bank)
   const [bankQuestions, setBankQuestions] = useState<SchoolQuestionItem[]>([]);
+  const [oerBankQuestions, setOerBankQuestions] = useState<OerQuestionItem[]>([]);
+  const [bankSourceFilter, setBankSourceFilter] = useState<"all" | "school" | "oer">("all");
+  const [bankSubjectFilter, setBankSubjectFilter] = useState<string>("class");
+  const [bankDifficultyFilter, setBankDifficultyFilter] = useState<string>("all");
+  const [bankQuestionTypeFilter, setBankQuestionTypeFilter] = useState<string>("all");
+  const [bankKnowledgeFilter, setBankKnowledgeFilter] = useState<string>("all");
   const [bankSearchQuery, setBankSearchQuery] = useState("");
   const [selectedBankIds, setSelectedBankIds] = useState<string[]>([]);
+  const [expandedBankKeys, setExpandedBankKeys] = useState<Record<string, boolean>>({});
+  const [syncSelectedOerToSchoolBank, setSyncSelectedOerToSchoolBank] = useState(true);
+  const [fillingBankQuestions, setFillingBankQuestions] = useState(false);
   const [loadingBank, setLoadingBank] = useState(false);
+  const [oerLoadWarning, setOerLoadWarning] = useState<string | null>(null);
+  const bankAbortRef = useRef<AbortController | null>(null);
 
   // Built-in AI Exam Parse & Structured Split slot state
   const [examFile, setExamFile] = useState<File | null>(null);
@@ -287,21 +311,70 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
   );
 
   const loadBankQuestions = useCallback(async () => {
+    bankAbortRef.current?.abort();
+    const controller = new AbortController();
+    bankAbortRef.current = controller;
     setLoadingBank(true);
+    setOerLoadWarning(null);
+
+    const effectiveSubject =
+      bankSubjectFilter === "all"
+        ? undefined
+        : bankSubjectFilter === "class"
+          ? activeClass?.subject || undefined
+          : bankSubjectFilter;
+    const oerSubjectCode = effectiveSubject
+      ? normalizeSubjectCodeForOer(effectiveSubject) || undefined
+      : undefined;
+    const effectiveDifficulty =
+      bankDifficultyFilter !== "all" ? bankDifficultyFilter : undefined;
+
     try {
-      const res = await listSchoolQuestionsApi({ subject: activeClass?.subject });
-      setBankQuestions(res.questions ?? []);
-    } catch {
-      setBankQuestions([]);
+      const [schoolRes, oerRes] = await Promise.allSettled([
+        listSchoolQuestionsApi(
+          {
+            subject: effectiveSubject,
+            difficulty: effectiveDifficulty,
+          },
+          controller.signal,
+        ),
+        fetchOerQuestionsApi(
+          {
+            subjectCode: oerSubjectCode,
+            difficulty: effectiveDifficulty,
+          },
+          controller.signal,
+        ),
+      ]);
+
+      if (controller.signal.aborted) return;
+
+      if (schoolRes.status === "fulfilled") {
+        setBankQuestions(schoolRes.value.questions ?? []);
+      } else {
+        setBankQuestions([]);
+      }
+
+      if (oerRes.status === "fulfilled") {
+        setOerBankQuestions(oerRes.value.questions ?? []);
+      } else {
+        setOerBankQuestions([]);
+        setOerLoadWarning("OER 公共题库暂不可用，当前仅展示校本题库。");
+      }
     } finally {
-      setLoadingBank(false);
+      if (!controller.signal.aborted) {
+        setLoadingBank(false);
+      }
     }
-  }, [activeClass?.subject]);
+  }, [activeClass?.subject, bankDifficultyFilter, bankSubjectFilter]);
 
   useEffect(() => {
-    if (bankRefreshNonce > 0 && editorOpen && drawerSlot === "bank") {
+    if (editorOpen && drawerSlot === "bank") {
       void loadBankQuestions();
     }
+    return () => {
+      bankAbortRef.current?.abort();
+    };
   }, [bankRefreshNonce, drawerSlot, editorOpen, loadBankQuestions]);
 
   const assignmentDraftData = useMemo<TeacherAssignmentDraftData>(
@@ -732,9 +805,6 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
 
   const handleSwitchDrawerSlot = (nextSlot: AssignmentDrawerSlot) => {
     setDrawerSlot(nextSlot);
-    if (nextSlot === "bank" && bankQuestions.length === 0 && !loadingBank) {
-      void loadBankQuestions();
-    }
     if (nextSlot === "reuse") {
       if (!reusePinnedAssignment && reuseTargetClassIds.length === 0 && activeClass?.id) {
         setReuseTargetClassIds([activeClass.id]);
@@ -747,16 +817,118 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
     }
   };
 
+  const unifiedBankQuestions = useMemo(() => {
+    const schoolItems = bankQuestions.map((item) => ({
+      key: `school:${item.id}`,
+      source: "school" as const,
+      id: item.id,
+      stem: item.stem,
+      subjectLabel: formatOerSubjectLabel(item.subject),
+      subjectCode: normalizeSubjectCodeForOer(item.subject),
+      difficulty: (item.difficulty || "medium").toLowerCase(),
+      questionType: item.questionType,
+      points: Math.max(1, Math.round(Number(item.defaultPoints) || 5)),
+      options: Array.isArray(item.options) ? item.options : [],
+      answerKey: item.answerKey ?? "",
+      explanation: item.explanation ?? "",
+      knowledgePoints: Array.isArray(item.knowledgePoints) ? item.knowledgePoints : [],
+      sourceName: "校本题库",
+      contentLicense: "",
+      raw: item,
+    }));
+
+    const oerItems = oerBankQuestions.map((item) => ({
+      key: `oer:${item.id}`,
+      source: "oer" as const,
+      id: item.id,
+      stem: item.questionText,
+      subjectLabel: formatOerSubjectLabel(item.subjectCode),
+      subjectCode: normalizeSubjectCodeForOer(item.subjectCode),
+      difficulty: (item.difficulty || "medium").toLowerCase(),
+      questionType: inferOerQuestionType(item),
+      points: getDefaultPointsForOerDifficulty(item.difficulty),
+      options: Array.isArray(item.options) ? item.options : [],
+      answerKey: item.answerKey ?? "",
+      explanation: item.explanation ?? "",
+      knowledgePoints: Array.isArray(item.knowledgePointRoutes) ? item.knowledgePointRoutes : [],
+      sourceName: item.sourceName || "OER 公共题库",
+      contentLicense: item.contentLicense || "CC-BY",
+      raw: item,
+    }));
+
+    return [...schoolItems, ...oerItems];
+  }, [bankQuestions, oerBankQuestions]);
+
+  const bankKnowledgeOptions = useMemo(() => {
+    const tags = new Set<string>();
+    for (const ch of textbookChapters) {
+      const title = (ch.titleZh ?? "").trim();
+      if (title) tags.add(title);
+      if (Array.isArray(ch.keyPoints)) {
+        for (const kp of ch.keyPoints) {
+          const clean = (kp ?? "").trim();
+          if (clean) tags.add(clean);
+        }
+      }
+    }
+    for (const item of unifiedBankQuestions) {
+      for (const kp of item.knowledgePoints) {
+        const clean = (kp ?? "").trim();
+        if (clean) tags.add(clean);
+      }
+    }
+    return Array.from(tags).slice(0, 40);
+  }, [textbookChapters, unifiedBankQuestions]);
+
   const filteredBankQuestions = useMemo(() => {
     const q = bankSearchQuery.trim().toLowerCase();
-    if (!q) return bankQuestions;
-    return bankQuestions.filter(
-      (item) =>
+    return unifiedBankQuestions.filter((item) => {
+      if (bankSourceFilter !== "all" && item.source !== bankSourceFilter) {
+        return false;
+      }
+      if (bankDifficultyFilter !== "all" && item.difficulty !== bankDifficultyFilter) {
+        return false;
+      }
+      if (bankQuestionTypeFilter !== "all" && item.questionType !== bankQuestionTypeFilter) {
+        return false;
+      }
+      if (bankKnowledgeFilter !== "all") {
+        const target = bankKnowledgeFilter.toLowerCase();
+        const matchesKp =
+          item.knowledgePoints.some((kp) => kp.toLowerCase().includes(target)) ||
+          item.stem.toLowerCase().includes(target);
+        if (!matchesKp) return false;
+      }
+      if (!q) return true;
+      return (
         item.stem.toLowerCase().includes(q) ||
-        item.subject.toLowerCase().includes(q) ||
-        item.questionType.toLowerCase().includes(q),
-    );
-  }, [bankQuestions, bankSearchQuery]);
+        item.subjectLabel.toLowerCase().includes(q) ||
+        item.questionType.toLowerCase().includes(q) ||
+        item.sourceName.toLowerCase().includes(q) ||
+        item.contentLicense.toLowerCase().includes(q) ||
+        item.knowledgePoints.some((kp) => kp.toLowerCase().includes(q))
+      );
+    });
+  }, [
+    bankDifficultyFilter,
+    bankKnowledgeFilter,
+    bankQuestionTypeFilter,
+    bankSearchQuery,
+    bankSourceFilter,
+    unifiedBankQuestions,
+  ]);
+
+  const selectedBankSummary = useMemo(() => {
+    const selectedSet = new Set(selectedBankIds);
+    let schoolCount = 0;
+    let oerCount = 0;
+    for (const item of unifiedBankQuestions) {
+      if (!selectedSet.has(item.key)) continue;
+      if (item.source === "school") schoolCount += 1;
+      else oerCount += 1;
+    }
+    return { schoolCount, oerCount, total: schoolCount + oerCount };
+  }, [selectedBankIds, unifiedBankQuestions]);
 
   const rubricTotalPoints = useMemo(
     () => formRubric.reduce((sum, item) => sum + (Number(item.maxPoints) || 0), 0),
@@ -855,30 +1027,92 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
     }
   };
 
-  const handleFillQuestionsFromBank = () => {
-    if (selectedBankIds.length === 0) return;
-    const pickedItems = bankQuestions.filter((q) => selectedBankIds.includes(q.id));
-    if (pickedItems.length === 0) return;
-    const pickedText = pickedItems
-      .map((q, i) => `${i + 1}. ${q.stem}（${q.defaultPoints}分）`)
+  const handleFillQuestionsFromBank = async () => {
+    if (selectedBankIds.length === 0 || fillingBankQuestions) return;
+    const selectedSet = new Set(selectedBankIds);
+    const pickedUnified = unifiedBankQuestions.filter((q) => selectedSet.has(q.key));
+    if (pickedUnified.length === 0) return;
+
+    const pickedSchool: SchoolQuestionItem[] = [];
+    const pickedOer: OerQuestionItem[] = [];
+    for (const item of pickedUnified) {
+      if (item.source === "school") {
+        pickedSchool.push(item.raw);
+      } else {
+        pickedOer.push(item.raw);
+      }
+    }
+
+    const pickedText = pickedUnified
+      .map((q, i) => {
+        const sourceTag =
+          q.source === "oer"
+            ? ` [OER · ${q.sourceName}${q.contentLicense ? ` / ${q.contentLicense}` : ""}]`
+            : "";
+        return `${i + 1}. ${q.stem}${sourceTag}（${q.points}分）`;
+      })
       .join("\n");
     setFormDesc((prev) => (prev ? `${prev}\n${pickedText}` : pickedText));
 
-    const { questions: convertedQuestions, knowledgePoints: importedKps } =
-      convertSchoolQuestionsToAssignmentQuestions(
-        pickedItems,
-        structuredQuestions.map((q) => q.id),
-      );
-    if (convertedQuestions.length > 0) {
-      setStructuredQuestions((prev) => [...prev, ...convertedQuestions]);
+    const existingIds = structuredQuestions.map((q) => q.id);
+    const schoolConverted = convertSchoolQuestionsToAssignmentQuestions(pickedSchool, existingIds);
+    const oerConverted = convertOerQuestionsToAssignmentQuestions(pickedOer, [
+      ...existingIds,
+      ...schoolConverted.questions.map((q) => q.id),
+    ]);
+
+    const mergedQuestions = [...schoolConverted.questions, ...oerConverted.questions];
+    const mergedKps = mergeUniqueKnowledgePoints(
+      schoolConverted.knowledgePoints,
+      oerConverted.knowledgePoints,
+    );
+
+    if (mergedQuestions.length > 0) {
+      setStructuredQuestions((prev) => [...prev, ...mergedQuestions]);
       setStructuredQuestionsExpanded(true);
     }
-    if (importedKps.length > 0) {
-      setDraftKnowledgePoints((prev) => mergeUniqueKnowledgePoints(prev, importedKps));
+    if (mergedKps.length > 0) {
+      setDraftKnowledgePoints((prev) => mergeUniqueKnowledgePoints(prev, mergedKps));
     }
 
+    let syncedOerCount = 0;
+    if (syncSelectedOerToSchoolBank && pickedOer.length > 0 && oerConverted.questions.length > 0) {
+      if (guardWrite("沉淀 OER 题目至校本题库")) {
+        setFillingBankQuestions(true);
+        try {
+          const collected = await collectQuestionsFromAssignmentApi({
+            assignmentId: editingAsg?.id,
+            subjectCode:
+              activeClass?.subject ||
+              formatOerSubjectLabel(pickedOer[0]?.subjectCode) ||
+              undefined,
+            difficulty:
+              bankDifficultyFilter !== "all"
+                ? bankDifficultyFilter
+                : pickedOer[0]?.difficulty || "medium",
+            gradeLevel: activeClass?.gradeLevel ?? null,
+            knowledgePoints: oerConverted.knowledgePoints,
+            questions: oerConverted.questions,
+          });
+          syncedOerCount = collected.count || oerConverted.questions.length;
+          void loadBankQuestions();
+        } catch (err) {
+          toast.warning(
+            err instanceof Error
+              ? `题目已回填至作业，但沉淀 OER 题目至校本题库失败：${err.message}`
+              : "题目已回填至作业，但沉淀 OER 题目至校本题库失败",
+          );
+        } finally {
+          setFillingBankQuestions(false);
+        }
+      }
+    }
+
+    const detailParts: string[] = [];
+    if (mergedKps.length > 0) detailParts.push(`含 ${mergedKps.length} 个知识点`);
+    if (syncedOerCount > 0) detailParts.push(`已同步沉淀 ${syncedOerCount} 道 OER 题目至校本题库`);
     toast.success(
-      `已将 ${pickedItems.length} 道结构化题目回填至作业${importedKps.length > 0 ? `（含 ${importedKps.length} 个知识点）` : ""}`,
+      `已将 ${pickedUnified.length} 道结构化题目回填至作业${detailParts.length > 0 ? `（${detailParts.join("，")}）` : ""}`,
     );
     setSelectedBankIds([]);
   };
@@ -1089,13 +1323,18 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
             >
               <div className="min-w-0 flex-1 space-y-0.5">
                 <p className="font-hand text-sm font-bold text-ink">
-                  检测到当前班级未提交的本地草稿
+                  {tn("asgEditor.localDraftDetected", "检测到当前班级未提交的本地草稿")}
                   {formatDraftTimeLabel(pendingAssignmentDraft.savedAt)
-                    ? `（保存于 ${formatDraftTimeLabel(pendingAssignmentDraft.savedAt)}）`
+                    ? tn("asgEditor.savedAt", "（保存于 {time}）", {
+                        time: formatDraftTimeLabel(pendingAssignmentDraft.savedAt),
+                      })
                     : ""}
                 </p>
                 <p className="text-xs text-ink-muted">
-                  横幅未处理前已暂停自动覆盖，请先恢复草稿或忽略清除后再继续编辑。
+                  {tn(
+                    "asgEditor.draftBannerDesc",
+                    "横幅未处理前已暂停自动覆盖，请先恢复草稿或忽略清除后再继续编辑。",
+                  )}
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -1106,7 +1345,7 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                   onClick={restoreAssignmentDraft}
                 >
                   <RotateCcw className="size-3.5" />
-                  <span>恢复草稿</span>
+                  <span>{tn("asgEditor.restoreDraft", "恢复草稿")}</span>
                 </Button>
                 <Button
                   type="button"
@@ -1115,7 +1354,7 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                   data-testid="assignment-draft-discard-btn"
                   onClick={discardAssignmentDraft}
                 >
-                  忽略并清除
+                  {tn("asgEditor.discardDraft", "忽略并清除")}
                 </Button>
               </div>
             </Paper>
@@ -1130,7 +1369,7 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
               data-testid="assignment-slot-tab-none"
               onClick={() => handleSwitchDrawerSlot("none")}
             >
-              <span>仅表单编写</span>
+              <span>{tn("asgEditor.slotNone", "仅表单编写")}</span>
             </Button>
             <Button
               type="button"
@@ -1140,7 +1379,7 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
               onClick={() => handleSwitchDrawerSlot("bank")}
             >
               <BookOpenCheck className="size-3.5" />
-              <span>校本题库选题</span>
+              <span>{tn("asgEditor.slotBank", "校本题库选题")}</span>
             </Button>
             <Button
               type="button"
@@ -1150,7 +1389,7 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
               onClick={() => handleSwitchDrawerSlot("exam")}
             >
               <FileUp className="size-3.5" />
-              <span>AI 试卷解析</span>
+              <span>{tn("asgEditor.slotExam", "AI 试卷解析")}</span>
             </Button>
             <Button
               type="button"
@@ -1160,7 +1399,7 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
               onClick={() => handleSwitchDrawerSlot("reuse")}
             >
               <Copy className="size-3.5" />
-              <span>复用/克隆历史作业</span>
+              <span>{tn("asgEditor.slotReuse", "复用/克隆历史作业")}</span>
             </Button>
           </div>
 
@@ -1174,19 +1413,19 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
             {/* 左侧主表单 */}
             <div className={drawerSlot === "none" ? "space-y-4" : "space-y-4 lg:col-span-7"}>
               <div className="grid gap-1.5">
-                <Label htmlFor="asg-title">作业标题</Label>
+                <Label htmlFor="asg-title">{tn("asgEditor.titleLabel", "作业标题")}</Label>
                 <Input
                   id="asg-title"
                   data-testid="assignment-title-input"
                   value={formTitle}
                   onChange={(e) => setFormTitle(e.target.value)}
-                  placeholder="例如：第 22 章 二次函数顶点式分层练习"
+                  placeholder={tn("asgEditor.titlePlaceholder", "例如：第 22 章 二次函数顶点式分层练习")}
                 />
               </div>
 
               <div className="grid gap-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <Label htmlFor="asg-desc">作业要求与题目说明</Label>
+                  <Label htmlFor="asg-desc">{tn("asgEditor.descLabel", "作业要求与题目说明")}</Label>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Button
                       type="button"
@@ -1196,7 +1435,7 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                       onClick={() => setQuestionDraftNonce((n) => n + 1)}
                     >
                       <Sparkles className="size-3.5 text-marker" />
-                      <span>AI 结构化拆题</span>
+                      <span>{tn("asgEditor.aiSplitBtn", "AI 结构化拆题")}</span>
                     </Button>
                   </div>
                 </div>
@@ -1207,7 +1446,10 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                   rows={6}
                   value={formDesc}
                   onChange={(e) => setFormDesc(e.target.value)}
-                  placeholder="填写解题步骤要求、直接粘贴题干点击「AI 结构化拆题」..."
+                  placeholder={tn(
+                    "asgEditor.descPlaceholder",
+                    "填写解题步骤要求、直接粘贴题干点击「AI 结构化拆题」...",
+                  )}
                 />
 
                 {extractSubjectToolBlocks(formDesc).length > 0 ? (
@@ -1217,7 +1459,7 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                   >
                     <span className="flex items-center gap-1.5 text-xs font-bold text-ink">
                       <Wrench className="size-3.5 text-ink-you" />
-                      <span>历史作业教具块（只读兼容展示）</span>
+                      <span>{tn("asgEditor.legacyToolBlocks", "历史作业教具块（只读兼容展示）")}</span>
                     </span>
                     <SubjectToolContentRenderer
                       content={formDesc}
@@ -1234,11 +1476,14 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
 
                 {/* 原位结构化拆题草稿区 */}
                 <InlineStructuredDraftShell<StructuredQuestionDraft[]>
-                  title="AI 结构化拆题草稿"
-                  description="逐题微调题型、分值、题干与参考答案，确认后一键写入作业表单"
-                  triggerLabel="AI 结构化拆题"
-                  confirmLabel="确认写入作业"
-                  loadingLabel="正在将试卷/题干拆解为结构化题目草稿..."
+                  title={tn("asgEditor.aiDraftTitle", "AI 结构化拆题草稿")}
+                  description={tn(
+                    "asgEditor.aiDraftDesc",
+                    "逐题微调题型、分值、题干与参考答案，确认后一键写入作业表单",
+                  )}
+                  triggerLabel={tn("asgEditor.aiSplitBtn", "AI 结构化拆题")}
+                  confirmLabel={tn("asgEditor.aiDraftConfirm", "确认写入作业")}
+                  loadingLabel={tn("asgEditor.aiDraftLoading", "正在将试卷/题干拆解为结构化题目草稿...")}
                   seed="assignment-question-split-draft"
                   testIdPrefix="assignment-question-draft"
                   hideTriggerWhenIdle
@@ -2294,11 +2539,12 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
               </div>
             </div>
 
-            {/* 右侧内置插槽：校本题库选题 */}
+            {/* 右侧内置插槽：校本题库 + OER 公共题库双源选题 */}
             {drawerSlot === "bank" ? (
               <Paper
                 stock="slip"
                 edge="cut"
+                rules="none"
                 tilt={false}
                 seed="assignment-inline-bank-slot"
                 data-testid="assignment-slot-bank-panel"
@@ -2306,82 +2552,345 @@ export const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
               >
                 <div className="flex items-center justify-between gap-2">
                   <div>
-                    <p className="font-hand text-base font-bold text-ink">校本题库选题</p>
-                    <p className="text-xs text-ink-muted">勾选题目后直接回填左侧作业说明</p>
+                    <p className="font-hand text-base font-bold text-ink">
+                      双源题库选题（校本 + OER）
+                    </p>
+                    <p className="text-xs text-ink-muted">
+                      融合校本题库与已审批 OER 公共题库，勾选后一键回填作业与知识点
+                    </p>
                   </div>
-                  <Badge variant="secondary" className="tabular-nums">
-                    已选 {selectedBankIds.length}
+                  <Badge variant="secondary" className="shrink-0 tabular-nums">
+                    已选 {selectedBankSummary.total}
                   </Badge>
                 </div>
 
-                <div className="relative">
-                  <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-ink-muted" />
-                  <Input
-                    value={bankSearchQuery}
-                    onChange={(e) => setBankSearchQuery(e.target.value)}
-                    placeholder="搜索题干关键词..."
-                    className="h-8 pl-8 text-xs"
-                  />
+                {/* 来源切换：全部 / 校本题库 / OER 公共题库 */}
+                <div
+                  className="grid grid-cols-3 gap-1.5"
+                  role="tablist"
+                  aria-label="题库来源筛选"
+                  data-testid="assignment-bank-source-tabs"
+                >
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={bankSourceFilter === "all" ? "default" : "outline"}
+                    data-testid="assignment-bank-source-all"
+                    className="h-8 px-2 text-xs"
+                    onClick={() => setBankSourceFilter("all")}
+                  >
+                    全部 ({unifiedBankQuestions.length})
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={bankSourceFilter === "school" ? "default" : "outline"}
+                    data-testid="assignment-bank-source-school"
+                    className="h-8 px-2 text-xs"
+                    onClick={() => setBankSourceFilter("school")}
+                  >
+                    <Library className="size-3.5 shrink-0" />
+                    <span>校本 ({bankQuestions.length})</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={bankSourceFilter === "oer" ? "default" : "outline"}
+                    data-testid="assignment-bank-source-oer"
+                    className="h-8 px-2 text-xs"
+                    onClick={() => setBankSourceFilter("oer")}
+                  >
+                    <Globe className="size-3.5 shrink-0" />
+                    <span>OER ({oerBankQuestions.length})</span>
+                  </Button>
                 </div>
 
-                <ScrollCueContainer direction="vertical" viewportClassName="max-h-72 space-y-2 pr-1">
+                {/* 关键词与多维筛选：学科、难度、题型、章节/知识点 */}
+                <div className="space-y-2">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-ink-muted" />
+                    <Input
+                      value={bankSearchQuery}
+                      onChange={(e) => setBankSearchQuery(e.target.value)}
+                      placeholder="搜索题干、知识点、OER 来源或协议..."
+                      data-testid="assignment-bank-search-input"
+                      className="h-8 pl-8 text-xs"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <Select value={bankSubjectFilter} onValueChange={setBankSubjectFilter}>
+                      <SelectTrigger
+                        className="h-8 text-xs"
+                        aria-label="按学科筛选题库"
+                        data-testid="assignment-bank-subject-filter"
+                      >
+                        <SelectValue placeholder="学科" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {activeClass?.subject ? (
+                          <SelectItem value="class">
+                            本班学科（{formatOerSubjectLabel(activeClass.subject)}）
+                          </SelectItem>
+                        ) : null}
+                        <SelectItem value="all">全部学科</SelectItem>
+                        <SelectItem value="数学">数学</SelectItem>
+                        <SelectItem value="语文">语文</SelectItem>
+                        <SelectItem value="英语">英语</SelectItem>
+                        <SelectItem value="物理">物理</SelectItem>
+                        <SelectItem value="化学">化学</SelectItem>
+                        <SelectItem value="生物">生物</SelectItem>
+                        <SelectItem value="历史">历史</SelectItem>
+                        <SelectItem value="地理">地理</SelectItem>
+                        <SelectItem value="道德与法治">道德与法治</SelectItem>
+                        <SelectItem value="科学">科学</SelectItem>
+                      </SelectContent>
+                    </Select>
+
+                    <Select value={bankDifficultyFilter} onValueChange={setBankDifficultyFilter}>
+                      <SelectTrigger
+                        className="h-8 text-xs"
+                        aria-label="按难度筛选题库"
+                        data-testid="assignment-bank-difficulty-filter"
+                      >
+                        <SelectValue placeholder="难度" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">全部难度</SelectItem>
+                        <SelectItem value="easy">基础（Easy）</SelectItem>
+                        <SelectItem value="medium">中等（Medium）</SelectItem>
+                        <SelectItem value="hard">挑战（Hard）</SelectItem>
+                      </SelectContent>
+                    </Select>
+
+                    <Select
+                      value={bankQuestionTypeFilter}
+                      onValueChange={setBankQuestionTypeFilter}
+                    >
+                      <SelectTrigger
+                        className="h-8 text-xs"
+                        aria-label="按题型筛选题库"
+                        data-testid="assignment-bank-type-filter"
+                      >
+                        <SelectValue placeholder="题型" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">全部题型</SelectItem>
+                        <SelectItem value="single_choice">单选题</SelectItem>
+                        <SelectItem value="multiple_choice">多选题</SelectItem>
+                        <SelectItem value="true_false">判断题</SelectItem>
+                        <SelectItem value="short_answer">简答题</SelectItem>
+                        <SelectItem value="essay">论述题</SelectItem>
+                      </SelectContent>
+                    </Select>
+
+                    <Select value={bankKnowledgeFilter} onValueChange={setBankKnowledgeFilter}>
+                      <SelectTrigger
+                        className="h-8 text-xs"
+                        aria-label="按章节或知识点筛选题库"
+                        data-testid="assignment-bank-knowledge-filter"
+                      >
+                        <SelectValue placeholder="章节 / 知识点" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">全部章节 / 知识点</SelectItem>
+                        {bankKnowledgeOptions.map((kp) => (
+                          <SelectItem key={kp} value={kp}>
+                            {kp}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+
+                {oerLoadWarning ? (
+                  <p className="rounded-sm border border-line-soft bg-paper/75 px-2.5 py-1.5 text-xs text-ink-muted">
+                    {oerLoadWarning}
+                  </p>
+                ) : null}
+
+                <ScrollCueContainer
+                  direction="vertical"
+                  viewportClassName="max-h-80 space-y-2 pr-1"
+                >
                   {loadingBank ? (
-                    <p className="py-4 text-center text-xs text-ink-muted">正在加载校本题库...</p>
+                    <p className="py-6 text-center text-xs text-ink-muted">
+                      正在并行加载校本题库与 OER 公共题库...
+                    </p>
                   ) : filteredBankQuestions.length === 0 ? (
                     <Empty seed="qbank-empty">
                       <EmptyHeader>
                         <EmptyMedia doodle="light-bulb" size={56} />
-                        <EmptyTitle>题库暂无匹配题目</EmptyTitle>
+                        <EmptyTitle>
+                          {bankSourceFilter === "oer"
+                            ? "当前筛选条件下暂无已审批的 OER 题目"
+                            : "题库暂无匹配题目"}
+                        </EmptyTitle>
                         <EmptyDescription>
-                          可直接编写题目，或切换至「AI 试卷解析」导入试卷。
+                          {bankSourceFilter === "oer"
+                            ? "可切换「全部学科」或「校本题库」继续检索，不影响校本题库挑题与回填。"
+                            : "可放宽学科/难度筛选，或切换至「AI 试卷解析」导入试卷。"}
                         </EmptyDescription>
                       </EmptyHeader>
                     </Empty>
                   ) : (
                     filteredBankQuestions.map((q) => {
-                      const checked = selectedBankIds.includes(q.id);
+                      const checked = selectedBankIds.includes(q.key);
+                      const expanded = Boolean(expandedBankKeys[q.key]);
+                      const hasPreviewDetail =
+                        q.options.length > 0 ||
+                        Boolean(q.answerKey.trim()) ||
+                        Boolean(q.explanation.trim());
+                      const diffLabel =
+                        q.difficulty === "easy"
+                          ? "基础"
+                          : q.difficulty === "hard"
+                            ? "挑战"
+                            : "中等";
                       return (
                         <Paper
-                          key={q.id}
+                          key={q.key}
                           stock="paper"
                           edge="cut"
+                          rules="none"
                           tilt={false}
-                          seed={`qb-${q.id}`}
-                          className="flex items-start justify-between gap-2.5 p-2.5"
+                          seed={`qb-${q.key}`}
+                          data-testid={`assignment-bank-item-${q.source}-${q.id}`}
+                          className="space-y-2 p-2.5"
                         >
-                          <div className="min-w-0 flex-1">
-                            <p className="font-hand text-xs font-bold text-ink">{q.stem}</p>
-                            <p className="mt-0.5 text-xs text-ink-muted">
-                              {q.subject} · {q.questionType} · {q.defaultPoints} 分
-                            </p>
+                          <div className="flex items-start justify-between gap-2.5">
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex flex-wrap items-center gap-1">
+                                {q.source === "oer" ? (
+                                  <Badge
+                                    variant="secondary"
+                                    className="px-1.5 py-0 text-xs"
+                                    data-testid={`oer-license-badge-${q.id}`}
+                                  >
+                                    OER · {q.sourceName}
+                                    {q.contentLicense ? ` · ${q.contentLicense}` : ""}
+                                  </Badge>
+                                ) : (
+                                  <Badge variant="outline" className="px-1.5 py-0 text-xs">
+                                    校本题库
+                                  </Badge>
+                                )}
+                                <Badge variant="outline" className="px-1.5 py-0 text-xs">
+                                  {q.subjectLabel}
+                                </Badge>
+                                <Badge variant="outline" className="px-1.5 py-0 text-xs">
+                                  {formatAssignmentQuestionTypeLabel(q.questionType)}
+                                </Badge>
+                                <Badge variant="outline" className="px-1.5 py-0 text-xs">
+                                  {diffLabel} · {q.points}分
+                                </Badge>
+                              </div>
+                              <p className="font-hand text-xs font-bold leading-snug text-ink">
+                                {q.stem}
+                              </p>
+                              {q.knowledgePoints.length > 0 ? (
+                                <p className="truncate text-xs text-ink-muted">
+                                  知识点：{q.knowledgePoints.slice(0, 3).join(" / ")}
+                                </p>
+                              ) : null}
+                            </div>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={checked ? "default" : "outline"}
+                              className="h-7 shrink-0 px-2 text-xs"
+                              onClick={() =>
+                                setSelectedBankIds((prev) =>
+                                  checked ? prev.filter((id) => id !== q.key) : [...prev, q.key],
+                                )
+                              }
+                            >
+                              {checked ? "已选" : "选用"}
+                            </Button>
                           </div>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant={checked ? "default" : "outline"}
-                            className="h-7 shrink-0 px-2 text-xs"
-                            onClick={() =>
-                              setSelectedBankIds((prev) =>
-                                checked ? prev.filter((id) => id !== q.id) : [...prev, q.id],
-                              )
-                            }
-                          >
-                            {checked ? "已选" : "选用"}
-                          </Button>
+
+                          {hasPreviewDetail ? (
+                            <div className="border-t border-line-soft/70 pt-1.5">
+                              <button
+                                type="button"
+                                className="inline-flex items-center gap-1 text-xs font-medium text-ink-you hover:underline"
+                                onClick={() =>
+                                  setExpandedBankKeys((prev) => ({
+                                    ...prev,
+                                    [q.key]: !prev[q.key],
+                                  }))
+                                }
+                              >
+                                {expanded ? (
+                                  <>
+                                    <ChevronUp className="size-3" />
+                                    <span>收起选项与解析</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <ChevronDown className="size-3" />
+                                    <span>展开选项与解析预览</span>
+                                  </>
+                                )}
+                              </button>
+                              {expanded ? (
+                                <div className="mt-1.5 space-y-1 rounded-sm bg-paper-shade/40 p-2 text-xs text-ink-soft">
+                                  {q.options.length > 0 ? (
+                                    <ul className="space-y-0.5 pl-1">
+                                      {q.options.map((opt, optIdx) => (
+                                        <li key={`${q.key}-opt-${optIdx}`}>{opt}</li>
+                                      ))}
+                                    </ul>
+                                  ) : null}
+                                  {q.answerKey.trim() ? (
+                                    <p>
+                                      <span className="font-bold text-ink">参考答案：</span>
+                                      {q.answerKey}
+                                    </p>
+                                  ) : null}
+                                  {q.explanation.trim() ? (
+                                    <p className="leading-relaxed">
+                                      <span className="font-bold text-ink">题目解析：</span>
+                                      {q.explanation}
+                                    </p>
+                                  ) : null}
+                                </div>
+                              ) : null}
+                            </div>
+                          ) : null}
                         </Paper>
                       );
                     })
                   )}
                 </ScrollCueContainer>
 
+                {selectedBankSummary.oerCount > 0 ? (
+                  <label
+                    className="flex cursor-pointer items-center gap-2 rounded-sm border border-line-soft bg-paper/80 px-2.5 py-2 text-xs text-ink"
+                    data-testid="assignment-bank-sync-oer-toggle"
+                  >
+                    <Checkbox
+                      checked={syncSelectedOerToSchoolBank}
+                      onCheckedChange={(checked) =>
+                        setSyncSelectedOerToSchoolBank(Boolean(checked))
+                      }
+                    />
+                    <span>
+                      同步沉淀所选 {selectedBankSummary.oerCount} 道 OER 题目至校本题库（供跨班复用）
+                    </span>
+                  </label>
+                ) : null}
+
                 <Button
                   type="button"
                   size="sm"
                   data-testid="assignment-bank-fill-btn"
-                  disabled={selectedBankIds.length === 0}
-                  onClick={handleFillQuestionsFromBank}
+                  disabled={selectedBankSummary.total === 0 || fillingBankQuestions}
+                  onClick={() => void handleFillQuestionsFromBank()}
                 >
-                  回填至作业说明 ({selectedBankIds.length})
+                  {fillingBankQuestions
+                    ? "正在回填并沉淀至校本题库..."
+                    : `回填至作业说明与题目区 (${selectedBankSummary.total})`}
                 </Button>
               </Paper>
             ) : null}

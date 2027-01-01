@@ -24,12 +24,15 @@ import type {
 import { getTeacherTabAccessForClassRole } from "@/lib/class-role-capabilities";
 import {
   clearAllOfflineQueues,
+  clearOfflineQueueForUser,
   fetchBadgeSummary,
   fetchOptionalSession,
+  fetchPreviewPolicy,
   fetchSavedAccounts,
   fetchWorkspace,
   formatOAuthErrorMessage,
   getOAuthProviderDisplayName,
+  getOfflineQueueItemsForUser,
   isBackgroundPollingPaused,
   logoutAccount,
   logoutAllAccounts,
@@ -40,6 +43,7 @@ import {
   startSandboxTour,
   switchSavedAccount,
   type GlobalSearchItem,
+  type OfflineQueueItem,
 } from "@/api";
 import {
   broadcastAccountSyncEvent,
@@ -55,6 +59,7 @@ import {
 } from "@/core";
 import { InkProvider } from "@/lib/ink/react";
 import { setErrorReporterContext } from "@/lib/errorReporter";
+import { setTrustedPreviewDomains } from "@/features/shared/web-preview-security";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Desk } from "@/components/ui/desk";
 import { Paper } from "@/components/ui/paper";
@@ -92,6 +97,11 @@ const AuthScreen = lazy(() =>
 );
 const ReauthModal = lazy(() =>
   import("@/features/auth/ReauthModal").then((m) => ({ default: m.ReauthModal })),
+);
+const AccountSwitchOfflineGuardDialog = lazy(() =>
+  import("@/features/auth/AccountSwitchOfflineGuardDialog").then((m) => ({
+    default: m.AccountSwitchOfflineGuardDialog,
+  })),
 );
 const TeacherWorkbench = lazy(() =>
   import("@/features/workspaces/TeacherWorkbench").then((m) => ({ default: m.TeacherWorkbench })),
@@ -194,6 +204,7 @@ export function buildNavItems(
   }
   if (role === "parent") {
     const unreadAnnouncements = options?.unreadAnnouncements ?? 0;
+    const totalParentMailboxUnread = unreadAnnouncements + unreadMessages;
     const parentItems: RoleNavItem<"parent">[] = [
       {
         id: "overview",
@@ -212,14 +223,13 @@ export function buildNavItems(
         label: "课表与通知",
         keywords: ["timetable", "schedule", "leave", "attendance", "课表", "日程", "通知", "请假", "考勤"],
         icon: <CalendarDays className="size-4" />,
-        badge: unreadAnnouncements > 0 ? unreadAnnouncements : undefined,
       },
       {
         id: "messages",
         label: "家校信箱",
         keywords: ["message", "letter", "conference", "notice", "家校", "信箱", "消息", "书信", "家长会", "预约", "沟通", "公告"],
         icon: <Mail className="size-4" />,
-        badge: unreadMessages > 0 ? unreadMessages : undefined,
+        badge: totalParentMailboxUnread > 0 ? totalParentMailboxUnread : undefined,
       },
     ];
     return parentItems;
@@ -327,6 +337,18 @@ export function resolveTeacherTabWithFallback(
   return { tab: normalizeTabForRole("teacher", canonical, { userRole }) };
 }
 
+/**
+ * 计算 popstate/hashchange 触发页签变更时的 URL 同步模式：
+ * 仅当目标页签与当前 activeTab 不同时才跳过下一次 activeTab effect 的 pushState，
+ * 避免 nextTab === activeTab 时 "skip" 标志滞留导致后续主动切页地址栏失步。
+ */
+export function resolvePopStateUrlSyncMode(
+  nextTab: string,
+  currentActiveTab: string,
+): "skip" | "push" {
+  return nextTab !== currentActiveTab ? "skip" : "push";
+}
+
 function AppContent() {
   const { density } = useTheme();
   const { locale } = useI18n();
@@ -351,6 +373,8 @@ function AppContent() {
   const [notificationFocus, setNotificationFocus] = useState<{
     targetEntityId: string | null;
     category?: string | null;
+    section?: "notices" | "letters" | "conference" | null;
+    childStudentId?: string | null;
     nonce: number;
   } | null>(null);
   const [parentFocusedChild, setParentFocusedChild] = useState<{
@@ -361,6 +385,15 @@ function AppContent() {
   const [pendingEntityFocus, setPendingEntityFocus] = useState<PendingEntityFocus | null>(null);
   const [reauthRequired, setReauthRequired] = useState(false);
   const [reauthMounted, setReauthMounted] = useState(false);
+  const [pendingAccountSwitch, setPendingAccountSwitch] = useState<{
+    targetUserId: string;
+    targetDisplayName: string;
+    departingUserId: string;
+    departingDisplayName: string;
+    items: OfflineQueueItem[];
+    busyAction: "sync" | "discard" | null;
+    errorMessage: string | null;
+  } | null>(null);
   useEffect(() => {
     if (reauthRequired) {
       setReauthMounted(true);
@@ -370,6 +403,19 @@ function AppContent() {
   const mountedRef = useRef(true);
   const activeUserIdRef = useRef<string | null>(null);
   const reauthRequiredRef = useRef(false);
+  const initialDeepLinkHandledRef = useRef(false);
+
+  const resetSessionContext = useCallback(() => {
+    setNotificationFocus(null);
+    setParentFocusedChild(null);
+    setPendingAgentPrefill(null);
+    setPendingEntityFocus(null);
+    setPendingAccountSwitch(null);
+    setActiveTeacherClassRole(null);
+    setWorkbenchCommandGroups([]);
+    setToolkitTriggerNonce(0);
+    initialDeepLinkHandledRef.current = false;
+  }, []);
 
   const role: WorkspaceRole = user ? toWorkspaceRole(user.role) : "teacher";
   const isSandbox = Boolean(user?.isSandbox);
@@ -496,6 +542,7 @@ function AppContent() {
         }
         clearSensitiveClientStorage();
         activeUserIdRef.current = null;
+        resetSessionContext();
         setUser(null);
         setWorkspace(null);
         setActiveTab("overview");
@@ -519,6 +566,15 @@ function AppContent() {
           activeUserIdRef.current = session.user.id;
           setUser(session.user);
           setActiveFeatureFlagUserId(session.user.id);
+          void fetchPreviewPolicy()
+            .then((policy) => {
+              if (active && policy) {
+                setTrustedPreviewDomains(policy);
+              }
+            })
+            .catch(() => {
+              // 回退至内置默认受信任会议与支付域名白名单
+            });
           void refreshSavedAccounts();
           void refreshWorkspace(toWorkspaceRole(session.user.role));
         } else {
@@ -539,8 +595,20 @@ function AppContent() {
     const unsubscribeSync = subscribeAccountSync((message) => {
       if (message.type === "ACCOUNT_REMOVED" && message.removedUserId) {
         clearSensitiveClientStorageForUser(message.removedUserId);
+        void clearOfflineQueueForUser(message.removedUserId).catch(() => {
+          // 忽略受限模式下的 IndexedDB 清理异常
+        });
       } else if (message.type === "SIGNED_OUT") {
         clearSensitiveClientStorage();
+        if (message.removedUserId) {
+          void clearOfflineQueueForUser(message.removedUserId).catch(() => {
+            // 忽略受限模式下的 IndexedDB 清理异常
+          });
+        } else {
+          void clearAllOfflineQueues().catch(() => {
+            // 忽略受限模式下的 IndexedDB 清理异常
+          });
+        }
       }
 
       void fetchOptionalSession()
@@ -550,6 +618,7 @@ function AppContent() {
             const userChanged = activeUserIdRef.current !== s.user.id;
             activeUserIdRef.current = s.user.id;
             if (userChanged) {
+              resetSessionContext();
               setWorkspace(null);
               setUnreadMessages(0);
               setUnreadNotifications(0);
@@ -561,8 +630,15 @@ function AppContent() {
             void refreshSavedAccounts();
             void refreshWorkspace(toWorkspaceRole(s.user.role));
           } else {
+            const previousUserId = activeUserIdRef.current;
             clearSensitiveClientStorage();
+            if (previousUserId) {
+              void clearOfflineQueueForUser(previousUserId).catch(() => {
+                // 忽略受限模式下的 IndexedDB 清理异常
+              });
+            }
             activeUserIdRef.current = null;
+            resetSessionContext();
             setUser(null);
             setWorkspace(null);
             setActiveTab("overview");
@@ -583,11 +659,12 @@ function AppContent() {
       resolveSessionReauth("aborted");
       unsubscribeSync();
     };
-  }, [refreshSavedAccounts, refreshWorkspace]);
+  }, [refreshSavedAccounts, refreshWorkspace, resetSessionContext]);
 
   const handleAuthenticated = useCallback(
     (nextUser: AuthUser) => {
       activeUserIdRef.current = nextUser.id;
+      resetSessionContext();
       setWorkspace(null);
       setUnreadMessages(0);
       setUnreadNotifications(0);
@@ -601,11 +678,32 @@ function AppContent() {
       void refreshWorkspace(toWorkspaceRole(nextUser.role));
       toast.success(`欢迎回到书桌，${nextUser.displayName}`);
     },
-    [refreshSavedAccounts, refreshWorkspace],
+    [refreshSavedAccounts, refreshWorkspace, resetSessionContext],
   );
 
   const handleSwitchAccount = useCallback(
     async (userId: string) => {
+      const departingUserId = activeUserIdRef.current;
+      if (departingUserId && departingUserId !== userId) {
+        try {
+          const pendingItems = await getOfflineQueueItemsForUser(departingUserId);
+          if (pendingItems.length > 0) {
+            const targetAccount = savedAccounts.find((acc) => acc.userId === userId);
+            setPendingAccountSwitch({
+              targetUserId: userId,
+              targetDisplayName: targetAccount?.displayName || "目标账号",
+              departingUserId,
+              departingDisplayName: user?.displayName || "当前账号",
+              items: pendingItems,
+              busyAction: null,
+              errorMessage: null,
+            });
+            return;
+          }
+        } catch {
+          // 受限模式下忽略离线队列读取异常，继续正常切号流程
+        }
+      }
       try {
         const res = await switchSavedAccount(userId);
         handleAuthenticated(res.user);
@@ -613,17 +711,78 @@ function AppContent() {
         toast.error(err instanceof Error ? err.message : "切换账号失败");
       }
     },
-    [handleAuthenticated],
+    [handleAuthenticated, savedAccounts, user?.displayName],
   );
+
+  const handleConfirmSwitchSyncAndProceed = useCallback(async () => {
+    if (!pendingAccountSwitch || pendingAccountSwitch.busyAction) return;
+    const { targetUserId, departingUserId } = pendingAccountSwitch;
+    setPendingAccountSwitch((prev) =>
+      prev ? { ...prev, busyAction: "sync", errorMessage: null } : null,
+    );
+    try {
+      await offlineWriteQueue.replayQueue();
+      const remaining = await getOfflineQueueItemsForUser(departingUserId);
+      if (remaining.length > 0) {
+        setPendingAccountSwitch((prev) =>
+          prev
+            ? {
+                ...prev,
+                items: remaining,
+                busyAction: null,
+                errorMessage: `仍有 ${remaining.length} 条离线记录未完成同步，请检查网络或处理冲突后重试，或选择「安全清除并切换」。`,
+              }
+            : null,
+        );
+        return;
+      }
+      const res = await switchSavedAccount(targetUserId);
+      setPendingAccountSwitch(null);
+      handleAuthenticated(res.user);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "同步或切换账号失败";
+      setPendingAccountSwitch((prev) =>
+        prev ? { ...prev, busyAction: null, errorMessage: msg } : null,
+      );
+    }
+  }, [handleAuthenticated, pendingAccountSwitch]);
+
+  const handleConfirmSwitchDiscardAndProceed = useCallback(async () => {
+    if (!pendingAccountSwitch || pendingAccountSwitch.busyAction) return;
+    const { targetUserId, departingUserId } = pendingAccountSwitch;
+    setPendingAccountSwitch((prev) =>
+      prev ? { ...prev, busyAction: "discard", errorMessage: null } : null,
+    );
+    try {
+      await clearOfflineQueueForUser(departingUserId);
+      const res = await switchSavedAccount(targetUserId);
+      setPendingAccountSwitch(null);
+      toast.success("已安全清除离场账号的离线待同步记录");
+      handleAuthenticated(res.user);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "清除记录或切换账号失败";
+      setPendingAccountSwitch((prev) =>
+        prev ? { ...prev, busyAction: null, errorMessage: msg } : null,
+      );
+    }
+  }, [handleAuthenticated, pendingAccountSwitch]);
+
+  const handleCancelPendingAccountSwitch = useCallback(() => {
+    setPendingAccountSwitch((prev) => (prev?.busyAction ? prev : null));
+  }, []);
 
   const handleRemoveSavedAccount = useCallback(
     async (userId: string) => {
       try {
         const res = await removeSavedAccount(userId);
         clearSensitiveClientStorageForUser(userId);
+        void clearOfflineQueueForUser(userId).catch(() => {
+          // 忽略受限模式下的 IndexedDB 清理异常
+        });
         if (res?.switchedToUser) {
           const nextUser = res.switchedToUser;
           activeUserIdRef.current = nextUser.id;
+          resetSessionContext();
           setWorkspace(null);
           setUnreadMessages(0);
           setUnreadNotifications(0);
@@ -642,6 +801,7 @@ function AppContent() {
           toast.success(`已从本机移除该账号并切换至 ${nextUser.displayName}`);
         } else if (activeUserIdRef.current === userId) {
           activeUserIdRef.current = null;
+          resetSessionContext();
           setUser(null);
           setWorkspace(null);
           setActiveTab("overview");
@@ -669,7 +829,7 @@ function AppContent() {
         toast.error(err instanceof Error ? err.message : "移除账号失败");
       }
     },
-    [refreshSavedAccounts, refreshWorkspace],
+    [refreshSavedAccounts, refreshWorkspace, resetSessionContext],
   );
 
   const handleSwitchSandboxRole = useCallback(
@@ -685,6 +845,7 @@ function AppContent() {
   );
 
   const handleLogout = useCallback(async () => {
+    const departingUserId = activeUserIdRef.current;
     reauthRequiredRef.current = false;
     setReauthRequired(false);
     resolveSessionReauth("aborted");
@@ -694,7 +855,17 @@ function AppContent() {
       // proceed with client cleanup even if network fails
     }
     clearSensitiveClientStorage();
+    if (departingUserId) {
+      void clearOfflineQueueForUser(departingUserId).catch(() => {
+        // 忽略受限模式下的 IndexedDB 清理异常
+      });
+    } else {
+      void clearAllOfflineQueues().catch(() => {
+        // 忽略受限模式下的 IndexedDB 清理异常
+      });
+    }
     activeUserIdRef.current = null;
+    resetSessionContext();
     setUser(null);
     setWorkspace(null);
     setActiveTab("overview");
@@ -702,9 +873,13 @@ function AppContent() {
     setUnreadNotifications(0);
     setUnreadAnnouncements(0);
     setActiveFeatureFlagUserId(null);
-    broadcastAccountSyncEvent({ type: "SIGNED_OUT", activeUserId: null });
+    broadcastAccountSyncEvent({
+      type: "SIGNED_OUT",
+      activeUserId: null,
+      removedUserId: departingUserId ?? undefined,
+    });
     toast.success("已安全退出当前账号");
-  }, []);
+  }, [resetSessionContext]);
 
   const handleLogoutAll = useCallback(async () => {
     reauthRequiredRef.current = false;
@@ -718,6 +893,7 @@ function AppContent() {
     clearSensitiveClientStorage();
     void clearAllOfflineQueues();
     activeUserIdRef.current = null;
+    resetSessionContext();
     setSavedAccounts([]);
     setUser(null);
     setWorkspace(null);
@@ -728,7 +904,7 @@ function AppContent() {
     setActiveFeatureFlagUserId(null);
     broadcastAccountSyncEvent({ type: "SIGNED_OUT", activeUserId: null });
     toast.success("已退出全部已保存账号");
-  }, []);
+  }, [resetSessionContext]);
 
   const handleInPlaceReauthenticated = useCallback(
     (nextUser: AuthUser) => {
@@ -753,8 +929,14 @@ function AppContent() {
 
       // Different account signed in during re-auth: abort pending requests from the
       // previous user, purge sensitive client storage, and reset to the new account's overview.
+      const previousUserId = activeUserIdRef.current;
       resolveSessionReauth("aborted");
       clearSensitiveClientStorage();
+      if (previousUserId) {
+        void clearOfflineQueueForUser(previousUserId).catch(() => {
+          // 忽略受限模式下的 IndexedDB 清理异常
+        });
+      }
       handleAuthenticated(nextUser);
     },
     [handleAuthenticated, refreshBadgeCounts, refreshSavedAccounts],
@@ -808,7 +990,6 @@ function AppContent() {
   );
 
   // Sync URL bookmarks / deep links across all three roles on initial login
-  const initialDeepLinkHandledRef = useRef(false);
   useEffect(() => {
     if (!user || initialDeepLinkHandledRef.current || typeof window === "undefined") return;
     initialDeepLinkHandledRef.current = true;
@@ -1006,10 +1187,11 @@ function AppContent() {
   const handleUrlPopStateTabChange = useCallback(
     (rawTab: string, parsed: ReturnType<typeof parseWorkspaceUrl>) => {
       if (!user) return;
-      urlSyncModeRef.current = "skip";
       if ((parsed.roleHint && parsed.roleHint !== role) || parsed.invalidRoleSegment) {
-        setActiveTab("overview");
-        replaceWorkspaceHashUrl(role, "overview");
+        const nextTab = "overview";
+        urlSyncModeRef.current = resolvePopStateUrlSyncMode(nextTab, activeTab);
+        setActiveTab(nextTab);
+        replaceWorkspaceHashUrl(role, nextTab);
         toast.info(
           parsed.invalidRoleSegment
             ? "深链页签不可访问或已失效，已为您返回当前工作台首页。"
@@ -1025,6 +1207,7 @@ function AppContent() {
           aliased !== "overview" &&
           !resolved.notice &&
           !resolved.openToolkitSheet;
+        urlSyncModeRef.current = resolvePopStateUrlSyncMode(resolved.tab, activeTab);
         setActiveTab(resolved.tab);
         if (
           isInvalid ||
@@ -1058,6 +1241,7 @@ function AppContent() {
         !isStudentTutorAlias &&
         !isParentLegacyTextbooks;
 
+      urlSyncModeRef.current = resolvePopStateUrlSyncMode(nextTab, activeTab);
       setActiveTab(nextTab);
 
       if (
@@ -1091,7 +1275,7 @@ function AppContent() {
         );
       }
     },
-    [replaceWorkspaceHashUrl, role, user],
+    [activeTab, replaceWorkspaceHashUrl, role, user],
   );
 
   const handleInvalidSubView = useCallback(() => {
@@ -1542,9 +1726,11 @@ function AppContent() {
         const isLegacyTextbooksNotification = rawView === "textbooks";
         const inferredView =
           rawView ||
-          (item.category === "attendance" || item.category === "announcement"
+          (item.category === "attendance"
             ? "timetable"
-            : item.category === "message"
+            : item.category === "announcement" ||
+                item.category === "message" ||
+                item.category === "conference"
               ? "messages"
               : "overview");
         const navTarget = resolveNotificationNavigation(
@@ -1563,6 +1749,8 @@ function AppContent() {
         setNotificationFocus({
           targetEntityId: navTarget.targetEntityId,
           category: navTarget.category ?? (isLegacyTextbooksNotification ? "textbook" : null),
+          section: navTarget.section ?? null,
+          childStudentId: navTarget.childStudentId ?? null,
           nonce: Date.now(),
         });
         setActiveTab(navTarget.tab);
@@ -1604,6 +1792,16 @@ function AppContent() {
     },
     [activeTab, handleSelectTab, role, user?.id, user?.role],
   );
+
+  const handleNavigateParentUnread = useCallback((section: "notices" | "letters") => {
+    setNotificationFocus({
+      targetEntityId: null,
+      category: section === "notices" ? "announcement" : "message",
+      section,
+      nonce: Date.now(),
+    });
+    setActiveTab("messages");
+  }, []);
 
   const handleSelectSearchResult = useCallback(
     (item: GlobalSearchItem, options?: { isExamLocked?: boolean }) => {
@@ -1816,6 +2014,9 @@ function AppContent() {
               onUnreadNotificationsChange={setUnreadNotifications}
               onNotificationsMutated={handleNotificationsMutated}
               onSelectNotification={handleSelectNotification}
+              parentUnreadAnnouncements={role === "parent" ? unreadAnnouncements : 0}
+              parentUnreadMessages={role === "parent" ? unreadMessages : 0}
+              onNavigateParentUnread={role === "parent" ? handleNavigateParentUnread : undefined}
               onSelectSearchResult={handleSelectSearchResult}
               teacherOnboardingSignals={teacherOnboardingSignals}
             >
@@ -1921,6 +2122,21 @@ function AppContent() {
                   savedAccounts={savedAccounts}
                   onReauthenticated={handleInPlaceReauthenticated}
                   onSignOut={handleReauthSignOut}
+                />
+              </Suspense>
+            ) : null}
+            {pendingAccountSwitch ? (
+              <Suspense fallback={null}>
+                <AccountSwitchOfflineGuardDialog
+                  open={Boolean(pendingAccountSwitch)}
+                  departingDisplayName={pendingAccountSwitch.departingDisplayName}
+                  targetDisplayName={pendingAccountSwitch.targetDisplayName}
+                  items={pendingAccountSwitch.items}
+                  busyAction={pendingAccountSwitch.busyAction}
+                  errorMessage={pendingAccountSwitch.errorMessage}
+                  onSyncAndSwitch={() => void handleConfirmSwitchSyncAndProceed()}
+                  onDiscardAndSwitch={() => void handleConfirmSwitchDiscardAndProceed()}
+                  onCancel={handleCancelPendingAccountSwitch}
                 />
               </Suspense>
             ) : null}

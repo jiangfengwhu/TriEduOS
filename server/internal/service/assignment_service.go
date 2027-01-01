@@ -3437,6 +3437,402 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 	}, nil
 }
 
+type BatchGradeQuestionScoreEntry struct {
+	SubmissionID string  `json:"submissionId"`
+	Score        float64 `json:"score"`
+	Comment      *string `json:"comment,omitempty"`
+}
+
+type BatchGradeQuestionScoresInput struct {
+	Items        []BatchGradeQuestionScoreEntry `json:"items"`
+	MarkAsGraded bool                           `json:"markAsGraded,omitempty"`
+}
+
+// MergeSingleQuestionScore merges a single question's score (and optional comment) into existing per-question scores
+// without modifying or dropping any other question entries.
+func MergeSingleQuestionScore(
+	prev []QuestionScoreItem,
+	question AssignmentQuestion,
+	score float64,
+	comment *string,
+) []QuestionScoreItem {
+	targetID := strings.TrimSpace(question.ID)
+	merged := make([]QuestionScoreItem, 0, len(prev)+1)
+	updated := false
+
+	for _, item := range prev {
+		qid := strings.TrimSpace(item.QuestionID)
+		if qid == "" {
+			continue
+		}
+		if qid == targetID {
+			maxPts := item.MaxPoints
+			if question.Points > 0 {
+				maxPts = float64(question.Points)
+			}
+			nextComment := item.Comment
+			if comment != nil {
+				nextComment = strings.TrimSpace(*comment)
+			}
+			merged = append(merged, QuestionScoreItem{
+				QuestionID: targetID,
+				Score:      score,
+				MaxPoints:  maxPts,
+				AutoGraded: false,
+				IsCorrect:  nil,
+				Comment:    nextComment,
+			})
+			updated = true
+			continue
+		}
+		merged = append(merged, item)
+	}
+
+	if !updated {
+		maxPts := 0.0
+		if question.Points > 0 {
+			maxPts = float64(question.Points)
+		}
+		nextComment := ""
+		if comment != nil {
+			nextComment = strings.TrimSpace(*comment)
+		}
+		merged = append(merged, QuestionScoreItem{
+			QuestionID: targetID,
+			Score:      score,
+			MaxPoints:  maxPts,
+			AutoGraded: false,
+			IsCorrect:  nil,
+			Comment:    nextComment,
+		})
+	}
+
+	return merged
+}
+
+// AreAllQuestionsScored returns true when every structured question in the assignment has a corresponding score entry.
+func AreAllQuestionsScored(questions []AssignmentQuestion, scores []QuestionScoreItem) bool {
+	if len(questions) == 0 {
+		return false
+	}
+	scored := make(map[string]struct{}, len(scores))
+	for _, item := range scores {
+		if qid := strings.TrimSpace(item.QuestionID); qid != "" {
+			scored[qid] = struct{}{}
+		}
+	}
+	for _, q := range questions {
+		if qid := strings.TrimSpace(q.ID); qid != "" {
+			if _, ok := scored[qid]; !ok {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// ResolveQuestionGradeStatusAndRelease computes the next submission status and grade release state
+// following GradeSubmission's manual release policy rules.
+func ResolveQuestionGradeStatusAndRelease(
+	prevStatus string,
+	prevGradeReleaseStatus string,
+	gradeReleasePolicy string,
+	allQuestionsGraded bool,
+	markAsGraded bool,
+	now time.Time,
+	teacherID string,
+) (nextStatus string, nextGradedAt *time.Time, nextReleaseStatus string, nextReleasedAt *time.Time, nextReleasedBy *string) {
+	nextStatus = prevStatus
+	if allQuestionsGraded || markAsGraded || prevStatus == "graded" {
+		nextStatus = "graded"
+		nextGradedAt = &now
+	}
+
+	if NormalizeGradeReleasePolicy(gradeReleasePolicy) == GradeReleasePolicyManual {
+		if prevStatus != "graded" || NormalizeGradeReleaseStatus(prevGradeReleaseStatus) == GradeReleaseStatusDraft {
+			return nextStatus, nextGradedAt, GradeReleaseStatusDraft, nil, nil
+		}
+		return nextStatus, nextGradedAt, GradeReleaseStatusReleased, &now, &teacherID
+	}
+
+	if nextStatus == "graded" {
+		return nextStatus, nextGradedAt, GradeReleaseStatusReleased, &now, &teacherID
+	}
+	return nextStatus, nextGradedAt, NormalizeGradeReleaseStatus(prevGradeReleaseStatus), nil, nil
+}
+
+func (s *AssignmentService) BatchGradeQuestionScores(
+	ctx context.Context,
+	teacher *auth.AuthUser,
+	assignmentID string,
+	questionID string,
+	in BatchGradeQuestionScoresInput,
+) (map[string]any, error) {
+	asgID := strings.TrimSpace(assignmentID)
+	qID := strings.TrimSpace(questionID)
+	if asgID == "" || qID == "" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "assignmentId and questionId are required")
+	}
+	if len(in.Items) == 0 {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "items is required")
+	}
+	if len(in.Items) > 500 {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "at most 500 items per batch")
+	}
+
+	// Deduplicate by submissionId (last entry wins) and preserve deterministic lock ordering.
+	entryBySubID := make(map[string]BatchGradeQuestionScoreEntry, len(in.Items))
+	orderedSubIDs := make([]string, 0, len(in.Items))
+	for _, raw := range in.Items {
+		subID := strings.TrimSpace(raw.SubmissionID)
+		if subID == "" {
+			return nil, apierror.BadRequest("VALIDATION_ERROR", "submissionId is required in items")
+		}
+		if math.IsNaN(raw.Score) || math.IsInf(raw.Score, 0) || raw.Score < 0 {
+			return nil, apierror.BadRequest("VALIDATION_ERROR", fmt.Sprintf("score for question %s must be non-negative", qID))
+		}
+		if _, exists := entryBySubID[subID]; !exists {
+			orderedSubIDs = append(orderedSubIDs, subID)
+		}
+		raw.SubmissionID = subID
+		entryBySubID[subID] = raw
+	}
+
+	var (
+		classID, courseID, titleZh, questionsJSON string
+		maxScore                                  int
+		gradeReleasePolicy                        string
+	)
+	err := s.repo.Pool().QueryRow(
+		ctx,
+		`SELECT a.class_id, a.course_id, a.title_zh, a.max_score,
+		        COALESCE(a.questions_json, '[]'),
+		        COALESCE(a.grade_release_policy, 'immediate')
+		 FROM assignments a
+		 WHERE a.id = $1 AND a.deleted_at IS NULL LIMIT 1`,
+		asgID,
+	).Scan(&classID, &courseID, &titleZh, &maxScore, &questionsJSON, &gradeReleasePolicy)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apierror.NotFound("NOT_FOUND", "Assignment not found")
+		}
+		return nil, apierror.Internal("Failed to load assignment")
+	}
+
+	owns, err := s.classRepo.IsTeacherOfClass(ctx, teacher, classID)
+	if err != nil || !owns {
+		return nil, apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+	}
+
+	var questions []AssignmentQuestion
+	_ = json.Unmarshal([]byte(questionsJSON), &questions)
+	var targetQuestion *AssignmentQuestion
+	for i := range questions {
+		if strings.TrimSpace(questions[i].ID) == qID {
+			targetQuestion = &questions[i]
+			break
+		}
+	}
+	if targetQuestion == nil {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", fmt.Sprintf("question %s not found in assignment", qID))
+	}
+
+	// Sort submission IDs for row-level locking to avoid deadlocks under concurrent requests.
+	lockSubIDs := slices.Clone(orderedSubIDs)
+	slices.Sort(lockSubIDs)
+
+	now := time.Now().UTC()
+	updatedBySubID := make(map[string]map[string]any, len(lockSubIDs))
+
+	if err := repository.WithTxInternal(
+		ctx,
+		s.repo.Pool(),
+		"Failed to start transaction for batch grading question scores",
+		"Failed to commit batch question scores",
+		func(tx pgx.Tx) error {
+			for _, subID := range lockSubIDs {
+				entry := entryBySubID[subID]
+
+				var (
+					studentID, studentSchoolID string
+					prevScore                  *float64
+					prevFeedback               *string
+					prevRubricJSON             *string
+					prevQuestionScoresJSON     *string
+					prevStatus                 string
+					prevGradeReleaseStatus     string
+					prevGradedAt               *time.Time
+					prevGradeReleasedAt        *time.Time
+					prevGradeReleasedBy        *string
+				)
+				err := tx.QueryRow(
+					ctx,
+					`SELECT s.student_user_id, u.school_id,
+					        s.score, s.feedback, s.rubric_scores_json, s.question_scores_json,
+					        s.status, COALESCE(s.grade_release_status, 'released'),
+					        s.graded_at, s.grade_released_at, s.grade_released_by
+					 FROM submissions s
+					 JOIN users u ON u.id = s.student_user_id
+					 WHERE s.id = $1 AND s.assignment_id = $2
+					 FOR UPDATE OF s`,
+					subID, asgID,
+				).Scan(
+					&studentID, &studentSchoolID,
+					&prevScore, &prevFeedback, &prevRubricJSON, &prevQuestionScoresJSON,
+					&prevStatus, &prevGradeReleaseStatus,
+					&prevGradedAt, &prevGradeReleasedAt, &prevGradeReleasedBy,
+				)
+				if err != nil {
+					if errors.Is(err, pgx.ErrNoRows) {
+						return apierror.NotFound("NOT_FOUND", fmt.Sprintf("Submission %s not found in assignment", subID))
+					}
+					return apierror.Internal("Failed to lock submission for question grading")
+				}
+
+				var prevQScores []QuestionScoreItem
+				if prevQuestionScoresJSON != nil && strings.TrimSpace(*prevQuestionScoresJSON) != "" {
+					_ = json.Unmarshal([]byte(*prevQuestionScoresJSON), &prevQScores)
+				}
+
+				mergedQScores := MergeSingleQuestionScore(prevQScores, *targetQuestion, entry.Score, entry.Comment)
+				finalScore, normQScores, valErr := ValidateAndSummarizeQuestionScores(mergedQScores, questions, nil, maxScore)
+				if valErr != nil {
+					return apierror.BadRequest("VALIDATION_ERROR", valErr.Error())
+				}
+
+				qScoresBytes, err := json.Marshal(normQScores)
+				if err != nil {
+					return apierror.Internal("Failed to serialize question scores")
+				}
+				qScoresStr := string(qScoresBytes)
+
+				allQuestionsGraded := AreAllQuestionsScored(questions, normQScores)
+				nextStatus, nextGradedAt, nextReleaseStatus, nextReleasedAt, nextReleasedBy := ResolveQuestionGradeStatusAndRelease(
+					prevStatus,
+					prevGradeReleaseStatus,
+					gradeReleasePolicy,
+					allQuestionsGraded,
+					in.MarkAsGraded,
+					now,
+					teacher.ID,
+				)
+
+				effectiveGradedAt := prevGradedAt
+				if nextGradedAt != nil {
+					effectiveGradedAt = nextGradedAt
+				}
+				effectiveReleasedAt := prevGradeReleasedAt
+				effectiveReleasedBy := prevGradeReleasedBy
+				if nextReleaseStatus == GradeReleaseStatusDraft {
+					effectiveReleasedAt = nil
+					effectiveReleasedBy = nil
+				} else if nextReleasedAt != nil {
+					effectiveReleasedAt = nextReleasedAt
+					effectiveReleasedBy = nextReleasedBy
+				}
+
+				if _, err := tx.Exec(
+					ctx,
+					`UPDATE submissions
+					 SET score = $1,
+					     question_scores_json = $2,
+					     status = $3,
+					     graded_at = $4,
+					     grade_release_status = $5,
+					     grade_released_at = $6,
+					     grade_released_by = $7
+					 WHERE id = $8`,
+					finalScore, qScoresStr, nextStatus, effectiveGradedAt,
+					nextReleaseStatus, effectiveReleasedAt, effectiveReleasedBy, subID,
+				); err != nil {
+					return apierror.Internal("Failed to update question score for submission")
+				}
+
+				if s.auditSvc != nil {
+					var prevRubric any
+					if prevRubricJSON != nil && strings.TrimSpace(*prevRubricJSON) != "" {
+						_ = json.Unmarshal([]byte(*prevRubricJSON), &prevRubric)
+					}
+					var prevQScoresAny any
+					if prevQuestionScoresJSON != nil && strings.TrimSpace(*prevQuestionScoresJSON) != "" {
+						_ = json.Unmarshal([]byte(*prevQuestionScoresJSON), &prevQScoresAny)
+					}
+					auditSchoolID := teacher.SchoolID
+					if auditSchoolID == "" {
+						auditSchoolID = studentSchoolID
+					}
+					if err := s.auditSvc.RecordTx(ctx, tx, AuditRecordInput{
+						SchoolID:     auditSchoolID,
+						ActorID:      teacher.ID,
+						ActorRole:    teacher.Role,
+						Action:       "assignment.grade_submission",
+						ResourceType: "submission",
+						ResourceID:   subID,
+						BeforeSnapshot: map[string]any{
+							"assignmentId":     asgID,
+							"classId":          classID,
+							"courseId":         courseID,
+							"studentUserId":    studentID,
+							"gradedQuestionId": qID,
+							"status":           prevStatus,
+							"score":            prevScore,
+							"feedback":         prevFeedback,
+							"rubricScores":     prevRubric,
+							"questionScores":   prevQScoresAny,
+						},
+						AfterSnapshot: map[string]any{
+							"assignmentId":     asgID,
+							"classId":          classID,
+							"courseId":         courseID,
+							"studentUserId":    studentID,
+							"gradedQuestionId": qID,
+							"status":           nextStatus,
+							"score":            finalScore,
+							"feedback":         prevFeedback,
+							"rubricScores":     prevRubric,
+							"questionScores":   normQScores,
+						},
+					}); err != nil {
+						return err
+					}
+				}
+
+				updatedBySubID[subID] = map[string]any{
+					"id":                 subID,
+					"assignmentId":       asgID,
+					"studentId":          studentID,
+					"studentUserId":      studentID,
+					"score":              finalScore,
+					"status":             nextStatus,
+					"gradedAt":           repository.FormatISOPtr(effectiveGradedAt),
+					"gradeReleaseStatus": nextReleaseStatus,
+					"gradeReleasedAt":    repository.FormatISOPtr(effectiveReleasedAt),
+					"questionScores":     normQScores,
+					"allQuestionsGraded": allQuestionsGraded,
+				}
+			}
+			return nil
+		},
+	); err != nil {
+		return nil, err
+	}
+
+	updatedList := make([]map[string]any, 0, len(orderedSubIDs))
+	for _, subID := range orderedSubIDs {
+		if item, ok := updatedBySubID[subID]; ok {
+			updatedList = append(updatedList, item)
+		}
+	}
+
+	return map[string]any{
+		"assignmentId": asgID,
+		"questionId":   qID,
+		"titleZh":      titleZh,
+		"updatedCount": len(updatedList),
+		"submissions":  updatedList,
+	}, nil
+}
+
 func (s *AssignmentService) ReturnSubmission(ctx context.Context, teacher *auth.AuthUser, submissionID, reason string) (map[string]any, error) {
 	var assignmentID, studentID, classID, titleZh string
 	err := s.repo.Pool().QueryRow(

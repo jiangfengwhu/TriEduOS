@@ -243,6 +243,15 @@ describe("统一站内 PDF 阅读与文档/附件预览工作台", () => {
       expect(src).not.toContain('target="_blank"');
       expect(src).not.toContain("window.open(");
     });
+
+    it("SchoolPlanAndQuotaPanel 非沙盒在线支付改为站内收银台弹窗且无外跳", () => {
+      const src = readClient("features/teacher/SchoolPlanAndQuotaPanel.tsx");
+      expect(src).toContain("InAppWebPreviewDialog");
+      expect(src).toContain('mode="checkout"');
+      expect(src).toContain("school-plan-checkout-dialog");
+      expect(src).not.toContain('target="_blank"');
+      expect(src).not.toContain("window.open(");
+    });
   });
 
   describe("5. 全站递归静态扫描守卫（严防未来引入偷懒外跳）", () => {
@@ -274,14 +283,6 @@ describe("统一站内 PDF 阅读与文档/附件预览工作台", () => {
         reason: string;
       }
     > = {
-      "features/teacher/SchoolPlanAndQuotaPanel.tsx": {
-        windowOpen: 3,
-        reason: "第三方托管支付收银台（PCI-DSS 强制禁止 iframe 内嵌，且当前页需保留 3s 轮询 Webhook 回调）",
-      },
-      "features/agent/FamilyAIPackDialog.tsx": {
-        windowOpen: 2,
-        reason: "第三方托管支付收银台（PCI-DSS 强制禁止 iframe 内嵌，且当前页需保留轮询 Webhook 回调）",
-      },
       "features/auth/AuthScreen.tsx": {
         locationRedirect: 1,
         reason: "OAuth 2.0 / OIDC 外部身份提供商登录协议重定向",

@@ -105,6 +105,17 @@ type GovernanceStore interface {
 	GetActiveDailyReservedTokens(ctx context.Context, schoolID, role string, date time.Time, now time.Time) (int64, error)
 }
 
+type exactDailyReservationStore interface {
+	ReserveDailyTokensExact(
+		ctx context.Context,
+		schoolID, role string,
+		date time.Time,
+		usedTokens, dailyLimit, reserveTokens int64,
+		ttl time.Duration,
+		now time.Time,
+	) (reservationID string, allowed bool, err error)
+}
+
 func newGovernanceTokenID(prefix string) string {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -439,12 +450,35 @@ func (m *MemoryGovernanceStore) CleanupExpired(now time.Time, batchSize int) (in
 }
 
 func (m *MemoryGovernanceStore) ReserveDailyTokens(
+	ctx context.Context,
+	schoolID, role string,
+	date time.Time,
+	usedTokens, dailyLimit, reserveTokens int64,
+	ttl time.Duration,
+	now time.Time,
+) (string, bool, error) {
+	return m.reserveDailyTokens(ctx, schoolID, role, date, usedTokens, dailyLimit, reserveTokens, ttl, now, false)
+}
+
+func (m *MemoryGovernanceStore) ReserveDailyTokensExact(
+	ctx context.Context,
+	schoolID, role string,
+	date time.Time,
+	usedTokens, dailyLimit, reserveTokens int64,
+	ttl time.Duration,
+	now time.Time,
+) (string, bool, error) {
+	return m.reserveDailyTokens(ctx, schoolID, role, date, usedTokens, dailyLimit, reserveTokens, ttl, now, true)
+}
+
+func (m *MemoryGovernanceStore) reserveDailyTokens(
 	_ context.Context,
 	schoolID, role string,
 	date time.Time,
 	usedTokens, dailyLimit, reserveTokens int64,
 	ttl time.Duration,
 	now time.Time,
+	requireFull bool,
 ) (string, bool, error) {
 	if dailyLimit <= 0 {
 		return "", true, nil
@@ -472,6 +506,9 @@ func (m *MemoryGovernanceStore) ReserveDailyTokens(
 		return "", false, nil
 	}
 	remaining := dailyLimit - usedTokens - activeReserved
+	if requireFull && reserveTokens > remaining {
+		return "", false, nil
+	}
 	amt := min(reserveTokens, remaining)
 	if amt <= 0 {
 		amt = 1
@@ -1195,6 +1232,29 @@ func (p *PostgresGovernanceStore) ReserveDailyTokens(
 	ttl time.Duration,
 	now time.Time,
 ) (string, bool, error) {
+	return p.reserveDailyTokens(ctx, schoolID, role, date, usedTokens, dailyLimit, reserveTokens, ttl, now, false)
+}
+
+func (p *PostgresGovernanceStore) ReserveDailyTokensExact(
+	ctx context.Context,
+	schoolID, role string,
+	date time.Time,
+	usedTokens, dailyLimit, reserveTokens int64,
+	ttl time.Duration,
+	now time.Time,
+) (string, bool, error) {
+	return p.reserveDailyTokens(ctx, schoolID, role, date, usedTokens, dailyLimit, reserveTokens, ttl, now, true)
+}
+
+func (p *PostgresGovernanceStore) reserveDailyTokens(
+	ctx context.Context,
+	schoolID, role string,
+	date time.Time,
+	usedTokens, dailyLimit, reserveTokens int64,
+	ttl time.Duration,
+	now time.Time,
+	requireFull bool,
+) (string, bool, error) {
 	if p == nil || p.pool == nil {
 		return "", false, fmt.Errorf("postgres governance store pool is nil")
 	}
@@ -1246,6 +1306,9 @@ func (p *PostgresGovernanceStore) ReserveDailyTokens(
 		return "", false, nil
 	}
 	remaining := dailyLimit - usedTokens - activeReserved
+	if requireFull && reserveTokens > remaining {
+		return "", false, nil
+	}
 	amt := min(reserveTokens, remaining)
 	if amt <= 0 {
 		amt = 1

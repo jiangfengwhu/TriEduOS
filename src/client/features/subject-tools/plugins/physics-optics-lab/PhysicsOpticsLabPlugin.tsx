@@ -7,6 +7,7 @@ import {
   createDefaultPhysicsOpticsLabState,
   deserializePhysicsOpticsLabState,
 } from "../../state";
+import { SubjectToolWorkspaceLayout } from "../../SubjectToolWorkspaceLayout";
 import type {
   LensType,
   OpticsExperimentTab,
@@ -233,8 +234,11 @@ export function PhysicsOpticsLabPlugin({
 
       {/* ================= 实验 A：透镜成像 ================= */}
       {state.activeTab === "lens" ? (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12" data-testid="optics-lens-view">
-          <div className="space-y-3 lg:col-span-8">
+        <SubjectToolWorkspaceLayout
+          testId="optics-lens-view"
+          controlsTestId="optics-lens-controls"
+          stage={
+            <>
             <div className="overflow-hidden rounded-sm border border-line-soft bg-paper-shade/25 p-2">
               <svg
                 ref={lensSvgRef}
@@ -247,7 +251,7 @@ export function PhysicsOpticsLabPlugin({
                 }}
                 onPointerUp={() => setDraggingObj(false)}
                 onPointerLeave={() => setDraggingObj(false)}
-                className="block h-auto w-full touch-none select-none"
+                className="mx-auto block h-auto max-h-[360px] w-full touch-none select-none"
               >
                 {/* 主光轴 */}
                 <line
@@ -490,12 +494,13 @@ export function PhysicsOpticsLabPlugin({
                 </div>
               </div>
             </Paper>
-          </div>
-
-          {/* 右侧：透镜类型与参数调节 */}
-          <div className="space-y-3 lg:col-span-4">
-            <Paper stock="paper" rules="none" seed="opt-lens-ctrl" className="space-y-3 p-3.5">
-              <div className="text-xs font-bold text-ink">透镜类型与光学参数（可拖拽蜡烛）</div>
+            </>
+          }
+          controls={
+            <>
+            {/* 左卡：透镜类型切换与快速定位经典物距 */}
+            <Paper stock="paper" rules="none" seed="opt-lens-ctrl-left" className="space-y-3 p-3.5">
+              <div className="text-xs font-bold text-ink">透镜类型与经典物距（画布内可拖拽蜡烛）</div>
               <div className="flex gap-2" role="group" aria-label="透镜类型切换">
                 {(
                   [
@@ -522,6 +527,42 @@ export function PhysicsOpticsLabPlugin({
                   </Button>
                 ))}
               </div>
+
+              <div className="space-y-1.5 border-t border-line-soft pt-2 text-xs text-ink-muted">
+                <div className="font-medium text-ink">快速定位经典物距</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { label: "u = 2.5f", factor: 2.5 },
+                    { label: "u = 2f", factor: 2.0 },
+                    { label: "u = 1.5f", factor: 1.5 },
+                    { label: "u = f", factor: 1.0 },
+                    { label: "u = 0.6f", factor: 0.6 },
+                  ].map((q) => (
+                    <Button
+                      key={q.label}
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={isReadonly}
+                      onClick={() => {
+                        const targetU = Math.min(40, Math.max(4, Number((state.lens.focalLengthCm * q.factor).toFixed(1))));
+                        updateState((prev) => ({
+                          ...prev,
+                          lens: { ...prev.lens, objectDistanceCm: targetU },
+                        }));
+                      }}
+                      className="h-6 px-2 font-mono text-xs"
+                    >
+                      {q.label}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            </Paper>
+
+            {/* 右卡：物距、焦距与物高参数滑块 */}
+            <Paper stock="paper" rules="none" seed="opt-lens-ctrl-right" className="space-y-3 p-3.5">
+              <div className="text-xs font-bold text-ink">光学参数精细调节</div>
 
               <div className="space-y-1">
                 <div className="flex justify-between text-xs">
@@ -585,46 +626,19 @@ export function PhysicsOpticsLabPlugin({
                   className="h-2 w-full cursor-pointer accent-ink-you"
                 />
               </div>
-
-              <div className="space-y-1 border-t border-line-soft pt-2 text-xs text-ink-muted">
-                <div className="font-medium text-ink">快速定位经典物距</div>
-                <div className="flex flex-wrap gap-1">
-                  {[
-                    { label: "u = 2.5f", factor: 2.5 },
-                    { label: "u = 2f", factor: 2.0 },
-                    { label: "u = 1.5f", factor: 1.5 },
-                    { label: "u = f", factor: 1.0 },
-                    { label: "u = 0.6f", factor: 0.6 },
-                  ].map((q) => (
-                    <Button
-                      key={q.label}
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={isReadonly}
-                      onClick={() => {
-                        const targetU = Math.min(40, Math.max(4, Number((state.lens.focalLengthCm * q.factor).toFixed(1))));
-                        updateState((prev) => ({
-                          ...prev,
-                          lens: { ...prev.lens, objectDistanceCm: targetU },
-                        }));
-                      }}
-                      className="h-6 px-2 font-mono text-xs"
-                    >
-                      {q.label}
-                    </Button>
-                  ))}
-                </div>
-              </div>
             </Paper>
-          </div>
-        </div>
+            </>
+          }
+        />
       ) : null}
 
       {/* ================= 实验 B：反射、折射与全反射 ================= */}
       {state.activeTab === "refraction" ? (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12" data-testid="optics-refraction-view">
-          <div className="space-y-3 lg:col-span-7">
+        <SubjectToolWorkspaceLayout
+          testId="optics-refraction-view"
+          controlsTestId="optics-refraction-controls"
+          stage={
+            <>
             {snellResult.isTotalInternalReflection ? (
               <div
                 role="alert"
@@ -644,7 +658,7 @@ export function PhysicsOpticsLabPlugin({
                 role="img"
                 aria-label="光的反射、折射与全反射交互画布"
                 data-testid="optics-refraction-svg"
-                className="block h-auto w-full select-none"
+                className="mx-auto block h-auto max-h-[360px] w-full select-none"
               >
                 {/* 上介质区域 n1 */}
                 <rect
@@ -838,12 +852,13 @@ export function PhysicsOpticsLabPlugin({
                 </div>
               </Paper>
             </div>
-          </div>
-
-          {/* 右侧：入射角与介质折射率调节 */}
-          <div className="space-y-3 lg:col-span-5">
-            <Paper stock="paper" rules="none" seed="snell-ctrl" className="space-y-3 p-3.5">
-              <div className="text-xs font-bold text-ink">斯涅尔定律参数（n₁ sinθ₁ = n₂ sinθ₂）</div>
+            </>
+          }
+          controls={
+            <>
+            {/* 左卡：入射角与上介质折射率 */}
+            <Paper stock="paper" rules="none" seed="snell-ctrl-left" className="space-y-3 p-3.5">
+              <div className="text-xs font-bold text-ink">入射角与上介质折射率（n₁ sinθ₁ = n₂ sinθ₂）</div>
 
               <div className="space-y-1">
                 <div className="flex justify-between text-xs">
@@ -906,8 +921,12 @@ export function PhysicsOpticsLabPlugin({
                   ))}
                 </div>
               </div>
+            </Paper>
 
-              <div className="space-y-1.5 border-t border-line-soft pt-2">
+            {/* 右卡：下介质折射率 */}
+            <Paper stock="paper" rules="none" seed="snell-ctrl-right" className="space-y-3 p-3.5">
+              <div className="text-xs font-bold text-ink">下介质折射率与材质预设</div>
+              <div className="space-y-1.5">
                 <div className="flex justify-between text-xs">
                   <span>下介质折射率 n₂</span>
                   <span className="font-mono font-bold tabular-nums">{fmt(state.refraction.n2)}</span>
@@ -945,8 +964,9 @@ export function PhysicsOpticsLabPlugin({
                 </div>
               </div>
             </Paper>
-          </div>
-        </div>
+            </>
+          }
+        />
       ) : null}
     </div>
   );

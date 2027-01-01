@@ -103,6 +103,7 @@ function MarkdownAnchor({
 export interface RichMarkdownMathCoreProps {
   content: string;
   compact?: boolean;
+  inline?: boolean;
   className?: string;
   isStreaming?: boolean;
 }
@@ -287,13 +288,16 @@ function MarkdownScrollTable({ children }: { children?: ReactNode }) {
   );
 }
 
-function buildMarkdownComponents(compact: boolean): Components {
+function buildMarkdownComponents(compact: boolean, inline = false): Components {
   return {
-    p: ({ children }) => (
-      <p className={cn(compact ? "my-1" : "my-1.5", "first:mt-0 last:mb-0 leading-relaxed")}>
-        {children}
-      </p>
-    ),
+    p: ({ children }) =>
+      inline ? (
+        <span className="inline leading-relaxed">{children}</span>
+      ) : (
+        <p className={cn(compact ? "my-1" : "my-1.5", "first:mt-0 last:mb-0 leading-relaxed")}>
+          {children}
+        </p>
+      ),
     h1: ({ children }) => (
       <h1
         className={cn(
@@ -379,8 +383,9 @@ function buildMarkdownComponents(compact: boolean): Components {
   };
 }
 
-const DEFAULT_COMPONENTS = buildMarkdownComponents(false);
-const COMPACT_COMPONENTS = buildMarkdownComponents(true);
+const DEFAULT_COMPONENTS = buildMarkdownComponents(false, false);
+const COMPACT_COMPONENTS = buildMarkdownComponents(true, false);
+const INLINE_COMPONENTS = buildMarkdownComponents(true, true);
 
 interface MemoizedMarkdownBlockProps {
   content: string;
@@ -405,10 +410,11 @@ const MemoizedMarkdownBlock = memo(function MemoizedMarkdownBlock({
 export const RichMarkdownMathCore = memo(function RichMarkdownMathCore({
   content,
   compact = false,
+  inline = false,
   className,
   isStreaming = false,
 }: RichMarkdownMathCoreProps) {
-  const rootRef = useRef<HTMLDivElement | null>(null);
+  const rootRef = useRef<HTMLElement | null>(null);
   const attachedScrollCuesRef = useRef<Map<HTMLElement, () => void>>(new Map());
   const [previewTarget, setPreviewTarget] = useState<MarkdownPreviewTarget | null>(null);
 
@@ -473,32 +479,63 @@ export const RichMarkdownMathCore = memo(function RichMarkdownMathCore({
 
   if (!content) return null;
 
+  const resolvedComponents = inline
+    ? INLINE_COMPONENTS
+    : compact
+      ? COMPACT_COMPONENTS
+      : DEFAULT_COMPONENTS;
+
   return (
     <MarkdownLinkOpenContext.Provider value={handleOpenLink}>
-      <div
-        ref={rootRef}
-        data-rich-markdown-math="true"
-        className={cn(
-          "min-w-0 max-w-full break-words font-sans text-ink",
-          compact ? "text-xs leading-relaxed" : "text-sm leading-relaxed",
-          "[&_.katex]:text-current [&_.katex-display]:my-2 [&_.katex-display]:max-w-full [&_.katex-display]:overflow-x-auto [&_.katex-display]:overflow-y-hidden [&_.katex-display]:py-1",
-          className,
-        )}
-      >
-        {streamingBlocks ? (
-          streamingBlocks.map((block, index) => (
-            <MemoizedMarkdownBlock key={index} content={block} compact={compact} />
-          ))
-        ) : (
+      {inline ? (
+        <span
+          ref={(node) => {
+            rootRef.current = node;
+          }}
+          data-rich-markdown-math="true"
+          data-rich-markdown-inline="true"
+          className={cn(
+            "inline min-w-0 max-w-full break-words font-sans text-current text-xs leading-relaxed",
+            "[&_.katex]:text-current [&_.katex-display]:my-1 [&_.katex-display]:max-w-full [&_.katex-display]:overflow-x-auto [&_.katex-display]:overflow-y-hidden",
+            className,
+          )}
+        >
           <ReactMarkdown
             remarkPlugins={REMARK_PLUGINS}
             rehypePlugins={REHYPE_PLUGINS}
-            components={compact ? COMPACT_COMPONENTS : DEFAULT_COMPONENTS}
+            components={resolvedComponents}
           >
             {content}
           </ReactMarkdown>
-        )}
-      </div>
+        </span>
+      ) : (
+        <div
+          ref={(node) => {
+            rootRef.current = node;
+          }}
+          data-rich-markdown-math="true"
+          className={cn(
+            "min-w-0 max-w-full break-words font-sans text-ink",
+            compact ? "text-xs leading-relaxed" : "text-sm leading-relaxed",
+            "[&_.katex]:text-current [&_.katex-display]:my-2 [&_.katex-display]:max-w-full [&_.katex-display]:overflow-x-auto [&_.katex-display]:overflow-y-hidden [&_.katex-display]:py-1",
+            className,
+          )}
+        >
+          {streamingBlocks ? (
+            streamingBlocks.map((block, index) => (
+              <MemoizedMarkdownBlock key={index} content={block} compact={compact} />
+            ))
+          ) : (
+            <ReactMarkdown
+              remarkPlugins={REMARK_PLUGINS}
+              rehypePlugins={REHYPE_PLUGINS}
+              components={resolvedComponents}
+            >
+              {content}
+            </ReactMarkdown>
+          )}
+        </div>
+      )}
       {previewTarget ? (
         <Suspense fallback={null}>
           {previewTarget.kind === "document" ? (

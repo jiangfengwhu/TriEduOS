@@ -266,6 +266,82 @@ describe("Piper TTS 服务层、离线缓存与降级兜底", () => {
       expect(attemptedUrls[0]).toContain("huggingface.co");
       expect(attemptedUrls[1]).toContain("hf-mirror.com");
     });
+
+    it("主源挂起超过单源连接超时后自动中止并切换国内镜像 hf-mirror.com 完成加载", async () => {
+      const cacheStorage = createMemoryCacheStorage();
+      const attemptedUrls: string[] = [];
+      let primaryAborted = false;
+
+      const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        attemptedUrls.push(url);
+        if (url.startsWith(PIPER_PRIMARY_MODEL_BASE_URL)) {
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              primaryAborted = true;
+              reject(new DOMException("Aborted", "AbortError"));
+            });
+          });
+        }
+        return Promise.resolve(
+          new Response(new Uint8Array([4, 5, 6]), {
+            status: 200,
+            headers: { "Content-Length": "3" },
+          }),
+        );
+      });
+
+      const bytes = await fetchPiperAssetWithCache(PIPER_XIAOYA_MODEL_PATH, {
+        asset: "model",
+        connectTimeoutMs: 25,
+        fetchImpl: fetchMock as unknown as typeof fetch,
+        cacheStorage,
+      });
+
+      expect(primaryAborted).toBe(true);
+      expect(Array.from(bytes)).toEqual([4, 5, 6]);
+      expect(attemptedUrls[0]).toContain("huggingface.co");
+      expect(attemptedUrls[1]).toContain("hf-mirror.com");
+    });
+
+    it("外部 signal 主动取消时立即中止在途 fetch、不回退镜像且不写损坏缓存", async () => {
+      const cacheStorage = createMemoryCacheStorage();
+      const controller = new AbortController();
+      let capturedSignal: AbortSignal | undefined;
+      let fetchStartedResolve!: () => void;
+      const fetchStarted = new Promise<void>((r) => {
+        fetchStartedResolve = r;
+      });
+
+      const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+        capturedSignal = init?.signal ?? undefined;
+        fetchStartedResolve();
+        return new Promise<Response>((_resolve, reject) => {
+          capturedSignal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        });
+      });
+
+      const downloadPromise = fetchPiperAssetWithCache(PIPER_XIAOYA_MODEL_PATH, {
+        asset: "model",
+        signal: controller.signal,
+        connectTimeoutMs: 5_000,
+        fetchImpl: fetchMock as unknown as typeof fetch,
+        cacheStorage,
+      });
+
+      await fetchStarted;
+      expect(capturedSignal?.aborted).toBe(false);
+      controller.abort();
+
+      await expect(downloadPromise).rejects.toMatchObject({ name: "AbortError" });
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      const status = await getCachedPiperModelStatus(cacheStorage);
+      expect(status.cached).toBe(false);
+    });
   });
 
   describe("3. Piper Worker 合成、流式播放队列控制与自动回退 speechSynthesis", () => {

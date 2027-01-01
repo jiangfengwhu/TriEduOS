@@ -8,6 +8,17 @@ const TINY_FONT_SIZE_RE = /\btext-\[(?:[0-9]|10|11)(?:\.\d+)?px\]/;
 const UPPERCASE_RE = /\buppercase\b/;
 const WIDE_TRACKING_RE = /\btracking-(?:wide|wider|widest)\b/;
 const PERSISTENT_PULSE_RE = /\banimate-pulse\b/;
+const ASCII_ENGLISH_WORDS_RE = /[A-Za-z]{2,}/;
+
+function isInsideFunctionNamed(context, node, targetName) {
+  const ancestors = context.sourceCode.getAncestors(node);
+  return ancestors.some(
+    (ancestor) =>
+      ancestor.type === "FunctionDeclaration" &&
+      ancestor.id?.type === "Identifier" &&
+      ancestor.id.name === targetName,
+  );
+}
 
 function hasAllowComment(context, node, marker) {
   const line = node.loc?.start?.line;
@@ -18,7 +29,7 @@ function hasAllowComment(context, node, marker) {
   return currentLine.includes(marker) || prevLine.includes(marker);
 }
 
-const triEduCraftPlugin = {
+export const triEduCraftPlugin = {
   rules: {
     "no-tiny-font-size": {
       meta: {
@@ -107,6 +118,63 @@ const triEduCraftPlugin = {
         };
       },
     },
+    "no-unlocalized-api-error": {
+      meta: {
+        type: "problem",
+        docs: {
+          description:
+            "Disallow unlocalized bare English ApiError messages and direct ApiError instantiation outside createLocalizedApiError in src/client/lib/api.ts",
+        },
+        schema: [],
+      },
+      create(context) {
+        const normalizedFilename = context.filename.replace(/\\/g, "/");
+        const isApiBoundaryFile = normalizedFilename.endsWith("/src/client/lib/api.ts");
+
+        return {
+          NewExpression(node) {
+            if (node.callee?.type !== "Identifier" || node.callee.name !== "ApiError") {
+              return;
+            }
+            if (hasAllowComment(context, node, "api-error-allow:")) {
+              return;
+            }
+
+            if (isApiBoundaryFile && !isInsideFunctionNamed(context, node, "createLocalizedApiError")) {
+              context.report({
+                node,
+                message:
+                  "禁止在 src/client/lib/api.ts 中直接调用 new ApiError(...)。请统一通过 createLocalizedApiError(...) 构造本地化用户文案并保留 rawMessage。",
+              });
+              return;
+            }
+
+            const messageArg = node.arguments?.[1];
+            if (!messageArg) return;
+
+            if (
+              messageArg.type === "Literal" &&
+              typeof messageArg.value === "string" &&
+              ASCII_ENGLISH_WORDS_RE.test(messageArg.value)
+            ) {
+              context.report({
+                node: messageArg,
+                message: `禁止向 new ApiError(...) 传入未本地化的裸英文文案 "${messageArg.value}"。请使用 createLocalizedApiError(...) 或通过错误码映射到当前语言词典。`,
+              });
+            } else if (messageArg.type === "TemplateLiteral") {
+              const rawText = messageArg.quasis.map((q) => q.value?.raw ?? "").join("");
+              if (ASCII_ENGLISH_WORDS_RE.test(rawText)) {
+                context.report({
+                  node: messageArg,
+                  message:
+                    "禁止向 new ApiError(...) 传入未本地化的裸英文模板字符串。请使用 createLocalizedApiError(...) 或通过错误码映射到当前语言词典。",
+                });
+              }
+            }
+          },
+        };
+      },
+    },
   },
 };
 
@@ -155,6 +223,7 @@ export default defineConfig([
       "trieduos/no-tiny-font-size": "error",
       "trieduos/no-decorative-uppercase-tracking": "error",
       "trieduos/no-persistent-pulse": "error",
+      "trieduos/no-unlocalized-api-error": "error",
     },
   },
   {

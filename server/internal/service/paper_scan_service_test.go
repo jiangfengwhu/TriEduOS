@@ -1169,3 +1169,312 @@ func TestPaperScanService_LargeImageCompressionAndDecompressionBombGuard(t *test
 		t.Fatalf("expected normal 4000x3000 scan dimensions to be accepted")
 	}
 }
+
+type stubPaperScanQuotaGovernor struct {
+	reserveFn func(ctx context.Context, schoolID, role string, isDemo bool, estimatedTokens int64) (func(), error)
+	checkFn   func(ctx context.Context, schoolID, userID, role string, isDemo bool) error
+}
+
+func (s *stubPaperScanQuotaGovernor) ReserveBatchDailyTokens(
+	ctx context.Context,
+	schoolID, role string,
+	isDemo bool,
+	estimatedTokens int64,
+) (func(), error) {
+	if s.reserveFn != nil {
+		return s.reserveFn(ctx, schoolID, role, isDemo, estimatedTokens)
+	}
+	return func() {}, nil
+}
+
+func (s *stubPaperScanQuotaGovernor) CheckPageQuotaAndTPM(
+	ctx context.Context,
+	schoolID, userID, role string,
+	isDemo bool,
+) error {
+	if s.checkFn != nil {
+		return s.checkFn(ctx, schoolID, userID, role, isDemo)
+	}
+	return nil
+}
+
+func TestPaperScanService_CreateBatch_RejectsWhenBatchQuotaInsufficient(t *testing.T) {
+	roster := []repository.ClassStudentSummary{
+		{StudentID: "stu_1", DisplayName: "林一鸣", StudentNo: "20260801"},
+	}
+	teacher := &auth.AuthUser{ID: "usr_t1", SchoolID: "sch_01", Role: "teacher"}
+
+	t.Run("rejects 100-page batch with 429 and zero vision calls when remaining quota is insufficient", func(t *testing.T) {
+		memStore := newMemPaperScanStore()
+		svc := newTestPaperScanService(memStore, roster)
+		defer func() { _ = svc.Shutdown(context.Background()) }()
+
+		svc.canRunVisionFn = func(context.Context) bool { return true }
+		var ocrCalls atomic.Int64
+		svc.extractOCRFn = func(context.Context, string, string) (string, string, string, bool) {
+			ocrCalls.Add(1)
+			return "学号：20260801", "20260801", "林一鸣", true
+		}
+
+		var gotEstimated int64
+		svc.SetQuotaGovernor(&stubPaperScanQuotaGovernor{
+			reserveFn: func(_ context.Context, schoolID, role string, isDemo bool, estimatedTokens int64) (func(), error) {
+				gotEstimated = estimatedTokens
+				if schoolID != "sch_01" || role != "teacher" || isDemo {
+					t.Errorf("unexpected reserve args: school=%q role=%q isDemo=%v", schoolID, role, isDemo)
+				}
+				return nil, apierror.TooManyRequests("AI_DAILY_QUOTA_EXCEEDED", "当前学校今日平台 AI 配额不足以完成本批扫卷")
+			},
+		})
+
+		files := make([]PaperScanFileInput, 0, 100)
+		for i := range 100 {
+			files = append(files, PaperScanFileInput{
+				FileKey:     fmt.Sprintf("schools/sch_01/homework/usr_t1/page_%03d.jpg", i+1),
+				Filename:    fmt.Sprintf("page_%03d.jpg", i+1),
+				ContentType: "image/jpeg",
+			})
+		}
+
+		var govSlotReleased atomic.Int64
+		_, err := svc.CreatePaperScanBatchWithGovRelease(
+			context.Background(),
+			teacher,
+			"asg_01",
+			CreatePaperScanBatchInput{Files: files},
+			func() { govSlotReleased.Add(1) },
+		)
+		var appErr *apierror.AppError
+		if !errors.As(err, &appErr) || appErr.Status != http.StatusTooManyRequests || appErr.Code != "AI_DAILY_QUOTA_EXCEEDED" {
+			t.Fatalf("expected 429 AI_DAILY_QUOTA_EXCEEDED, got %v", err)
+		}
+		if gotEstimated != 100*defaultPaperScanEstimatedTokensPerPage {
+			t.Fatalf("expected estimatedTokens=%d, got %d", 100*defaultPaperScanEstimatedTokensPerPage, gotEstimated)
+		}
+		if memStore.createCalls != 0 {
+			t.Fatalf("expected 0 batch DB writes on quota rejection, got %d", memStore.createCalls)
+		}
+		if ocrCalls.Load() != 0 {
+			t.Fatalf("expected 0 vision OCR calls on quota rejection, got %d", ocrCalls.Load())
+		}
+		if govSlotReleased.Load() != 1 {
+			t.Fatalf("expected governance slot to be released once on rejection, got %d", govSlotReleased.Load())
+		}
+	})
+
+	t.Run("skips quota reservation when len(ocrTargets) == 0", func(t *testing.T) {
+		memStore := newMemPaperScanStore()
+		svc := newTestPaperScanService(memStore, roster)
+		defer func() { _ = svc.Shutdown(context.Background()) }()
+
+		svc.canRunVisionFn = func(context.Context) bool { return true }
+		var reserveCalls atomic.Int64
+		svc.SetQuotaGovernor(&stubPaperScanQuotaGovernor{
+			reserveFn: func(context.Context, string, string, bool, int64) (func(), error) {
+				reserveCalls.Add(1)
+				return nil, apierror.TooManyRequests("AI_DAILY_QUOTA_EXCEEDED", "should not be called")
+			},
+		})
+
+		detail, err := svc.CreatePaperScanBatchWithGovRelease(
+			context.Background(),
+			teacher,
+			"asg_01",
+			CreatePaperScanBatchInput{
+				Files: []PaperScanFileInput{
+					{
+						FileKey:     "schools/sch_01/homework/usr_t1/prematched.jpg",
+						Filename:    "prematched.jpg",
+						ContentType: "image/jpeg",
+						OCRTextHint: "学号：20260801 姓名：林一鸣",
+					},
+				},
+			},
+			nil,
+		)
+		if err != nil {
+			t.Fatalf("expected batch with zero OCR targets to succeed without reservation, got err=%v", err)
+		}
+		if reserveCalls.Load() != 0 {
+			t.Fatalf("expected 0 ReserveBatchDailyTokens calls when ocrTargets is empty, got %d", reserveCalls.Load())
+		}
+		if detail.Batch.Status != "draft" {
+			t.Fatalf("expected draft status for pre-matched batch, got %q", detail.Batch.Status)
+		}
+	})
+}
+
+func TestPaperScanService_RunAsyncBatchOCR_StopsGracefullyOnMidBatchQuotaExhaustion(t *testing.T) {
+	roster := []repository.ClassStudentSummary{
+		{StudentID: "stu_1", DisplayName: "林一鸣", StudentNo: "20260801"},
+		{StudentID: "stu_2", DisplayName: "周雨晴", StudentNo: "20260802"},
+	}
+	memStore := newMemPaperScanStore()
+	svc := newTestPaperScanService(memStore, roster)
+	defer func() { _ = svc.Shutdown(context.Background()) }()
+
+	// Use concurrency=1 for deterministic page ordering during mid-batch exhaustion test.
+	svc.SetOCRConfig(PaperScanOCRConfig{
+		Concurrency:            1,
+		PageTimeout:            3 * time.Second,
+		CircuitBreakerFailures: 2,
+		ProgressFlushSize:      5,
+	})
+	svc.canRunVisionFn = func(context.Context) bool { return true }
+
+	var (
+		quotaReleased atomic.Int64
+		govReleased   atomic.Int64
+		checkCalls    atomic.Int64
+		ocrCalls      atomic.Int64
+	)
+
+	svc.SetQuotaGovernor(&stubPaperScanQuotaGovernor{
+		reserveFn: func(_ context.Context, _ string, _ string, _ bool, estimatedTokens int64) (func(), error) {
+			if estimatedTokens != 6*defaultPaperScanEstimatedTokensPerPage {
+				t.Errorf("expected estimatedTokens=%d, got %d", 6*defaultPaperScanEstimatedTokensPerPage, estimatedTokens)
+			}
+			return func() { quotaReleased.Add(1) }, nil
+		},
+		checkFn: func(_ context.Context, schoolID, userID, role string, _ bool) error {
+			if schoolID != "sch_01" || userID != "usr_t1" || role != "teacher" {
+				t.Errorf("unexpected check args: school=%q user=%q role=%q", schoolID, userID, role)
+			}
+			n := checkCalls.Add(1)
+			if n >= 3 {
+				return apierror.TooManyRequests("AI_SCHOOL_TPM_LIMITED", "学校分钟级 TPM 已耗尽")
+			}
+			return nil
+		},
+	})
+
+	svc.extractOCRFn = func(_ context.Context, fileKey, _ string) (string, string, string, bool) {
+		n := ocrCalls.Add(1)
+		if n == 1 {
+			return "学号：20260801 姓名：林一鸣", "20260801", "林一鸣", true
+		}
+		return "学号：20260802 姓名：周雨晴", "20260802", "周雨晴", true
+	}
+
+	files := make([]PaperScanFileInput, 0, 6)
+	for i := range 6 {
+		files = append(files, PaperScanFileInput{
+			FileKey:     fmt.Sprintf("schools/sch_01/homework/usr_t1/mid_%02d.jpg", i+1),
+			Filename:    fmt.Sprintf("mid_%02d.jpg", i+1),
+			ContentType: "image/jpeg",
+		})
+	}
+
+	teacher := &auth.AuthUser{ID: "usr_t1", SchoolID: "sch_01", Role: "teacher"}
+	detail, err := svc.CreatePaperScanBatchWithGovRelease(
+		context.Background(),
+		teacher,
+		"asg_01",
+		CreatePaperScanBatchInput{Files: files},
+		func() { govReleased.Add(1) },
+	)
+	if err != nil {
+		t.Fatalf("CreatePaperScanBatchWithGovRelease failed: %v", err)
+	}
+
+	finalBatch := waitForBatchDraft(t, memStore, detail.Batch.ID, 5*time.Second)
+	if finalBatch.Status != "draft" {
+		t.Fatalf("expected final batch status draft, got %q", finalBatch.Status)
+	}
+	if finalBatch.OCRMode != "fallback_manual" {
+		t.Fatalf("expected final OCRMode fallback_manual on quota stop, got %q", finalBatch.OCRMode)
+	}
+	if ocrCalls.Load() != 2 {
+		t.Fatalf("expected exactly 2 pages to invoke OCR before quota stop, got %d", ocrCalls.Load())
+	}
+	if finalBatch.MatchedCount != 2 {
+		t.Fatalf("expected 2 completed matched pages to be preserved, got %d", finalBatch.MatchedCount)
+	}
+
+	// Wait briefly for goroutine defers to release both quota reservation and concurrency slot.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && (quotaReleased.Load() == 0 || govReleased.Load() == 0) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if quotaReleased.Load() != 1 {
+		t.Fatalf("expected batch quota reservation to be released once, got %d", quotaReleased.Load())
+	}
+	if govReleased.Load() != 1 {
+		t.Fatalf("expected governance concurrency slot to be released once, got %d", govReleased.Load())
+	}
+}
+
+func TestCropHeaderForVisionOCR_CropsTop30PercentAndBoundsEdge(t *testing.T) {
+	t.Run("standard A4 vertical scan crops top 30% and bounds long edge to 1280px", func(t *testing.T) {
+		origImg := fillHighEntropyRGBA(2000, 3000, 0x12345678)
+		var origBuf bytes.Buffer
+		if err := jpeg.Encode(&origBuf, origImg, &jpeg.Options{Quality: 92}); err != nil {
+			t.Fatalf("encode orig JPEG: %v", err)
+		}
+		origBytes := origBuf.Bytes()
+
+		croppedBytes, ok := cropHeaderForVisionOCR(origBytes)
+		if !ok {
+			t.Fatalf("expected cropHeaderForVisionOCR to succeed for 2000x3000 JPEG")
+		}
+		cfg, format, err := image.DecodeConfig(bytes.NewReader(croppedBytes))
+		if err != nil {
+			t.Fatalf("DecodeConfig cropped image failed: %v", err)
+		}
+		if format != "jpeg" {
+			t.Fatalf("expected jpeg output, got %q", format)
+		}
+		// Top 30% of 3000 = 900; 2000x900 scaled to maxEdge 1280 => 1280x576.
+		if cfg.Width != 1280 || cfg.Height != 576 {
+			t.Fatalf("expected cropped+resized dimensions 1280x576, got %dx%d", cfg.Width, cfg.Height)
+		}
+		if len(croppedBytes) >= len(origBytes) {
+			t.Fatalf("expected cropped JPEG (%d bytes) to be smaller than original (%d bytes)", len(croppedBytes), len(origBytes))
+		}
+	})
+
+	t.Run("short image preserves at least 320px header height", func(t *testing.T) {
+		img := fillHighEntropyRGBA(800, 600, 0xabcdef01)
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			t.Fatalf("encode PNG: %v", err)
+		}
+		croppedBytes, ok := cropHeaderForVisionOCR(buf.Bytes())
+		if !ok {
+			t.Fatalf("expected cropHeaderForVisionOCR to succeed for 800x600 PNG")
+		}
+		cfg, _, err := image.DecodeConfig(bytes.NewReader(croppedBytes))
+		if err != nil {
+			t.Fatalf("DecodeConfig failed: %v", err)
+		}
+		if cfg.Width != 800 || cfg.Height != 320 {
+			t.Fatalf("expected 800x320 for short image, got %dx%d", cfg.Width, cfg.Height)
+		}
+	})
+
+	t.Run("very short image keeps full height without over-cropping", func(t *testing.T) {
+		img := fillHighEntropyRGBA(600, 200, 0x55aa55aa)
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85}); err != nil {
+			t.Fatalf("encode JPEG: %v", err)
+		}
+		croppedBytes, ok := cropHeaderForVisionOCR(buf.Bytes())
+		if !ok {
+			t.Fatalf("expected cropHeaderForVisionOCR to succeed for 600x200 JPEG")
+		}
+		cfg, _, err := image.DecodeConfig(bytes.NewReader(croppedBytes))
+		if err != nil {
+			t.Fatalf("DecodeConfig failed: %v", err)
+		}
+		if cfg.Width != 600 || cfg.Height != 200 {
+			t.Fatalf("expected full height 600x200 for very short image, got %dx%d", cfg.Width, cfg.Height)
+		}
+	})
+
+	t.Run("invalid image payload returns false for fallback", func(t *testing.T) {
+		if _, ok := cropHeaderForVisionOCR([]byte("not-an-image")); ok {
+			t.Fatalf("expected false for invalid image bytes")
+		}
+	})
+}
+

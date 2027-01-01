@@ -27,6 +27,8 @@ import {
   listParentWeeklyReports,
   type ParentWeeklyReportWithChecklist,
 } from "@/api";
+import { useI18nNamespace } from "@/core";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -55,6 +57,7 @@ import {
   ManageChildRelationshipPopover,
   normalizeParentTab,
   PARENT_COLD_START_QUICK_PROMPTS,
+  PARENT_UNLINKED_LINK_CODE_INPUT_ID,
   ParentReadonlyTextbooksDrawer,
   ParentUnlinkedGuide,
   relationshipLabel,
@@ -152,6 +155,76 @@ export function getRequiredSlicesForParentTab(tab: ParentTabId): readonly Parent
   }
 }
 
+export interface ParentNotificationFocus {
+  targetEntityId: string | null;
+  category?: string | null;
+  section?: ParentMessagesSection | null;
+  childStudentId?: string | null;
+  nonce: number;
+}
+
+/**
+ * 判断子女切换时是否应保留待执行的家校信箱目标分栏：
+ * 仅当存在匹配当前子女（或未指定特定子女）的待执行深链聚焦时保留，
+ * 避免跨子女点击公告/家长会通知时被切子女副作用抹除目标分栏。
+ */
+export function shouldPreservePendingMessagesSectionOnChildChange(
+  activeStudentId: string,
+  options: {
+    notificationFocus?: ParentNotificationFocus | null;
+    pendingEntityFocus?: PendingEntityFocus | null;
+    pendingAgentPrefill?: PendingAgentPrefill | null;
+  },
+): boolean {
+  const normalizedActiveId = activeStudentId.trim();
+  const { notificationFocus, pendingEntityFocus, pendingAgentPrefill } = options;
+
+  if (notificationFocus) {
+    const targetChildId = (notificationFocus.childStudentId ?? "").trim();
+    const matchesChild = !targetChildId || targetChildId === normalizedActiveId;
+    const category = (notificationFocus.category ?? "").trim().toLowerCase();
+    const targetsMessagesSection =
+      notificationFocus.section === "notices" ||
+      notificationFocus.section === "letters" ||
+      notificationFocus.section === "conference" ||
+      category === "announcement" ||
+      category === "notice" ||
+      category === "conference" ||
+      category === "parent_conference";
+    if (matchesChild && targetsMessagesSection) {
+      return true;
+    }
+  }
+
+  if (pendingEntityFocus) {
+    const targetChildId = (
+      pendingEntityFocus.childStudentId ||
+      pendingEntityFocus.studentId ||
+      ""
+    ).trim();
+    const matchesChild = !targetChildId || targetChildId === normalizedActiveId;
+    const entityType = (pendingEntityFocus.entityType ?? "").trim().toLowerCase();
+    if (
+      matchesChild &&
+      (entityType === "announcement" ||
+        entityType === "notice" ||
+        entityType === "conference" ||
+        entityType === "parent_conference")
+    ) {
+      return true;
+    }
+  }
+
+  if (pendingAgentPrefill?.formKey === "announcement_ack") {
+    const targetChildId = (pendingAgentPrefill.studentId ?? "").trim();
+    if (!targetChildId || targetChildId === normalizedActiveId) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 export interface ParentWorkbenchProps {
   workspace: WorkspaceDashboardResponse | null;
   activeTab: string;
@@ -159,11 +232,7 @@ export interface ParentWorkbenchProps {
   onRefreshWorkspace?: () => void;
   onCommandGroupsChange?: (groups: ShellCommandGroup[]) => void;
   focusedChildStudentId?: { studentId: string; nonce: number } | null;
-  notificationFocus?: {
-    targetEntityId: string | null;
-    category?: string | null;
-    nonce: number;
-  } | null;
+  notificationFocus?: ParentNotificationFocus | null;
   onClearNotificationFocus?: () => void;
   onRefreshBadges?: () => void;
   pendingAgentPrefill?: PendingAgentPrefill | null;
@@ -187,6 +256,7 @@ export function ParentWorkbench({
   pendingEntityFocus,
   onClearEntityFocus,
 }: ParentWorkbenchProps) {
+  const { tn } = useI18nNamespace("parent");
   const childrenList = useMemo<LinkedChildSummary[]>(() => {
     if (workspace?.linkedChildren && workspace.linkedChildren.length > 0) {
       return workspace.linkedChildren;
@@ -275,10 +345,29 @@ export function ParentWorkbench({
   const [textbooksSubjectHint, setTextbooksSubjectHint] = useState<string | null>(null);
   const sectionNonceRef = useRef(0);
 
-  // 多子女切换时同步重置分段跳转请求、内联关联表单与只读教材弹窗状态
+  const pendingFocusContextRef = useRef({
+    notificationFocus,
+    pendingEntityFocus,
+    pendingAgentPrefill,
+  });
+  pendingFocusContextRef.current = {
+    notificationFocus,
+    pendingEntityFocus,
+    pendingAgentPrefill,
+  };
+
+  // 多子女切换时同步重置分段跳转请求、内联关联表单与只读教材弹窗状态；
+  // 若存在匹配当前子女的待执行深链聚焦，则保留 pendingMessagesSection 防止跨子女点击公告时被抹除。
   useEffect(() => {
     setPendingTimetableSection(null);
-    setPendingMessagesSection(null);
+    if (
+      !shouldPreservePendingMessagesSectionOnChildChange(
+        activeStudentId,
+        pendingFocusContextRef.current,
+      )
+    ) {
+      setPendingMessagesSection(null);
+    }
     setInlineLinkChildOpen(false);
     setTextbooksDrawerOpen(false);
     setTextbooksSubjectHint(null);
@@ -287,13 +376,19 @@ export function ParentWorkbench({
   // 识别教材/通知/家长会类 notificationFocus 自动路由或拉起宽幅只读教材弹窗
   useEffect(() => {
     if (!activeChild || !notificationFocus) return;
+    const targetChildId = (notificationFocus.childStudentId ?? "").trim();
+    if (targetChildId && targetChildId !== activeChild.studentId) return;
     const category = (notificationFocus.category ?? "").trim().toLowerCase();
     if (category === "textbook" || category === "chapter" || category === "courseware") {
       setTextbooksSubjectHint(null);
       setTextbooksDrawerOpen(true);
       return;
     }
-    if (category === "announcement" || category === "notice") {
+    if (
+      notificationFocus.section === "notices" ||
+      category === "announcement" ||
+      category === "notice"
+    ) {
       sectionNonceRef.current += 1;
       setPendingMessagesSection({
         section: "notices",
@@ -304,10 +399,25 @@ export function ParentWorkbench({
       }
       return;
     }
-    if (category === "conference" || category === "parent_conference") {
+    if (
+      notificationFocus.section === "conference" ||
+      category === "conference" ||
+      category === "parent_conference"
+    ) {
       sectionNonceRef.current += 1;
       setPendingMessagesSection({
         section: "conference",
+        nonce: Date.now() * 1000 + (sectionNonceRef.current % 1000),
+      });
+      if (safeTab !== "messages") {
+        onSelectTab("messages");
+      }
+      return;
+    }
+    if (notificationFocus.section === "letters") {
+      sectionNonceRef.current += 1;
+      setPendingMessagesSection({
+        section: "letters",
         nonce: Date.now() * 1000 + (sectionNonceRef.current % 1000),
       });
       if (safeTab !== "messages") {
@@ -921,7 +1031,7 @@ export function ParentWorkbench({
               shortcut: "绑定",
               onSelect: () => {
                 if (typeof document !== "undefined") {
-                  const input = document.getElementById("parent-unlinked-inline-link-form-invite-code");
+                  const input = document.getElementById(PARENT_UNLINKED_LINK_CODE_INPUT_ID);
                   if (input instanceof HTMLElement) {
                     input.focus();
                   }
@@ -1240,7 +1350,7 @@ export function ParentWorkbench({
             </Paper>
           ) : activeChild ? (
             <div
-              className="-mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-line-soft/70 pb-2 text-xs text-ink-muted print:hidden"
+              className="ll-desk-paper-tray -mb-2 flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs text-ink-muted print:hidden"
               data-testid="parent-single-child-bar"
               data-parent-single-child-bar="true"
             >
@@ -1282,7 +1392,7 @@ export function ParentWorkbench({
                   onClick={() => setInlineLinkChildOpen((prev) => !prev)}
                 >
                   <UserPlus className="size-3.5" />
-                  <span>关联孩子</span>
+                  <span>{tn("workbench.linkChild", "关联孩子")}</span>
                 </Button>
               </div>
             </div>
@@ -1297,9 +1407,14 @@ export function ParentWorkbench({
               className="space-y-3 border border-line bg-paper p-4 sm:p-5 print:hidden"
             >
               <div className="space-y-0.5">
-                <h3 className="font-hand text-lg font-bold text-ink">关联另一位孩子</h3>
+                <h3 className="font-hand text-lg font-bold text-ink">
+                  {tn("workbench.linkAnotherChild", "关联另一位孩子")}
+                </h3>
                 <p className="text-xs text-ink-muted">
-                  输入班主任提供的学生绑定码或学籍信息，即可在同一伴学手账中切换查看多位孩子。
+                  {tn(
+                    "workbench.linkAnotherChildDesc",
+                    "输入班主任提供的学生绑定码或学籍信息，即可在同一伴学手账中切换查看多位孩子。",
+                  )}
                 </p>
               </div>
               <InlineLinkChildForm
@@ -1317,7 +1432,7 @@ export function ParentWorkbench({
           {isAllChildrenView ? (
             <Paper
               stock="paper"
-              rules="ruled"
+              rules="none"
               seed="parent-all-children-overview"
               data-testid="parent-all-children-overview"
               className="@container space-y-5 p-5 sm:p-6"
@@ -1353,6 +1468,7 @@ export function ParentWorkbench({
                     <IndexCard
                       key={child.studentId}
                       seed={`parent-all-child-${child.studentId}`}
+                      rules="none"
                       hole
                       className="flex flex-col justify-between"
                       data-testid={`parent-all-child-card-${child.studentId}`}
@@ -1423,7 +1539,12 @@ export function ParentWorkbench({
             </Paper>
           ) : activeChild ? (
             /* 4 大核心子场景分发（按 activeChild.studentId 严格隔离实例生命周期） */
-            <Suspense fallback={<ParentViewFallback />}>
+            <ErrorBoundary
+              variant="section"
+              scope="parent-tab"
+              resetKeys={[safeTab, activeChild.studentId]}
+            >
+              <Suspense fallback={<ParentViewFallback />}>
               {isActiveTabLoading ? (
                 <ParentViewFallback />
               ) : (
@@ -1575,7 +1696,8 @@ export function ParentWorkbench({
                   )}
                 </Reveal>
               )}
-            </Suspense>
+              </Suspense>
+            </ErrorBoundary>
           ) : null}
         </>
       )}

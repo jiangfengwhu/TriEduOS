@@ -989,6 +989,36 @@ func (s *CommunicationService) validateMessageAttachment(
 	return &validated, nil
 }
 
+func resolveParentMessageClassID(
+	eligible []repository.HomeSchoolContactTeacher,
+	teacherID string,
+	requestedClassID *string,
+) (string, error) {
+	var matched *repository.HomeSchoolContactTeacher
+	for i := range eligible {
+		if eligible[i].TeacherID == teacherID {
+			matched = &eligible[i]
+			break
+		}
+	}
+	if matched == nil || (strings.TrimSpace(matched.ClassID) == "" && len(matched.EligibleClassIDs) == 0) {
+		return "", apierror.Forbidden("FORBIDDEN", "You can only message teachers of classes your bound child is enrolled in")
+	}
+
+	if requestedClassID == nil || strings.TrimSpace(*requestedClassID) == "" {
+		if cid := strings.TrimSpace(matched.ClassID); cid != "" {
+			return cid, nil
+		}
+		return strings.TrimSpace(matched.EligibleClassIDs[0]), nil
+	}
+
+	reqClassID := strings.TrimSpace(*requestedClassID)
+	if reqClassID == strings.TrimSpace(matched.ClassID) || slices.Contains(matched.EligibleClassIDs, reqClassID) {
+		return reqClassID, nil
+	}
+	return "", apierror.Forbidden("FORBIDDEN", "Specified classId does not belong to a class this teacher teaches for your bound child")
+}
+
 func (s *CommunicationService) SendParentThreadMessage(
 	ctx context.Context,
 	parent *auth.AuthUser,
@@ -1002,15 +1032,9 @@ func (s *CommunicationService) SendParentThreadMessage(
 	if err != nil {
 		return repository.HomeSchoolThreadMessage{}, err
 	}
-	var matchedClassID string
-	for _, t := range eligible {
-		if t.TeacherID == teacherID {
-			matchedClassID = t.ClassID
-			break
-		}
-	}
-	if matchedClassID == "" {
-		return repository.HomeSchoolThreadMessage{}, apierror.Forbidden("FORBIDDEN", "You can only message teachers of classes your bound child is enrolled in")
+	cid, err := resolveParentMessageClassID(eligible, teacherID, in.ClassID)
+	if err != nil {
+		return repository.HomeSchoolThreadMessage{}, err
 	}
 
 	attachKey, err := s.validateMessageAttachment(ctx, parent, in.AttachmentKey, false)
@@ -1026,10 +1050,6 @@ func (s *CommunicationService) SendParentThreadMessage(
 		return repository.HomeSchoolThreadMessage{}, err
 	}
 	subject := strings.TrimSpace(in.Subject)
-	cid := matchedClassID
-	if in.ClassID != nil && strings.TrimSpace(*in.ClassID) != "" {
-		cid = strings.TrimSpace(*in.ClassID)
-	}
 	sid := studentID
 	msg, err := s.repo.InsertMessageWithSchedule(ctx, parent, &cid, &sid, teacherID, subject, body, attachKey, in.AttachmentName, in.AttachmentMime, in.AttachmentSize, scheduledAt)
 	if err != nil {
@@ -1248,8 +1268,8 @@ func (s *CommunicationService) Shutdown(ctx context.Context) error {
 	return nil
 }
 
-func (s *CommunicationService) ListTeacherThreads(ctx context.Context, teacher *auth.AuthUser, classFilter string) (repository.TeacherThreadsResponse, error) {
-	return s.repo.ListTeacherThreads(ctx, teacher, classFilter)
+func (s *CommunicationService) ListTeacherThreads(ctx context.Context, teacher *auth.AuthUser, classFilter string, unreadOnly ...bool) (repository.TeacherThreadsResponse, error) {
+	return s.repo.ListTeacherThreads(ctx, teacher, classFilter, unreadOnly...)
 }
 
 func (s *CommunicationService) ensureTeacherCanMessageParent(ctx context.Context, teacher *auth.AuthUser, studentID, parentID string) (string, error) {
@@ -1939,7 +1959,12 @@ func (s *CommunicationService) ListWeeklyReports(ctx context.Context, parent *au
 	if err := s.ensureParentLinked(ctx, parent, studentID); err != nil {
 		return nil, err
 	}
-	return s.repo.ListWeeklyReports(ctx, parent.ID, studentID)
+	reports, err := s.repo.ListWeeklyReports(ctx, parent.ID, studentID)
+	if err != nil {
+		return nil, err
+	}
+	s.repo.BackfillWeeklyReportsSubjectBreakdown(ctx, reports)
+	return reports, nil
 }
 
 const (
@@ -1979,7 +2004,12 @@ func (s *CommunicationService) GetWeeklyReport(ctx context.Context, parent *auth
 	if err := s.ensureParentLinked(ctx, parent, studentID); err != nil {
 		return nil, err
 	}
-	return s.repo.GetWeeklyReport(ctx, parent.ID, studentID, reportID)
+	rep, err := s.repo.GetWeeklyReport(ctx, parent.ID, studentID, reportID)
+	if err != nil {
+		return nil, err
+	}
+	s.repo.BackfillWeeklyReportSubjectBreakdown(ctx, rep)
+	return rep, nil
 }
 
 func (s *CommunicationService) UpdateWeeklyReportChecklist(

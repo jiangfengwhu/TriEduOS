@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
@@ -1172,6 +1173,7 @@ type HomeSchoolContactTeacher struct {
 	QuietHoursEnd      *string  `json:"quietHoursEnd"`
 	InQuietHours       bool     `json:"inQuietHours"`
 	NextAvailableAt    *string  `json:"nextAvailableAt"`
+	EligibleClassIDs   []string `json:"-"`
 }
 
 type ParentThreadsResponse struct {
@@ -1422,12 +1424,20 @@ func (r *CommunicationRepository) GetEligibleTeachersForStudent(ctx context.Cont
 		className  string
 		classNameE string
 		role       string
+		classIDs   []string
+		classIDSet map[string]struct{}
 		subjSet    map[string]struct{}
 		subjEnSet  map[string]struct{}
 	}
 	tMap := make(map[string]*tEntry)
 	ensure := func(tid string, c clsInfo) *tEntry {
 		if e, ok := tMap[tid]; ok {
+			if c.id != "" {
+				if _, exists := e.classIDSet[c.id]; !exists {
+					e.classIDSet[c.id] = struct{}{}
+					e.classIDs = append(e.classIDs, c.id)
+				}
+			}
 			return e
 		}
 		e := &tEntry{
@@ -1435,8 +1445,13 @@ func (r *CommunicationRepository) GetEligibleTeachersForStudent(ctx context.Cont
 			classID:    c.id,
 			className:  c.name,
 			classNameE: c.nameEn,
+			classIDSet: make(map[string]struct{}),
 			subjSet:    make(map[string]struct{}),
 			subjEnSet:  make(map[string]struct{}),
+		}
+		if c.id != "" {
+			e.classIDSet[c.id] = struct{}{}
+			e.classIDs = append(e.classIDs, c.id)
 		}
 		tMap[tid] = e
 		return e
@@ -1564,19 +1579,20 @@ func (r *CommunicationRepository) GetEligibleTeachersForStudent(ctx context.Cont
 		}
 		normStart, normEnd, inQuiet, nextAvail := EvaluateQuietHoursStatus(now, qStart, qEnd, DefaultSchoolTimezone)
 		res = append(res, HomeSchoolContactTeacher{
-			TeacherID:       uid,
-			DisplayName:     dn,
-			DisplayNameEn:   dne,
-			Email:           email,
-			ClassID:         e.classID,
-			ClassName:       e.className,
-			ClassNameEn:     e.classNameE,
-			Subjects:        subjs,
-			SubjectsEn:      subjsEn,
-			QuietHoursStart: normStart,
-			QuietHoursEnd:   normEnd,
-			InQuietHours:    inQuiet,
-			NextAvailableAt: nextAvail,
+			TeacherID:        uid,
+			DisplayName:      dn,
+			DisplayNameEn:    dne,
+			Email:            email,
+			ClassID:          e.classID,
+			ClassName:        e.className,
+			ClassNameEn:      e.classNameE,
+			Subjects:         subjs,
+			SubjectsEn:       subjsEn,
+			QuietHoursStart:  normStart,
+			QuietHoursEnd:    normEnd,
+			InQuietHours:     inQuiet,
+			NextAvailableAt:  nextAvail,
+			EligibleClassIDs: e.classIDs,
 		})
 	}
 	return res, nil
@@ -1704,7 +1720,56 @@ func (r *CommunicationRepository) ListParentThreads(ctx context.Context, parentI
 	return ParentThreadsResponse{ChildID: studentID, Teachers: teachers, TotalUnread: totalUnread}, nil
 }
 
-func (r *CommunicationRepository) ListTeacherThreads(ctx context.Context, teacher *auth.AuthUser, classFilter string) (TeacherThreadsResponse, error) {
+// SortAndFilterTeacherContacts sorts teacher-parent contacts with unread threads pinned first
+// (by unreadCount desc, then lastMessageAt desc, then studentName asc) and optionally filters
+// to contacts with unreadCount > 0 while preserving totalUnread across all contacts.
+func SortAndFilterTeacherContacts(contacts []HomeSchoolContactParent, unreadOnly bool) ([]HomeSchoolContactParent, int) {
+	totalUnread := 0
+	for _, c := range contacts {
+		if c.UnreadCount > 0 {
+			totalUnread += c.UnreadCount
+		}
+	}
+
+	out := make([]HomeSchoolContactParent, 0, len(contacts))
+	for _, c := range contacts {
+		if unreadOnly && c.UnreadCount <= 0 {
+			continue
+		}
+		out = append(out, c)
+	}
+
+	slices.SortFunc(out, func(a, b HomeSchoolContactParent) int {
+		aUnread := a.UnreadCount > 0
+		bUnread := b.UnreadCount > 0
+		if aUnread != bUnread {
+			if aUnread {
+				return -1
+			}
+			return 1
+		}
+		if c := cmp.Compare(b.UnreadCount, a.UnreadCount); c != 0 {
+			return c
+		}
+		if a.LastMessageAt != nil && b.LastMessageAt != nil {
+			if c := cmp.Compare(*b.LastMessageAt, *a.LastMessageAt); c != 0 {
+				return c
+			}
+		} else if a.LastMessageAt != nil {
+			return -1
+		} else if b.LastMessageAt != nil {
+			return 1
+		}
+		if c := cmp.Compare(a.StudentName, b.StudentName); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ParentName, b.ParentName)
+	})
+
+	return out, totalUnread
+}
+
+func (r *CommunicationRepository) ListTeacherThreads(ctx context.Context, teacher *auth.AuthUser, classFilter string, unreadOnly ...bool) (TeacherThreadsResponse, error) {
 	if err := RequirePool(r.pool); err != nil {
 		return TeacherThreadsResponse{}, err
 	}
@@ -1840,11 +1905,9 @@ func (r *CommunicationRepository) ListTeacherThreads(ctx context.Context, teache
 
 	_ = g.Wait()
 
-	totalUnread := 0
 	for i := range contacts {
 		key := contacts[i].StudentID + ":" + contacts[i].ParentID
 		contacts[i].UnreadCount = unreadMap[key]
-		totalUnread += contacts[i].UnreadCount
 		if lm, ok := latestMap[key]; ok {
 			iso := FormatISO(lm.createdAt)
 			contacts[i].LastMessageAt = &iso
@@ -1852,23 +1915,10 @@ func (r *CommunicationRepository) ListTeacherThreads(ctx context.Context, teache
 		}
 	}
 
-	slices.SortFunc(contacts, func(a, b HomeSchoolContactParent) int {
-		if c := cmp.Compare(b.UnreadCount, a.UnreadCount); c != 0 {
-			return c
-		}
-		if a.LastMessageAt != nil && b.LastMessageAt != nil {
-			return cmp.Compare(*b.LastMessageAt, *a.LastMessageAt)
-		}
-		if a.LastMessageAt != nil {
-			return -1
-		}
-		if b.LastMessageAt != nil {
-			return 1
-		}
-		return cmp.Compare(a.StudentName, b.StudentName)
-	})
+	onlyUnread := len(unreadOnly) > 0 && unreadOnly[0]
+	sortedContacts, totalUnread := SortAndFilterTeacherContacts(contacts, onlyUnread)
 
-	return TeacherThreadsResponse{Contacts: contacts, TotalUnread: totalUnread}, nil
+	return TeacherThreadsResponse{Contacts: sortedContacts, TotalUnread: totalUnread}, nil
 }
 
 type threadMessageRows interface {
@@ -2542,6 +2592,129 @@ func (r *CommunicationRepository) GetWeeklyReport(ctx context.Context, parentID,
 		return nil, apierror.Internal("Failed to load weekly report")
 	}
 	return rep, nil
+}
+
+func snapshotIntValue(snapshot map[string]any, key string) int {
+	if snapshot == nil {
+		return 0
+	}
+	raw, ok := snapshot[key]
+	if !ok || raw == nil {
+		return 0
+	}
+	switch v := raw.(type) {
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case float64:
+		return int(v)
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			return int(n)
+		}
+		if f, err := v.Float64(); err == nil {
+			return int(f)
+		}
+	}
+	return 0
+}
+
+// NeedsSubjectBreakdownBackfill reports whether a historical weekly report snapshot
+// is missing subjectBreakdown while having at least one assignment in the period.
+func NeedsSubjectBreakdownBackfill(snapshot map[string]any) bool {
+	if snapshot == nil || snapshotIntValue(snapshot, "totalAssignments") <= 0 {
+		return false
+	}
+	raw, exists := snapshot["subjectBreakdown"]
+	if !exists || raw == nil {
+		return true
+	}
+	switch v := raw.(type) {
+	case []any:
+		return len(v) == 0
+	case []ai.ParentWeeklySubjectMetric:
+		return len(v) == 0
+	default:
+		return false
+	}
+}
+
+func normalizeWeeklyDateOnly(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) >= 10 {
+		return trimmed[:10]
+	}
+	return trimmed
+}
+
+// BackfillWeeklyReportsSubjectBreakdown fills missing subjectBreakdown entries on demand
+// for historical reports that have totalAssignments > 0, without issuing extra queries
+// for reports that already contain subject breakdown data or have zero assignments.
+func (r *CommunicationRepository) BackfillWeeklyReportsSubjectBreakdown(ctx context.Context, reports []ParentWeeklyReportItem) {
+	if r == nil || r.pool == nil || len(reports) == 0 {
+		return
+	}
+	aiRepo := NewAIRepository(r.pool)
+	classIDsByStudent := make(map[string][]string)
+
+	for i := range reports {
+		rep := &reports[i]
+		if !NeedsSubjectBreakdownBackfill(rep.MetricsSnapshot) {
+			continue
+		}
+		startDate := normalizeWeeklyDateOnly(rep.WeekStart)
+		endDate := normalizeWeeklyDateOnly(rep.WeekEnd)
+		if startDate == "" || endDate == "" || strings.TrimSpace(rep.StudentUserID) == "" {
+			continue
+		}
+		classIDs, cached := classIDsByStudent[rep.StudentUserID]
+		if !cached {
+			ids, _, err := aiRepo.GetStudentEnrolledClasses(ctx, rep.StudentUserID)
+			if err != nil {
+				classIDsByStudent[rep.StudentUserID] = nil
+				continue
+			}
+			classIDs = ids
+			classIDsByStudent[rep.StudentUserID] = classIDs
+		}
+		if len(classIDs) == 0 {
+			continue
+		}
+		agg, err := aiRepo.AggregateWeeklyPeriodData(ctx, rep.StudentUserID, classIDs, startDate, endDate, rep.Locale)
+		if err != nil || len(agg.SubjectBreakdown) == 0 {
+			continue
+		}
+		if rep.MetricsSnapshot == nil {
+			rep.MetricsSnapshot = map[string]any{}
+		}
+		rep.MetricsSnapshot["subjectBreakdown"] = agg.SubjectBreakdown
+	}
+}
+
+// BackfillWeeklyReportSubjectBreakdown fills missing subjectBreakdown for a single historical report.
+func (r *CommunicationRepository) BackfillWeeklyReportSubjectBreakdown(ctx context.Context, rep *ParentWeeklyReportItem) {
+	if r == nil || r.pool == nil || rep == nil || !NeedsSubjectBreakdownBackfill(rep.MetricsSnapshot) {
+		return
+	}
+	startDate := normalizeWeeklyDateOnly(rep.WeekStart)
+	endDate := normalizeWeeklyDateOnly(rep.WeekEnd)
+	if startDate == "" || endDate == "" || strings.TrimSpace(rep.StudentUserID) == "" {
+		return
+	}
+	aiRepo := NewAIRepository(r.pool)
+	classIDs, _, err := aiRepo.GetStudentEnrolledClasses(ctx, rep.StudentUserID)
+	if err != nil || len(classIDs) == 0 {
+		return
+	}
+	agg, err := aiRepo.AggregateWeeklyPeriodData(ctx, rep.StudentUserID, classIDs, startDate, endDate, rep.Locale)
+	if err != nil || len(agg.SubjectBreakdown) == 0 {
+		return
+	}
+	if rep.MetricsSnapshot == nil {
+		rep.MetricsSnapshot = map[string]any{}
+	}
+	rep.MetricsSnapshot["subjectBreakdown"] = agg.SubjectBreakdown
 }
 
 func (r *CommunicationRepository) UpdateWeeklyReportChecklist(

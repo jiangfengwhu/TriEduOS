@@ -203,14 +203,6 @@ function ChartContainer({
   const size = initialDimension ? ([initialDimension.width, initialDimension.height] as const) : undefined
   const value = React.useMemo<ChartContextProps>(() => ({ id: chartId, config, keys, hidden, toggle, patterns: look, store, size }), [chartId, config, keys, hidden, toggle, look, store, size?.[0], size?.[1]])
 
-  const slotVars = React.useMemo(() => {
-    const v: Record<string, string> = {}
-    keys.forEach((k, i) => {
-      if (config[k]?.color || config[k]?.theme) v[`--ll-${SLOT_KEYS[i % SLOT_KEYS.length]}`] = `var(--color-${k})`
-    })
-    return v
-  }, [config, keys])
-
   return (
     <ChartContext value={value}>
       <div
@@ -220,8 +212,8 @@ function ChartContainer({
         className={cn("group/chart relative flex aspect-video w-full flex-col justify-center text-xs", className)}
         {...props}
       >
-        <ChartStyle id={chartId} config={config} />
-        <div data-slot="chart-body" className="contents" style={slotVars as React.CSSProperties}>
+        <ChartStyle id={chartId} config={config} keys={keys} />
+        <div data-slot="chart-body" className="contents">
           {children}
         </div>
       </div>
@@ -231,14 +223,18 @@ function ChartContainer({
 
 const defaultColor = (i: number) => `var(--ll-${SLOT_KEYS[i % SLOT_KEYS.length]})`
 
-const ChartStyle = ({ id, config }: { id: string; config: ChartConfig }) => {
+const ChartStyle = ({ id, config, keys: drawn }: { id: string; config: ChartConfig; keys: string[] }) => {
   const keys = Object.keys(config)
   if (!keys.length) return null
+  const slotDecls = drawn
+    .map((k, i) => (config[k]?.color || config[k]?.theme ? `  --ll-${SLOT_KEYS[i % SLOT_KEYS.length]}: var(--color-${k});` : null))
+    .filter(Boolean)
+    .join("\n")
   return (
     <style
       dangerouslySetInnerHTML={{
-        __html: Object.entries(THEMES)
-          .map(
+        __html: [
+          ...Object.entries(THEMES).map(
             ([theme, prefix]) => `
 ${prefix} [data-chart=${id}] {
 ${keys
@@ -251,7 +247,10 @@ ${keys
   .join("\n")}
 }
 `,
-          )
+          ),
+          slotDecls ? `[data-chart=${id}] [data-slot="chart-body"] {\n${slotDecls}\n}` : "",
+        ]
+          .filter(Boolean)
           .join("\n"),
       }}
     />

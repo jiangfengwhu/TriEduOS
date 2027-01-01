@@ -748,7 +748,7 @@ export function PaperScanArchiveDialog({
                   tilt={false}
                   seed="paper-scan-overwrite-conflict"
                   data-testid="paper-scan-conflict-banner"
-                  className="space-y-2.5 border-amber-500/50 bg-amber-50/70 p-3 text-xs dark:bg-amber-950/20"
+                  className="space-y-2.5 border-orange-text/45 bg-orange-text/10 p-3 text-xs dark:bg-orange-text/15"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="flex items-start gap-2">
@@ -909,7 +909,7 @@ export function PaperScanArchiveDialog({
                               detail.existingSubmissions?.[val] ? (
                                 <Badge
                                   variant="outline"
-                                  className="border-amber-500/60 bg-amber-50 text-xs text-amber-800 dark:border-amber-500/50 dark:bg-amber-950/40 dark:text-amber-200"
+                                  className="border-orange-text/45 bg-orange-text/10 text-xs text-orange-text dark:border-orange-text/55 dark:bg-orange-text/15 dark:text-orange-text"
                                 >
                                   {skipConflictSet.has(val) ? "冲突·已跳过" : "已有历史提交"}
                                 </Badge>

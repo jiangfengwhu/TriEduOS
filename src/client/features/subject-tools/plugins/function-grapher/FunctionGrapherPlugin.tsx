@@ -5,7 +5,6 @@ import {
   useRef,
   useState,
   type PointerEvent,
-  type WheelEvent,
 } from "react";
 import {
   Calculator,
@@ -29,6 +28,8 @@ import {
   createDefaultFunctionGrapherState,
   deserializeFunctionGrapherState,
 } from "../../state";
+import { SubjectToolWorkspaceLayout } from "../../SubjectToolWorkspaceLayout";
+import { useSvgCanvasInteraction } from "../../useSvgCanvasInteraction";
 import type {
   BoardViewport,
   FunctionGrapherToolState,
@@ -644,23 +645,34 @@ export function FunctionGrapherPlugin({
     }));
   };
 
-  const handleZoom = (factor: number) => {
-    updateState((prev) => {
-      const cx = (prev.viewport.xMin + prev.viewport.xMax) / 2;
-      const cy = (prev.viewport.yMin + prev.viewport.yMax) / 2;
-      const halfW = Math.min(80, Math.max(0.5, ((prev.viewport.xMax - prev.viewport.xMin) / 2) * factor));
-      const halfH = Math.min(80, Math.max(0.5, ((prev.viewport.yMax - prev.viewport.yMin) / 2) * factor));
-      return {
-        ...prev,
-        viewport: {
-          xMin: Number((cx - halfW).toFixed(2)),
-          xMax: Number((cx + halfW).toFixed(2)),
-          yMin: Number((cy - halfH).toFixed(2)),
-          yMax: Number((cy + halfH).toFixed(2)),
-        },
-      };
-    });
-  };
+  const handleZoom = useCallback(
+    (factor: number) => {
+      updateState((prev) => {
+        const cx = (prev.viewport.xMin + prev.viewport.xMax) / 2;
+        const cy = (prev.viewport.yMin + prev.viewport.yMax) / 2;
+        const halfW = Math.min(80, Math.max(0.5, ((prev.viewport.xMax - prev.viewport.xMin) / 2) * factor));
+        const halfH = Math.min(80, Math.max(0.5, ((prev.viewport.yMax - prev.viewport.yMin) / 2) * factor));
+        return {
+          ...prev,
+          viewport: {
+            xMin: Number((cx - halfW).toFixed(2)),
+            xMax: Number((cx + halfW).toFixed(2)),
+            yMin: Number((cy - halfH).toFixed(2)),
+            yMax: Number((cy + halfH).toFixed(2)),
+          },
+        };
+      });
+    },
+    [updateState],
+  );
+
+  const { clientToMath, clientDeltaToMath } = useSvgCanvasInteraction({
+    svgRef,
+    svgWidth: SVG_WIDTH,
+    svgHeight: SVG_HEIGHT,
+    viewport: state.viewport,
+    onWheelZoom: handleZoom,
+  });
 
   const handleResetView = () => {
     updateState((prev) => ({
@@ -682,40 +694,28 @@ export function FunctionGrapherPlugin({
   };
 
   const handlePointerMove = (e: PointerEvent<SVGSVGElement>) => {
-    if (!svgRef.current) return;
-    const rect = svgRef.current.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const relX = (e.clientX - rect.left) / rect.width;
-    const relY = (e.clientY - rect.top) / rect.height;
-    const mathX = state.viewport.xMin + relX * (state.viewport.xMax - state.viewport.xMin);
-    const mathY = state.viewport.yMax - relY * (state.viewport.yMax - state.viewport.yMin);
-    setHoverMathPos({ x: mathX, y: mathY });
+    const mathPos = clientToMath(e.clientX, e.clientY);
+    if (!mathPos) return;
+    setHoverMathPos(mathPos);
 
     if (!dragOrigin) return;
     const dxPx = e.clientX - dragOrigin.clientX;
     const dyPx = e.clientY - dragOrigin.clientY;
-    const xSpan = dragOrigin.viewport.xMax - dragOrigin.viewport.xMin;
-    const ySpan = dragOrigin.viewport.yMax - dragOrigin.viewport.yMin;
-    const dxMath = (-dxPx / rect.width) * xSpan;
-    const dyMath = (dyPx / rect.height) * ySpan;
+    const delta = clientDeltaToMath(dxPx, dyPx, dragOrigin.viewport);
+    if (!delta) return;
     updateState((prev) => ({
       ...prev,
       viewport: {
-        xMin: Number((dragOrigin.viewport.xMin + dxMath).toFixed(2)),
-        xMax: Number((dragOrigin.viewport.xMax + dxMath).toFixed(2)),
-        yMin: Number((dragOrigin.viewport.yMin + dyMath).toFixed(2)),
-        yMax: Number((dragOrigin.viewport.yMax + dyMath).toFixed(2)),
+        xMin: Number((dragOrigin.viewport.xMin + delta.x).toFixed(2)),
+        xMax: Number((dragOrigin.viewport.xMax + delta.x).toFixed(2)),
+        yMin: Number((dragOrigin.viewport.yMin + delta.y).toFixed(2)),
+        yMax: Number((dragOrigin.viewport.yMax + delta.y).toFixed(2)),
       },
     }));
   };
 
   const handlePointerUp = () => {
     setDragOrigin(null);
-  };
-
-  const handleWheel = (e: WheelEvent<SVGSVGElement>) => {
-    e.preventDefault();
-    handleZoom(e.deltaY > 0 ? 1.15 : 0.85);
   };
 
   const handleEvaluateCalc = () => {
@@ -808,577 +808,586 @@ export function FunctionGrapherPlugin({
         </div>
       </div>
 
-      {/* 主工作区：左侧表达式/滑块/微积分 + 右侧交互坐标系画布 */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        {/* 左侧控制列 */}
-        <div className="space-y-3 lg:col-span-5">
-          {/* 函数表达式列表 */}
-          <Paper stock="paper" seed="fg-expressions" className="space-y-2.5 p-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold text-ink">函数与方程列表</span>
-              {!isReadonly ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  data-testid="fg-add-curve-btn"
-                  onClick={handleAddCurve}
-                  className="h-6 gap-1 px-2 text-xs"
-                >
-                  <Plus className="size-3" />
-                  <span>添加曲线</span>
-                </Button>
-              ) : null}
+      {/* 主工作区：上方全宽交互坐标系画布 + 下方宽屏双栏表达式/参数滑块/微积分 */}
+      <SubjectToolWorkspaceLayout
+        controlsTestId="fg-controls-panel"
+        stage={
+          <>
+            <div className="relative overflow-hidden rounded-sm border border-line-soft bg-paper">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-soft bg-paper-shade/40 px-3 py-1.5">
+                <span className="font-mono text-xs text-ink-muted tabular-nums">
+                  {hoverMathPos
+                    ? `光标 (${formatCoord(hoverMathPos.x)}, ${formatCoord(hoverMathPos.y)})`
+                    : `视口 x∈[${state.viewport.xMin}, ${state.viewport.xMax}]`}
+                </span>
+                <div className="flex items-center gap-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    aria-label="放大"
+                    onClick={() => handleZoom(0.75)}
+                    className="size-7 p-0"
+                  >
+                    <ZoomIn className="size-3.5" />
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    aria-label="缩小"
+                    onClick={() => handleZoom(1.33)}
+                    className="size-7 p-0"
+                  >
+                    <ZoomOut className="size-3.5" />
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    aria-label="复位视图"
+                    onClick={handleResetView}
+                    className="h-7 gap-1 px-2 text-xs"
+                  >
+                    <RotateCcw className="size-3.5" />
+                    <span>复位</span>
+                  </Button>
+                </div>
+              </div>
+
+              <svg
+                ref={svgRef}
+                viewBox={`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`}
+                data-testid="fg-svg-canvas"
+                className="mx-auto block h-[400px] max-h-[50vh] w-full cursor-grab touch-none select-none active:cursor-grabbing"
+                onPointerDown={handlePointerDown}
+                onPointerMove={handlePointerMove}
+                onPointerUp={handlePointerUp}
+                onPointerLeave={() => {
+                  setDragOrigin(null);
+                  setHoverMathPos(null);
+                }}
+              >
+                {/* 对齐坐标网格 */}
+                {gridTicks.xs.map((x) => {
+                  const sx = toSvgX(x);
+                  return (
+                    <g key={`gx-${x}`}>
+                      <line
+                        x1={sx}
+                        y1={0}
+                        x2={sx}
+                        y2={SVG_HEIGHT}
+                        stroke="var(--ll-line-soft, #d4cec2)"
+                        strokeWidth={Math.abs(x) < 1e-6 ? 1.5 : 0.7}
+                        strokeOpacity={Math.abs(x) < 1e-6 ? 0.8 : 0.55}
+                      />
+                      {Math.abs(x) > 1e-6 ? (
+                        <text
+                          x={sx + 3}
+                          y={Math.min(SVG_HEIGHT - 6, Math.max(12, toSvgY(0) + 12))}
+                          fontSize={10}
+                          fill="var(--ll-ink-muted, #6f6a60)"
+                          className="font-mono"
+                        >
+                          {formatCoord(x)}
+                        </text>
+                      ) : null}
+                    </g>
+                  );
+                })}
+                {gridTicks.ys.map((y) => {
+                  const sy = toSvgY(y);
+                  return (
+                    <g key={`gy-${y}`}>
+                      <line
+                        x1={0}
+                        y1={sy}
+                        x2={SVG_WIDTH}
+                        y2={sy}
+                        stroke="var(--ll-line-soft, #d4cec2)"
+                        strokeWidth={Math.abs(y) < 1e-6 ? 1.5 : 0.7}
+                        strokeOpacity={Math.abs(y) < 1e-6 ? 0.8 : 0.55}
+                      />
+                      {Math.abs(y) > 1e-6 ? (
+                        <text
+                          x={Math.min(SVG_WIDTH - 24, Math.max(4, toSvgX(0) + 4))}
+                          y={sy - 3}
+                          fontSize={10}
+                          fill="var(--ll-ink-muted, #6f6a60)"
+                          className="font-mono"
+                        >
+                          {formatCoord(y)}
+                        </text>
+                      ) : null}
+                    </g>
+                  );
+                })}
+
+                {/* 坐标轴 */}
+                <line
+                  x1={0}
+                  y1={toSvgY(0)}
+                  x2={SVG_WIDTH}
+                  y2={toSvgY(0)}
+                  stroke="var(--ll-ink, #23201c)"
+                  strokeWidth={1.4}
+                />
+                <line
+                  x1={toSvgX(0)}
+                  y1={0}
+                  x2={toSvgX(0)}
+                  y2={SVG_HEIGHT}
+                  stroke="var(--ll-ink, #23201c)"
+                  strokeWidth={1.4}
+                />
+
+                {/* 定积分阴影面积 */}
+                {integralVisual.fillPath ? (
+                  <path
+                    d={integralVisual.fillPath}
+                    fill={integralVisual.color}
+                    fillOpacity={0.22}
+                    stroke={integralVisual.color}
+                    strokeWidth={1}
+                    strokeDasharray="3 3"
+                    data-testid="fg-integral-shade"
+                  />
+                ) : null}
+
+                {/* 函数曲线与一阶导数虚线 */}
+                {renderedCurves.map(({ curve, paths, derivativePaths }) => (
+                  <g key={curve.id}>
+                    {paths.map((d, i) => (
+                      <path
+                        key={`c-${i}`}
+                        d={d}
+                        fill="none"
+                        stroke={CURVE_COLOR_VARS[curve.color]}
+                        strokeWidth={2.2}
+                        strokeLinecap="round"
+                      />
+                    ))}
+                    {derivativePaths.map((d, i) => (
+                      <path
+                        key={`d-${i}`}
+                        d={d}
+                        fill="none"
+                        stroke={CURVE_COLOR_VARS[curve.color]}
+                        strokeWidth={1.6}
+                        strokeDasharray="5 4"
+                        strokeOpacity={0.8}
+                      />
+                    ))}
+                  </g>
+                ))}
+
+                {/* 自动标定特征点（零点/极值/交点） */}
+                {featurePoints.map((pt) => {
+                  const sx = toSvgX(pt.x);
+                  const sy = toSvgY(pt.y);
+                  if (sx < -10 || sx > SVG_WIDTH + 10 || sy < -10 || sy > SVG_HEIGHT + 10) return null;
+                  const fill =
+                    pt.kind === "root"
+                      ? "var(--ll-ink-you, #2b5b84)"
+                      : pt.kind === "intersection"
+                        ? "var(--ll-red, #c94a3c)"
+                        : "var(--ll-green, #2f7d4d)";
+                  const isSelected = selectedFeatureId === pt.id;
+                  return (
+                    <g
+                      key={pt.id}
+                      className="cursor-pointer"
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        setSelectedFeatureId(pt.id);
+                      }}
+                    >
+                      <circle
+                        cx={sx}
+                        cy={sy}
+                        r={isSelected ? 6 : 4.2}
+                        fill={fill}
+                        stroke="var(--ll-paper, #f7f4ec)"
+                        strokeWidth={1.6}
+                      />
+                      <title>{pt.label}</title>
+                    </g>
+                  );
+                })}
+
+                {/* 选中特征点坐标标签 */}
+                {selectedFeature ? (
+                  <g>
+                    <rect
+                      x={Math.min(SVG_WIDTH - 165, Math.max(8, toSvgX(selectedFeature.x) + 8))}
+                      y={Math.max(8, toSvgY(selectedFeature.y) - 24)}
+                      width={158}
+                      height={20}
+                      rx={3}
+                      fill="var(--ll-paper, #f7f4ec)"
+                      stroke="var(--ll-ink-you, #2b5b84)"
+                      strokeWidth={1}
+                    />
+                    <text
+                      x={Math.min(SVG_WIDTH - 159, Math.max(14, toSvgX(selectedFeature.x) + 14))}
+                      y={Math.max(21, toSvgY(selectedFeature.y) - 11)}
+                      fontSize={10.5}
+                      fill="var(--ll-ink, #23201c)"
+                      className="font-mono"
+                    >
+                      {selectedFeature.label}
+                    </text>
+                  </g>
+                ) : null}
+              </svg>
             </div>
 
-            <div className="space-y-2">
-              {renderedCurves.map(({ curve, error }, idx) => (
-                <div
-                  key={curve.id}
-                  data-testid={`fg-curve-row-${idx}`}
-                  className="space-y-1.5 rounded-sm border border-line-soft bg-paper-shade/35 p-2"
-                >
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={isReadonly}
-                      aria-label="切换曲线颜色"
-                      onClick={() => {
-                        const nextColor =
-                          COLOR_ORDER[(COLOR_ORDER.indexOf(curve.color) + 1) % COLOR_ORDER.length];
-                        updateState((prev) => ({
-                          ...prev,
-                          curves: prev.curves.map((c) =>
-                            c.id === curve.id ? { ...c, color: nextColor } : c,
-                          ),
-                        }));
-                      }}
-                      className="size-3.5 shrink-0 rounded-full border border-line-soft"
-                      style={{ backgroundColor: CURVE_COLOR_VARS[curve.color] }}
-                    />
-                    <span className="shrink-0 font-mono text-xs text-ink-muted">
-                      {state.coordinateMode === "polar"
-                        ? "r(θ)="
-                        : state.coordinateMode === "parametric"
-                          ? "x(t)="
-                          : "y="}
-                    </span>
-                    <Input
-                      value={curve.expression}
-                      readOnly={isReadonly}
-                      aria-label={`曲线 ${idx + 1} 表达式`}
-                      data-testid={`fg-expr-input-${idx}`}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        updateState((prev) => ({
-                          ...prev,
-                          curves: prev.curves.map((c) =>
-                            c.id === curve.id ? { ...c, expression: val } : c,
-                          ),
-                        }));
-                      }}
-                      className="h-7 flex-1 font-mono text-xs"
-                    />
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      aria-label={curve.visible ? "隐藏曲线" : "显示曲线"}
-                      onClick={() =>
-                        updateState((prev) => ({
-                          ...prev,
-                          curves: prev.curves.map((c) =>
-                            c.id === curve.id ? { ...c, visible: !c.visible } : c,
-                          ),
-                        }))
-                      }
-                      className="size-7 p-0"
-                    >
-                      {curve.visible ? <Eye className="size-3.5" /> : <EyeOff className="size-3.5" />}
-                    </Button>
-                    {!isReadonly && state.curves.length > 1 ? (
-                      <Button
+            {/* 特征点摘要徽章列表 */}
+            {state.showKeyPoints && featurePoints.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5" data-testid="fg-feature-points-list">
+                {featurePoints.slice(0, 10).map((pt) => (
+                  <button
+                    key={pt.id}
+                    type="button"
+                    onClick={() => setSelectedFeatureId(pt.id)}
+                    className={`rounded-sm border px-2 py-0.5 font-mono text-xs tabular-nums transition-colors ${
+                      selectedFeatureId === pt.id
+                        ? "border-ink-you bg-paper-shade font-bold text-ink"
+                        : "border-line-soft bg-paper text-ink-soft hover:border-ink-you"
+                    }`}
+                  >
+                    {pt.label}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </>
+        }
+        controls={
+          <>
+            {/* 左栏：函数表达式列表 */}
+            <Paper stock="paper" seed="fg-expressions" className="space-y-2.5 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-ink">函数与方程列表</span>
+                {!isReadonly ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="fg-add-curve-btn"
+                    onClick={handleAddCurve}
+                    className="h-6 gap-1 px-2 text-xs"
+                  >
+                    <Plus className="size-3" />
+                    <span>添加曲线</span>
+                  </Button>
+                ) : null}
+              </div>
+
+              <div className="space-y-2">
+                {renderedCurves.map(({ curve, error }, idx) => (
+                  <div
+                    key={curve.id}
+                    data-testid={`fg-curve-row-${idx}`}
+                    className="space-y-1.5 rounded-sm border border-line-soft bg-paper-shade/35 p-2"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <button
                         type="button"
-                        size="sm"
-                        variant="ghost"
-                        aria-label="删除曲线"
-                        onClick={() =>
+                        disabled={isReadonly}
+                        aria-label="切换曲线颜色"
+                        onClick={() => {
+                          const nextColor =
+                            COLOR_ORDER[(COLOR_ORDER.indexOf(curve.color) + 1) % COLOR_ORDER.length];
                           updateState((prev) => ({
                             ...prev,
-                            curves: prev.curves.filter((c) => c.id !== curve.id),
-                          }))
-                        }
-                        className="size-7 p-0 text-red"
-                      >
-                        <Trash2 className="size-3.5" />
-                      </Button>
-                    ) : null}
-                  </div>
-
-                  {state.coordinateMode === "parametric" ? (
-                    <div className="flex items-center gap-1.5 pl-5">
-                      <span className="shrink-0 font-mono text-xs text-ink-muted">y(t)=</span>
+                            curves: prev.curves.map((c) =>
+                              c.id === curve.id ? { ...c, color: nextColor } : c,
+                            ),
+                          }));
+                        }}
+                        className="size-3.5 shrink-0 rounded-full border border-line-soft"
+                        style={{ backgroundColor: CURVE_COLOR_VARS[curve.color] }}
+                      />
+                      <span className="shrink-0 font-mono text-xs text-ink-muted">
+                        {state.coordinateMode === "polar"
+                          ? "r(θ)="
+                          : state.coordinateMode === "parametric"
+                            ? "x(t)="
+                            : "y="}
+                      </span>
                       <Input
-                        value={curve.expressionY ?? ""}
+                        value={curve.expression}
                         readOnly={isReadonly}
-                        aria-label={`曲线 ${idx + 1} y(t) 表达式`}
+                        aria-label={`曲线 ${idx + 1} 表达式`}
+                        data-testid={`fg-expr-input-${idx}`}
                         onChange={(e) => {
                           const val = e.target.value;
                           updateState((prev) => ({
                             ...prev,
                             curves: prev.curves.map((c) =>
-                              c.id === curve.id ? { ...c, expressionY: val } : c,
+                              c.id === curve.id ? { ...c, expression: val } : c,
                             ),
                           }));
                         }}
                         className="h-7 flex-1 font-mono text-xs"
                       />
-                    </div>
-                  ) : null}
-
-                  {state.coordinateMode === "cartesian" ? (
-                    <div className="flex items-center justify-between pl-5">
                       <Button
                         type="button"
                         size="sm"
-                        variant={curve.showDerivative ? "secondary" : "ghost"}
-                        data-testid={`fg-derivative-toggle-${idx}`}
+                        variant="ghost"
+                        aria-label={curve.visible ? "隐藏曲线" : "显示曲线"}
                         onClick={() =>
                           updateState((prev) => ({
                             ...prev,
                             curves: prev.curves.map((c) =>
-                              c.id === curve.id
-                                ? { ...c, showDerivative: !c.showDerivative }
-                                : c,
+                              c.id === curve.id ? { ...c, visible: !c.visible } : c,
                             ),
                           }))
                         }
-                        className="h-6 px-2 font-mono text-xs"
+                        className="size-7 p-0"
                       >
-                        {curve.showDerivative ? "已叠加 f'(x)" : "+ 叠加一阶导数 f'(x)"}
+                        {curve.visible ? <Eye className="size-3.5" /> : <EyeOff className="size-3.5" />}
                       </Button>
-                      {error ? <span className="text-xs text-red">{error}</span> : null}
+                      {!isReadonly && state.curves.length > 1 ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          aria-label="删除曲线"
+                          onClick={() =>
+                            updateState((prev) => ({
+                              ...prev,
+                              curves: prev.curves.filter((c) => c.id !== curve.id),
+                            }))
+                          }
+                          className="size-7 p-0 text-red"
+                        >
+                          <Trash2 className="size-3.5" />
+                        </Button>
+                      ) : null}
                     </div>
-                  ) : error ? (
-                    <div className="pl-5 text-xs text-red">{error}</div>
-                  ) : null}
-                </div>
-              ))}
-            </div>
-          </Paper>
 
-          {/* 自由参数滑块与动画 */}
-          {activeParameters.length > 0 ? (
-            <Paper stock="paper" seed="fg-params" className="space-y-2.5 p-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-ink">自由参数滑块（自动检测）</span>
-                <Badge variant="outline" className="text-xs tabular-nums">
-                  {activeParameters.length} 个参数
-                </Badge>
-              </div>
-              <div className="space-y-2">
-                {activeParameters.map((param) => {
-                  const isPlaying = animatingParam === param.name;
-                  return (
-                    <div
-                      key={param.name}
-                      className="space-y-1 rounded-sm border border-line-soft bg-paper-shade/30 p-2"
-                    >
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className="font-mono font-bold text-ink tabular-nums">
-                          {param.name} = {param.value}
-                        </span>
-                        {!isReadonly ? (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant={isPlaying ? "secondary" : "outline"}
-                            data-testid={`fg-param-play-${param.name}`}
-                            onClick={() =>
-                              setAnimatingParam((curr) => (curr === param.name ? null : param.name))
-                            }
-                            className="h-6 gap-1 px-2 text-xs"
-                          >
-                            {isPlaying ? <Pause className="size-3" /> : <Play className="size-3" />}
-                            <span>{isPlaying ? "暂停" : "动画"}</span>
-                          </Button>
+                    {state.coordinateMode === "parametric" ? (
+                      <div className="flex items-center gap-1.5 pl-5">
+                        <span className="shrink-0 font-mono text-xs text-ink-muted">y(t)=</span>
+                        <Input
+                          value={curve.expressionY ?? ""}
+                          readOnly={isReadonly}
+                          aria-label={`曲线 ${idx + 1} y(t) 表达式`}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            updateState((prev) => ({
+                              ...prev,
+                              curves: prev.curves.map((c) =>
+                                c.id === curve.id ? { ...c, expressionY: val } : c,
+                              ),
+                            }));
+                          }}
+                          className="h-7 flex-1 font-mono text-xs"
+                        />
+                      </div>
+                    ) : null}
+
+                    {state.coordinateMode === "cartesian" ? (
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 pl-5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={curve.showDerivative ? "secondary" : "ghost"}
+                          data-testid={`fg-derivative-toggle-${idx}`}
+                          onClick={() =>
+                            updateState((prev) => ({
+                              ...prev,
+                              curves: prev.curves.map((c) =>
+                                c.id === curve.id
+                                  ? { ...c, showDerivative: !c.showDerivative }
+                                  : c,
+                              ),
+                            }))
+                          }
+                          className="h-6 px-2 font-mono text-xs"
+                        >
+                          {curve.showDerivative ? "已叠加 f'(x)" : "+ 叠加一阶导数 f'(x)"}
+                        </Button>
+                        {error ? (
+                          <span className="text-xs text-red" data-testid={`fg-expr-error-${idx}`}>
+                            {error}
+                          </span>
                         ) : null}
                       </div>
-                      <input
-                        type="range"
-                        disabled={isReadonly}
-                        aria-label={`参数 ${param.name}`}
-                        data-testid={`fg-param-slider-${param.name}`}
-                        min={param.min}
-                        max={param.max}
-                        step={param.step}
-                        value={param.value}
-                        onChange={(e) => {
-                          const v = Number(e.target.value);
-                          updateState((prev) => {
-                            const exists = prev.parameters.some((p) => p.name === param.name);
-                            return {
-                              ...prev,
-                              parameters: exists
-                                ? prev.parameters.map((p) =>
-                                    p.name === param.name ? { ...p, value: v } : p,
-                                  )
-                                : [...prev.parameters, { ...param, value: v }],
-                            };
-                          });
-                        }}
-                        className="w-full accent-ink-you"
-                      />
-                    </div>
-                  );
-                })}
+                    ) : error ? (
+                      <div className="pl-5 text-xs text-red" data-testid={`fg-expr-error-${idx}`}>
+                        {error}
+                      </div>
+                    ) : null}
+                  </div>
+                ))}
               </div>
             </Paper>
-          ) : null}
 
-          {/* 定积分阴影可视化面板 */}
-          {state.coordinateMode === "cartesian" ? (
-            <Paper stock="paper" seed="fg-integral" className="space-y-2 p-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-ink">定积分面积可视化 ∫ f(x)dx</span>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={state.integral.enabled ? "secondary" : "outline"}
-                  data-testid="fg-integral-toggle-btn"
-                  onClick={() =>
-                    updateState((prev) => ({
-                      ...prev,
-                      integral: { ...prev.integral, enabled: !prev.integral.enabled },
-                    }))
-                  }
-                  className="h-6 px-2 text-xs"
-                >
-                  {state.integral.enabled ? "已开启积分阴影" : "开启定积分"}
-                </Button>
-              </div>
-              {state.integral.enabled ? (
-                <div className="space-y-2">
-                  <div className="grid grid-cols-3 gap-1.5">
-                    <select
-                      aria-label="选择积分曲线"
-                      value={state.integral.curveId}
-                      onChange={(e) =>
+            {/* 右栏：自由参数滑块与定积分阴影可视化 */}
+            <div className="space-y-3">
+              {activeParameters.length > 0 ? (
+                <Paper stock="paper" seed="fg-params" className="space-y-2.5 p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-ink">自由参数滑块（自动检测）</span>
+                    <Badge variant="outline" className="text-xs tabular-nums">
+                      {activeParameters.length} 个参数
+                    </Badge>
+                  </div>
+                  <div className="space-y-2">
+                    {activeParameters.map((param) => {
+                      const isPlaying = animatingParam === param.name;
+                      return (
+                        <div
+                          key={param.name}
+                          className="space-y-1 rounded-sm border border-line-soft bg-paper-shade/30 p-2"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="font-mono font-bold text-ink tabular-nums">
+                              {param.name} = {param.value}
+                            </span>
+                            {!isReadonly ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant={isPlaying ? "secondary" : "outline"}
+                                data-testid={`fg-param-play-${param.name}`}
+                                onClick={() =>
+                                  setAnimatingParam((curr) => (curr === param.name ? null : param.name))
+                                }
+                                className="h-6 gap-1 px-2 text-xs"
+                              >
+                                {isPlaying ? <Pause className="size-3" /> : <Play className="size-3" />}
+                                <span>{isPlaying ? "暂停" : "动画"}</span>
+                              </Button>
+                            ) : null}
+                          </div>
+                          <input
+                            type="range"
+                            disabled={isReadonly}
+                            aria-label={`参数 ${param.name}`}
+                            data-testid={`fg-param-slider-${param.name}`}
+                            min={param.min}
+                            max={param.max}
+                            step={param.step}
+                            value={param.value}
+                            onChange={(e) => {
+                              const v = Number(e.target.value);
+                              updateState((prev) => {
+                                const exists = prev.parameters.some((p) => p.name === param.name);
+                                return {
+                                  ...prev,
+                                  parameters: exists
+                                    ? prev.parameters.map((p) =>
+                                        p.name === param.name ? { ...p, value: v } : p,
+                                      )
+                                    : [...prev.parameters, { ...param, value: v }],
+                                };
+                              });
+                            }}
+                            className="w-full accent-ink-you"
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </Paper>
+              ) : null}
+
+              {/* 定积分阴影可视化面板 */}
+              {state.coordinateMode === "cartesian" ? (
+                <Paper stock="paper" seed="fg-integral" className="space-y-2 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-ink">定积分面积可视化 ∫ f(x)dx</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={state.integral.enabled ? "secondary" : "outline"}
+                      data-testid="fg-integral-toggle-btn"
+                      onClick={() =>
                         updateState((prev) => ({
                           ...prev,
-                          integral: { ...prev.integral, curveId: e.target.value },
+                          integral: { ...prev.integral, enabled: !prev.integral.enabled },
                         }))
                       }
-                      className="h-7 rounded-sm border border-line-soft bg-paper px-1.5 text-xs text-ink"
+                      className="h-6 px-2 text-xs"
                     >
-                      {state.curves.map((c, idx) => (
-                        <option key={c.id} value={c.id}>
-                          {c.label || `曲线 ${idx + 1}`}
-                        </option>
-                      ))}
-                    </select>
-                    <Input
-                      type="number"
-                      step="0.5"
-                      aria-label="积分下限 x1"
-                      data-testid="fg-integral-x1"
-                      value={state.integral.x1}
-                      onChange={(e) => {
-                        const v = Number(e.target.value);
-                        if (Number.isFinite(v)) {
-                          updateState((prev) => ({
-                            ...prev,
-                            integral: { ...prev.integral, x1: v },
-                          }));
-                        }
-                      }}
-                      className="h-7 font-mono text-xs"
-                    />
-                    <Input
-                      type="number"
-                      step="0.5"
-                      aria-label="积分上限 x2"
-                      data-testid="fg-integral-x2"
-                      value={state.integral.x2}
-                      onChange={(e) => {
-                        const v = Number(e.target.value);
-                        if (Number.isFinite(v)) {
-                          updateState((prev) => ({
-                            ...prev,
-                            integral: { ...prev.integral, x2: v },
-                          }));
-                        }
-                      }}
-                      className="h-7 font-mono text-xs"
-                    />
+                      {state.integral.enabled ? "已开启积分阴影" : "开启定积分"}
+                    </Button>
                   </div>
-                  <div
-                    data-testid="fg-integral-result"
-                    className="rounded-sm border border-line-soft bg-paper-shade/50 px-2.5 py-1.5 font-mono text-xs font-bold text-ink tabular-nums"
-                  >
-                    ∫[{state.integral.x1}, {state.integral.x2}] f(x) dx ={" "}
-                    {integralVisual.value !== null ? integralVisual.value.toFixed(4) : "无法求解"}
-                  </div>
-                </div>
-              ) : null}
-            </Paper>
-          ) : null}
-        </div>
-
-        {/* 右侧交互坐标系画布（仅画布内绘制严格对齐网格） */}
-        <div className="space-y-3 lg:col-span-7">
-          <div className="relative overflow-hidden rounded-sm border border-line-soft bg-paper">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-soft bg-paper-shade/40 px-3 py-1.5">
-              <span className="font-mono text-xs text-ink-muted tabular-nums">
-                {hoverMathPos
-                  ? `光标 (${formatCoord(hoverMathPos.x)}, ${formatCoord(hoverMathPos.y)})`
-                  : `视口 x∈[${state.viewport.xMin}, ${state.viewport.xMax}]`}
-              </span>
-              <div className="flex items-center gap-1">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  aria-label="放大"
-                  onClick={() => handleZoom(0.75)}
-                  className="size-7 p-0"
-                >
-                  <ZoomIn className="size-3.5" />
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  aria-label="缩小"
-                  onClick={() => handleZoom(1.33)}
-                  className="size-7 p-0"
-                >
-                  <ZoomOut className="size-3.5" />
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  aria-label="复位视图"
-                  onClick={handleResetView}
-                  className="h-7 gap-1 px-2 text-xs"
-                >
-                  <RotateCcw className="size-3.5" />
-                  <span>复位</span>
-                </Button>
-              </div>
-            </div>
-
-            <svg
-              ref={svgRef}
-              viewBox={`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`}
-              data-testid="fg-svg-canvas"
-              className="block h-auto w-full cursor-grab touch-none select-none active:cursor-grabbing"
-              onPointerDown={handlePointerDown}
-              onPointerMove={handlePointerMove}
-              onPointerUp={handlePointerUp}
-              onPointerLeave={() => {
-                setDragOrigin(null);
-                setHoverMathPos(null);
-              }}
-              onWheel={handleWheel}
-            >
-              {/* 对齐坐标网格 */}
-              {gridTicks.xs.map((x) => {
-                const sx = toSvgX(x);
-                return (
-                  <g key={`gx-${x}`}>
-                    <line
-                      x1={sx}
-                      y1={0}
-                      x2={sx}
-                      y2={SVG_HEIGHT}
-                      stroke="var(--ll-line-soft, #d4cec2)"
-                      strokeWidth={Math.abs(x) < 1e-6 ? 1.5 : 0.7}
-                      strokeOpacity={Math.abs(x) < 1e-6 ? 0.8 : 0.55}
-                    />
-                    {Math.abs(x) > 1e-6 ? (
-                      <text
-                        x={sx + 3}
-                        y={Math.min(SVG_HEIGHT - 6, Math.max(12, toSvgY(0) + 12))}
-                        fontSize={10}
-                        fill="var(--ll-ink-muted, #6f6a60)"
-                        className="font-mono"
+                  {state.integral.enabled ? (
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <select
+                          aria-label="选择积分曲线"
+                          value={state.integral.curveId}
+                          onChange={(e) =>
+                            updateState((prev) => ({
+                              ...prev,
+                              integral: { ...prev.integral, curveId: e.target.value },
+                            }))
+                          }
+                          className="h-7 rounded-sm border border-line-soft bg-paper px-1.5 text-xs text-ink"
+                        >
+                          {state.curves.map((c, idx) => (
+                            <option key={c.id} value={c.id}>
+                              {c.label || `曲线 ${idx + 1}`}
+                            </option>
+                          ))}
+                        </select>
+                        <Input
+                          type="number"
+                          step="0.5"
+                          aria-label="积分下限 x1"
+                          data-testid="fg-integral-x1"
+                          value={state.integral.x1}
+                          onChange={(e) => {
+                            const v = Number(e.target.value);
+                            if (Number.isFinite(v)) {
+                              updateState((prev) => ({
+                                ...prev,
+                                integral: { ...prev.integral, x1: v },
+                              }));
+                            }
+                          }}
+                          className="h-7 font-mono text-xs"
+                        />
+                        <Input
+                          type="number"
+                          step="0.5"
+                          aria-label="积分上限 x2"
+                          data-testid="fg-integral-x2"
+                          value={state.integral.x2}
+                          onChange={(e) => {
+                            const v = Number(e.target.value);
+                            if (Number.isFinite(v)) {
+                              updateState((prev) => ({
+                                ...prev,
+                                integral: { ...prev.integral, x2: v },
+                              }));
+                            }
+                          }}
+                          className="h-7 font-mono text-xs"
+                        />
+                      </div>
+                      <div
+                        data-testid="fg-integral-result"
+                        className="rounded-sm border border-line-soft bg-paper-shade/50 px-2.5 py-1.5 font-mono text-xs font-bold text-ink tabular-nums"
                       >
-                        {formatCoord(x)}
-                      </text>
-                    ) : null}
-                  </g>
-                );
-              })}
-              {gridTicks.ys.map((y) => {
-                const sy = toSvgY(y);
-                return (
-                  <g key={`gy-${y}`}>
-                    <line
-                      x1={0}
-                      y1={sy}
-                      x2={SVG_WIDTH}
-                      y2={sy}
-                      stroke="var(--ll-line-soft, #d4cec2)"
-                      strokeWidth={Math.abs(y) < 1e-6 ? 1.5 : 0.7}
-                      strokeOpacity={Math.abs(y) < 1e-6 ? 0.8 : 0.55}
-                    />
-                    {Math.abs(y) > 1e-6 ? (
-                      <text
-                        x={Math.min(SVG_WIDTH - 24, Math.max(4, toSvgX(0) + 4))}
-                        y={sy - 3}
-                        fontSize={10}
-                        fill="var(--ll-ink-muted, #6f6a60)"
-                        className="font-mono"
-                      >
-                        {formatCoord(y)}
-                      </text>
-                    ) : null}
-                  </g>
-                );
-              })}
-
-              {/* 坐标轴 */}
-              <line
-                x1={0}
-                y1={toSvgY(0)}
-                x2={SVG_WIDTH}
-                y2={toSvgY(0)}
-                stroke="var(--ll-ink, #23201c)"
-                strokeWidth={1.4}
-              />
-              <line
-                x1={toSvgX(0)}
-                y1={0}
-                x2={toSvgX(0)}
-                y2={SVG_HEIGHT}
-                stroke="var(--ll-ink, #23201c)"
-                strokeWidth={1.4}
-              />
-
-              {/* 定积分阴影面积 */}
-              {integralVisual.fillPath ? (
-                <path
-                  d={integralVisual.fillPath}
-                  fill={integralVisual.color}
-                  fillOpacity={0.22}
-                  stroke={integralVisual.color}
-                  strokeWidth={1}
-                  strokeDasharray="3 3"
-                  data-testid="fg-integral-shade"
-                />
+                        ∫[{state.integral.x1}, {state.integral.x2}] f(x) dx ={" "}
+                        {integralVisual.value !== null ? integralVisual.value.toFixed(4) : "无法求解"}
+                      </div>
+                    </div>
+                  ) : null}
+                </Paper>
               ) : null}
-
-              {/* 函数曲线与一阶导数虚线 */}
-              {renderedCurves.map(({ curve, paths, derivativePaths }) => (
-                <g key={curve.id}>
-                  {paths.map((d, i) => (
-                    <path
-                      key={`c-${i}`}
-                      d={d}
-                      fill="none"
-                      stroke={CURVE_COLOR_VARS[curve.color]}
-                      strokeWidth={2.2}
-                      strokeLinecap="round"
-                    />
-                  ))}
-                  {derivativePaths.map((d, i) => (
-                    <path
-                      key={`d-${i}`}
-                      d={d}
-                      fill="none"
-                      stroke={CURVE_COLOR_VARS[curve.color]}
-                      strokeWidth={1.6}
-                      strokeDasharray="5 4"
-                      strokeOpacity={0.8}
-                    />
-                  ))}
-                </g>
-              ))}
-
-              {/* 自动标定特征点（零点/极值/交点） */}
-              {featurePoints.map((pt) => {
-                const sx = toSvgX(pt.x);
-                const sy = toSvgY(pt.y);
-                if (sx < -10 || sx > SVG_WIDTH + 10 || sy < -10 || sy > SVG_HEIGHT + 10) return null;
-                const fill =
-                  pt.kind === "root"
-                    ? "var(--ll-ink-you, #2b5b84)"
-                    : pt.kind === "intersection"
-                      ? "var(--ll-red, #c94a3c)"
-                      : "var(--ll-green, #2f7d4d)";
-                const isSelected = selectedFeatureId === pt.id;
-                return (
-                  <g
-                    key={pt.id}
-                    className="cursor-pointer"
-                    onClick={(ev) => {
-                      ev.stopPropagation();
-                      setSelectedFeatureId(pt.id);
-                    }}
-                  >
-                    <circle
-                      cx={sx}
-                      cy={sy}
-                      r={isSelected ? 6 : 4.2}
-                      fill={fill}
-                      stroke="var(--ll-paper, #f7f4ec)"
-                      strokeWidth={1.6}
-                    />
-                    <title>{pt.label}</title>
-                  </g>
-                );
-              })}
-
-              {/* 选中特征点坐标标签 */}
-              {selectedFeature ? (
-                <g>
-                  <rect
-                    x={Math.min(SVG_WIDTH - 165, Math.max(8, toSvgX(selectedFeature.x) + 8))}
-                    y={Math.max(8, toSvgY(selectedFeature.y) - 24)}
-                    width={158}
-                    height={20}
-                    rx={3}
-                    fill="var(--ll-paper, #f7f4ec)"
-                    stroke="var(--ll-ink-you, #2b5b84)"
-                    strokeWidth={1}
-                  />
-                  <text
-                    x={Math.min(SVG_WIDTH - 159, Math.max(14, toSvgX(selectedFeature.x) + 14))}
-                    y={Math.max(21, toSvgY(selectedFeature.y) - 11)}
-                    fontSize={10.5}
-                    fill="var(--ll-ink, #23201c)"
-                    className="font-mono"
-                  >
-                    {selectedFeature.label}
-                  </text>
-                </g>
-              ) : null}
-            </svg>
-          </div>
-
-          {/* 特征点摘要徽章列表 */}
-          {state.showKeyPoints && featurePoints.length > 0 ? (
-            <div className="flex flex-wrap gap-1.5" data-testid="fg-feature-points-list">
-              {featurePoints.slice(0, 10).map((pt) => (
-                <button
-                  key={pt.id}
-                  type="button"
-                  onClick={() => setSelectedFeatureId(pt.id)}
-                  className={`rounded-sm border px-2 py-0.5 font-mono text-xs tabular-nums transition-colors ${
-                    selectedFeatureId === pt.id
-                      ? "border-ink-you bg-paper-shade font-bold text-ink"
-                      : "border-line-soft bg-paper text-ink-soft hover:border-ink-you"
-                  }`}
-                >
-                  {pt.label}
-                </button>
-              ))}
             </div>
-          ) : null}
-        </div>
-      </div>
+          </>
+        }
+      />
 
       {/* 科学计算器面板 */}
       {showSciCalc ? (
@@ -1421,8 +1430,8 @@ export function FunctionGrapherPlugin({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
-            <div className="space-y-2 lg:col-span-7">
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+            <div className="space-y-2">
               <div className="flex items-center gap-1.5">
                 <Input
                   value={calcInput}
@@ -1482,7 +1491,7 @@ export function FunctionGrapherPlugin({
               </div>
             </div>
 
-            <div className="space-y-1.5 rounded-sm border border-line-soft bg-paper/75 p-2.5 lg:col-span-5">
+            <div className="space-y-1.5 rounded-sm border border-line-soft bg-paper/75 p-2.5">
               <div className="flex items-center justify-between text-xs text-ink-muted">
                 <span>计算历史（点击回填）</span>
                 <span className="font-mono">Ans = {formatCoord(lastAns)}</span>
