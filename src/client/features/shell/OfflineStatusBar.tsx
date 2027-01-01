@@ -1,9 +1,11 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
   Clock,
   CloudOff,
+  Copy,
+  FileText,
   KeyRound,
   Loader2,
   RefreshCw,
@@ -14,14 +16,35 @@ import {
 } from "lucide-react";
 import type { WorkspaceRole } from "@shared/types";
 import {
+  formatOfflineQueuePayload,
+  OFFLINE_STORAGE_MEMORY_FALLBACK_WARNING,
   requestInPlaceReauth,
   type OfflineQueueCategory,
   type OfflineQueueItem,
   type OfflineQueueItemStatus,
 } from "@/api";
 import { useOfflineQueue } from "@/hooks/useOfflineQueue";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogBody,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Paper } from "@/components/ui/paper";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
@@ -45,6 +68,22 @@ const CATEGORY_LABELS: Record<OfflineQueueCategory, string> = {
   submission: "作业提交",
   message: "家校消息",
 };
+
+function needsDeleteConfirmation(status: OfflineQueueItemStatus): boolean {
+  return status === "paused_conflict" || status === "failed" || status === "paused_auth";
+}
+
+async function writeTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
 
 function renderStatusBadge(status: OfflineQueueItemStatus) {
   switch (status) {
@@ -114,17 +153,40 @@ export function OfflineStatusBar({
     pausedAuthCount,
     isSyncing,
     lastSyncedCount,
+    storageMode,
+    storageWarning,
     syncNow,
     retryItem,
     cancelItem,
   } = useOfflineQueue();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [detailItemId, setDetailItemId] = useState<string | null>(null);
+  const [pendingCancelItemId, setPendingCancelItemId] = useState<string | null>(null);
+
+  const detailItem = useMemo(
+    () => (detailItemId ? items.find((entry) => entry.id === detailItemId) ?? null : null),
+    [detailItemId, items],
+  );
+  const pendingCancelItem = useMemo(
+    () =>
+      pendingCancelItemId
+        ? items.find((entry) => entry.id === pendingCancelItemId) ?? null
+        : null,
+    [pendingCancelItemId, items],
+  );
+  const formattedDetail = useMemo(
+    () => (detailItem ? formatOfflineQueuePayload(detailItem) : null),
+    [detailItem],
+  );
 
   const totalCount = items.length;
   const attentionCount = failedCount + pausedCount;
-  const shouldShowBar = !isOnline || justReconnected || isSyncing || totalCount > 0;
+  const isMemoryFallback = storageMode === "memory_fallback";
+  const resolvedStorageWarning = storageWarning || OFFLINE_STORAGE_MEMORY_FALLBACK_WARNING;
+  const shouldShowMainBar = !isOnline || justReconnected || isSyncing || totalCount > 0;
+  const shouldShowAnyBar = shouldShowMainBar || isMemoryFallback;
 
-  if (!shouldShowBar && !drawerOpen) {
+  if (!shouldShowAnyBar && !drawerOpen && !detailItem && !pendingCancelItem) {
     return null;
   }
 
@@ -168,7 +230,35 @@ export function OfflineStatusBar({
       toast.info("当前仍处于离线状态，联网后将自动同步队列");
       return;
     }
-    await syncNow();
+    const result = await syncNow();
+    if (result.skippedReason === "offline") {
+      toast.info("当前仍处于离线状态，联网后将自动同步队列");
+      return;
+    }
+    if (result.skippedReason === "empty") {
+      toast.info("当前没有待同步的排队记录");
+      return;
+    }
+    if (result.pausedAuthCount > 0) {
+      toast.warning("登录态已失效，队列已暂停，请原位重新登录后继续同步");
+      return;
+    }
+    const issueCount = result.pausedConflictCount + result.failedCount;
+    if (issueCount > 0) {
+      toast.warning(
+        result.syncedCount > 0
+          ? `已同步 ${result.syncedCount} 条，另有 ${issueCount} 条存在冲突或失败需手动处理`
+          : `同步未完成：${issueCount} 条记录存在冲突或失败，请查看暂存详情`,
+      );
+      return;
+    }
+    if (result.syncedCount > 0) {
+      toast.success(`已完成 ${result.syncedCount} 条离线操作的同步`);
+      return;
+    }
+    if (result.remainingQueuedCount > 0) {
+      toast.warning(`当前仍有 ${result.remainingQueuedCount} 条记录待同步，已加入自动重试队列`);
+    }
   };
 
   const handleRetryOne = async (item: OfflineQueueItem) => {
@@ -176,13 +266,71 @@ export function OfflineStatusBar({
       toast.info("当前处于离线状态，恢复联网后可立即重试");
       return;
     }
-    await retryItem(item.id);
-    toast.info(`已重新发起同步：${item.label}`);
+    const result = await retryItem(item.id);
+    switch (result.outcome) {
+      case "synced":
+        toast.success(`同步成功：${item.label}`);
+        return;
+      case "paused_auth":
+        toast.warning(`${item.label} 登录态已失效，请原位重新登录后自动续传`);
+        return;
+      case "paused_conflict":
+        toast.warning(
+          result.lastError || `${item.label} 存在数据冲突（409），请查看暂存详情并复制正文`,
+        );
+        return;
+      case "failed":
+        toast.error(result.lastError || `同步失败：${item.label}`);
+        return;
+      case "queued_retry_scheduled":
+        if (result.replay && result.replay.pausedAuthCount > 0) {
+          toast.warning("登录态已失效，队列已暂停，请先原位重新登录后再续传");
+        } else if (result.lastError) {
+          toast.warning(`${item.label} 暂未同步成功（${result.lastError}），已加入自动重试队列`);
+        } else {
+          toast.info(`${item.label} 已加入本轮同步队列，等待重试`);
+        }
+        return;
+      case "queued_offline":
+        toast.info("当前处于离线状态，恢复联网后将自动同步");
+        return;
+      case "not_found":
+      case "no_scope":
+        return;
+    }
   };
 
-  const handleCancelOne = async (item: OfflineQueueItem) => {
+  const handleConfirmCancel = async (item: OfflineQueueItem) => {
     await cancelItem(item.id);
+    if (detailItemId === item.id) {
+      setDetailItemId(null);
+    }
+    if (pendingCancelItemId === item.id) {
+      setPendingCancelItemId(null);
+    }
     toast.info(`已从本地待同步队列移除：${item.label}`);
+  };
+
+  const handleRequestCancel = (item: OfflineQueueItem) => {
+    if (needsDeleteConfirmation(item.status)) {
+      setPendingCancelItemId(item.id);
+      return;
+    }
+    void handleConfirmCancel(item);
+  };
+
+  const handleCopyPayload = async (item: OfflineQueueItem) => {
+    const formatted = formatOfflineQueuePayload(item);
+    if (!formatted.copyText) {
+      toast.info("该条目没有可复制的暂存正文");
+      return;
+    }
+    const ok = await writeTextToClipboard(formatted.copyText);
+    if (ok) {
+      toast.success(`已复制暂存正文：${item.label}`);
+    } else {
+      toast.error("复制到剪贴板失败，请点击「查看暂存详情」手动复制");
+    }
   };
 
   const handleRequestReauth = () => {
@@ -199,13 +347,14 @@ export function OfflineStatusBar({
 
   return (
     <>
-      {shouldShowBar ? (
+      {shouldShowMainBar ? (
         <div
           role="status"
           aria-live="polite"
           data-testid="offline-status-bar"
           data-online={isOnline ? "true" : "false"}
           data-role={role}
+          data-storage-mode={storageMode}
           className={`flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs sm:px-6 ${barToneClass}`}
         >
           <div className="flex min-w-0 items-center gap-2">
@@ -255,6 +404,31 @@ export function OfflineStatusBar({
         </div>
       ) : null}
 
+      {isMemoryFallback ? (
+        <div
+          role="alert"
+          data-testid="offline-storage-warning-banner"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-red/40 bg-red/10 px-4 py-2 text-xs text-ink sm:px-6"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <AlertTriangle className="size-4 shrink-0 text-red" aria-hidden="true" />
+            <span className="font-medium text-red">{resolvedStorageWarning}</span>
+          </div>
+          {!shouldShowMainBar ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-7 shrink-0 px-2.5 text-xs"
+              data-testid="offline-storage-warning-open-queue"
+              onClick={() => setDrawerOpen(true)}
+            >
+              <span>查看同步队列（{totalCount}）</span>
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+
       <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>
         <SheetContent
           side="right"
@@ -279,6 +453,17 @@ export function OfflineStatusBar({
               队列按当前登录账号与学校严格隔离，联网后按提交顺序自动附带幂等键重放，不会重复写入。
             </SheetDescription>
           </SheetHeader>
+
+          {isMemoryFallback ? (
+            <div
+              role="alert"
+              data-testid="offline-drawer-storage-warning"
+              className="flex items-start gap-2 border-b border-red/30 bg-red/10 px-5 py-2.5 text-xs text-red"
+            >
+              <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <span>{resolvedStorageWarning}</span>
+            </div>
+          ) : null}
 
           <div className="flex items-center justify-between border-b border-line-soft bg-paper px-5 py-2.5">
             <span className="text-xs text-ink-muted">
@@ -317,81 +502,292 @@ export function OfflineStatusBar({
               </Paper>
             ) : (
               <div className="space-y-3 pb-6" data-testid="offline-queue-list">
-                {items.map((item) => (
-                  <Paper
-                    key={item.id}
-                    stock="paper"
-                    seed={`oq-item-${item.id}`}
-                    data-testid={`offline-queue-item-${item.id}`}
-                    className="space-y-2.5 border border-line-soft p-3.5"
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Badge variant="outline" className="text-xs">
-                            {CATEGORY_LABELS[item.category]}
-                          </Badge>
-                          {renderStatusBadge(item.status)}
+                {items.map((item) => {
+                  const isConflict = item.status === "paused_conflict";
+                  const isFailed = item.status === "failed";
+                  const canInspectPayload = isConflict || isFailed;
+
+                  return (
+                    <Paper
+                      key={item.id}
+                      stock="paper"
+                      seed={`oq-item-${item.id}`}
+                      data-testid={`offline-queue-item-${item.id}`}
+                      className="space-y-2.5 border border-line-soft p-3.5"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge variant="outline" className="text-xs">
+                              {CATEGORY_LABELS[item.category]}
+                            </Badge>
+                            {renderStatusBadge(item.status)}
+                          </div>
+                          <p className="mt-1.5 text-sm font-semibold text-ink">{item.label}</p>
+                          <p className="mt-0.5 text-xs text-ink-muted">
+                            暂存时间：{formatQueueTime(item.createdAt)}
+                          </p>
                         </div>
-                        <p className="mt-1.5 text-sm font-semibold text-ink">{item.label}</p>
-                        <p className="mt-0.5 text-xs text-ink-muted">
-                          暂存时间：{formatQueueTime(item.createdAt)}
+                      </div>
+
+                      {item.lastError ? (
+                        <div className="rounded border border-red/30 bg-red/5 px-2.5 py-1.5 text-xs text-red">
+                          {item.lastError}
+                        </div>
+                      ) : null}
+
+                      {isConflict ? (
+                        <p className="text-xs text-ink-muted">
+                          服务端数据已变更，建议先复制正文或查看暂存详情，前往最新页面核对后再重新提交。
                         </p>
-                      </div>
-                    </div>
+                      ) : null}
 
-                    {item.lastError ? (
-                      <div className="rounded border border-red/30 bg-red/5 px-2.5 py-1.5 text-xs text-red">
-                        {item.lastError}
-                      </div>
-                    ) : null}
+                      <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                        {canInspectPayload ? (
+                          <>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={isConflict ? "default" : "outline"}
+                              data-testid={`offline-queue-copy-${item.id}`}
+                              onClick={() => void handleCopyPayload(item)}
+                            >
+                              <Copy className="mr-1 size-3.5" aria-hidden="true" />
+                              <span>复制正文</span>
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              data-testid={`offline-queue-detail-${item.id}`}
+                              onClick={() => setDetailItemId(item.id)}
+                            >
+                              <FileText className="mr-1 size-3.5" aria-hidden="true" />
+                              <span>查看暂存详情</span>
+                            </Button>
+                          </>
+                        ) : null}
 
-                    <div className="flex items-center justify-end gap-2 pt-1">
-                      {item.status === "paused_auth" ? (
+                        {item.status === "paused_auth" ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="default"
+                            disabled={!isOnline}
+                            data-testid={`offline-queue-reauth-${item.id}`}
+                            onClick={handleRequestReauth}
+                          >
+                            <KeyRound className="mr-1 size-3.5" aria-hidden="true" />
+                            <span>重新认证并续传</span>
+                          </Button>
+                        ) : !isConflict ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={!isOnline || item.status === "syncing"}
+                            data-testid={`offline-queue-retry-${item.id}`}
+                            onClick={() => void handleRetryOne(item)}
+                          >
+                            <RotateCcw className="mr-1 size-3.5" aria-hidden="true" />
+                            <span>重试</span>
+                          </Button>
+                        ) : null}
+
                         <Button
                           type="button"
                           size="sm"
-                          variant="default"
-                          disabled={!isOnline}
-                          data-testid={`offline-queue-reauth-${item.id}`}
-                          onClick={handleRequestReauth}
+                          variant="ghost"
+                          className="text-red hover:text-red"
+                          disabled={item.status === "syncing"}
+                          data-testid={`offline-queue-cancel-${item.id}`}
+                          onClick={() => handleRequestCancel(item)}
                         >
-                          <KeyRound className="mr-1 size-3.5" aria-hidden="true" />
-                          <span>重新认证并续传</span>
+                          <Trash2 className="mr-1 size-3.5" aria-hidden="true" />
+                          <span>取消</span>
                         </Button>
-                      ) : (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          disabled={!isOnline || item.status === "syncing"}
-                          data-testid={`offline-queue-retry-${item.id}`}
-                          onClick={() => void handleRetryOne(item)}
-                        >
-                          <RotateCcw className="mr-1 size-3.5" aria-hidden="true" />
-                          <span>重试</span>
-                        </Button>
-                      )}
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        className="text-red hover:text-red"
-                        disabled={item.status === "syncing"}
-                        data-testid={`offline-queue-cancel-${item.id}`}
-                        onClick={() => void handleCancelOne(item)}
-                      >
-                        <Trash2 className="mr-1 size-3.5" aria-hidden="true" />
-                        <span>取消</span>
-                      </Button>
-                    </div>
-                  </Paper>
-                ))}
+                      </div>
+                    </Paper>
+                  );
+                })}
               </div>
             )}
           </ScrollArea>
         </SheetContent>
       </Sheet>
+
+      <Dialog
+        open={detailItem !== null}
+        onOpenChange={(open) => {
+          if (!open) setDetailItemId(null);
+        }}
+      >
+        <DialogContent
+          stock="paper"
+          rules="none"
+          seed={detailItem ? `oq-detail-${detailItem.id}` : "oq-detail"}
+          data-testid="offline-queue-detail-dialog"
+          className="sm:max-w-2xl"
+        >
+          {detailItem && formattedDetail ? (
+            <>
+              <DialogHeader>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant="outline" className="text-xs">
+                    {CATEGORY_LABELS[detailItem.category]}
+                  </Badge>
+                  {renderStatusBadge(detailItem.status)}
+                </div>
+                <DialogTitle className="font-hand text-2xl font-bold text-ink">
+                  暂存内容详情
+                </DialogTitle>
+                <DialogDescription className="text-xs text-ink-muted">
+                  以下为本地暂存的只读内容，可一键复制后粘贴至最新页面重新提交。
+                </DialogDescription>
+              </DialogHeader>
+
+              <DialogBody className="space-y-4">
+                <div className="grid grid-cols-1 gap-2 rounded-md border border-line-soft bg-paper-shade/60 p-3 text-xs sm:grid-cols-2">
+                  <div>
+                    <span className="text-ink-muted">操作名称：</span>
+                    <span className="font-medium text-ink">{detailItem.label}</span>
+                  </div>
+                  <div>
+                    <span className="text-ink-muted">暂存时间：</span>
+                    <span className="font-medium text-ink">
+                      {formatQueueTime(detailItem.createdAt)}
+                    </span>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <span className="text-ink-muted">目标路径：</span>
+                    <code className="rounded bg-paper px-1.5 py-0.5 font-mono text-xs text-ink">
+                      {detailItem.method} {detailItem.path}
+                    </code>
+                  </div>
+                </div>
+
+                {detailItem.lastError ? (
+                  <div className="rounded-md border border-red/30 bg-red/5 p-3 text-xs text-red">
+                    <p className="font-semibold">服务端错误说明</p>
+                    <p className="mt-1 whitespace-pre-wrap break-words">{detailItem.lastError}</p>
+                    {detailItem.status === "paused_conflict" ? (
+                      <p className="mt-1.5 text-ink-muted">
+                        提示：由于服务端内容已被更新，直接重放旧请求会再次触发 409 冲突；建议复制正文并前往最新页面核对后提交。
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                <div className="space-y-2.5">
+                  <h4 className="text-xs font-semibold text-ink">暂存正文预览</h4>
+                  {formattedDetail.fields.length > 0 ? (
+                    <div className="space-y-2">
+                      {formattedDetail.fields.map((field) => (
+                        <div
+                          key={field.label}
+                          className="rounded-md border border-line-soft bg-paper p-3"
+                        >
+                          <p className="text-xs font-medium text-ink-muted">{field.label}</p>
+                          <pre className="mt-1 whitespace-pre-wrap break-words font-sans text-sm leading-relaxed text-ink">
+                            {field.value}
+                          </pre>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="rounded-md border border-line-soft bg-paper p-3 text-xs text-ink-muted">
+                      {formattedDetail.rawFormatted}
+                    </p>
+                  )}
+
+                  {formattedDetail.parsedStructured ? (
+                    <details className="rounded-md border border-line-soft bg-paper-shade/40 p-2.5 text-xs">
+                      <summary className="cursor-pointer select-none font-medium text-ink-muted">
+                        查看原始请求体（JSON）
+                      </summary>
+                      <pre className="mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap break-all font-mono text-xs text-ink">
+                        {formattedDetail.rawFormatted}
+                      </pre>
+                    </details>
+                  ) : null}
+                </div>
+              </DialogBody>
+
+              <DialogFooter className="gap-2 sm:justify-between">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="text-red hover:text-red"
+                  data-testid="offline-detail-cancel-btn"
+                  onClick={() => handleRequestCancel(detailItem)}
+                >
+                  <Trash2 className="mr-1.5 size-3.5" aria-hidden="true" />
+                  <span>放弃该条暂存</span>
+                </Button>
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="default"
+                    data-testid="offline-detail-copy-btn"
+                    onClick={() => void handleCopyPayload(detailItem)}
+                  >
+                    <Copy className="mr-1.5 size-3.5" aria-hidden="true" />
+                    <span>复制正文</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setDetailItemId(null)}
+                  >
+                    关闭
+                  </Button>
+                </div>
+              </DialogFooter>
+            </>
+          ) : null}
+        </DialogContent>
+      </Dialog>
+
+      <AlertDialog
+        open={pendingCancelItem !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingCancelItemId(null);
+        }}
+      >
+        <AlertDialogContent
+          tone="danger"
+          seed={pendingCancelItem ? `oq-cancel-${pendingCancelItem.id}` : "oq-cancel"}
+          data-testid="offline-queue-cancel-confirm-dialog"
+        >
+          <AlertDialogHeader>
+            <AlertDialogTitle>确认删除该条本地暂存？</AlertDialogTitle>
+            <AlertDialogDescription>
+              {pendingCancelItem
+                ? `删除「${pendingCancelItem.label}」后，本地暂存的正文内容将被永久清除且无法找回。建议先点击「复制正文」做好备份后再删除。`
+                : "删除后本地暂存正文将无法找回。"}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel data-testid="offline-cancel-confirm-abort">
+              保留暂存
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              data-testid="offline-cancel-confirm-proceed"
+              onClick={() => {
+                if (pendingCancelItem) {
+                  void handleConfirmCancel(pendingCancelItem);
+                }
+              }}
+            >
+              确认删除
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </>
   );
 }
