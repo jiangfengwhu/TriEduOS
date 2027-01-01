@@ -76,6 +76,8 @@ export interface SubjectToolContextProps<TState = unknown> {
 export interface SubjectToolPlugin<TState = unknown> {
   id: SubjectToolId;
   name: string;
+  /** 工作台顶部切换栏展示的简洁短标题（避免过长或截断） */
+  shortName?: string;
   description: string;
   subjects: readonly SubjectTag[];
   roles: readonly SubjectToolRole[];

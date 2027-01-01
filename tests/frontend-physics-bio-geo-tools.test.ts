@@ -33,11 +33,13 @@ import {
   buildPunnettSquare,
   CODON_TABLE,
   computeMicroscopeOptics,
+  formatMutationEffectZh,
   simulateGeneticCrossTrials,
   solveEnzymeKinetics,
   solvePhotosynthesisRespiration,
 } from "@/features/subject-tools/plugins/biology-lab/biology-engine";
 import BiologyLabPlugin from "@/features/subject-tools/plugins/biology-lab/BiologyLabPlugin";
+import PhysicsMechanicsLabPlugin from "@/features/subject-tools/plugins/physics-mechanics-lab/PhysicsMechanicsLabPlugin";
 import {
   CIRCULATION_FEATURES,
   computeFlightArrival,
@@ -464,6 +466,95 @@ describe("新增三大 K12 学科互动教具插件完整单元测试（物理�
         expect(html).toContain(`data-testid="geo-${tab}-view"`);
         expect(html).toContain('data-workspace-layout="canvas-top-two-col"');
       }
+    });
+
+    it("生物显微镜深色模式暗场适配、细胞器中文标注及 DNA 突变判定中文化正确", () => {
+      expect(formatMutationEffectZh("none")).toBe("无突变");
+      expect(formatMutationEffectZh("synonymous")).toBe("同义突变");
+      expect(formatMutationEffectZh("silent")).toBe("同义突变");
+      expect(formatMutationEffectZh("missense")).toBe("错义突变");
+      expect(formatMutationEffectZh("nonsense")).toBe("无义突变");
+      expect(formatMutationEffectZh("frameshift")).toBe("移码突变");
+
+      const darkMicroscopeHtml = renderToStaticMarkup(
+        React.createElement(BiologyLabPlugin, {
+          theme: "dark",
+          subject: "生物",
+          mode: "interactive",
+          initialState: { activeTab: "microscope", microscope: { specimenId: "plant" } },
+        }),
+      );
+      expect(darkMicroscopeHtml).toContain('data-microscope-theme="dark"');
+      expect(darkMicroscopeHtml).toContain("var(--ll-desk-deep, #111413)");
+      expect(darkMicroscopeHtml).toContain('data-testid="bio-microscope-labels"');
+      for (const label of ["细胞壁", "细胞膜", "细胞核", "线粒体", "叶绿体", "内质网", "液泡", "高尔基体"]) {
+        expect(darkMicroscopeHtml).toContain(label);
+      }
+
+      const dnaHtml = renderToStaticMarkup(
+        React.createElement(BiologyLabPlugin, {
+          theme: "light",
+          subject: "生物",
+          mode: "interactive",
+          initialState: { activeTab: "dna" },
+        }),
+      );
+      expect(dnaHtml).toContain("突变判定：无突变");
+      expect(dnaHtml).not.toContain("突变判定：none");
+    });
+
+    it("物理电磁与热力学 P-V 图表过程名称中文化并包含 P/V 坐标轴与参考网格", () => {
+      const cases = [
+        ["isochoric", "等容过程"],
+        ["isobaric", "等压过程"],
+        ["isothermal", "等温过程"],
+        ["adiabatic", "绝热过程"],
+      ] as const;
+      for (const [processType, expectedZh] of cases) {
+        const html = renderToStaticMarkup(
+          React.createElement(PhysicsEmThermoLabPlugin, {
+            theme: "light",
+            subject: "物理",
+            mode: "interactive",
+            initialState: { activeTab: "gas", gas: { processType } },
+          }),
+        );
+        expect(html).toContain(`P-V 热力学过程轨迹（${expectedZh}）`);
+        expect(html).not.toContain(`（${processType}）`);
+        expect(html).toContain('data-testid="em-gas-pv-chart"');
+        expect(html).toContain("pv-axis-arrow");
+        expect(html).toContain("体积 V (L)");
+      }
+    });
+
+    it("地理天文地球公转节气标签与夏至位置地球圆球保持安全间距不重叠", () => {
+      const html = renderToStaticMarkup(
+        React.createElement(GeographyAstronomyLabPlugin, {
+          theme: "light",
+          subject: "地理",
+          mode: "interactive",
+          initialState: { activeTab: "earth-orbit", earthOrbit: { dayOfYear: 172 } },
+        }),
+      );
+      // 夏至标签 y=62，椭圆顶部地球圆心 y=152-62=90、半径 11 -> 顶部边缘 y=79，留出 >= 15px 间距
+      expect(html).toContain('y="62"');
+      expect(html).toContain('data-testid="geo-solar-term-summer"');
+      expect(html).toContain('data-testid="geo-solar-term-winter"');
+      expect(html).toContain('data-testid="geo-solar-term-spring"');
+      expect(html).toContain('data-testid="geo-solar-term-autumn"');
+    });
+
+    it("物理力学斜面受力图包含微调后的质量与摩擦力标注", () => {
+      const html = renderToStaticMarkup(
+        React.createElement(PhysicsMechanicsLabPlugin, {
+          theme: "light",
+          subject: "物理",
+          mode: "interactive",
+          initialState: { activeTab: "incline" },
+        }),
+      );
+      expect(html).toContain('data-testid="mechanics-incline-mass-label"');
+      expect(html).toContain('data-testid="mechanics-incline-friction-label"');
     });
   });
 });

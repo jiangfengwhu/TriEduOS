@@ -21,6 +21,7 @@ import {
   analyzeDnaCentralDogma,
   buildPunnettSquare,
   computeMicroscopeOptics,
+  formatMutationEffectZh,
   GENETICS_PRESET_PARENTS,
   ORGANELLE_CATALOG,
   simulateGeneticCrossTrials,
@@ -36,11 +37,13 @@ const DNA_PRESETS = [
 ] as const;
 
 export function BiologyLabPlugin({
+  theme,
   mode,
   initialState,
   onStateChange,
 }: SubjectToolContextProps<BiologyLabState>) {
   const isReadonly = mode === "readonly";
+  const isDark = theme === "dark";
   const [state, setState] = useState<BiologyLabState>(() =>
     deserializeBiologyLabState(initialState),
   );
@@ -91,6 +94,203 @@ export function BiologyLabPlugin({
       null,
     [visibleOrganelles, state.microscope.selectedOrganelleId],
   );
+
+  // 显微镜视野两侧细胞器中文标注与引导线（按当前标本与缩放倍率动态对齐，确保零重叠）
+  const organelleCallouts = useMemo(() => {
+    const s = optics.viewportScale;
+    const proto = state.microscope.specimenId === "onion-plasmolysis" ? optics.protoplastScale : 1;
+    const clampToFov = (dx: number, dy: number) => {
+      const dist = Math.hypot(dx, dy);
+      const maxR = 134;
+      if (dist <= maxR) return { x: 300 + dx, y: 160 + dy };
+      const k = maxR / dist;
+      return { x: 300 + dx * k, y: 160 + dy * k };
+    };
+
+    if (state.microscope.specimenId === "bacteria") {
+      return [
+        {
+          id: "cell-wall",
+          organelleId: "cell-wall",
+          label: "细胞壁",
+          side: "left" as const,
+          labelY: 112,
+          ...clampToFov(-86 * s, -22 * s),
+          color: "var(--ll-marker, #d96b38)",
+        },
+        {
+          id: "nucleoid",
+          organelleId: null,
+          label: "拟核 DNA",
+          side: "left" as const,
+          labelY: 180,
+          ...clampToFov(-12 * s, 0),
+          color: "var(--ll-ink-you, #2c5b8c)",
+        },
+        {
+          id: "ribosome",
+          organelleId: "ribosome",
+          label: "核糖体",
+          side: "right" as const,
+          labelY: 112,
+          ...clampToFov(38 * s, -16 * s),
+          color: "var(--ll-ink, #23211e)",
+        },
+        {
+          id: "flagellum",
+          organelleId: null,
+          label: "鞭毛",
+          side: "right" as const,
+          labelY: 180,
+          ...clampToFov(112 * s, 2 * s),
+          color: "var(--ll-ink-muted, #6b5f52)",
+        },
+      ];
+    }
+
+    if (state.microscope.specimenId === "animal") {
+      return [
+        {
+          id: "membrane",
+          organelleId: null,
+          label: "细胞膜",
+          side: "left" as const,
+          labelY: 96,
+          ...clampToFov(-100 * s, -28 * s),
+          color: "var(--ll-ink-you, #2c5b8c)",
+        },
+        {
+          id: "nucleus",
+          organelleId: "nucleus",
+          label: "细胞核",
+          side: "left" as const,
+          labelY: 156,
+          ...clampToFov(-18 * s, -16 * s),
+          color: "var(--ll-marker, #d96b38)",
+        },
+        {
+          id: "mitochondria",
+          organelleId: "mitochondria",
+          label: "线粒体",
+          side: "left" as const,
+          labelY: 216,
+          ...clampToFov(-42 * s, 38 * s),
+          color: "var(--ll-red, #c94a3c)",
+        },
+        {
+          id: "er",
+          organelleId: "er",
+          label: "内质网",
+          side: "right" as const,
+          labelY: 116,
+          ...clampToFov(6 * s, -34 * s),
+          color: "var(--ll-ink-muted, #6b5f52)",
+        },
+        {
+          id: "golgi",
+          organelleId: "golgi",
+          label: "高尔基体",
+          side: "right" as const,
+          labelY: 204,
+          ...clampToFov(62 * s, 48 * s),
+          color: "var(--ll-ink-you, #2c5b8c)",
+        },
+      ];
+    }
+
+    const items = [
+      {
+        id: "cell-wall",
+        organelleId: "cell-wall",
+        label: "细胞壁",
+        side: "left" as const,
+        labelY: 78,
+        ...clampToFov(-108 * s, -64 * s),
+        color: "var(--ll-green, #2f7d4d)",
+      },
+      {
+        id: "membrane",
+        organelleId: null,
+        label: "细胞膜",
+        side: "left" as const,
+        labelY: 124,
+        ...clampToFov(-96 * proto * s, -34 * proto * s),
+        color: "var(--ll-ink-you, #2c5b8c)",
+      },
+      {
+        id: "nucleus",
+        organelleId: "nucleus",
+        label: "细胞核",
+        side: "left" as const,
+        labelY: 170,
+        ...clampToFov(-52 * proto * s, -16 * proto * s),
+        color: "var(--ll-marker, #d96b38)",
+      },
+      {
+        id: "mitochondria",
+        organelleId: "mitochondria",
+        label: "线粒体",
+        side: "left" as const,
+        labelY: 216,
+        ...clampToFov(-42 * proto * s, 38 * proto * s),
+        color: "var(--ll-red, #c94a3c)",
+      },
+      ...(state.microscope.specimenId === "plant"
+        ? [
+            {
+              id: "chloroplast",
+              organelleId: "chloroplast",
+              label: "叶绿体",
+              side: "right" as const,
+              labelY: 78,
+              ...clampToFov(64 * proto * s, -44 * proto * s),
+              color: "var(--ll-green, #2f7d4d)",
+            },
+          ]
+        : []),
+      {
+        id: "er",
+        organelleId: "er",
+        label: "内质网",
+        side: "right" as const,
+        labelY: 124,
+        ...clampToFov(6 * proto * s, -34 * proto * s),
+        color: "var(--ll-ink-muted, #6b5f52)",
+      },
+      {
+        id: "vacuole",
+        organelleId: "vacuole",
+        label: "液泡",
+        side: "right" as const,
+        labelY: 170,
+        ...clampToFov(44 * proto * s, 6 * proto * s),
+        color:
+          state.microscope.specimenId === "onion-plasmolysis"
+            ? "var(--ll-ink-you, #2c5b8c)"
+            : "var(--ll-green, #2f7d4d)",
+      },
+      {
+        id: "golgi",
+        organelleId: "golgi",
+        label: "高尔基体",
+        side: "right" as const,
+        labelY: 216,
+        ...clampToFov(62 * proto * s, 48 * proto * s),
+        color: "var(--ll-ink-you, #2c5b8c)",
+      },
+    ];
+    return items;
+  }, [state.microscope.specimenId, optics.viewportScale, optics.protoplastScale]);
+
+  const microscopeBarrelFill = isDark
+    ? "var(--ll-desk-deep, #111413)"
+    : "var(--ll-ink, #23211e)";
+  const microscopeOverlayTextFill = isDark
+    ? "var(--ll-ink, #f3ede2)"
+    : "var(--ll-paper, #f7f4ec)";
+  const microscopeLeaderStroke = isDark
+    ? "var(--ll-ink-muted, #c8bfb0)"
+    : "var(--ll-line, #c7bfb0)";
 
   /* ---------------- Tab 2：孟德尔遗传 ---------------- */
   const punnett = useMemo(
@@ -222,6 +422,7 @@ export function BiologyLabPlugin({
                 role="img"
                 aria-label="虚拟光学显微镜视野画布"
                 data-testid="bio-microscope-svg"
+                data-microscope-theme={isDark ? "dark" : "light"}
                 className="h-auto w-full select-none"
               >
                 <defs>
@@ -233,8 +434,16 @@ export function BiologyLabPlugin({
                   </filter>
                 </defs>
 
-                {/* 显微镜镜筒暗场背景 */}
-                <rect x={0} y={0} width={600} height={320} fill="var(--ll-ink, #23211e)" opacity={0.92} />
+                {/* 显微镜镜筒暗场背景（亮/暗主题统一使用深色护眼语义底色，避免暗色模式反转为刺眼米白） */}
+                <rect
+                  x={0}
+                  y={0}
+                  width={600}
+                  height={320}
+                  rx={4}
+                  fill={microscopeBarrelFill}
+                  opacity={0.96}
+                />
 
                 {/* 圆形光圈视野 */}
                 <circle
@@ -243,7 +452,7 @@ export function BiologyLabPlugin({
                   r={142}
                   fill="var(--ll-paper, #f7f4ec)"
                   opacity={state.microscope.apertureBrightness / 100}
-                  stroke="var(--ll-line, #c7bfb0)"
+                  stroke={isDark ? "var(--ll-pencil-mark, #70685e)" : "var(--ll-line, #c7bfb0)"}
                   strokeWidth={3}
                 />
 
@@ -480,11 +689,64 @@ export function BiologyLabPlugin({
                   </g>
                 </g>
 
+                {/* 细胞器中文标注与引导线（布局于左右暗场边距，不遮挡视野且无重叠） */}
+                <g data-testid="bio-microscope-labels">
+                  {organelleCallouts.map((item) => {
+                    const isLeft = item.side === "left";
+                    const isSelected =
+                      item.organelleId !== null &&
+                      state.microscope.selectedOrganelleId === item.organelleId;
+                    const dotX = isLeft ? 16 : 584;
+                    const textX = isLeft ? 24 : 576;
+                    const anchorX = isLeft ? 78 : 522;
+                    const lineY = item.labelY - 3;
+                    return (
+                      <g
+                        key={`callout-${item.id}`}
+                        className={item.organelleId ? "cursor-pointer" : ""}
+                        onClick={() => {
+                          if (!item.organelleId) return;
+                          updateState((p) => ({
+                            ...p,
+                            microscope: {
+                              ...p.microscope,
+                              selectedOrganelleId: item.organelleId,
+                            },
+                          }));
+                        }}
+                      >
+                        <line
+                          x1={anchorX}
+                          y1={lineY}
+                          x2={item.x}
+                          y2={item.y}
+                          stroke={isSelected ? item.color : microscopeLeaderStroke}
+                          strokeWidth={isSelected ? 1.6 : 1}
+                          strokeDasharray="3 2"
+                          opacity={isSelected ? 0.95 : 0.72}
+                        />
+                        <circle cx={item.x} cy={item.y} r={2.4} fill={item.color} />
+                        <circle cx={dotX} cy={lineY} r={3.5} fill={item.color} />
+                        <text
+                          x={textX}
+                          y={item.labelY}
+                          textAnchor={isLeft ? "start" : "end"}
+                          fontSize="11"
+                          fontWeight={isSelected ? "700" : "500"}
+                          fill={microscopeOverlayTextFill}
+                        >
+                          {item.label}
+                        </text>
+                      </g>
+                    );
+                  })}
+                </g>
+
                 {/* 视野读数角标 */}
-                <text x={18} y={24} fontSize="11" fill="var(--ll-paper, #f7f4ec)">
+                <text x={18} y={24} fontSize="11" fill={microscopeOverlayTextFill}>
                   总放大倍数：{optics.totalMagnification}×（目镜 10× × 物镜 {state.microscope.objectiveMag}×）
                 </text>
-                <text x={18} y={306} fontSize="11" fill="var(--ll-paper, #f7f4ec)">
+                <text x={18} y={306} fontSize="11" fill={microscopeOverlayTextFill}>
                   成像清晰度：{optics.sharpnessScore}%
                 </text>
               </svg>
@@ -901,8 +1163,8 @@ export function BiologyLabPlugin({
                 <span className="font-semibold text-ink">
                   中心法则碱基配对、氢键数与核糖体翻译多肽链
                 </span>
-                <Badge variant="outline" className="text-xs">
-                  突变判定：{dnaResult.mutationEffect}
+                <Badge variant="outline" className="text-xs" data-testid="bio-dna-mutation-badge">
+                  突变判定：{formatMutationEffectZh(dnaResult.mutationEffect)}
                 </Badge>
               </div>
 
