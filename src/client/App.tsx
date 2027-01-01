@@ -327,6 +327,18 @@ export function resolveTeacherTabWithFallback(
   return { tab: normalizeTabForRole("teacher", canonical, { userRole }) };
 }
 
+/**
+ * 计算 popstate/hashchange 触发页签变更时的 URL 同步模式：
+ * 仅当目标页签与当前 activeTab 不同时才跳过下一次 activeTab effect 的 pushState，
+ * 避免 nextTab === activeTab 时 "skip" 标志滞留导致后续主动切页地址栏失步。
+ */
+export function resolvePopStateUrlSyncMode(
+  nextTab: string,
+  currentActiveTab: string,
+): "skip" | "push" {
+  return nextTab !== currentActiveTab ? "skip" : "push";
+}
+
 function AppContent() {
   const { density } = useTheme();
   const { locale } = useI18n();
@@ -370,6 +382,18 @@ function AppContent() {
   const mountedRef = useRef(true);
   const activeUserIdRef = useRef<string | null>(null);
   const reauthRequiredRef = useRef(false);
+  const initialDeepLinkHandledRef = useRef(false);
+
+  const resetSessionContext = useCallback(() => {
+    setNotificationFocus(null);
+    setParentFocusedChild(null);
+    setPendingAgentPrefill(null);
+    setPendingEntityFocus(null);
+    setActiveTeacherClassRole(null);
+    setWorkbenchCommandGroups([]);
+    setToolkitTriggerNonce(0);
+    initialDeepLinkHandledRef.current = false;
+  }, []);
 
   const role: WorkspaceRole = user ? toWorkspaceRole(user.role) : "teacher";
   const isSandbox = Boolean(user?.isSandbox);
@@ -496,6 +520,7 @@ function AppContent() {
         }
         clearSensitiveClientStorage();
         activeUserIdRef.current = null;
+        resetSessionContext();
         setUser(null);
         setWorkspace(null);
         setActiveTab("overview");
@@ -550,6 +575,7 @@ function AppContent() {
             const userChanged = activeUserIdRef.current !== s.user.id;
             activeUserIdRef.current = s.user.id;
             if (userChanged) {
+              resetSessionContext();
               setWorkspace(null);
               setUnreadMessages(0);
               setUnreadNotifications(0);
@@ -563,6 +589,7 @@ function AppContent() {
           } else {
             clearSensitiveClientStorage();
             activeUserIdRef.current = null;
+            resetSessionContext();
             setUser(null);
             setWorkspace(null);
             setActiveTab("overview");
@@ -583,11 +610,12 @@ function AppContent() {
       resolveSessionReauth("aborted");
       unsubscribeSync();
     };
-  }, [refreshSavedAccounts, refreshWorkspace]);
+  }, [refreshSavedAccounts, refreshWorkspace, resetSessionContext]);
 
   const handleAuthenticated = useCallback(
     (nextUser: AuthUser) => {
       activeUserIdRef.current = nextUser.id;
+      resetSessionContext();
       setWorkspace(null);
       setUnreadMessages(0);
       setUnreadNotifications(0);
@@ -601,7 +629,7 @@ function AppContent() {
       void refreshWorkspace(toWorkspaceRole(nextUser.role));
       toast.success(`欢迎回到书桌，${nextUser.displayName}`);
     },
-    [refreshSavedAccounts, refreshWorkspace],
+    [refreshSavedAccounts, refreshWorkspace, resetSessionContext],
   );
 
   const handleSwitchAccount = useCallback(
@@ -624,6 +652,7 @@ function AppContent() {
         if (res?.switchedToUser) {
           const nextUser = res.switchedToUser;
           activeUserIdRef.current = nextUser.id;
+          resetSessionContext();
           setWorkspace(null);
           setUnreadMessages(0);
           setUnreadNotifications(0);
@@ -642,6 +671,7 @@ function AppContent() {
           toast.success(`已从本机移除该账号并切换至 ${nextUser.displayName}`);
         } else if (activeUserIdRef.current === userId) {
           activeUserIdRef.current = null;
+          resetSessionContext();
           setUser(null);
           setWorkspace(null);
           setActiveTab("overview");
@@ -669,7 +699,7 @@ function AppContent() {
         toast.error(err instanceof Error ? err.message : "移除账号失败");
       }
     },
-    [refreshSavedAccounts, refreshWorkspace],
+    [refreshSavedAccounts, refreshWorkspace, resetSessionContext],
   );
 
   const handleSwitchSandboxRole = useCallback(
@@ -695,6 +725,7 @@ function AppContent() {
     }
     clearSensitiveClientStorage();
     activeUserIdRef.current = null;
+    resetSessionContext();
     setUser(null);
     setWorkspace(null);
     setActiveTab("overview");
@@ -704,7 +735,7 @@ function AppContent() {
     setActiveFeatureFlagUserId(null);
     broadcastAccountSyncEvent({ type: "SIGNED_OUT", activeUserId: null });
     toast.success("已安全退出当前账号");
-  }, []);
+  }, [resetSessionContext]);
 
   const handleLogoutAll = useCallback(async () => {
     reauthRequiredRef.current = false;
@@ -718,6 +749,7 @@ function AppContent() {
     clearSensitiveClientStorage();
     void clearAllOfflineQueues();
     activeUserIdRef.current = null;
+    resetSessionContext();
     setSavedAccounts([]);
     setUser(null);
     setWorkspace(null);
@@ -728,7 +760,7 @@ function AppContent() {
     setActiveFeatureFlagUserId(null);
     broadcastAccountSyncEvent({ type: "SIGNED_OUT", activeUserId: null });
     toast.success("已退出全部已保存账号");
-  }, []);
+  }, [resetSessionContext]);
 
   const handleInPlaceReauthenticated = useCallback(
     (nextUser: AuthUser) => {
@@ -808,7 +840,6 @@ function AppContent() {
   );
 
   // Sync URL bookmarks / deep links across all three roles on initial login
-  const initialDeepLinkHandledRef = useRef(false);
   useEffect(() => {
     if (!user || initialDeepLinkHandledRef.current || typeof window === "undefined") return;
     initialDeepLinkHandledRef.current = true;
@@ -1006,10 +1037,11 @@ function AppContent() {
   const handleUrlPopStateTabChange = useCallback(
     (rawTab: string, parsed: ReturnType<typeof parseWorkspaceUrl>) => {
       if (!user) return;
-      urlSyncModeRef.current = "skip";
       if ((parsed.roleHint && parsed.roleHint !== role) || parsed.invalidRoleSegment) {
-        setActiveTab("overview");
-        replaceWorkspaceHashUrl(role, "overview");
+        const nextTab = "overview";
+        urlSyncModeRef.current = resolvePopStateUrlSyncMode(nextTab, activeTab);
+        setActiveTab(nextTab);
+        replaceWorkspaceHashUrl(role, nextTab);
         toast.info(
           parsed.invalidRoleSegment
             ? "深链页签不可访问或已失效，已为您返回当前工作台首页。"
@@ -1025,6 +1057,7 @@ function AppContent() {
           aliased !== "overview" &&
           !resolved.notice &&
           !resolved.openToolkitSheet;
+        urlSyncModeRef.current = resolvePopStateUrlSyncMode(resolved.tab, activeTab);
         setActiveTab(resolved.tab);
         if (
           isInvalid ||
@@ -1058,6 +1091,7 @@ function AppContent() {
         !isStudentTutorAlias &&
         !isParentLegacyTextbooks;
 
+      urlSyncModeRef.current = resolvePopStateUrlSyncMode(nextTab, activeTab);
       setActiveTab(nextTab);
 
       if (
@@ -1091,7 +1125,7 @@ function AppContent() {
         );
       }
     },
-    [replaceWorkspaceHashUrl, role, user],
+    [activeTab, replaceWorkspaceHashUrl, role, user],
   );
 
   const handleInvalidSubView = useCallback(() => {
