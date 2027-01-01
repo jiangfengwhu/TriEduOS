@@ -24,12 +24,14 @@ import type {
 import { getTeacherTabAccessForClassRole } from "@/lib/class-role-capabilities";
 import {
   clearAllOfflineQueues,
+  clearOfflineQueueForUser,
   fetchBadgeSummary,
   fetchOptionalSession,
   fetchSavedAccounts,
   fetchWorkspace,
   formatOAuthErrorMessage,
   getOAuthProviderDisplayName,
+  getOfflineQueueItemsForUser,
   isBackgroundPollingPaused,
   logoutAccount,
   logoutAllAccounts,
@@ -40,6 +42,7 @@ import {
   startSandboxTour,
   switchSavedAccount,
   type GlobalSearchItem,
+  type OfflineQueueItem,
 } from "@/api";
 import {
   broadcastAccountSyncEvent,
@@ -92,6 +95,11 @@ const AuthScreen = lazy(() =>
 );
 const ReauthModal = lazy(() =>
   import("@/features/auth/ReauthModal").then((m) => ({ default: m.ReauthModal })),
+);
+const AccountSwitchOfflineGuardDialog = lazy(() =>
+  import("@/features/auth/AccountSwitchOfflineGuardDialog").then((m) => ({
+    default: m.AccountSwitchOfflineGuardDialog,
+  })),
 );
 const TeacherWorkbench = lazy(() =>
   import("@/features/workspaces/TeacherWorkbench").then((m) => ({ default: m.TeacherWorkbench })),
@@ -375,6 +383,15 @@ function AppContent() {
   const [pendingEntityFocus, setPendingEntityFocus] = useState<PendingEntityFocus | null>(null);
   const [reauthRequired, setReauthRequired] = useState(false);
   const [reauthMounted, setReauthMounted] = useState(false);
+  const [pendingAccountSwitch, setPendingAccountSwitch] = useState<{
+    targetUserId: string;
+    targetDisplayName: string;
+    departingUserId: string;
+    departingDisplayName: string;
+    items: OfflineQueueItem[];
+    busyAction: "sync" | "discard" | null;
+    errorMessage: string | null;
+  } | null>(null);
   useEffect(() => {
     if (reauthRequired) {
       setReauthMounted(true);
@@ -391,6 +408,7 @@ function AppContent() {
     setParentFocusedChild(null);
     setPendingAgentPrefill(null);
     setPendingEntityFocus(null);
+    setPendingAccountSwitch(null);
     setActiveTeacherClassRole(null);
     setWorkbenchCommandGroups([]);
     setToolkitTriggerNonce(0);
@@ -566,8 +584,20 @@ function AppContent() {
     const unsubscribeSync = subscribeAccountSync((message) => {
       if (message.type === "ACCOUNT_REMOVED" && message.removedUserId) {
         clearSensitiveClientStorageForUser(message.removedUserId);
+        void clearOfflineQueueForUser(message.removedUserId).catch(() => {
+          // 忽略受限模式下的 IndexedDB 清理异常
+        });
       } else if (message.type === "SIGNED_OUT") {
         clearSensitiveClientStorage();
+        if (message.removedUserId) {
+          void clearOfflineQueueForUser(message.removedUserId).catch(() => {
+            // 忽略受限模式下的 IndexedDB 清理异常
+          });
+        } else {
+          void clearAllOfflineQueues().catch(() => {
+            // 忽略受限模式下的 IndexedDB 清理异常
+          });
+        }
       }
 
       void fetchOptionalSession()
@@ -589,7 +619,13 @@ function AppContent() {
             void refreshSavedAccounts();
             void refreshWorkspace(toWorkspaceRole(s.user.role));
           } else {
+            const previousUserId = activeUserIdRef.current;
             clearSensitiveClientStorage();
+            if (previousUserId) {
+              void clearOfflineQueueForUser(previousUserId).catch(() => {
+                // 忽略受限模式下的 IndexedDB 清理异常
+              });
+            }
             activeUserIdRef.current = null;
             resetSessionContext();
             setUser(null);
@@ -636,6 +672,27 @@ function AppContent() {
 
   const handleSwitchAccount = useCallback(
     async (userId: string) => {
+      const departingUserId = activeUserIdRef.current;
+      if (departingUserId && departingUserId !== userId) {
+        try {
+          const pendingItems = await getOfflineQueueItemsForUser(departingUserId);
+          if (pendingItems.length > 0) {
+            const targetAccount = savedAccounts.find((acc) => acc.userId === userId);
+            setPendingAccountSwitch({
+              targetUserId: userId,
+              targetDisplayName: targetAccount?.displayName || "目标账号",
+              departingUserId,
+              departingDisplayName: user?.displayName || "当前账号",
+              items: pendingItems,
+              busyAction: null,
+              errorMessage: null,
+            });
+            return;
+          }
+        } catch {
+          // 受限模式下忽略离线队列读取异常，继续正常切号流程
+        }
+      }
       try {
         const res = await switchSavedAccount(userId);
         handleAuthenticated(res.user);
@@ -643,14 +700,74 @@ function AppContent() {
         toast.error(err instanceof Error ? err.message : "切换账号失败");
       }
     },
-    [handleAuthenticated],
+    [handleAuthenticated, savedAccounts, user?.displayName],
   );
+
+  const handleConfirmSwitchSyncAndProceed = useCallback(async () => {
+    if (!pendingAccountSwitch || pendingAccountSwitch.busyAction) return;
+    const { targetUserId, departingUserId } = pendingAccountSwitch;
+    setPendingAccountSwitch((prev) =>
+      prev ? { ...prev, busyAction: "sync", errorMessage: null } : null,
+    );
+    try {
+      await offlineWriteQueue.replayQueue();
+      const remaining = await getOfflineQueueItemsForUser(departingUserId);
+      if (remaining.length > 0) {
+        setPendingAccountSwitch((prev) =>
+          prev
+            ? {
+                ...prev,
+                items: remaining,
+                busyAction: null,
+                errorMessage: `仍有 ${remaining.length} 条离线记录未完成同步，请检查网络或处理冲突后重试，或选择「安全清除并切换」。`,
+              }
+            : null,
+        );
+        return;
+      }
+      const res = await switchSavedAccount(targetUserId);
+      setPendingAccountSwitch(null);
+      handleAuthenticated(res.user);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "同步或切换账号失败";
+      setPendingAccountSwitch((prev) =>
+        prev ? { ...prev, busyAction: null, errorMessage: msg } : null,
+      );
+    }
+  }, [handleAuthenticated, pendingAccountSwitch]);
+
+  const handleConfirmSwitchDiscardAndProceed = useCallback(async () => {
+    if (!pendingAccountSwitch || pendingAccountSwitch.busyAction) return;
+    const { targetUserId, departingUserId } = pendingAccountSwitch;
+    setPendingAccountSwitch((prev) =>
+      prev ? { ...prev, busyAction: "discard", errorMessage: null } : null,
+    );
+    try {
+      await clearOfflineQueueForUser(departingUserId);
+      const res = await switchSavedAccount(targetUserId);
+      setPendingAccountSwitch(null);
+      toast.success("已安全清除离场账号的离线待同步记录");
+      handleAuthenticated(res.user);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "清除记录或切换账号失败";
+      setPendingAccountSwitch((prev) =>
+        prev ? { ...prev, busyAction: null, errorMessage: msg } : null,
+      );
+    }
+  }, [handleAuthenticated, pendingAccountSwitch]);
+
+  const handleCancelPendingAccountSwitch = useCallback(() => {
+    setPendingAccountSwitch((prev) => (prev?.busyAction ? prev : null));
+  }, []);
 
   const handleRemoveSavedAccount = useCallback(
     async (userId: string) => {
       try {
         const res = await removeSavedAccount(userId);
         clearSensitiveClientStorageForUser(userId);
+        void clearOfflineQueueForUser(userId).catch(() => {
+          // 忽略受限模式下的 IndexedDB 清理异常
+        });
         if (res?.switchedToUser) {
           const nextUser = res.switchedToUser;
           activeUserIdRef.current = nextUser.id;
@@ -717,6 +834,7 @@ function AppContent() {
   );
 
   const handleLogout = useCallback(async () => {
+    const departingUserId = activeUserIdRef.current;
     reauthRequiredRef.current = false;
     setReauthRequired(false);
     resolveSessionReauth("aborted");
@@ -726,6 +844,15 @@ function AppContent() {
       // proceed with client cleanup even if network fails
     }
     clearSensitiveClientStorage();
+    if (departingUserId) {
+      void clearOfflineQueueForUser(departingUserId).catch(() => {
+        // 忽略受限模式下的 IndexedDB 清理异常
+      });
+    } else {
+      void clearAllOfflineQueues().catch(() => {
+        // 忽略受限模式下的 IndexedDB 清理异常
+      });
+    }
     activeUserIdRef.current = null;
     resetSessionContext();
     setUser(null);
@@ -735,7 +862,11 @@ function AppContent() {
     setUnreadNotifications(0);
     setUnreadAnnouncements(0);
     setActiveFeatureFlagUserId(null);
-    broadcastAccountSyncEvent({ type: "SIGNED_OUT", activeUserId: null });
+    broadcastAccountSyncEvent({
+      type: "SIGNED_OUT",
+      activeUserId: null,
+      removedUserId: departingUserId ?? undefined,
+    });
     toast.success("已安全退出当前账号");
   }, [resetSessionContext]);
 
@@ -787,8 +918,14 @@ function AppContent() {
 
       // Different account signed in during re-auth: abort pending requests from the
       // previous user, purge sensitive client storage, and reset to the new account's overview.
+      const previousUserId = activeUserIdRef.current;
       resolveSessionReauth("aborted");
       clearSensitiveClientStorage();
+      if (previousUserId) {
+        void clearOfflineQueueForUser(previousUserId).catch(() => {
+          // 忽略受限模式下的 IndexedDB 清理异常
+        });
+      }
       handleAuthenticated(nextUser);
     },
     [handleAuthenticated, refreshBadgeCounts, refreshSavedAccounts],
@@ -1974,6 +2111,21 @@ function AppContent() {
                   savedAccounts={savedAccounts}
                   onReauthenticated={handleInPlaceReauthenticated}
                   onSignOut={handleReauthSignOut}
+                />
+              </Suspense>
+            ) : null}
+            {pendingAccountSwitch ? (
+              <Suspense fallback={null}>
+                <AccountSwitchOfflineGuardDialog
+                  open={Boolean(pendingAccountSwitch)}
+                  departingDisplayName={pendingAccountSwitch.departingDisplayName}
+                  targetDisplayName={pendingAccountSwitch.targetDisplayName}
+                  items={pendingAccountSwitch.items}
+                  busyAction={pendingAccountSwitch.busyAction}
+                  errorMessage={pendingAccountSwitch.errorMessage}
+                  onSyncAndSwitch={() => void handleConfirmSwitchSyncAndProceed()}
+                  onDiscardAndSwitch={() => void handleConfirmSwitchDiscardAndProceed()}
+                  onCancel={handleCancelPendingAccountSwitch}
                 />
               </Suspense>
             ) : null}

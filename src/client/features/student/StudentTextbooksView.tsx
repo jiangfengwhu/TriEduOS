@@ -254,6 +254,12 @@ const HIGHLIGHT_SWATCH_OPTIONS: Array<{
 
 export const TEXTBOOK_RESUME_STORAGE_KEY = "trieduos:student:textbook-resume:v1";
 
+export function buildTextbookResumeStorageKey(userId?: string | null): string | null {
+  const normalizedUserId = userId?.trim();
+  if (!normalizedUserId) return null;
+  return `${TEXTBOOK_RESUME_STORAGE_KEY}:${normalizedUserId}`;
+}
+
 export interface TextbookResumeState {
   lastPage: number;
   totalPages: number;
@@ -261,10 +267,14 @@ export interface TextbookResumeState {
   updatedAt: string;
 }
 
-export function readTextbookResumeMap(): Record<string, TextbookResumeState> {
+export function readTextbookResumeMap(
+  userId?: string | null,
+): Record<string, TextbookResumeState> {
   if (typeof window === "undefined" || !window.localStorage) return {};
+  const key = buildTextbookResumeStorageKey(userId);
+  if (!key) return {};
   try {
-    const raw = window.localStorage.getItem(TEXTBOOK_RESUME_STORAGE_KEY);
+    const raw = window.localStorage.getItem(key);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, TextbookResumeState>;
     return parsed && typeof parsed === "object" ? parsed : {};
@@ -273,12 +283,18 @@ export function readTextbookResumeMap(): Record<string, TextbookResumeState> {
   }
 }
 
-export function saveTextbookResumeState(bookId: string, state: TextbookResumeState): void {
+export function saveTextbookResumeState(
+  bookId: string,
+  state: TextbookResumeState,
+  userId?: string | null,
+): void {
   if (typeof window === "undefined" || !window.localStorage || !bookId) return;
+  const key = buildTextbookResumeStorageKey(userId);
+  if (!key) return;
   try {
-    const prev = readTextbookResumeMap();
+    const prev = readTextbookResumeMap(userId);
     prev[bookId] = state;
-    window.localStorage.setItem(TEXTBOOK_RESUME_STORAGE_KEY, JSON.stringify(prev));
+    window.localStorage.setItem(key, JSON.stringify(prev));
   } catch {
     // Ignore quota or storage restriction errors
   }
@@ -365,9 +381,13 @@ export function StudentTextbooksView({
     Record<string, TextbookProgressResponse["summary"]>
   >({});
   const [resumeMap, setResumeMap] = useState<Record<string, TextbookResumeState>>(() =>
-    readTextbookResumeMap(),
+    readTextbookResumeMap(effectiveUserId),
   );
   const [subjectTab, setSubjectTab] = useState("all");
+
+  useEffect(() => {
+    setResumeMap(readTextbookResumeMap(effectiveUserId));
+  }, [effectiveUserId]);
 
   // Add textbook Dialog
   const [addDialogOpen, setAddDialogOpen] = useState(false);
@@ -499,7 +519,7 @@ export function StudentTextbooksView({
       const res = await fetchWorkbenchTextbooks();
       const items = res.items ?? [];
       setShelfItems(items);
-      setResumeMap(readTextbookResumeMap());
+      setResumeMap(readTextbookResumeMap(effectiveUserId));
 
       if (items.length > 0) {
         const progressResults = await Promise.allSettled(
@@ -523,7 +543,7 @@ export function StudentTextbooksView({
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [effectiveUserId]);
 
   useEffect(() => {
     void loadShelf();
@@ -641,7 +661,7 @@ export function StudentTextbooksView({
     const controller = new AbortController();
     readerAbortRef.current = controller;
 
-    const savedResume = readTextbookResumeMap()[book.id];
+    const savedResume = readTextbookResumeMap(effectiveUserId)[book.id];
     const requestedPage =
       typeof options?.initialPage === "number" && options.initialPage > 0
         ? Math.floor(options.initialPage)
@@ -1016,9 +1036,9 @@ export function StudentTextbooksView({
       totalPages: Math.max(1, totalPages),
       updatedAt: new Date().toISOString(),
     };
-    saveTextbookResumeState(activeBook.id, nextState);
+    saveTextbookResumeState(activeBook.id, nextState, effectiveUserId);
     setResumeMap((prev) => ({ ...prev, [activeBook.id]: nextState }));
-  }, [activeBook, currentPage, readerLoading, totalPages]);
+  }, [activeBook, currentPage, effectiveUserId, readerLoading, totalPages]);
 
   const handleToggleChapterBookmark = async (chapter: TextbookChapterNode) => {
     if (!activeBook) return;
