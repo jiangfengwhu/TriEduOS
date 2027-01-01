@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useI18nNamespace } from "@/i18n/context";
 import {
   ArrowUpRight,
   CalendarClock,
@@ -399,6 +400,7 @@ export function TeacherAgentWorkflowsPanel({
   initialRunsByWorkflowId,
   initialExpandedTemplateType = null,
 }: TeacherAgentWorkflowsPanelProps) {
+  const { tn } = useI18nNamespace("teacher");
   const { isSandbox, guardWrite } = useRoleSandboxWriteGuard("教师");
   const { openWithFocusTarget } = useGlobalAssistantActions();
   const [workflows, setWorkflows] = useState<AgentWorkflowItem[]>(initialWorkflows ?? []);
@@ -1060,13 +1062,21 @@ export function TeacherAgentWorkflowsPanel({
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <CalendarClock className="size-4 text-ink-you" />
-            <h3 className="font-hand text-lg font-bold text-ink">教师定时教务自动化</h3>
+            <h3 className="font-hand text-lg font-bold text-ink">
+              {tn("workflows.headerTitle", "教师定时教务自动化")}
+            </h3>
             <Badge variant="secondary" className="text-xs">
-              已启用 {enabledCount}/{totalPlanCount}
+              {tn("workflows.enabledBadge", "已启用 {enabled}/{total}", {
+                enabled: enabledCount,
+                total: totalPlanCount,
+              })}
             </Badge>
           </div>
           <p className="text-xs text-ink-soft">
-            按固定教学节奏自动整理作业催交与班级薄弱点简报，也支持新建自定义自然语言巡检计划；所有外发通知均需您人工确认后才会发出。
+            {tn(
+              "workflows.headerDesc",
+              "按固定教学节奏自动整理作业催交与班级薄弱点简报，也支持新建自定义自然语言巡检计划；所有外发通知均需您人工确认后才会发出。",
+            )}
           </p>
         </div>
 
@@ -1076,7 +1086,9 @@ export function TeacherAgentWorkflowsPanel({
               <SelectValue placeholder="选择覆盖班级" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value={ALL_CLASSES_SCOPE}>全部授课班级</SelectItem>
+              <SelectItem value={ALL_CLASSES_SCOPE}>
+                {tn("workflows.allClasses", "全部授课班级")}
+              </SelectItem>
               {classes.map((cls) => (
                 <SelectItem key={cls.id} value={cls.id}>
                   {cls.className}
@@ -1097,7 +1109,7 @@ export function TeacherAgentWorkflowsPanel({
             }}
           >
             <Plus className="size-3.5" />
-            <span>新建自定义计划</span>
+            <span>{tn("workflows.newCustomBtn", "新建自定义计划")}</span>
           </Button>
 
           <Button
@@ -1108,7 +1120,7 @@ export function TeacherAgentWorkflowsPanel({
             onClick={() => void loadWorkflows()}
           >
             <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
-            <span>刷新</span>
+            <span>{tn("workflows.refreshBtn", "刷新")}</span>
           </Button>
         </div>
       </Paper>

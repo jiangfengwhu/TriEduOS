@@ -27,6 +27,7 @@ import {
   listParentWeeklyReports,
   type ParentWeeklyReportWithChecklist,
 } from "@/api";
+import { useI18nNamespace } from "@/core";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -188,6 +189,7 @@ export function ParentWorkbench({
   pendingEntityFocus,
   onClearEntityFocus,
 }: ParentWorkbenchProps) {
+  const { tn } = useI18nNamespace("parent");
   const childrenList = useMemo<LinkedChildSummary[]>(() => {
     if (workspace?.linkedChildren && workspace.linkedChildren.length > 0) {
       return workspace.linkedChildren;
@@ -1241,7 +1243,7 @@ export function ParentWorkbench({
             </Paper>
           ) : activeChild ? (
             <div
-              className="-mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-line-soft/70 pb-2 text-xs text-ink-muted print:hidden"
+              className="ll-desk-paper-tray -mb-2 flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs text-ink-muted print:hidden"
               data-testid="parent-single-child-bar"
               data-parent-single-child-bar="true"
             >
@@ -1283,7 +1285,7 @@ export function ParentWorkbench({
                   onClick={() => setInlineLinkChildOpen((prev) => !prev)}
                 >
                   <UserPlus className="size-3.5" />
-                  <span>关联孩子</span>
+                  <span>{tn("workbench.linkChild", "关联孩子")}</span>
                 </Button>
               </div>
             </div>
@@ -1298,9 +1300,14 @@ export function ParentWorkbench({
               className="space-y-3 border border-line bg-paper p-4 sm:p-5 print:hidden"
             >
               <div className="space-y-0.5">
-                <h3 className="font-hand text-lg font-bold text-ink">关联另一位孩子</h3>
+                <h3 className="font-hand text-lg font-bold text-ink">
+                  {tn("workbench.linkAnotherChild", "关联另一位孩子")}
+                </h3>
                 <p className="text-xs text-ink-muted">
-                  输入班主任提供的学生绑定码或学籍信息，即可在同一伴学手账中切换查看多位孩子。
+                  {tn(
+                    "workbench.linkAnotherChildDesc",
+                    "输入班主任提供的学生绑定码或学籍信息，即可在同一伴学手账中切换查看多位孩子。",
+                  )}
                 </p>
               </div>
               <InlineLinkChildForm

@@ -19,6 +19,8 @@
   --app-shell-header-height: 53px;
   --app-shell-top-offset: 53px;
   --ll-ink-muted: #463f38;
+  --ll-ink-you: #1f448c;
+  --ll-link: #1f448c;
   --ll-pencil: #5b564f;
   --ll-pencil-text: #4f4a43;
   --ll-orange-text: #964420;
@@ -944,6 +946,36 @@
   .ll-paper[data-rules="ruled"]:not([data-slot="notebook"]):not(:where([data-density="calm"], [data-density="calm"] *)) {
     padding-inline-start: var(--ll-ruled-safe-ps, 3.5rem);
   }
+}
+
+/* ==========================================================================
+ * 底垫素纸托盘规范（Desk Paper Tray Surface Norm）
+ * - 所有直接落在彩色 --ll-desk 底垫上的交互文本（登录顶栏/建校通知条、学生作业面包屑、
+ *   家长单孩子栏等）均置于高对比度无格线浅色素纸托盘内，保障日间/夜间 WCAG AA >= 4.5:1。
+ * ========================================================================== */
+.ll-desk-paper-tray {
+  background-color: var(--ll-paper);
+  color: var(--ll-ink);
+  border: 1px solid color-mix(in srgb, var(--ll-ink) 14%, var(--ll-paper-shade));
+  border-radius: 0.5rem;
+  box-shadow:
+    0 1px 2px rgb(var(--ll-shade, 24 20 16) / 0.08),
+    0 4px 10px -2px rgb(var(--ll-shade, 24 20 16) / 0.06);
+}
+
+.ll-desk-paper-tray a,
+.ll-desk-paper-tray [data-slot="breadcrumb-link"] {
+  color: var(--ll-ink-you);
+}
+
+[data-theme="dark"] .ll-desk-paper-tray,
+.dark .ll-desk-paper-tray {
+  background-color: var(--ll-paper);
+  color: var(--ll-ink);
+  border-color: var(--ll-pencil-mark);
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.28),
+    0 4px 12px -2px rgb(0 0 0 / 0.22);
 }
 
 

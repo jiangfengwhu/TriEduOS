@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useI18nNamespace } from "@/i18n/context";
 import {
   AlertTriangle,
   ArrowDown,
@@ -1468,6 +1469,7 @@ export function TeacherGradebookView({
   pendingEntityFocus,
   onClearEntityFocus,
 }: TeacherGradebookViewProps) {
+  const { tn } = useI18nNamespace("teacher");
   const { guardWrite } = useRoleSandboxWriteGuard("教师");
   const activeClass = useMemo(
     () => classes.find((c) => c.id === selectedClassId) ?? classes[0] ?? null,
@@ -2415,7 +2417,11 @@ export function TeacherGradebookView({
           }}
         >
           <SlidersHorizontal className="size-4" />
-          <span>权重配置{isWeightedConfigured ? "（已启用）" : ""}</span>
+          <span>
+            {isWeightedConfigured
+              ? tn("gradebook.weightsEnabled", "权重配置（已启用）")
+              : tn("gradebook.weightsBtn", "权重配置")}
+          </span>
           <ChevronDown
             className={`size-3.5 transition-transform ${weightsSheetOpen ? "rotate-180" : ""}`}
           />
@@ -2428,11 +2434,15 @@ export function TeacherGradebookView({
           onClick={() => setHeatmapMode((prev) => !prev)}
         >
           <Flame className="size-4" />
-          <span>{heatmapMode ? "关闭热力图" : "热力图视图"}</span>
+          <span>
+            {heatmapMode
+              ? tn("gradebook.heatmapClose", "关闭热力图")
+              : tn("gradebook.heatmapOpen", "热力图视图")}
+          </span>
         </Button>
         <Button type="button" size="sm" onClick={() => setReleaseDialogOpen(true)}>
           <Send className="size-4" />
-          <span>一键发布草稿成绩</span>
+          <span>{tn("gradebook.releaseDrafts", "一键发布草稿成绩")}</span>
         </Button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -2443,13 +2453,13 @@ export function TeacherGradebookView({
               data-testid="gradebook-more-actions-btn"
             >
               <MoreVertical className="size-4" />
-              <span>更多操作</span>
+              <span>{tn("gradebook.moreActions", "更多操作")}</span>
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             <DropdownMenuItem onClick={() => setCsvOpen(true)}>
               <Upload className="size-4" />
-              <span>CSV 导入</span>
+              <span>{tn("gradebook.importCsv", "CSV 导入")}</span>
             </DropdownMenuItem>
             <DropdownMenuItem
               data-testid="gradebook-export-csv-btn"
@@ -2457,7 +2467,11 @@ export function TeacherGradebookView({
               onClick={() => void handleExportCsv()}
             >
               <Download className="size-4" />
-              <span>{exportingCsv ? "导出中..." : "导出成绩册"}</span>
+              <span>
+                {exportingCsv
+                  ? tn("gradebook.exporting", "导出中...")
+                  : tn("gradebook.exportCsv", "导出成绩册")}
+              </span>
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
@@ -2466,7 +2480,7 @@ export function TeacherGradebookView({
               onClick={() => setReportCardDrawerOpen(true)}
             >
               <FileCheck2 className="size-4" />
-              <span>学期报告单</span>
+              <span>{tn("gradebook.reportCardsBtn", "学期报告单")}</span>
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -2487,7 +2501,7 @@ export function TeacherGradebookView({
               <div>
                 <h3 className="flex items-center gap-2 font-hand text-lg font-bold text-ink">
                   <SlidersHorizontal className="size-4 text-ink-you" />
-                  <span>成绩册加权总评配置</span>
+                  <span>{tn("gradebook.weightsTitle", "成绩册加权总评配置")}</span>
                 </h3>
                 <p className="mt-0.5 text-xs text-ink-muted">
                   按作业、测验、期中、期末与课堂参与设置权重（总和须为 100%），保存后立即重新计算下方成绩矩阵的加权总评。

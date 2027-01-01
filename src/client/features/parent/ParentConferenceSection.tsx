@@ -38,7 +38,7 @@ import { Paper } from "@/components/ui/paper";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import { Textarea } from "@/components/ui/textarea";
-import { useI18n } from "@/i18n/context";
+import { useI18nNamespace } from "@/core";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 
 const LazyInAppWebPreviewDialog = lazy(() =>
@@ -72,7 +72,7 @@ export function ParentConferenceSection({
   highlightedEventId = null,
   onOpenConferenceCountChange,
 }: ParentConferenceSectionProps) {
-  const { t } = useI18n();
+  const { t, tn } = useI18nNamespace("parent");
   const { guardWrite } = useRoleSandboxWriteGuard("家长");
 
   const [items, setItems] = useState<ParentConferenceEventView[]>([]);
@@ -228,19 +228,19 @@ export function ParentConferenceSection({
           studentId,
           note: note.trim(),
         });
-        toast.success(`已为 ${studentName} 锁定 ${slot.startTime}–${slot.endTime} 面谈时段`);
+        toast.success(tn("conference.bookSuccess", "已为 {studentName} 锁定 {start}–{end} 面谈时段", { studentName, start: slot.startTime, end: slot.endTime }));
       } else if (evView.myBooking) {
         await rescheduleParentConferenceBookingApi(evView.myBooking.id, {
           newSlotId: slot.id,
           note: note.trim(),
         });
-        toast.success(`已改约至 ${slot.startTime}–${slot.endTime}，原时段已自动释放`);
+        toast.success(tn("conference.rescheduleSuccess", "已改约至 {start}–{end}，原时段已自动释放", { start: slot.startTime, end: slot.endTime }));
       }
       setPendingSelection(null);
       setNote("");
       await loadConferences();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "操作失败，请刷新后重试");
+      toast.error(err instanceof Error ? err.message : tn("conference.actionFailed", "操作失败，请刷新后重试"));
       // 发生 409 冲突时自动刷新最新余量，方便家长立即改选其他空档
       await loadConferences();
     } finally {
@@ -254,11 +254,11 @@ export function ParentConferenceSection({
     setCancelling(true);
     try {
       await cancelParentConferenceBookingApi(cancelBookingId);
-      toast.success("已取消本次面谈预约，名额已释放");
+      toast.success(tn("conference.cancelSuccess", "已取消本次面谈预约，名额已释放"));
       setCancelBookingId(null);
       await loadConferences();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "取消预约失败");
+      toast.error(err instanceof Error ? err.message : tn("conference.cancelFailed", "取消预约失败"));
     } finally {
       setCancelling(false);
     }
@@ -275,10 +275,10 @@ export function ParentConferenceSection({
         <div className="space-y-0.5">
           <h3 className="flex items-center gap-2 font-hand text-xl font-bold text-ink">
             <CalendarClock className="size-5 text-ink-you" />
-            <span>家长会与教师答疑预约</span>
+            <span>{tn("conference.title", "家长会与教师答疑预约")}</span>
           </h3>
           <p className="text-xs text-ink-muted">
-            轻点空闲时段即可为 {studentName} 锁定面谈名额；截止前可随时一键改约或取消
+            {tn("conference.subtitle", "轻点空闲时段即可为 {studentName} 锁定面谈名额；截止前可随时一键改约或取消", { studentName })}
           </p>
         </div>
         <Button
@@ -290,7 +290,7 @@ export function ParentConferenceSection({
           className="print:hidden"
         >
           <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
-          <span>刷新余量</span>
+          <span>{tn("conference.refreshSlots", "刷新余量")}</span>
         </Button>
       </div>
 
@@ -304,8 +304,8 @@ export function ParentConferenceSection({
           className="flex flex-col items-center justify-center gap-2.5 p-8 text-center"
         >
           <RefreshCw className="size-5 animate-spin text-ink-you" aria-hidden="true" />
-          <p className="text-sm font-medium text-ink">正在加载 {studentName} 的家长会场次…</p>
-          <p className="text-xs text-ink-muted">正在同步班级开放时段与最新余量，请稍候。</p>
+          <p className="text-sm font-medium text-ink">{tn("conference.loadingTitle", "正在加载 {studentName} 的家长会场次…", { studentName })}</p>
+          <p className="text-xs text-ink-muted">{tn("conference.loadingDesc", "正在同步班级开放时段与最新余量，请稍候。")}</p>
         </Paper>
       ) : loadError ? (
         <Paper
@@ -317,7 +317,7 @@ export function ParentConferenceSection({
         >
           <AlertCircle className="size-6 text-red" aria-hidden="true" />
           <div className="space-y-1">
-            <p className="text-sm font-medium text-ink">家长会场次加载失败</p>
+            <p className="text-sm font-medium text-ink">{tn("conference.loadErrorTitle", "家长会场次加载失败")}</p>
             <p className="text-xs text-ink-soft">{loadError}</p>
           </div>
           <Button
@@ -329,16 +329,16 @@ export function ParentConferenceSection({
             disabled={loading}
           >
             <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
-            <span>重新加载</span>
+            <span>{tn("conference.retry", "重新加载")}</span>
           </Button>
         </Paper>
       ) : items.length === 0 ? (
         <Empty seed={`parent-conf-empty-${studentId}`}>
           <EmptyMedia doodle="calendar" size={64} />
           <EmptyHeader>
-            <EmptyTitle>当前暂无开放预约的家长会或答疑</EmptyTitle>
+            <EmptyTitle>{tn("conference.emptyTitle", "当前暂无开放预约的家长会或答疑")}</EmptyTitle>
             <EmptyDescription>
-              老师发布面谈时段后，将第一时间在这里出现并同步推送提醒。
+              {tn("conference.emptyDesc", "老师发布面谈时段后，将第一时间在这里出现并同步推送提醒。")}
             </EmptyDescription>
           </EmptyHeader>
         </Empty>
@@ -373,7 +373,9 @@ export function ParentConferenceSection({
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Badge variant="outline" className="text-xs">
-                        {event.eventType === "office_hours" ? "教师答疑" : "家长会"}
+                        {event.eventType === "office_hours"
+                          ? tn("conference.typeOfficeHours", "教师答疑")
+                          : tn("conference.typeConference", "家长会")}
                       </Badge>
                       <Badge variant="secondary" className="text-xs">
                         {event.className} · {event.teacherName}
@@ -399,13 +401,13 @@ export function ParentConferenceSection({
                           onClick={() =>
                             setActiveMeeting({
                               url: event.meetingLink!,
-                              title: `${event.title} · 线上会议`,
+                              title: `${event.title} · ${tn("conference.onlineMeeting", "线上会议")}`,
                               subtitle: `${event.className} · ${event.teacherName} · ${event.eventDate} ${event.startTime}–${event.endTime}`,
                             })
                           }
                         >
                           <Video className="size-3.5" />
-                          <span>站内进入线上会议</span>
+                          <span>{tn("conference.joinOnlineMeeting", "站内进入线上会议")}</span>
                         </button>
                       ) : null}
                     </div>
@@ -436,11 +438,18 @@ export function ParentConferenceSection({
                       <div className="flex items-center gap-1.5 text-sm font-medium text-ink">
                         <CheckCircle2 className="size-4 text-ink-you" />
                         <span>
-                          已为 {studentName} 预约：{myBooking.startTime}–{myBooking.endTime}
+                          {tn("conference.bookedForStudent", "已为 {studentName} 预约：{start}–{end}", {
+                            studentName,
+                            start: myBooking.startTime,
+                            end: myBooking.endTime,
+                          })}
                         </span>
                       </div>
                       {myBooking.note ? (
-                        <p className="text-xs text-ink-muted">我的备注：{myBooking.note}</p>
+                        <p className="text-xs text-ink-muted">
+                          {tn("conference.myNotePrefix", "我的备注：")}
+                          {myBooking.note}
+                        </p>
                       ) : null}
                     </div>
                     {myBooking.canModify ? (
@@ -459,7 +468,7 @@ export function ParentConferenceSection({
                       </div>
                     ) : (
                       <Badge variant="outline" className="text-xs">
-                        已过改约截止时间
+                        {tn("conference.pastCutoff", "已过改约截止时间")}
                       </Badge>
                     )}
                   </div>
@@ -479,8 +488,8 @@ export function ParentConferenceSection({
                         : sl.availability === "full"
                           ? t.conference.statusFull
                           : sl.capacity > 1
-                            ? `余 ${sl.remaining}/${sl.capacity}`
-                            : "可约";
+                            ? tn("conference.remainingSeats", "余 {remaining}/{capacity}", { remaining: sl.remaining, capacity: sl.capacity })
+                            : tn("conference.available", "可约");
 
                     return (
                       <Button
@@ -506,9 +515,9 @@ export function ParentConferenceSection({
                         </span>
                         <span className="text-xs text-ink-soft">
                           {isSelected
-                            ? "已选中"
+                            ? tn("conference.selected", "已选中")
                             : myBooking && canTap
-                              ? `点击改约（${statusText}）`
+                              ? tn("conference.tapToReschedule", "点击改约（{status}）", { status: statusText })
                               : statusText}
                         </span>
                       </Button>
@@ -538,7 +547,7 @@ export function ParentConferenceSection({
                         </div>
                         {activeSelection.mode === "reschedule" ? (
                           <p className="text-xs text-ink-muted">
-                            改约在同一事务内完成，若新时段已被约满则原预约保持不变。
+                            {tn("conference.rescheduleHint", "改约在同一事务内完成，若新时段已被约满则原预约保持不变。")}
                           </p>
                         ) : null}
                       </div>
@@ -552,7 +561,7 @@ export function ParentConferenceSection({
                         htmlFor={`parent-conf-note-${event.id}`}
                         className="text-xs text-ink-soft"
                       >
-                        给老师的简短备注（选填，仅您与老师可见）
+                        {tn("conference.noteLabel", "给老师的简短备注（选填，仅您与老师可见）")}
                       </Label>
                       <Textarea
                         id={`parent-conf-note-${event.id}`}
@@ -560,7 +569,7 @@ export function ParentConferenceSection({
                         maxLength={300}
                         value={note}
                         onChange={(e) => setNote(e.target.value)}
-                        placeholder="例如：希望重点了解孩子近期数学解题思路与居家配合建议。"
+                        placeholder={tn("conference.notePlaceholder", "例如：希望重点了解孩子近期数学解题思路与居家配合建议。")}
                       />
                     </div>
 
@@ -572,7 +581,7 @@ export function ParentConferenceSection({
                         data-testid="parent-conference-cancel-selection-btn"
                         onClick={() => setPendingSelection(null)}
                       >
-                        取消选择
+                        {tn("conference.cancelSelection", "取消选择")}
                       </Button>
                       <Button
                         type="submit"
@@ -581,10 +590,10 @@ export function ParentConferenceSection({
                         data-testid="parent-conference-confirm-btn"
                       >
                         {submitting
-                          ? "提交中..."
+                          ? tn("conference.submitting", "提交中...")
                           : activeSelection.mode === "reschedule"
-                            ? "确认原子改约"
-                            : "确认预约此时段"}
+                            ? tn("conference.confirmReschedule", "确认原子改约")
+                            : tn("conference.confirmBook", "确认预约此时段")}
                       </Button>
                     </div>
                   </form>
@@ -605,18 +614,20 @@ export function ParentConferenceSection({
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>确认取消本次面谈预约？</AlertDialogTitle>
+            <AlertDialogTitle>{tn("conference.cancelDialogTitle", "确认取消本次面谈预约？")}</AlertDialogTitle>
             <AlertDialogDescription>
-              取消后该时段名额将立即释放给其他家庭，如仍需面谈可随时重新选择其他空档。
+              {tn("conference.cancelDialogDesc", "取消后该时段名额将立即释放给其他家庭，如仍需面谈可随时重新选择其他空档。")}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>保留预约</AlertDialogCancel>
+            <AlertDialogCancel>{tn("conference.keepBooking", "保留预约")}</AlertDialogCancel>
             <AlertDialogAction
               disabled={cancelling}
               onClick={() => void handleConfirmCancel()}
             >
-              {cancelling ? "取消中..." : "确认取消"}
+              {cancelling
+                ? tn("conference.cancelling", "取消中...")
+                : tn("conference.confirmCancel", "确认取消")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

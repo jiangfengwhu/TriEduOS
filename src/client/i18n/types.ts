@@ -2,6 +2,12 @@ import type { ApiErrorCode } from "../../shared/error-codes";
 
 export type { Locale } from "../../shared/types";
 
+export type I18nNamespace = "core" | "auth" | "errors" | "teacher" | "student" | "parent";
+export type CoreI18nNamespace = "core" | "errors";
+export type LazyI18nNamespace = "auth" | "teacher" | "student" | "parent";
+export type RoleI18nNamespace = "teacher" | "student" | "parent";
+export type NamespaceDictionary = Record<string, string>;
+
 export interface TranslationDictionary {
   brand: {
     pageTitle: string;

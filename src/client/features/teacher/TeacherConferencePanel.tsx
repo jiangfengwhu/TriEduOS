@@ -72,7 +72,7 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import { useI18n } from "@/i18n/context";
+import { useI18nNamespace } from "@/i18n/context";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 
 export interface TeacherConferencePanelProps {
@@ -108,7 +108,7 @@ export function TeacherConferencePanel({
   classes,
   selectedClassId,
 }: TeacherConferencePanelProps) {
-  const { t } = useI18n();
+  const { t, tn } = useI18nNamespace("teacher");
   const { guardWrite } = useRoleSandboxWriteGuard("教师");
 
   const [events, setEvents] = useState<ParentConferenceEvent[]>([]);
@@ -163,11 +163,11 @@ export function TeacherConferencePanel({
       const res = await listTeacherConferenceEventsApi(selectedClassId || undefined);
       setEvents(res.events ?? []);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "加载家长会预约列表失败");
+      toast.error(err instanceof Error ? err.message : tn("conf.loadFailed", "加载家长会预约列表失败"));
     } finally {
       setLoading(false);
     }
-  }, [selectedClassId]);
+  }, [selectedClassId, tn]);
 
   useEffect(() => {
     void loadEvents();
@@ -183,12 +183,12 @@ export function TeacherConferencePanel({
       const res = await fetchTeacherConferenceDetailApi(eventId);
       setDetailData(res);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "加载活动详情失败");
+      toast.error(err instanceof Error ? err.message : tn("conf.detailLoadFailed", "加载活动详情失败"));
       setDetailData(null);
     } finally {
       setDetailLoading(false);
     }
-  }, []);
+  }, [tn]);
 
   useEffect(() => {
     if (
@@ -397,10 +397,15 @@ export function TeacherConferencePanel({
           <div className="space-y-1">
             <div className="flex items-center gap-2">
               <CalendarClock className="size-5 text-ink-you" />
-              <h3 className="font-hand text-xl font-bold text-ink">{t.conference.tabTitle}</h3>
+              <h3 className="font-hand text-xl font-bold text-ink">
+                {tn("conf.tabTitle", t.conference.tabTitle)}
+              </h3>
             </div>
             <p className="text-xs text-ink-muted">
-              按起止时间一键拆分 10–30 分钟连续面谈时段，自动检测教师授课冲突并支持未约家长一键催办。
+              {tn(
+                "conf.subtitle",
+                "按起止时间一键拆分 10–30 分钟连续面谈时段，自动检测教师授课冲突并支持未约家长一键催办。",
+              )}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -412,7 +417,7 @@ export function TeacherConferencePanel({
               disabled={loading}
             >
               <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
-              <span>刷新</span>
+              <span>{tn("conf.refresh", "刷新")}</span>
             </Button>
             <Button
               type="button"
@@ -429,7 +434,7 @@ export function TeacherConferencePanel({
               }}
             >
               <Plus className="size-4" />
-              <span>{t.conference.createBtn}</span>
+              <span>{tn("conf.createBtn", t.conference.createBtn)}</span>
             </Button>
           </div>
         </div>
@@ -440,9 +445,11 @@ export function TeacherConferencePanel({
           <Empty seed="conference-empty-doodle">
             <EmptyHeader>
               <EmptyMedia doodle="calendar" size={64} />
-              <EmptyTitle>暂未发布家长会或答疑预约</EmptyTitle>
+              <EmptyTitle>{tn("conf.emptyTitle", "暂未发布家长会或答疑预约")}</EmptyTitle>
               <EmptyDescription>
-                点击右上角「{t.conference.createBtn}」，1 分钟内拆分连续面谈时段并自动通知班级家长。
+                {tn("conf.emptyDesc", "点击右上角「{btn}」，1 分钟内拆分连续面谈时段并自动通知班级家长。", {
+                  btn: tn("conf.createBtn", t.conference.createBtn),
+                })}
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
@@ -464,7 +471,9 @@ export function TeacherConferencePanel({
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <Badge variant="outline" className="text-xs">
-                          {ev.eventType === "office_hours" ? "教师答疑" : "家长会"}
+                          {ev.eventType === "office_hours"
+                            ? tn("conf.type.office_hours", "教师答疑")
+                            : tn("conf.type.conference", "家长会")}
                         </Badge>
                         <Badge variant="secondary" className="text-xs">
                           {ev.className}
@@ -473,7 +482,11 @@ export function TeacherConferencePanel({
                       <h4 className="truncate font-hand text-lg font-bold text-ink">{ev.title}</h4>
                     </div>
                     <Stamp
-                      text={isOpen ? t.conference.statusOpen : t.conference.statusClosed}
+                      text={
+                        isOpen
+                          ? tn("conf.statusOpen", t.conference.statusOpen)
+                          : tn("conf.statusClosed", t.conference.statusClosed)
+                      }
                       shape="rect"
                       ink={isOpen ? "ink-you" : "ink"}
                       w={76}
@@ -486,7 +499,8 @@ export function TeacherConferencePanel({
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-ink-soft">
                     <span className="inline-flex items-center gap-1">
                       <Clock className="size-3.5 text-ink-muted" />
-                      {ev.eventDate} {ev.startTime}–{ev.endTime}（每档 {ev.slotDurationMinutes} 分钟）
+                      {ev.eventDate} {ev.startTime}–{ev.endTime}
+                      {tn("conf.slotDuration", "（每档 {min} 分钟）", { min: ev.slotDurationMinutes })}
                     </span>
                     {ev.location ? (
                       <span className="inline-flex items-center gap-1">
@@ -505,7 +519,11 @@ export function TeacherConferencePanel({
                   <div className="flex items-center gap-2 text-xs text-ink-soft">
                     <Users className="size-3.5 text-ink-muted" />
                     <span className="ll-num font-medium tabular-nums">
-                      已约 {ev.bookedCount} / {ev.totalCapacity} 名额（{ev.openSlots} 档开放）
+                      {tn("conf.bookedProgress", "已约 {booked} / {total} 名额（{open} 档开放）", {
+                        booked: ev.bookedCount,
+                        total: ev.totalCapacity,
+                        open: ev.openSlots,
+                      })}
                     </span>
                   </div>
                   <Button
@@ -515,7 +533,7 @@ export function TeacherConferencePanel({
                     data-testid={`teacher-conference-detail-btn-${ev.id}`}
                     onClick={() => void openDetail(ev.id)}
                   >
-                    查看花名册与管理
+                    {tn("conf.viewDetail", "查看花名册与管理")}
                   </Button>
                 </div>
               </Paper>
@@ -532,9 +550,14 @@ export function TeacherConferencePanel({
           className="max-h-[90vh] overflow-y-auto sm:max-w-2xl"
         >
           <DialogHeader>
-            <DialogTitle className="font-hand text-xl">发布家长会 / 教师答疑时段</DialogTitle>
+            <DialogTitle className="font-hand text-xl">
+              {tn("conf.createTitle", "发布家长会 / 教师答疑时段")}
+            </DialogTitle>
             <DialogDescription>
-              填写核心主题与日期时段，系统将自动拆分连续面谈档期并实时核查课表授课冲突。
+              {tn(
+                "conf.createDesc",
+                "填写核心主题与日期时段，系统将自动拆分连续面谈档期并实时核查课表授课冲突。",
+              )}
             </DialogDescription>
           </DialogHeader>
 
@@ -544,7 +567,7 @@ export function TeacherConferencePanel({
               {effectiveFormClass && !editingClass ? (
                 <>
                   <div className="flex flex-wrap items-center gap-2 text-xs text-ink-soft">
-                    <span>目标班级</span>
+                    <span>{tn("conf.targetClass", "目标班级")}</span>
                     <Badge variant="secondary" data-testid="conference-inherited-class-badge">
                       {effectiveFormClass.className}
                     </Badge>
@@ -558,14 +581,14 @@ export function TeacherConferencePanel({
                       data-testid="conference-switch-class-btn"
                       onClick={() => setEditingClass(true)}
                     >
-                      切换班级
+                      {tn("conf.switchClass", "切换班级")}
                     </Button>
                   ) : null}
                 </>
               ) : (
                 <div className="flex w-full flex-wrap items-center gap-2">
                   <Label htmlFor="conf-class" className="shrink-0 text-xs">
-                    目标班级
+                    {tn("conf.targetClass", "目标班级")}
                   </Label>
                   <div className="min-w-0 flex-1">
                     <Select
@@ -576,7 +599,7 @@ export function TeacherConferencePanel({
                       }}
                     >
                       <SelectTrigger id="conf-class" data-testid="conference-class-select">
-                        <SelectValue placeholder="选择班级" />
+                        <SelectValue placeholder={tn("conf.selectClass", "选择班级")} />
                       </SelectTrigger>
                       <SelectContent>
                         {classes.map((cls) => (
@@ -594,17 +617,17 @@ export function TeacherConferencePanel({
             {/* 核心输入 1 & 2：活动主题 + 活动类型 */}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="space-y-1.5 sm:col-span-2">
-                <Label htmlFor="conf-title">活动主题</Label>
+                <Label htmlFor="conf-title">{tn("conf.eventTitle", "活动主题")}</Label>
                 <Input
                   id="conf-title"
                   value={formTitle}
                   onChange={(e) => setFormTitle(e.target.value)}
-                  placeholder="例如：期中阶段家长一对一面谈"
+                  placeholder={tn("conf.eventTitlePlaceholder", "例如：期中阶段家长一对一面谈")}
                   required
                 />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="conf-type">活动类型</Label>
+                <Label htmlFor="conf-type">{tn("conf.eventType", "活动类型")}</Label>
                 <Select
                   value={formType}
                   onValueChange={(v) => setFormType(v as ParentConferenceEventType)}
@@ -613,8 +636,12 @@ export function TeacherConferencePanel({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="conference">家长会一对一面谈</SelectItem>
-                    <SelectItem value="office_hours">任课教师答疑时段</SelectItem>
+                    <SelectItem value="conference">
+                      {tn("conf.eventTypeConference", "家长会一对一面谈")}
+                    </SelectItem>
+                    <SelectItem value="office_hours">
+                      {tn("conf.eventTypeOfficeHours", "任课教师答疑时段")}
+                    </SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -623,7 +650,9 @@ export function TeacherConferencePanel({
             {/* 核心输入 3：日期与时段预设（含常见时段快捷按钮与单档时长） */}
             <div className="space-y-3 rounded-sm border border-line-soft p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-medium text-ink">日期与时段设置</span>
+                <span className="text-xs font-medium text-ink">
+                  {tn("conf.dateAndTime", "日期与时段设置")}
+                </span>
                 <div className="flex flex-wrap items-center gap-1.5" data-testid="conference-time-presets">
                   {TIME_PRESETS.map((preset) => {
                     const isActive =
@@ -641,7 +670,7 @@ export function TeacherConferencePanel({
                           setFormEndTime(preset.endTime);
                         }}
                       >
-                        {preset.label}
+                        {tn(`conf.preset.${preset.id}`, preset.label)}
                       </Button>
                     );
                   })}

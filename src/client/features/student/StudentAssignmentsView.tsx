@@ -138,7 +138,7 @@ import {
 import { formatShortMonthDayTime } from "@/lib/datetime";
 import { buildWorkspaceHashUrl } from "@/lib/url-routing";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
-import { useI18n } from "@/i18n/context";
+import { useI18nNamespace } from "@/i18n/context";
 import { StudentSubjectToolsDrawer } from "./StudentSubjectToolsDrawer";
 import {
   formatSecondsClock,
@@ -1328,7 +1328,7 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
   onExamLockChange,
   onExamBannerVisibleChange,
 }: StudentAssignmentsViewProps) {
-  const { locale } = useI18n();
+  const { locale, tn } = useI18nNamespace("student");
   const effectiveUserId = userId ?? studentId ?? "anon";
   const { isSandbox, guardWrite } = useRoleSandboxWriteGuard("学生");
   const [filter, setFilter] = useState<StatusFilter>(() => {
@@ -2934,24 +2934,30 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
 
     return (
       <div className="flex flex-col gap-6" data-student-view="assignment-sheet">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        <div
+          className="ll-desk-paper-tray flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5"
+          data-testid="student-assignment-breadcrumb-tray"
+        >
           <Breadcrumb>
             <BreadcrumbList>
               <BreadcrumbItem>
                 <BreadcrumbLink
                   href="#assignments"
                   data-testid="assignment-breadcrumb-back"
+                  className="font-medium text-ink-you hover:underline"
                   onClick={(e) => {
                     e.preventDefault();
                     void handleExitAssignment();
                   }}
                 >
-                  我的作业本
+                  {tn("assignments.breadcrumbHome", "我的作业本")}
                 </BreadcrumbLink>
               </BreadcrumbItem>
               <BreadcrumbSeparator />
               <BreadcrumbItem>
-                <BreadcrumbPage>{activeAssignment.titleZh}</BreadcrumbPage>
+                <BreadcrumbPage className="font-medium text-ink">
+                  {activeAssignment.titleZh}
+                </BreadcrumbPage>
               </BreadcrumbItem>
             </BreadcrumbList>
           </Breadcrumb>
@@ -2964,7 +2970,7 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
             onClick={() => void handleExitAssignment()}
           >
             <ArrowLeft className="size-4" />
-            <span>返回作业目录</span>
+            <span>{tn("assignments.backToList", "返回作业目录")}</span>
           </Button>
         </div>
 

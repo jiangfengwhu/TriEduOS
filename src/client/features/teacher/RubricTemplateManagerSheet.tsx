@@ -7,6 +7,7 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
+import { useI18nNamespace } from "@/i18n/context";
 import {
   BookOpen,
   Building2,
@@ -745,6 +746,7 @@ export function RubricTemplateManagerSheet({
   guardWrite,
   onTemplatesMutated,
 }: RubricTemplateManagerSheetProps) {
+  const { tn } = useI18nNamespace("teacher");
   const [activeTab, setActiveTab] = useState<"rubrics" | "comments">(defaultTab);
   const [scopeFilter, setScopeFilter] = useState<"all" | RubricTemplateScope>("all");
   const [subjectFilter, setSubjectFilter] = useState<string>("all");
@@ -1064,9 +1066,12 @@ export function RubricTemplateManagerSheet({
         subviewId="rubric-library"
         subtab={activeTab}
         testId="rubric-template-manager-sheet"
-        breadcrumbLabel="量规与评语资源库"
-        title="量规与评语资源库"
-        description="统一管理个人及校本评分量规模板与高频红笔评语，支持多档位分值标准与云端置顶复用。"
+        breadcrumbLabel={tn("rubric.sheetTitle", "量规与评语资源库")}
+        title={tn("rubric.sheetTitle", "量规与评语资源库")}
+        description={tn(
+          "rubric.sheetDesc",
+          "统一管理个人及校本评分量规模板与高频红笔评语，支持多档位分值标准与云端置顶复用。",
+        )}
         headerActions={
           activeTab === "rubrics" && !formOpen ? (
             <Button
@@ -1076,7 +1081,7 @@ export function RubricTemplateManagerSheet({
               onClick={openCreateForm}
             >
               <Plus className="size-4" />
-              <span>新建量规模板</span>
+              <span>{tn("rubric.createTemplate", "新建量规模板")}</span>
             </Button>
           ) : activeTab === "comments" ? (
             <Button
@@ -1087,7 +1092,11 @@ export function RubricTemplateManagerSheet({
               onClick={() => setCreatingCommentOpen((prev) => !prev)}
             >
               <Plus className="size-4" />
-              <span>{creatingCommentOpen ? "收起新建" : "新建评语"}</span>
+              <span>
+                {creatingCommentOpen
+                  ? tn("rubric.collapseCreateComment", "收起新建")
+                  : tn("rubric.createComment", "新建评语")}
+              </span>
             </Button>
           ) : null
         }
@@ -1108,14 +1117,14 @@ export function RubricTemplateManagerSheet({
             <TabsList className="w-fit">
               <TabsTrigger value="rubrics" data-testid="resource-library-tab-rubrics">
                 <Layers className="mr-1.5 size-3.5" />
-                <span>评分量规</span>
+                <span>{tn("rubric.tabRubrics", "评分量规")}</span>
                 <Badge variant="secondary" className="ml-1.5 tabular-nums text-xs">
                   {templates.length}
                 </Badge>
               </TabsTrigger>
               <TabsTrigger value="comments" data-testid="resource-library-tab-comments">
                 <MessageSquareQuote className="mr-1.5 size-3.5" />
-                <span>高频评语</span>
+                <span>{tn("rubric.tabComments", "高频评语")}</span>
                 <Badge variant="secondary" className="ml-1.5 tabular-nums text-xs">
                   {commentTemplates.length}
                 </Badge>
@@ -1129,21 +1138,30 @@ export function RubricTemplateManagerSheet({
               <div className="space-y-4 pb-6" data-testid="rubric-manager-editor-form">
                 <div className="flex items-center justify-between">
                   <h3 className="font-hand text-base font-bold text-ink">
-                    {editingTemplate ? `编辑模板：${editingTemplate.title}` : "新建评分量规模板"}
+                    {editingTemplate
+                      ? tn("rubric.editTemplateTitle", "编辑模板：{title}", {
+                          title: editingTemplate.title,
+                        })
+                      : tn("rubric.newTemplateTitle", "新建评分量规模板")}
                   </h3>
                   <Badge variant="outline" className="tabular-nums text-xs">
-                    {formItems.length} 项 · 合计 {formTotalPoints} 分
+                    {tn("rubric.itemsSummary", "{count} 项 · 合计 {points} 分", {
+                      count: formItems.length,
+                      points: formTotalPoints,
+                    })}
                   </Badge>
                 </div>
 
                 <div className="space-y-1.5">
-                  <Label htmlFor="rubric-mgr-title">模板标题 *</Label>
+                  <Label htmlFor="rubric-mgr-title">
+                    {tn("rubric.titleLabel", "模板标题 *")}
+                  </Label>
                   <Input
                     id="rubric-mgr-title"
                     data-testid="rubric-manager-title-input"
                     value={formTitle}
                     onChange={(e) => setFormTitle(e.target.value)}
-                    placeholder="例如：议论文写作四档评分量规"
+                    placeholder={tn("rubric.titlePlaceholder", "例如：议论文写作四档评分量规")}
                   />
                 </div>
 
