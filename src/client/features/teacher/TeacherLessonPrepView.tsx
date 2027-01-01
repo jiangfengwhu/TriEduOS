@@ -10,6 +10,7 @@ import {
   Copy,
   Download,
   FileText,
+  FileUp,
   FolderOpen,
   Globe,
   Layers,
@@ -257,6 +258,12 @@ const VISIBILITY_META: Record<LessonPlanVisibility, { label: string; shortLabel:
 const CustomTextbookWizardDialog = lazy(() =>
   import("@/features/shared/CustomTextbookWizardDialog").then((m) => ({
     default: m.CustomTextbookWizardDialog,
+  })),
+);
+
+const CoursewareImportDialog = lazy(() =>
+  import("./CoursewareImportDialog").then((m) => ({
+    default: m.CoursewareImportDialog,
   })),
 );
 
@@ -1221,6 +1228,10 @@ export function TeacherLessonPrepView({
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [libraryTab, setLibraryTab] = useState<"plans" | "textbook">("plans");
   const [customWizardOpen, setCustomWizardOpen] = useState(false);
+  const [coursewareImportOpen, setCoursewareImportOpen] = useState(false);
+  const [pendingCoursewareImport, setPendingCoursewareImport] = useState<
+    import("./CoursewareImportDialog").CoursewareImportCompletedPayload | null
+  >(null);
   const [textbookBindings, setTextbookBindings] = useState<ClassTextbookBindingItem[]>([]);
   const [loadingBindings, setLoadingBindings] = useState(false);
   const [bindingBusyClassId, setBindingBusyClassId] = useState<string | null>(null);
@@ -2505,6 +2516,80 @@ export function TeacherLessonPrepView({
     toast.success(`已摘录《${activeChapter.titleZh}》到「${TIER_META[tierTab].label}」`);
   }, [activeChapter, chapterChunks, tierTab]);
 
+  const applyCoursewareDraftToEditor = useCallback(
+    (
+      payload: import("./CoursewareImportDialog").CoursewareImportCompletedPayload,
+      mode: "replace" | "append",
+    ) => {
+      const snapshot = {
+        topic,
+        objectivesText,
+        keyPointsText,
+        tierContent: { ...tierContent },
+      };
+
+      const { draft, filename } = payload;
+      if (mode === "replace") {
+        setActivePlanIdSync(null);
+        setTopic(draft.topic);
+        if (draft.objectivesText) {
+          setObjectivesText(draft.objectivesText);
+        }
+        if (draft.keyPointsText) {
+          setKeyPointsText(draft.keyPointsText);
+        }
+        setTierContent((prev) => ({
+          ...prev,
+          [tierTab]: draft.bodyText,
+        }));
+      } else {
+        if (!topic.trim()) {
+          setTopic(draft.topic);
+        }
+        if (draft.keyPointsText) {
+          setKeyPointsText((prev) =>
+            prev.trim() ? `${prev.trim()}、${draft.keyPointsText}` : draft.keyPointsText,
+          );
+        }
+        setTierContent((prev) => ({
+          ...prev,
+          [tierTab]: prev[tierTab].trim()
+            ? `${prev[tierTab].trimEnd()}\n\n【课件导入：${filename}】\n${draft.bodyText}`
+            : draft.bodyText,
+        }));
+      }
+
+      hasUserEditedRef.current = true;
+      toast.success(
+        `已导入课件《${filename}》（${draft.sectionCount} 节${draft.notesCount > 0 ? `，含 ${draft.notesCount} 条演讲者备注` : ""}）`,
+        {
+          action: {
+            label: "撤销导入",
+            onClick: () => {
+              setTopic(snapshot.topic);
+              setObjectivesText(snapshot.objectivesText);
+              setKeyPointsText(snapshot.keyPointsText);
+              setTierContent(snapshot.tierContent);
+              toast.info("已撤销上次课件导入，恢复原有教案内容");
+            },
+          },
+        },
+      );
+    },
+    [keyPointsText, objectivesText, setActivePlanIdSync, tierContent, tierTab, topic],
+  );
+
+  const handleCoursewareImported = useCallback(
+    (payload: import("./CoursewareImportDialog").CoursewareImportCompletedPayload) => {
+      if (hasUserEditedRef.current) {
+        setPendingCoursewareImport(payload);
+      } else {
+        applyCoursewareDraftToEditor(payload, "replace");
+      }
+    },
+    [applyCoursewareDraftToEditor],
+  );
+
   const lessonEditorContext = useMemo(
     () => ({
       subject: subject.trim() || "数学",
@@ -2673,6 +2758,17 @@ export function TeacherLessonPrepView({
             <span>教材班级绑定</span>
           </Button>
         ) : null}
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="min-h-9 sm:min-h-0"
+          data-testid="lesson-courseware-import-btn"
+          onClick={() => setCoursewareImportOpen(true)}
+        >
+          <FileUp className="size-4" />
+          <span>导入课件</span>
+        </Button>
         <Button
           type="button"
           size="sm"
@@ -3343,6 +3439,65 @@ export function TeacherLessonPrepView({
           />
         </Suspense>
       ) : null}
+
+      {/* BYOD 课件（DOCX/PPTX）导入与大纲解析弹窗 */}
+      {coursewareImportOpen ? (
+        <Suspense fallback={<LessonPrepLazyFallback label="正在加载课件解析弹窗..." />}>
+          <CoursewareImportDialog
+            open={coursewareImportOpen}
+            onOpenChange={setCoursewareImportOpen}
+            guardWrite={guardWrite}
+            classId={activeClass?.id ?? null}
+            textbookId={selectedTextbookId || null}
+            chapterId={selectedChapterId || null}
+            onImported={handleCoursewareImported}
+          />
+        </Suspense>
+      ) : null}
+
+      {/* 课件导入覆盖未保存编辑确认框 */}
+      <AlertDialog
+        open={Boolean(pendingCoursewareImport)}
+        onOpenChange={(open) => {
+          if (!open) setPendingCoursewareImport(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>如何写入已解析的课件大纲？</AlertDialogTitle>
+            <AlertDialogDescription>
+              检测到当前活页教案有未保存的编辑内容。课件
+              {pendingCoursewareImport?.filename ? `《${pendingCoursewareImport.filename}》` : ""}
+              已归档至课程资料库，您可以选择追加到当前分层或直接替换当前教案草稿。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter className="gap-2">
+            <AlertDialogCancel>保留当前内容</AlertDialogCancel>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                if (pendingCoursewareImport) {
+                  applyCoursewareDraftToEditor(pendingCoursewareImport, "append");
+                  setPendingCoursewareImport(null);
+                }
+              }}
+            >
+              追加至当前分层
+            </Button>
+            <AlertDialogAction
+              onClick={() => {
+                if (pendingCoursewareImport) {
+                  applyCoursewareDraftToEditor(pendingCoursewareImport, "replace");
+                  setPendingCoursewareImport(null);
+                }
+              }}
+            >
+              替换当前教案
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* 补救备课上下文覆盖未保存编辑确认框 */}
       <AlertDialog

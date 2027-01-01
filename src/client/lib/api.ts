@@ -2,6 +2,8 @@ import type {
   ActiveSessionsResponse,
   AuthUser,
   OAuthProvidersResponse,
+  OerQuestionItem,
+  OerQuestionsQuery,
   UserIdentitiesResponse,
   AgentCardPreviewEvent,
   AgentCitationItem,
@@ -3214,6 +3216,18 @@ export function fetchStudentKnowledgeGraph(
 ): Promise<KnowledgeGraphResponse> {
   const qs = subject ? `?subject=${encodeURIComponent(subject)}` : "";
   return requestJson<KnowledgeGraphResponse>(`/student/knowledge-graph${qs}`, { signal });
+}
+
+export function fetchOerQuestionsApi(
+  filters?: OerQuestionsQuery,
+  signal?: AbortSignal,
+): Promise<{ questions: OerQuestionItem[] }> {
+  const qs = new URLSearchParams();
+  if (filters?.subjectCode?.trim()) qs.set("subjectCode", filters.subjectCode.trim());
+  if (filters?.difficulty?.trim()) qs.set("difficulty", filters.difficulty.trim());
+  if (filters?.knowledgeNodeId?.trim()) qs.set("knowledgeNodeId", filters.knowledgeNodeId.trim());
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<{ questions: OerQuestionItem[] }>(`/oer/questions${suffix}`, { signal });
 }
 
 // -------------------- Loop 9: Leave Requests, Rich Messaging, Profile/Sessions & Notifications --------------------
