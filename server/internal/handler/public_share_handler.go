@@ -100,12 +100,22 @@ func (h *PublicShareHandler) createShareLink(c *gin.Context) {
 
 func (h *PublicShareHandler) listShareLinks(c *gin.Context) {
 	user := h.currentUser(c)
+	resType := strings.TrimSpace(c.Query("resourceType"))
+	resID := strings.TrimSpace(c.Query("resourceId"))
+	if resType != "" && !service.IsValidShareResourceType(resType) {
+		h.writeError(c, apierror.BadRequest("INVALID_RESOURCE_TYPE", "resourceType must be announcement, assignment, or weekly_report"))
+		return
+	}
+	if resID != "" && resType == "" {
+		h.writeError(c, apierror.BadRequest("VALIDATION_ERROR", "resourceType is required when resourceId is provided"))
+		return
+	}
 	includeRevoked := c.Query("includeRevoked") == "1" || c.Query("includeRevoked") == "true"
 	links, err := h.svc.ListShareLinks(
 		c.Request.Context(),
 		user,
-		c.Query("resourceType"),
-		c.Query("resourceId"),
+		resType,
+		resID,
 		includeRevoked,
 	)
 	h.writeJSON(c, http.StatusOK, gin.H{"shareLinks": links}, err)
