@@ -224,6 +224,35 @@ export interface PdfHighlightRect {
   matchIndexInPage: number;
 }
 
+export type PdfPaperTint = "warm-charcoal" | "eye-care-cream" | "original";
+
+export interface PdfTextLayerSpan {
+  key: string;
+  str: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  fontSize: number;
+  angleDeg: number;
+}
+
+export interface PdfAnnotationHighlightInput {
+  id: string;
+  highlightText: string;
+  color: "yellow" | "green" | "blue" | "pink";
+}
+
+export interface PdfAnnotationHighlightRect {
+  key: string;
+  annotationId: string;
+  color: "yellow" | "green" | "blue" | "pink";
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
 function multiplyAffineTransform(m1: readonly number[], m2: readonly number[]): [number, number, number, number, number, number] {
   const a1 = m1[0] ?? 1;
   const b1 = m1[1] ?? 0;
@@ -349,6 +378,174 @@ export function computePdfTextHighlightRects(params: {
   }
 
   return rects;
+}
+
+/**
+ * 基于 pdfjs-dist 文本项仿射矩阵与当前视口矩阵，计算透明可选中文本层中每个 span 的像素定位。
+ */
+export function computePdfTextLayerSpans(params: {
+  items: PdfPositionedTextItem[];
+  viewportTransform: readonly number[];
+  viewportScale: number;
+  viewportWidth: number;
+  viewportHeight: number;
+}): PdfTextLayerSpan[] {
+  if (!params.items.length || params.viewportWidth <= 0 || params.viewportHeight <= 0) {
+    return [];
+  }
+
+  const spans: PdfTextLayerSpan[] = [];
+  for (let i = 0; i < params.items.length; i += 1) {
+    const item = params.items[i]!;
+    const str = item.str ?? "";
+    if (!str) continue;
+
+    const tx = multiplyAffineTransform(params.viewportTransform, item.transform);
+    const fontHeight = Math.max(
+      9,
+      Math.hypot(tx[2], tx[3]) ||
+        Math.hypot(tx[0], tx[1]) ||
+        (item.height ?? 12) * params.viewportScale,
+    );
+    const angleRad = Math.atan2(tx[1], tx[0]);
+    const angleDeg = Math.abs(angleRad) > 0.01 ? (angleRad * 180) / Math.PI : 0;
+    const rawWidth = Math.max(
+      fontHeight * 0.4,
+      Math.abs((item.width || 0) * params.viewportScale) || str.length * fontHeight * 0.56,
+    );
+    const rawLeft = tx[4];
+    const rawTop = tx[5] - fontHeight * 0.88;
+    const left = Math.max(0, Math.min(params.viewportWidth - 2, rawLeft));
+    const top = Math.max(0, Math.min(params.viewportHeight - 2, rawTop));
+    const width = Math.max(4, Math.min(params.viewportWidth - left, rawWidth));
+    const height = Math.max(10, Math.min(params.viewportHeight - top, fontHeight * 1.12));
+
+    spans.push({
+      key: `tl-${i}`,
+      str,
+      left,
+      top,
+      width,
+      height,
+      fontSize: fontHeight,
+      angleDeg,
+    });
+  }
+
+  return spans;
+}
+
+/**
+ * 基于当前页批注摘录与 pdfjs-dist 文本坐标计算叠加高亮矩形（兼容 CJK 分词空格差异）。
+ */
+export function computePdfAnnotationHighlightRects(params: {
+  items: PdfPositionedTextItem[];
+  annotations: ReadonlyArray<PdfAnnotationHighlightInput>;
+  viewportTransform: readonly number[];
+  viewportScale: number;
+  viewportWidth: number;
+  viewportHeight: number;
+}): PdfAnnotationHighlightRect[] {
+  if (!params.items.length || !params.annotations.length) return [];
+
+  const results: PdfAnnotationHighlightRect[] = [];
+  for (const ann of params.annotations) {
+    const rawNeedle = (ann.highlightText ?? "").trim();
+    if (!rawNeedle) continue;
+
+    const rects = computePdfTextHighlightRects({
+      items: params.items,
+      query: rawNeedle,
+      viewportTransform: params.viewportTransform,
+      viewportScale: params.viewportScale,
+      viewportWidth: params.viewportWidth,
+      viewportHeight: params.viewportHeight,
+      maxMatches: 8,
+    });
+
+    // 若 PDF 文本项切分导致空格差异，尝试按去空白匹配回退
+    if (rects.length === 0) {
+      const compactNeedle = rawNeedle.replace(/\s+/g, "").toLowerCase();
+      if (compactNeedle.length >= 2) {
+        const compactCharEntries: Array<{ item: PdfPositionedTextItem; charIdx: number }> = [];
+        const compactChars: string[] = [];
+        for (const item of params.items) {
+          const text = item.str ?? "";
+          for (let c = 0; c < text.length; c += 1) {
+            const ch = text[c]!;
+            if (!/\s/.test(ch)) {
+              compactChars.push(ch.toLowerCase());
+              compactCharEntries.push({ item, charIdx: c });
+            }
+          }
+        }
+        const compactFull = compactChars.join("");
+        const hitIdx = compactFull.indexOf(compactNeedle);
+        if (hitIdx !== -1) {
+          const hitEnd = hitIdx + compactNeedle.length;
+          const byItem = new Map<PdfPositionedTextItem, { minChar: number; maxChar: number }>();
+          for (let pos = hitIdx; pos < hitEnd; pos += 1) {
+            const entry = compactCharEntries[pos];
+            if (!entry) continue;
+            const prev = byItem.get(entry.item);
+            if (!prev) {
+              byItem.set(entry.item, { minChar: entry.charIdx, maxChar: entry.charIdx + 1 });
+            } else {
+              prev.minChar = Math.min(prev.minChar, entry.charIdx);
+              prev.maxChar = Math.max(prev.maxChar, entry.charIdx + 1);
+            }
+          }
+          let rectIdx = 0;
+          for (const [item, range] of byItem.entries()) {
+            const charCount = Math.max(1, item.str.length);
+            const fracStart = range.minChar / charCount;
+            const fracWidth = Math.max(0.05, (range.maxChar - range.minChar) / charCount);
+            const tx = multiplyAffineTransform(params.viewportTransform, item.transform);
+            const fontHeight = Math.max(
+              10,
+              Math.hypot(tx[2], tx[3]) ||
+                Math.hypot(tx[0], tx[1]) ||
+                (item.height ?? 12) * params.viewportScale,
+            );
+            const totalItemWidth = Math.max(
+              fontHeight * 0.5,
+              Math.abs((item.width || 0) * params.viewportScale) || charCount * fontHeight * 0.58,
+            );
+            const left = Math.max(0, Math.min(params.viewportWidth - 4, tx[4] + fracStart * totalItemWidth));
+            const top = Math.max(0, Math.min(params.viewportHeight - 4, tx[5] - fontHeight * 0.92));
+            const width = Math.min(params.viewportWidth - left, Math.max(8, fracWidth * totalItemWidth));
+            const height = Math.min(params.viewportHeight - top, Math.max(12, fontHeight * 1.15));
+            if (width > 1 && height > 1) {
+              rects.push({
+                key: `compact-${rectIdx}`,
+                left,
+                top,
+                width,
+                height,
+                matchIndexInPage: 0,
+              });
+              rectIdx += 1;
+            }
+          }
+        }
+      }
+    }
+
+    for (let i = 0; i < rects.length; i += 1) {
+      const r = rects[i]!;
+      results.push({
+        key: `ann-${ann.id}-${i}-${r.key}`,
+        annotationId: ann.id,
+        color: ann.color,
+        left: r.left,
+        top: r.top,
+        width: r.width,
+        height: r.height,
+      });
+    }
+  }
+
+  return results;
 }
 
 export interface ScaledImageLayoutSize {

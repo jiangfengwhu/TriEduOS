@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   Bookmark,
@@ -14,6 +14,7 @@ import {
   Lightbulb,
   ListTree,
   Loader2,
+  Maximize2,
   MessageSquarePlus,
   Plus,
   ScanText,
@@ -62,7 +63,11 @@ import {
   type LightweightDocumentDetailResponse,
   type PageChunkCache,
 } from "@/lib/textbook-chunks-api";
-import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantContext";
+import {
+  useGlobalAssistantExamLocked,
+  useGlobalAssistantState,
+  useRegisterAssistantContext,
+} from "@/features/agent/GlobalAssistantContext";
 import type { PendingEntityFocus } from "@/lib/agent-store";
 import { getScrollBehavior } from "@/lib/scroll-behavior";
 import { Badge } from "@/components/ui/badge";
@@ -118,6 +123,11 @@ import {
   WorkbenchSectionSkeleton,
 } from "@/features/shared/workbench-primitives";
 import { InAppDocumentPreviewDialog } from "@/features/shared/InAppDocumentPreviewDialog";
+import type {
+  PdfAnnotationHighlightInput,
+  PdfPaperTint,
+} from "@/features/shared/document-preview-utils";
+import type { PdfTextSelectionPayload } from "@/features/shared/InAppPdfViewer";
 import type { TutorLaunchContext } from "./shared";
 import {
   TextbookInlineAnalysisCard,
@@ -127,11 +137,50 @@ import {
   buildHighlightedTextSegments,
   buildTextbookAssistantContext,
   canTriggerTextbookPageOcr,
+  isBuiltinTextbookR2Key,
+  resolveDefaultTextbookReaderMode,
+  resolveTextbookPdfUrl,
   shouldOpenTextbookPdfReader,
+  type TextbookReaderViewMode,
 } from "./textbook-reader-utils";
+
+const LazyInAppPdfViewer = lazy(() => import("@/features/shared/InAppPdfViewer"));
+
+const PAPER_TINT_OPTIONS: Array<{
+  value: PdfPaperTint;
+  label: string;
+  dotClass: string;
+}> = [
+  {
+    value: "warm-charcoal",
+    label: "护眼暖炭",
+    dotClass: "bg-amber-400",
+  },
+  {
+    value: "eye-care-cream",
+    label: "护眼米黄",
+    dotClass: "bg-amber-200 border border-amber-500/60",
+  },
+  {
+    value: "original",
+    label: "原纸原色",
+    dotClass: "bg-white border border-stone-400",
+  },
+];
+
+function isDarkThemeDocument(): boolean {
+  if (typeof document === "undefined") return false;
+  const root = document.documentElement;
+  if (!root) return false;
+  return Boolean(
+    root.classList?.contains?.("dark") ||
+      (typeof root.getAttribute === "function" && root.getAttribute("data-theme") === "dark"),
+  );
+}
 
 export interface StudentTextbooksViewProps {
   userRole?: UserRole;
+  currentUserId?: string | null;
   isExamLocked?: boolean;
   studentGradeLevel?: number | null;
   onLaunchTutor?: (ctx?: TutorLaunchContext) => void;
@@ -297,6 +346,8 @@ function flattenChapters(nodes: TextbookChapterNode[]): TextbookChapterNode[] {
 }
 
 export function StudentTextbooksView({
+  userRole = "student",
+  currentUserId = null,
   isExamLocked = false,
   studentGradeLevel = null,
   pendingEntityFocus,
@@ -304,6 +355,10 @@ export function StudentTextbooksView({
 }: StudentTextbooksViewProps) {
   const { locale } = useI18n();
   const { guardWrite } = useRoleSandboxWriteGuard("学生");
+  const globalExamLocked = useGlobalAssistantExamLocked();
+  const assistantState = useGlobalAssistantState();
+  const effectiveExamLocked = Boolean(isExamLocked || globalExamLocked);
+  const effectiveUserId = currentUserId ?? assistantState.context.userId ?? null;
   const [loading, setLoading] = useState(true);
   const [shelfItems, setShelfItems] = useState<WorkbenchTextbookItem[]>([]);
   const [shelfProgressMap, setShelfProgressMap] = useState<
@@ -387,8 +442,36 @@ export function StudentTextbooksView({
   const [currentPage, setCurrentPage] = useState(1);
   const [pageInput, setPageInput] = useState("1");
   const [zoom, setZoom] = useState(100);
+  const [readerMode, setReaderMode] = useState<TextbookReaderViewMode>("text");
+  const [pdfTotalPages, setPdfTotalPages] = useState<number | null>(null);
+  const [paperTint, setPaperTint] = useState<PdfPaperTint>(() =>
+    isDarkThemeDocument() ? "warm-charcoal" : "original",
+  );
+  const userOverrodeTintRef = useRef(false);
+  const pdfCanvasCaptureRef = useRef<(() => string | null) | null>(null);
   const [tocOpen, setTocOpen] = useState(false);
   const [pdfDialogOpen, setPdfDialogOpen] = useState(false);
+
+  // Sync default PDF paper tint with dark/light theme changes unless manually overridden
+  useEffect(() => {
+    if (
+      typeof document === "undefined" ||
+      !document.documentElement ||
+      typeof MutationObserver === "undefined"
+    ) {
+      return;
+    }
+    const syncTint = () => {
+      if (userOverrodeTintRef.current) return;
+      setPaperTint(isDarkThemeDocument() ? "warm-charcoal" : "original");
+    };
+    const observer = new MutationObserver(syncTint);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class", "data-theme"],
+    });
+    return () => observer.disconnect();
+  }, []);
   const [notesTab, setNotesTab] = useState<"page" | "all">("page");
   const [noteComposerOpen, setNoteComposerOpen] = useState(false);
   const [editingAnnotation, setEditingAnnotation] = useState<TextbookAnnotationItem | null>(null);
@@ -571,6 +654,8 @@ export function StudentTextbooksView({
     setCurrentPage(initialPage);
     setPageInput(String(initialPage));
     setZoom(100);
+    setPdfTotalPages(null);
+    setReaderMode(resolveDefaultTextbookReaderMode(book.hasPdf === true));
     setNotesTab("page");
     setSelectedExcerpt("");
     setSelectionPopover(null);
@@ -646,6 +731,14 @@ export function StudentTextbooksView({
         setDocDetail(null);
         setAnnotations([]);
       }
+
+      const resolvedHasPdf = Boolean(
+        readerDetail?.pdfUrl ||
+          readerDetail?.document?.pdfUrl ||
+          readerDetail?.document?.id ||
+          shouldOpenTextbookPdfReader(book.hasPdf, detailHasPdf),
+      );
+      setReaderMode(resolveDefaultTextbookReaderMode(resolvedHasPdf));
     } finally {
       if (readerAbortRef.current === controller) {
         readerAbortRef.current = null;
@@ -734,7 +827,31 @@ export function StudentTextbooksView({
   const handleRunPageOcr = useCallback(async () => {
     const docId = docDetail?.document?.id;
     if (!docId) return;
+    if (effectiveExamLocked) {
+      toast.error("当前处于考试锁定模式，已暂停 OCR 文本补识");
+      return;
+    }
     if (!guardWrite("触发扫描页 OCR 补识")) return;
+
+    const capturedFromRef = pdfCanvasCaptureRef.current?.() ?? null;
+    const fallbackCanvas = pdfCanvasContainerRef.current?.querySelector<HTMLCanvasElement>(
+      'canvas[data-testid="in-app-pdf-canvas"]',
+    );
+    let imageDataUrl = capturedFromRef;
+    if (!imageDataUrl && fallbackCanvas && fallbackCanvas.width > 0 && fallbackCanvas.height > 0) {
+      try {
+        imageDataUrl = fallbackCanvas.toDataURL("image/jpeg", 0.9);
+      } catch {
+        imageDataUrl = null;
+      }
+    }
+    if (!imageDataUrl) {
+      if (readerMode !== "pdf") {
+        setReaderMode("pdf");
+      }
+      toast.error("请先在「PDF 原页」加载当前页画面后，再点击 OCR 补识本页");
+      return;
+    }
 
     abortPendingOcrFetch();
     const controller = new AbortController();
@@ -745,7 +862,7 @@ export function StudentTextbooksView({
     try {
       const ocrRes = await submitDocumentOcrPageLightApi(
         docId,
-        { pageNumber: targetPage },
+        { pageNumber: targetPage, imageDataUrl },
         controller.signal,
       );
       if (controller.signal.aborted) return;
@@ -760,7 +877,15 @@ export function StudentTextbooksView({
       }
       setOcrLoadingPage((p) => (p === targetPage ? null : p));
     }
-  }, [abortPendingOcrFetch, applyOcrPageResponse, currentPage, docDetail?.document?.id, guardWrite]);
+  }, [
+    abortPendingOcrFetch,
+    applyOcrPageResponse,
+    currentPage,
+    docDetail?.document?.id,
+    effectiveExamLocked,
+    guardWrite,
+    readerMode,
+  ]);
 
   const handleFocusAnnotation = useCallback((annotationId: string) => {
     setNotesTab("page");
@@ -779,7 +904,8 @@ export function StudentTextbooksView({
   const flatChapters = useMemo(() => flattenChapters(chapters), [chapters]);
   const totalPages = Math.max(
     1,
-    docDetail?.document?.pageCount ||
+    pdfTotalPages ||
+      docDetail?.document?.pageCount ||
       docDetail?.chunkCount ||
       docDetail?.chunks?.length ||
       flatChapters.length ||
@@ -1137,6 +1263,50 @@ export function StudentTextbooksView({
     setSelectionPopover({ text: sel, top, left });
   };
 
+  const handlePdfTextSelection = useCallback((payload: PdfTextSelectionPayload) => {
+    const sel = payload.text.trim();
+    if (!sel) {
+      setSelectionPopover(null);
+      return;
+    }
+    setSelectedExcerpt(sel);
+
+    let top = 12;
+    let left = 24;
+    const containerEl = pdfCanvasContainerRef.current;
+    if (containerEl && payload.clientRect) {
+      const containerRect = containerEl.getBoundingClientRect();
+      top = Math.max(8, payload.clientRect.top - containerRect.top - 52);
+      left = Math.max(
+        12,
+        Math.min(
+          Math.max(12, containerRect.width - 320),
+          payload.clientRect.left - containerRect.left,
+        ),
+      );
+    }
+    setSelectionPopover({ text: sel, top, left });
+  }, []);
+
+  const handleEmbeddedPdfPageChange = useCallback((page: number, total: number) => {
+    if (total > 0) {
+      setPdfTotalPages(total);
+    }
+    if (page > 0) {
+      setCurrentPage((prev) => (prev === page ? prev : page));
+      setPageInput(String(page));
+    }
+  }, []);
+
+  const handleCyclePaperTint = useCallback(() => {
+    userOverrodeTintRef.current = true;
+    setPaperTint((prev) => {
+      const idx = PAPER_TINT_OPTIONS.findIndex((opt) => opt.value === prev);
+      const nextOpt = PAPER_TINT_OPTIONS[(idx + 1) % PAPER_TINT_OPTIONS.length];
+      return nextOpt?.value ?? "warm-charcoal";
+    });
+  }, []);
+
   const handleDeleteAnnotation = async (ann: TextbookAnnotationItem) => {
     if (!guardWrite("删除教材批注便签")) return;
     try {
@@ -1154,6 +1324,18 @@ export function StudentTextbooksView({
   const pageAnnotations = useMemo(
     () => annotations.filter((a) => a.pageNumber === currentPage),
     [annotations, currentPage],
+  );
+
+  const pdfAnnotationHighlights = useMemo<PdfAnnotationHighlightInput[]>(
+    () =>
+      pageAnnotations
+        .filter((ann) => Boolean(ann.highlightText?.trim()))
+        .map((ann) => ({
+          id: ann.id,
+          highlightText: ann.highlightText,
+          color: ANNOTATION_COLOR_MAP[ann.color] ?? "yellow",
+        })),
+    [pageAnnotations],
   );
 
   const activeChunk = useMemo(() => {
@@ -1254,15 +1436,24 @@ export function StudentTextbooksView({
 
   // =================== 无干扰 PDF 批注阅读器 ===================
   if (activeBook) {
-    const isChapterReadingMode = activeBook.hasPdf !== true && !docDetail?.document?.id;
+    const resolvedPdfUrl = resolveTextbookPdfUrl(activeBook, docDetail);
+    const hasEmbeddedPdf = Boolean(resolvedPdfUrl);
+    const activeViewMode: TextbookReaderViewMode = hasEmbeddedPdf ? readerMode : "text";
+    const isChapterReadingMode = !hasEmbeddedPdf;
     const isCurrentPageScanned = Boolean(docDetail?.document?.scannedPages?.includes(currentPage));
+    const isBuiltinBookDoc = isBuiltinTextbookR2Key(docDetail?.document?.r2Key);
     const showPageOcrAction = canTriggerTextbookPageOcr({
       docDetail,
       currentPage,
       activeChunk,
       chunkLoadingPage,
+      userRole,
+      currentUserId: effectiveUserId,
+      isExamLocked: effectiveExamLocked,
     });
     const isOcrRunning = ocrLoadingPage === currentPage;
+    const activeTintOption =
+      PAPER_TINT_OPTIONS.find((opt) => opt.value === paperTint) ?? PAPER_TINT_OPTIONS[0]!;
     const pageTextForCompanion =
       activeChunk?.content ||
       activeChapter?.learningObjectives ||
@@ -1306,7 +1497,47 @@ export function StudentTextbooksView({
             >
               {activeBook.titleZh}
             </span>
-            {isChapterReadingMode ? (
+            {hasEmbeddedPdf ? (
+              <div
+                role="group"
+                aria-label="阅读模式切换"
+                data-testid="textbook-reader-mode-toggle"
+                className="inline-flex items-center rounded-sm border border-line-soft bg-paper-shade/60 p-0.5"
+              >
+                <button
+                  type="button"
+                  data-testid="textbook-mode-pdf-btn"
+                  aria-pressed={activeViewMode === "pdf"}
+                  onClick={() => {
+                    setSelectionPopover(null);
+                    setReaderMode("pdf");
+                  }}
+                  className={`rounded-xs px-2.5 py-1 text-xs font-medium transition-colors ${
+                    activeViewMode === "pdf"
+                      ? "bg-paper text-ink shadow-xs ring-1 ring-marker/40"
+                      : "text-ink-muted hover:text-ink"
+                  }`}
+                >
+                  PDF 原页
+                </button>
+                <button
+                  type="button"
+                  data-testid="textbook-mode-text-btn"
+                  aria-pressed={activeViewMode === "text"}
+                  onClick={() => {
+                    setSelectionPopover(null);
+                    setReaderMode("text");
+                  }}
+                  className={`rounded-xs px-2.5 py-1 text-xs font-medium transition-colors ${
+                    activeViewMode === "text"
+                      ? "bg-paper text-ink shadow-xs ring-1 ring-marker/40"
+                      : "text-ink-muted hover:text-ink"
+                  }`}
+                >
+                  文本精读
+                </button>
+              </div>
+            ) : isChapterReadingMode ? (
               <Badge
                 variant="secondary"
                 data-testid="textbook-chapter-reading-mode-badge"
@@ -1377,16 +1608,34 @@ export function StudentTextbooksView({
               <ZoomIn className="size-4" />
             </Button>
 
-            {shouldOpenTextbookPdfReader(activeBook.hasPdf, Boolean(docDetail?.document?.pdfUrl || docDetail?.document?.id)) ? (
+            {hasEmbeddedPdf && activeViewMode === "pdf" ? (
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
+                data-testid="textbook-paper-tint-btn"
+                data-paper-tint={paperTint}
+                title="点击切换 PDF 护眼纸面滤镜（护眼暖炭 / 护眼米黄 / 原纸原色）"
+                onClick={handleCyclePaperTint}
+                className="h-8 gap-1.5 rounded-full px-2.5 text-xs"
+              >
+                <span className={`size-2 rounded-full ${activeTintOption.dotClass}`} />
+                <span>{activeTintOption.label}</span>
+              </Button>
+            ) : null}
+
+            {hasEmbeddedPdf ? (
+              <Button
+                type="button"
+                size="icon"
+                variant="outline"
+                className="size-8"
+                aria-label="全屏原版 PDF 预览"
+                title="全屏原版 PDF 预览与全文检索"
                 data-testid="student-textbook-open-pdf-btn"
                 onClick={() => setPdfDialogOpen(true)}
               >
-                <FileText className="size-4 text-ink-you" />
-                <span>原版 PDF</span>
+                <Maximize2 className="size-3.5 text-ink-you" />
               </Button>
             ) : null}
 
@@ -1395,7 +1644,7 @@ export function StudentTextbooksView({
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={isOcrRunning}
+                disabled={isOcrRunning || effectiveExamLocked}
                 data-testid="textbook-ocr-page-btn"
                 onClick={() => void handleRunPageOcr()}
               >
@@ -1444,7 +1693,7 @@ export function StudentTextbooksView({
                       type="button"
                       size="sm"
                       variant="ghost"
-                      disabled={isExamLocked}
+                      disabled={effectiveExamLocked}
                       className="h-7 gap-1 px-2 text-xs"
                       data-testid="selection-action-concept"
                       onClick={() => handleSelectionAnalysisAction("concept")}
@@ -1456,7 +1705,7 @@ export function StudentTextbooksView({
                       type="button"
                       size="sm"
                       variant="ghost"
-                      disabled={isExamLocked}
+                      disabled={effectiveExamLocked}
                       className="h-7 gap-1 px-2 text-xs"
                       data-testid="selection-action-exam"
                       onClick={() => handleSelectionAnalysisAction("exam")}
@@ -1499,6 +1748,38 @@ export function StudentTextbooksView({
                   </div>
                 ) : null}
 
+                {activeViewMode === "pdf" && resolvedPdfUrl ? (
+                  <article
+                    data-testid="textbook-embedded-pdf-stage"
+                    onMouseUp={handleCaptureTextSelection}
+                    className="rounded-sm border border-line-soft bg-paper-shade/40 p-2 sm:p-4"
+                  >
+                    <Suspense
+                      fallback={
+                        <div className="flex min-h-[34rem] flex-col items-center justify-center gap-2 text-xs text-ink-muted">
+                          <Loader2 className="size-6 animate-spin text-ink-you motion-reduce:animate-none" />
+                          <span>正在加载站内原版 PDF 页面...</span>
+                        </div>
+                      }
+                    >
+                      <LazyInAppPdfViewer
+                        embedded
+                        url={resolvedPdfUrl}
+                        filename={activeBook.pdfFilename || `${activeBook.titleZh}.pdf`}
+                        page={currentPage}
+                        zoom={zoom}
+                        paperTint={paperTint}
+                        enableTextLayer
+                        annotationHighlights={pdfAnnotationHighlights}
+                        focusedAnnotationId={focusedAnnotationId}
+                        onAnnotationHighlightClick={handleFocusAnnotation}
+                        onPageChange={handleEmbeddedPdfPageChange}
+                        onTextSelect={handlePdfTextSelection}
+                        captureCanvasRef={pdfCanvasCaptureRef}
+                      />
+                    </Suspense>
+                  </article>
+                ) : (
                 <ScrollCueContainer
                   direction="horizontal"
                   showHorizontalHint
@@ -1507,6 +1788,7 @@ export function StudentTextbooksView({
                   viewportClassName="p-4 sm:p-6"
                 >
                   <article
+                    data-testid="textbook-text-reading-article"
                     className="pdf-page-surface mx-auto min-h-[34rem] max-w-3xl rounded-sm border border-line-soft p-6 sm:p-10"
                     style={{ fontSize: `${Math.round((zoom / 100) * 15)}px` }}
                     onMouseUp={handleCaptureTextSelection}
@@ -1563,7 +1845,7 @@ export function StudentTextbooksView({
                               type="button"
                               size="sm"
                               variant="outline"
-                              disabled={isOcrRunning}
+                              disabled={isOcrRunning || effectiveExamLocked}
                               data-testid="textbook-inline-ocr-btn"
                               onClick={() => void handleRunPageOcr()}
                             >
@@ -1574,6 +1856,29 @@ export function StudentTextbooksView({
                               )}
                               <span>{isOcrRunning ? "正在 OCR 补识..." : "立即 OCR 补识"}</span>
                             </Button>
+                          </div>
+                        ) : docDetail?.document?.id && (isCurrentPageScanned || isBuiltinBookDoc) ? (
+                          <div
+                            data-testid="textbook-scanned-page-readonly-hint"
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/45 px-3.5 py-2.5 text-xs text-ink-soft"
+                          >
+                            <span>
+                              {effectiveExamLocked
+                                ? "当前处于考试锁定模式，已暂停 OCR 识别与 AI 辅助，可直接对照教材原页阅读并手动记便签。"
+                                : "当前为原版扫描教材页，已为你保留原版排版阅读；可直接切换「PDF 原页」查看公式与插图，并随时在下方写本页便签。"}
+                            </span>
+                            {hasEmbeddedPdf ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="h-7 shrink-0 gap-1 px-2 text-xs"
+                                onClick={() => setReaderMode("pdf")}
+                              >
+                                <FileText className="size-3.5 text-ink-you" />
+                                <span>查看 PDF 原页</span>
+                              </Button>
+                            ) : null}
                           </div>
                         ) : null}
                         <p>
@@ -1604,6 +1909,7 @@ export function StudentTextbooksView({
                   </div>
                   </article>
                 </ScrollCueContainer>
+                )}
               </div>
 
               {/* 主画布下方非遮挡可折叠便签编辑卡（支持新建与编辑已有批注，不遮挡 PDF 正文） */}
@@ -1611,6 +1917,7 @@ export function StudentTextbooksView({
                 <div ref={noteComposerRef} data-testid="textbook-inline-note-composer">
                   <Paper
                     stock="index-card"
+                    rules="none"
                     edge="cut"
                     tilt={false}
                     seed={`textbook-note-composer-${activeBook.id}-${currentPage}`}
