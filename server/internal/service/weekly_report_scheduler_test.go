@@ -858,9 +858,9 @@ func TestPGWeeklyReportStore_ListMissingCandidatesWorkflowAndDemoGate(t *testing
 
 	// Create a real non-demo school and a demo school.
 	if _, err := pool.Exec(ctx, `
-		INSERT INTO schools (id, name, code, is_demo)
-		VALUES ('sch_real_wrs', '实测实验中学', 'REALWRS', FALSE),
-		       ('sch_demo_wrs', '演示体验学校', 'DEMOWRS', TRUE)
+		INSERT INTO schools (id, name, name_en, code, is_demo)
+		VALUES ('sch_real_wrs', '实测实验中学', 'Real Test High School', 'REALWRS', FALSE),
+		       ('sch_demo_wrs', '演示体验学校', 'Demo Experience School', 'DEMOWRS', TRUE)
 		ON CONFLICT (id) DO NOTHING
 	`); err != nil {
 		t.Fatalf("insert schools failed: %v", err)
@@ -871,32 +871,38 @@ func TestPGWeeklyReportStore_ListMissingCandidatesWorkflowAndDemoGate(t *testing
 	// 2) p_disabled + s_disabled: real school, disabled workflow (even with announcement alerts enabled) -> MUST be skipped
 	// 3) p_existing + s_existing: real school, enabled workflow, already has report for week -> MUST be skipped
 	// 4) p_demo_sch + s_demo_sch: demo school, enabled workflow -> MUST be skipped
-	// 5) p_demo_usr + s_demo_usr: real school, user.is_demo = TRUE, enabled workflow -> MUST be skipped
+	// 5) usr_parent_01 (in auth.DemoUserIDs) + s_demo_usr: real school, built-in demo user, enabled workflow -> MUST be skipped
 	if _, err := pool.Exec(ctx, `
-		INSERT INTO users (id, school_id, email, password_hash, role, display_name, status, is_demo)
+		INSERT INTO users (id, school_id, email, display_name, display_name_en, role, status)
 		VALUES
-			('usr_p_enabled',  'sch_real_wrs', 'p_enabled@example.com',  'hash', 'parent',  '开启周报家长', 'active', FALSE),
-			('usr_s_enabled',  'sch_real_wrs', 's_enabled@example.com',  'hash', 'student', '开启周报学生', 'active', FALSE),
-			('usr_p_disabled', 'sch_real_wrs', 'p_disabled@example.com', 'hash', 'parent',  '关闭周报家长', 'active', FALSE),
-			('usr_s_disabled', 'sch_real_wrs', 's_disabled@example.com', 'hash', 'student', '关闭周报学生', 'active', FALSE),
-			('usr_p_existing', 'sch_real_wrs', 'p_existing@example.com', 'hash', 'parent',  '已有周报家长', 'active', FALSE),
-			('usr_s_existing', 'sch_real_wrs', 's_existing@example.com', 'hash', 'student', '已有周报学生', 'active', FALSE),
-			('usr_p_demo_sch', 'sch_demo_wrs', 'p_demo_sch@example.com', 'hash', 'parent',  '演示校家长',   'active', FALSE),
-			('usr_s_demo_sch', 'sch_demo_wrs', 's_demo_sch@example.com', 'hash', 'student', '演示校学生',   'active', FALSE),
-			('usr_p_demo_usr', 'sch_real_wrs', 'p_demo_usr@example.com', 'hash', 'parent',  '演示号家长',   'active', TRUE),
-			('usr_s_demo_usr', 'sch_real_wrs', 's_demo_usr@example.com', 'hash', 'student', '演示号学生',   'active', FALSE)
+			('usr_p_enabled',  'sch_real_wrs', 'p_enabled@example.com',  '开启周报家长', 'Enabled Parent',  'parent',  'active'),
+			('usr_s_enabled',  'sch_real_wrs', 's_enabled@example.com',  '开启周报学生', 'Enabled Student', 'student', 'active'),
+			('usr_p_disabled', 'sch_real_wrs', 'p_disabled@example.com', '关闭周报家长', 'Disabled Parent', 'parent',  'active'),
+			('usr_s_disabled', 'sch_real_wrs', 's_disabled@example.com', '关闭周报学生', 'Disabled Student', 'student', 'active'),
+			('usr_p_existing', 'sch_real_wrs', 'p_existing@example.com', '已有周报家长', 'Existing Parent', 'parent',  'active'),
+			('usr_s_existing', 'sch_real_wrs', 's_existing@example.com', '已有周报学生', 'Existing Student', 'student', 'active'),
+			('usr_p_demo_sch', 'sch_demo_wrs', 'p_demo_sch@example.com', '演示校家长',   'Demo School Parent', 'parent',  'active'),
+			('usr_s_demo_sch', 'sch_demo_wrs', 's_demo_sch@example.com', '演示校学生',   'Demo School Student', 'student', 'active'),
+			('usr_s_demo_usr', 'sch_real_wrs', 's_demo_usr@example.com', '演示号学生',   'Demo User Student', 'student', 'active')
 	`); err != nil {
 		t.Fatalf("insert users failed: %v", err)
 	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO users (id, school_id, email, display_name, display_name_en, role, status)
+		VALUES ('usr_parent_01', 'sch_real_wrs', 'p_demo_usr@example.com', '演示号家长', 'Demo User Parent', 'parent', 'active')
+		ON CONFLICT (id) DO UPDATE SET school_id = EXCLUDED.school_id, status = 'active'
+	`); err != nil {
+		t.Fatalf("upsert demo user failed: %v", err)
+	}
 
 	if _, err := pool.Exec(ctx, `
-		INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relation)
+		INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relationship)
 		VALUES
-			('psl_1', 'usr_p_enabled',  'usr_s_enabled',  'parent'),
-			('psl_2', 'usr_p_disabled', 'usr_s_disabled', 'parent'),
-			('psl_3', 'usr_p_existing', 'usr_s_existing', 'parent'),
-			('psl_4', 'usr_p_demo_sch', 'usr_s_demo_sch', 'parent'),
-			('psl_5', 'usr_p_demo_usr', 'usr_s_demo_usr', 'parent')
+			('psl_1', 'usr_p_enabled',  'usr_s_enabled',  'guardian'),
+			('psl_2', 'usr_p_disabled', 'usr_s_disabled', 'guardian'),
+			('psl_3', 'usr_p_existing', 'usr_s_existing', 'guardian'),
+			('psl_4', 'usr_p_demo_sch', 'usr_s_demo_sch', 'guardian'),
+			('psl_5', 'usr_parent_01',  'usr_s_demo_usr', 'guardian')
 	`); err != nil {
 		t.Fatalf("insert parent_student_links failed: %v", err)
 	}
@@ -919,7 +925,7 @@ func TestPGWeeklyReportStore_ListMissingCandidatesWorkflowAndDemoGate(t *testing
 			('agwf_disabled', 'sch_real_wrs', 'usr_p_disabled', 'parent', 'usr_s_disabled', '每周成长简报', 'parent_weekly_growth_brief', '0 19 * * 5', 'Asia/Shanghai', '', FALSE, $1, $1),
 			('agwf_existing', 'sch_real_wrs', 'usr_p_existing', 'parent', 'usr_s_existing', '每周成长简报', 'parent_weekly_growth_brief', '0 19 * * 5', 'Asia/Shanghai', '', TRUE,  $1, $1),
 			('agwf_demo_sch', 'sch_demo_wrs', 'usr_p_demo_sch', 'parent', 'usr_s_demo_sch', '每周成长简报', 'parent_weekly_growth_brief', '0 19 * * 5', 'Asia/Shanghai', '', TRUE,  $1, $1),
-			('agwf_demo_usr', 'sch_real_wrs', 'usr_p_demo_usr', 'parent', 'usr_s_demo_usr', '每周成长简报', 'parent_weekly_growth_brief', '0 19 * * 5', 'Asia/Shanghai', '', TRUE,  $1, $1)
+			('agwf_demo_usr', 'sch_real_wrs', 'usr_parent_01',  'parent', 'usr_s_demo_usr', '每周成长简报', 'parent_weekly_growth_brief', '0 19 * * 5', 'Asia/Shanghai', '', TRUE,  $1, $1)
 	`, nowUTC); err != nil {
 		t.Fatalf("insert agent_workflows failed: %v", err)
 	}

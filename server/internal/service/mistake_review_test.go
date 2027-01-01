@@ -344,8 +344,8 @@ func TestReviewMistake_ConcurrentRowLock_Postgres(t *testing.T) {
 	var obsCount int
 	if err := pool.QueryRow(
 		ctx,
-		`SELECT COUNT(*) FROM student_knowledge_observations WHERE student_user_id = $1 AND idempotency_key = $2`,
-		testStuID, idemKey,
+		`SELECT COUNT(*) FROM bkt_observation_idempotency WHERE student_user_id = $1 AND idempotency_key LIKE $2`,
+		testStuID, idemKey+":%",
 	).Scan(&obsCount); err != nil {
 		t.Fatalf("count bkt observations: %v", err)
 	}

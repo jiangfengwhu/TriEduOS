@@ -113,7 +113,9 @@ func (s *pgWeeklyReportStore) ListMissingWeeklyReportCandidatesAfter(
 	demoUserIDs := weeklyReportDemoUserIDs()
 
 	const baseSelect = `SELECT p.school_id, p.id, p.display_name, COALESCE(p.display_name_en, ''),
-		        COALESCE(p.preferred_locale, 'zh-CN'), COALESCE(p.is_demo, FALSE), psl.student_user_id,
+		        COALESCE(p.preferred_locale, 'zh-CN'),
+		        (COALESCE(sch.is_demo, FALSE) OR (p.id = ANY($4::text[]))),
+		        psl.student_user_id,
 		        COALESCE(aw.cron_expr, ''), COALESCE(aw.timezone, '')
 		 FROM parent_student_links psl
 		 JOIN users p ON p.id = psl.parent_user_id
@@ -135,8 +137,6 @@ func (s *pgWeeklyReportStore) ListMissingWeeklyReportCandidatesAfter(
 		   AND p.school_id = stu.school_id
 		   AND aw.enabled = TRUE
 		   AND COALESCE(sch.is_demo, FALSE) = FALSE
-		   AND COALESCE(p.is_demo, FALSE) = FALSE
-		   AND COALESCE(stu.is_demo, FALSE) = FALSE
 		   AND NOT (p.id = ANY($4::text[]))
 		   AND NOT (stu.id = ANY($4::text[]))
 		   AND NOT EXISTS (
