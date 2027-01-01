@@ -1007,6 +1007,7 @@ type AIGradeSuggestion struct {
 	Feedback                string                    `json:"feedback"`
 	RubricScores            []AIRubricScoreSuggestion `json:"rubricScores,omitempty"`
 	SuggestedWrongQuestionIDs []string                `json:"suggestedWrongQuestionIds,omitempty"`
+	AttachmentWarnings      []string                  `json:"attachmentWarnings,omitempty"`
 	AnalyzedImageCount      int                       `json:"analyzedImageCount,omitempty"`
 	Provider                ProviderID                `json:"provider"`
 	Model                   string                    `json:"model"`
@@ -1577,6 +1578,9 @@ func GenerateSubmissionAIGrade(ctx context.Context, registry *Registry, in Submi
 		},
 		func(out *AIGradeSuggestion, parsed map[string]any) {
 			applyParsedGradeSuggestion(out, parsed, in.Rubric)
+			if len(in.QuestionIDs) > 0 {
+				out.SuggestedWrongQuestionIDs = extractWhitelistedQuestionIDs(parsed["suggestedWrongQuestionIds"], in.QuestionIDs)
+			}
 		},
 	)
 }

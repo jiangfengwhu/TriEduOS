@@ -1212,10 +1212,48 @@ func (s *AIService) GenerateAssignment(ctx context.Context, user *auth.AuthUser,
 }
 
 const (
-	maxSubmissionVisionImageBytes = 4 * 1024 * 1024  // 4 MiB raw image cap (~5.3 MiB base64 data URL)
-	maxSubmissionDocumentBytes    = 10 * 1024 * 1024 // 10 MiB cap for PDF/DOCX submission attachments
-	MaxExamUploadBytes            = 20 * 1024 * 1024
+	maxSubmissionVisionImageBytes   = 4 * 1024 * 1024  // 4 MiB raw image cap (~5.3 MiB base64 data URL)
+	maxSubmissionDocumentBytes      = 10 * 1024 * 1024 // 10 MiB cap for PDF/DOCX submission attachments
+	maxSubmissionDocumentCount      = 5                // Max number of non-image documents parsed per submission
+	maxSubmissionDocumentTotalRunes = 24000            // Cumulative extracted text rune budget across multi-document attachments
+	MaxExamUploadBytes              = 20 * 1024 * 1024
 )
+
+func extractAttachmentBaseName(attachKey, filename string) string {
+	candidate := strings.TrimSpace(filename)
+	if candidate == "" {
+		candidate = strings.TrimSpace(attachKey)
+	}
+	if idx := strings.LastIndexAny(candidate, "/\\"); idx >= 0 && idx+1 < len(candidate) {
+		candidate = candidate[idx+1:]
+	}
+	if candidate == "" {
+		return "attachment"
+	}
+	return candidate
+}
+
+func maskedAttachmentBaseName(pii *PIISanitizer, attachKey, filename string) string {
+	base := extractAttachmentBaseName(attachKey, filename)
+	if pii != nil {
+		return pii.Mask(base)
+	}
+	return base
+}
+
+func formatSkippedAttachmentWarning(pageNum int, maskedName, reasonZh, reasonEn, locale string) string {
+	if locale == "en" {
+		return fmt.Sprintf("Attachment %d (%s): %s", pageNum, maskedName, reasonEn)
+	}
+	return fmt.Sprintf("附件 %d（%s）：%s", pageNum, maskedName, reasonZh)
+}
+
+func formatAttachmentWarningsFeedbackNote(count int, locale string) string {
+	if locale == "en" {
+		return fmt.Sprintf(" (Note: %d attachment(s)/page(s) were not fully included in AI analysis; please review them manually.)", count)
+	}
+	return fmt.Sprintf("（提示：本次提交有 %d 个附件/页面未能完整纳入 AI 分析，请教师结合原件人工复核。）", count)
+}
 
 var (
 	submissionImageAllowedMIMEs = []string{
@@ -1622,8 +1660,13 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 	// - Scanned PDFs return 422 SCANNED_PDF_NEEDS_IMAGE; unreadable/corrupted/unsupported attachments return 422 DOCUMENT_PARSE_FAILED without persisting a 0-score draft.
 	const maxSubmissionVisionPages = 6
 	var (
-		imageDataURLs   []string
-		totalImageCount int
+		imageDataURLs       []string
+		totalImageCount     int
+		parsedDocCount      int
+		totalDocRunes       int
+		docTextBudgetWarned bool
+		skippedAttachments  []string
+		firstMultiAttachErr error
 	)
 
 	// Build ordered list of attachment keys (multi-page attachment_keys_json with fallback to legacy attachment_key).
@@ -1648,6 +1691,15 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 		if s.store == nil {
 			return ai.AIGradeSuggestion{}, apierror.ServiceUnavailable("STORAGE_UNAVAILABLE", "对象存储服务暂不可用，无法读取学生作业附件，请稍后重试。")
 		}
+		recordSkip := func(pageIdx int, attachKey, filename, reasonZh, reasonEn string, fallbackErr error) {
+			if len(attachKeys) > 1 {
+				safeName := maskedAttachmentBaseName(pii, attachKey, filename)
+				skippedAttachments = append(skippedAttachments, formatSkippedAttachmentWarning(pageIdx+1, safeName, reasonZh, reasonEn, locale))
+			}
+			if firstMultiAttachErr == nil && fallbackErr != nil {
+				firstMultiAttachErr = fallbackErr
+			}
+		}
 		totalImageBytes := 0
 		for pageIdx, attachKey := range attachKeys {
 			head, headErr := s.store.Head(ctx, attachKey)
@@ -1656,6 +1708,7 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 					if len(attachKeys) == 1 {
 						return ai.AIGradeSuggestion{}, apierror.NotFound("NOT_FOUND", "未找到学生提交的作业附件，可能已被删除或尚未上传完成；系统未生成 0 分批改建议。")
 					}
+					recordSkip(pageIdx, attachKey, "", "附件文件缺失，已跳过", "file not found, skipped", nil)
 					continue
 				}
 				return ai.AIGradeSuggestion{}, apierror.ServiceUnavailable("STORAGE_UNAVAILABLE", "读取学生作业附件失败，请稍后重试；系统未生成 0 分批改建议。")
@@ -1664,6 +1717,7 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 				if len(attachKeys) == 1 {
 					return ai.AIGradeSuggestion{}, apierror.NotFound("NOT_FOUND", "未找到学生提交的作业附件，可能已被删除或尚未上传完成；系统未生成 0 分批改建议。")
 				}
+				recordSkip(pageIdx, attachKey, "", "附件文件缺失，已跳过", "file not found, skipped", nil)
 				continue
 			}
 
@@ -1671,6 +1725,14 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 			if isLikelyImage {
 				totalImageCount++
 				if len(imageDataURLs) >= maxSubmissionVisionPages {
+					recordSkip(
+						pageIdx,
+						attachKey,
+						head.Filename,
+						fmt.Sprintf("超过单次视觉批改 %d 页上限，已跳过", maxSubmissionVisionPages),
+						fmt.Sprintf("exceeded %d-page vision limit, skipped", maxSubmissionVisionPages),
+						nil,
+					)
 					continue
 				}
 			}
@@ -1688,24 +1750,42 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 					if len(attachKeys) == 1 {
 						return ai.AIGradeSuggestion{}, apierror.NotFound("NOT_FOUND", "未找到学生提交的作业附件，可能已被删除或尚未上传完成；系统未生成 0 分批改建议。")
 					}
+					recordSkip(pageIdx, attachKey, head.Filename, "附件文件缺失，已跳过", "file not found, skipped", nil)
 					continue
 				case errors.Is(getErr, storage.ErrEmptyObject):
+					emptyErr := apierror.New(http.StatusUnprocessableEntity, "DOCUMENT_PARSE_FAILED", "学生作业附件内容为空，无法自动解析，请人工批改或让学生重新上传。")
 					if len(attachKeys) == 1 {
-						return ai.AIGradeSuggestion{}, apierror.New(http.StatusUnprocessableEntity, "DOCUMENT_PARSE_FAILED", "学生作业附件内容为空，无法自动解析，请人工批改或让学生重新上传。")
+						return ai.AIGradeSuggestion{}, emptyErr
 					}
+					recordSkip(pageIdx, attachKey, head.Filename, "文件内容为空，已跳过", "empty file, skipped", emptyErr)
 					continue
 				case errors.Is(getErr, storage.ErrTooLarge):
 					if isLikelyImage {
 						if len(attachKeys) == 1 {
 							return ai.AIGradeSuggestion{}, apierror.BadRequest("IMAGE_TOO_LARGE", "作业照片体积超过 4MB 上限，请让学生压缩图片后重新提交。")
 						}
+						recordSkip(pageIdx, attachKey, head.Filename, "图片体积超过 4MB 上限，已跳过", "image exceeds 4MB limit, skipped", nil)
 						continue
 					}
-					return ai.AIGradeSuggestion{}, apierror.New(http.StatusUnprocessableEntity, "FILE_TOO_LARGE", fmt.Sprintf("作业附件体积超过 %dMB 上限，暂不支持自动解析，请人工批改或上传压缩后的文件。", maxSubmissionDocumentBytes/(1024*1024)))
-				case errors.Is(getErr, storage.ErrUnsupportedMediaType):
+					docTooLargeErr := apierror.New(http.StatusUnprocessableEntity, "FILE_TOO_LARGE", fmt.Sprintf("作业附件体积超过 %dMB 上限，暂不支持自动解析，请人工批改或上传压缩后的文件。", maxSubmissionDocumentBytes/(1024*1024)))
 					if len(attachKeys) == 1 {
-						return ai.AIGradeSuggestion{}, apierror.New(http.StatusUnprocessableEntity, "DOCUMENT_PARSE_FAILED", "作业附件格式不受支持或文件内容与扩展名不符，请人工批改或让学生上传清晰的作业照片或 PDF/DOCX 文档。")
+						return ai.AIGradeSuggestion{}, docTooLargeErr
 					}
+					recordSkip(
+						pageIdx,
+						attachKey,
+						head.Filename,
+						fmt.Sprintf("文档体积超过 %dMB 上限，已跳过", maxSubmissionDocumentBytes/(1024*1024)),
+						fmt.Sprintf("document exceeds %dMB limit, skipped", maxSubmissionDocumentBytes/(1024*1024)),
+						docTooLargeErr,
+					)
+					continue
+				case errors.Is(getErr, storage.ErrUnsupportedMediaType):
+					unsupportedErr := apierror.New(http.StatusUnprocessableEntity, "DOCUMENT_PARSE_FAILED", "作业附件格式不受支持或文件内容与扩展名不符，请人工批改或让学生上传清晰的作业照片或 PDF/DOCX 文档。")
+					if len(attachKeys) == 1 {
+						return ai.AIGradeSuggestion{}, unsupportedErr
+					}
+					recordSkip(pageIdx, attachKey, head.Filename, "文件格式不受支持，已跳过", "unsupported file format, skipped", unsupportedErr)
 					continue
 				default:
 					return ai.AIGradeSuggestion{}, apierror.ServiceUnavailable("STORAGE_UNAVAILABLE", "读取学生作业附件失败，请稍后重试；系统未生成 0 分批改建议。")
@@ -1715,18 +1795,33 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 				if len(attachKeys) == 1 {
 					return ai.AIGradeSuggestion{}, apierror.NotFound("NOT_FOUND", "未找到学生提交的作业附件，可能已被删除或尚未上传完成；系统未生成 0 分批改建议。")
 				}
+				recordSkip(pageIdx, attachKey, head.Filename, "附件文件缺失，已跳过", "file not found, skipped", nil)
 				continue
 			}
+			objFilename := obj.Filename
+			if strings.TrimSpace(objFilename) == "" {
+				objFilename = head.Filename
+			}
 			if len(obj.Body) == 0 {
+				emptyErr := apierror.New(http.StatusUnprocessableEntity, "DOCUMENT_PARSE_FAILED", "学生作业附件内容为空，无法自动解析，请人工批改或让学生重新上传。")
 				if len(attachKeys) == 1 {
-					return ai.AIGradeSuggestion{}, apierror.New(http.StatusUnprocessableEntity, "DOCUMENT_PARSE_FAILED", "学生作业附件内容为空，无法自动解析，请人工批改或让学生重新上传。")
+					return ai.AIGradeSuggestion{}, emptyErr
 				}
+				recordSkip(pageIdx, attachKey, objFilename, "文件内容为空，已跳过", "empty file, skipped", emptyErr)
 				continue
 			}
 			if imgMIME, isImg := detectVisionAttachmentImageMIME(obj.Body, attachKey, obj.ContentType); isImg {
 				if !isLikelyImage {
 					totalImageCount++
 					if len(imageDataURLs) >= maxSubmissionVisionPages {
+						recordSkip(
+							pageIdx,
+							attachKey,
+							objFilename,
+							fmt.Sprintf("超过单次视觉批改 %d 页上限，已跳过", maxSubmissionVisionPages),
+							fmt.Sprintf("exceeded %d-page vision limit, skipped", maxSubmissionVisionPages),
+							nil,
+						)
 						continue
 					}
 				}
@@ -1734,6 +1829,7 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 					if len(attachKeys) == 1 {
 						return ai.AIGradeSuggestion{}, apierror.BadRequest("IMAGE_TOO_LARGE", "作业照片体积超过 4MB 上限，请让学生压缩图片后重新提交。")
 					}
+					recordSkip(pageIdx, attachKey, objFilename, "图片体积超过 4MB 上限，已跳过", "image exceeds 4MB limit, skipped", nil)
 					continue
 				}
 				cleanedImg, cleanMIME, imgErr := ai.SanitizeImageBytes(obj.Body, imgMIME)
@@ -1741,28 +1837,55 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 					if len(attachKeys) == 1 {
 						return ai.AIGradeSuggestion{}, imgErr
 					}
+					recordSkip(pageIdx, attachKey, objFilename, "图片损坏或清洗失败，已跳过", "image corrupted or sanitization failed, skipped", nil)
 					continue
 				}
 				dataURL := fmt.Sprintf("data:%s;base64,%s", cleanMIME, base64.StdEncoding.EncodeToString(cleanedImg))
 				if totalImageBytes+len(dataURL) > ai.MaxChatTotalImageDataURLBytes {
-					if len(imageDataURLs) == 0 {
+					if len(attachKeys) == 1 {
 						return ai.AIGradeSuggestion{}, apierror.BadRequest("IMAGE_TOO_LARGE", "作业照片体积超过视觉模型载荷上限，请压缩图片后重试。")
 					}
-					break
+					recordSkip(pageIdx, attachKey, objFilename, "超出视觉模型总载荷上限，已跳过", "exceeded vision payload limit, skipped", nil)
+					continue
 				}
 				totalImageBytes += len(dataURL)
 				imageDataURLs = append(imageDataURLs, dataURL)
-			} else if pageIdx == 0 {
+			} else {
+				if parsedDocCount >= maxSubmissionDocumentCount {
+					recordSkip(
+						pageIdx,
+						attachKey,
+						objFilename,
+						fmt.Sprintf("超过单次最多解析 %d 份文档上限，已跳过", maxSubmissionDocumentCount),
+						fmt.Sprintf("exceeded %d-document limit, skipped", maxSubmissionDocumentCount),
+						nil,
+					)
+					continue
+				}
 				if len(obj.Body) > maxSubmissionDocumentBytes {
-					return ai.AIGradeSuggestion{}, apierror.New(http.StatusUnprocessableEntity, "FILE_TOO_LARGE", fmt.Sprintf("作业附件体积超过 %dMB 上限，暂不支持自动解析，请人工批改或上传压缩后的文件。", maxSubmissionDocumentBytes/(1024*1024)))
+					docTooLargeErr := apierror.New(http.StatusUnprocessableEntity, "FILE_TOO_LARGE", fmt.Sprintf("作业附件体积超过 %dMB 上限，暂不支持自动解析，请人工批改或上传压缩后的文件。", maxSubmissionDocumentBytes/(1024*1024)))
+					if len(attachKeys) == 1 {
+						return ai.AIGradeSuggestion{}, docTooLargeErr
+					}
+					recordSkip(
+						pageIdx,
+						attachKey,
+						objFilename,
+						fmt.Sprintf("文档体积超过 %dMB 上限，已跳过", maxSubmissionDocumentBytes/(1024*1024)),
+						fmt.Sprintf("document exceeds %dMB limit, skipped", maxSubmissionDocumentBytes/(1024*1024)),
+						docTooLargeErr,
+					)
+					continue
 				}
-				attachName := attachKey
-				if idx := strings.LastIndex(attachKey, "/"); idx >= 0 && idx+1 < len(attachKey) {
-					attachName = attachKey[idx+1:]
-				}
+				attachName := extractAttachmentBaseName(attachKey, objFilename)
 				parsedDoc, parseErr := ParseDocumentBytes(obj.Body, attachName, obj.ContentType)
 				if parseErr != nil {
-					return ai.AIGradeSuggestion{}, apierror.New(http.StatusUnprocessableEntity, "DOCUMENT_PARSE_FAILED", fmt.Sprintf("作业附件解析失败（%s），请人工批改或让学生上传清晰作业照片。", parseErr.Error()))
+					docParseErr := apierror.New(http.StatusUnprocessableEntity, "DOCUMENT_PARSE_FAILED", fmt.Sprintf("作业附件解析失败（%s），请人工批改或让学生上传清晰作业照片。", parseErr.Error()))
+					if len(attachKeys) == 1 {
+						return ai.AIGradeSuggestion{}, docParseErr
+					}
+					recordSkip(pageIdx, attachKey, objFilename, "文档损坏或解析失败，已跳过", "document corrupted or parse failed, skipped", docParseErr)
+					continue
 				}
 				var docSB strings.Builder
 				for _, ch := range parsedDoc.Chunks {
@@ -1780,9 +1903,19 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 						strings.EqualFold(strings.TrimSpace(obj.ContentType), "application/pdf") ||
 						strings.HasSuffix(strings.ToLower(attachName), ".pdf")
 					if isPDF {
-						return ai.AIGradeSuggestion{}, apierror.New(http.StatusUnprocessableEntity, "SCANNED_PDF_NEEDS_IMAGE", "该 PDF 暂无可提取文字层（疑似纯扫描件），暂不支持自动批改，请人工批改或让学生上传清晰作业照片（PNG/JPEG）。")
+						scannedErr := apierror.New(http.StatusUnprocessableEntity, "SCANNED_PDF_NEEDS_IMAGE", "该 PDF 暂无可提取文字层（疑似纯扫描件），暂不支持自动批改，请人工批改或让学生上传清晰作业照片（PNG/JPEG）。")
+						if len(attachKeys) == 1 {
+							return ai.AIGradeSuggestion{}, scannedErr
+						}
+						recordSkip(pageIdx, attachKey, objFilename, "PDF 疑似纯扫描件且无可提取文字，已跳过", "scanned PDF with no extractable text, skipped", scannedErr)
+						continue
 					}
-					return ai.AIGradeSuggestion{}, apierror.New(http.StatusUnprocessableEntity, "DOCUMENT_PARSE_FAILED", "该文档附件未检测到可读文本内容，无法自动批改，请人工批改或让学生重新上传。")
+					emptyDocErr := apierror.New(http.StatusUnprocessableEntity, "DOCUMENT_PARSE_FAILED", "该文档附件未检测到可读文本内容，无法自动批改，请人工批改或让学生重新上传。")
+					if len(attachKeys) == 1 {
+						return ai.AIGradeSuggestion{}, emptyDocErr
+					}
+					recordSkip(pageIdx, attachKey, objFilename, "文档未检测到可读文本，已跳过", "no readable text found in document, skipped", emptyDocErr)
+					continue
 				}
 				if DetectPromptInjection(extractedDocText) {
 					logGuardrailAudit(ctx, user.ID, user.Role, SafetyCategoryInjection, "flagged_submission_attachment_injection", submissionID)
@@ -1790,13 +1923,59 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 				if safety := EvaluateNonChatMinorSafetyInput(ctx, safetyMeta, extractedDocText); safety.Blocked {
 					return ai.AIGradeSuggestion{}, apierror.BadRequest("CONTENT_SAFETY_BLOCKED", safety.SafeResponse)
 				}
-				wrappedDoc := pii.Mask(WrapUntrustedStudentSubmission(extractedDocText, locale))
+
+				remainingRunes := maxSubmissionDocumentTotalRunes - totalDocRunes
+				if remainingRunes <= 0 {
+					if !docTextBudgetWarned {
+						safeName := maskedAttachmentBaseName(pii, attachKey, objFilename)
+						skippedAttachments = append(skippedAttachments, formatSkippedAttachmentWarning(
+							pageIdx+1,
+							safeName,
+							"超出上下文上限，其余文档未完全纳入",
+							"exceeded context limit; remaining documents were not fully included",
+							locale,
+						))
+						docTextBudgetWarned = true
+					}
+					continue
+				}
+				docRunes := []rune(extractedDocText)
+				if len(docRunes) > remainingRunes {
+					extractedDocText = strings.TrimSpace(string(docRunes[:remainingRunes]))
+					totalDocRunes = maxSubmissionDocumentTotalRunes
+					if !docTextBudgetWarned {
+						safeName := maskedAttachmentBaseName(pii, attachKey, objFilename)
+						skippedAttachments = append(skippedAttachments, formatSkippedAttachmentWarning(
+							pageIdx+1,
+							safeName,
+							"超出上下文上限，其余文档未完全纳入",
+							"exceeded context limit; remaining documents were not fully included",
+							locale,
+						))
+						docTextBudgetWarned = true
+					}
+				} else {
+					totalDocRunes += len(docRunes)
+				}
+
+				safeAttachName := maskedAttachmentBaseName(pii, attachKey, objFilename)
+				docHeader := fmt.Sprintf("[附件 %d: %s]", pageIdx+1, safeAttachName)
+				wrappedDoc := docHeader + "\n" + pii.Mask(WrapUntrustedStudentSubmission(extractedDocText, locale))
 				if safeSubmission == "" {
 					safeSubmission = wrappedDoc
 				} else {
 					safeSubmission = safeSubmission + "\n\n" + wrappedDoc
 				}
+				parsedDocCount++
 			}
+		}
+
+		// Multi-attachment fallback: if ALL attachments failed to yield valid content and text body is empty, preserve 422 error without saving a 0-score draft.
+		if safeSubmission == "" && len(imageDataURLs) == 0 {
+			if firstMultiAttachErr != nil {
+				return ai.AIGradeSuggestion{}, firstMultiAttachErr
+			}
+			return ai.AIGradeSuggestion{}, apierror.New(http.StatusUnprocessableEntity, "DOCUMENT_PARSE_FAILED", "所有作业附件均无法解析或读取，无法自动批改，请人工批改或让学生重新上传。")
 		}
 	}
 
@@ -1861,6 +2040,10 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 	}
 	suggestion = pii.RestoreAIGradeSuggestion(suggestion)
 	SanitizeSubmissionGradeOutput(ctx, safetyMeta, &suggestion)
+	if len(skippedAttachments) > 0 {
+		suggestion.AttachmentWarnings = skippedAttachments
+		suggestion.Feedback = strings.TrimSpace(suggestion.Feedback) + formatAttachmentWarningsFeedbackNote(len(skippedAttachments), locale)
+	}
 	if suggestion.SuggestedScore < 0 {
 		suggestion.SuggestedScore = 0
 	}
