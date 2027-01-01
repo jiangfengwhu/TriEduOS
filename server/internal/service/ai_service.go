@@ -322,6 +322,7 @@ func withUserCallMeta(ctx context.Context, user *auth.AuthUser, endpoint string)
 		meta.SchoolID = user.SchoolID
 		meta.UserID = user.ID
 		meta.Role = user.Role
+		meta.IsDemo = user.IsDemo
 	}
 	return ai.WithCallMeta(ctx, meta)
 }
