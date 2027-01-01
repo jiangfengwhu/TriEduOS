@@ -59,10 +59,13 @@ import { useI18nNamespace } from "@/core";
 import { WorkbenchSectionSkeleton } from "@/features/shared/workbench-primitives";
 import {
   masteryBandLabel,
+  type MistakeNavigationFilter,
   type StudentTabId,
   type TutorLaunchContext,
 } from "./shared";
 import type { StudentKnowledgeGraphFocusContext } from "./studentViewAssistantContext";
+
+export type { MistakeNavigationFilter };
 
 export interface StudentKnowledgeGraphViewProps {
   embedded?: boolean;
@@ -70,7 +73,7 @@ export interface StudentKnowledgeGraphViewProps {
   studentId?: string | null;
   studentName?: string | null;
   isExamLocked?: boolean;
-  onNavigateMistakes?: () => void;
+  onNavigateMistakes?: (filter?: MistakeNavigationFilter) => void;
   onLaunchTutor?: (ctx: TutorLaunchContext) => void;
   onNavigateTab?: (tab: StudentTabId) => void;
   onRefreshHub?: () => void;
@@ -496,7 +499,12 @@ export function StudentKnowledgeGraphView({
                           <Progress value={pct} />
                           <div className="ll-num flex items-center justify-between text-xs tabular-nums text-ink-muted">
                             <span>{tn("kg.attemptsLabel", "练习 {count} 次", { count: node.attempts })}</span>
-                            <span>{tn("kg.mistakesLabel", "关联错题 {count} 道", { count: node.mistakeCount ?? 0 })}</span>
+                            <span
+                              data-testid={`kg-node-mistake-count-${node.id}`}
+                              className={(node.mistakeCount ?? 0) > 0 ? "font-medium text-red" : undefined}
+                            >
+                              {tn("kg.mistakesLabel", "关联错题 {count} 道", { count: node.mistakeCount ?? 0 })}
+                            </span>
                           </div>
                         </IndexCardContent>
                       </IndexCard>
@@ -751,7 +759,12 @@ export function StudentKnowledgeGraphView({
                     <div className="flex items-center justify-between text-xs text-ink-muted">
                       <span>{tn("kg.totalAttempts", "累计练习 {count} 次", { count: selectedNode.attempts })}</span>
                       <span>{tn("kg.correctAttempts", "答对 {count} 次", { count: selectedNode.correctCount })}</span>
-                      <span>{tn("kg.mistakesLabel", "关联错题 {count} 道", { count: selectedNode.mistakeCount ?? 0 })}</span>
+                      <span
+                        data-testid="kg-sheet-mistake-count"
+                        className={(selectedNode.mistakeCount ?? 0) > 0 ? "font-medium text-red" : undefined}
+                      >
+                        {tn("kg.mistakesLabel", "关联错题 {count} 道", { count: selectedNode.mistakeCount ?? 0 })}
+                      </span>
                     </div>
                   </IndexCardContent>
                   <IndexCardFooter className="flex flex-wrap gap-2">
@@ -778,13 +791,22 @@ export function StudentKnowledgeGraphView({
                         type="button"
                         size="sm"
                         variant="outline"
+                        data-testid="kg-sheet-go-mistakes-btn"
                         onClick={() => {
-                          onNavigateMistakes();
+                          onNavigateMistakes({
+                            subject: selectedNode.subjectZh,
+                            knowledgePoint: selectedNode.nameZh,
+                            nodeId: selectedNode.id,
+                          });
                           setSelectedNode(null);
                         }}
                       >
                         <BookMarked className="size-4" />
-                        <span>{tn("kg.goMistakesBtn", "去错题本巩固")}</span>
+                        <span>
+                          {(selectedNode.mistakeCount ?? 0) > 0
+                            ? `${tn("kg.goMistakesBtn", "去错题本巩固")} (${selectedNode.mistakeCount})`
+                            : tn("kg.goMistakesBtn", "去错题本巩固")}
+                        </span>
                       </Button>
                     ) : null}
                   </IndexCardFooter>
