@@ -992,6 +992,8 @@ export function StudentWorkbench({
             />
           ) : normalizedTab === "textbooks" ? (
             <StudentTextbooksView
+              userRole={workspace?.currentUser?.role}
+              currentUserId={currentUserId}
               isExamLocked={examLocked}
               studentGradeLevel={hub?.enrolledClasses?.[0]?.gradeLevel ?? null}
               onLaunchTutor={handleLaunchTutor}

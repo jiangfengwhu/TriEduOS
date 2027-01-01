@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useRef, useState, type SyntheticEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type RefObject,
+  type SyntheticEvent,
+} from "react";
 import {
   AlertCircle,
   ChevronDown,
@@ -25,12 +33,18 @@ import {
   buildPrioritizedPdfSearchOrder,
   clampPdfPage,
   clampPdfZoom,
+  computePdfAnnotationHighlightRects,
   computePdfTextHighlightRects,
+  computePdfTextLayerSpans,
   findAllPdfPageMatches,
   formatPdfTotalPagesLabel,
+  type PdfAnnotationHighlightInput,
+  type PdfAnnotationHighlightRect,
   type PdfHighlightRect,
+  type PdfPaperTint,
   type PdfPositionedTextItem,
   type PdfSearchMatchItem,
+  type PdfTextLayerSpan,
 } from "./document-preview-utils";
 
 interface PdfOutlineNode {
@@ -40,11 +54,53 @@ interface PdfOutlineNode {
   level: number;
 }
 
+export interface PdfTextSelectionPayload {
+  text: string;
+  clientRect: {
+    top: number;
+    left: number;
+    width: number;
+    height: number;
+  } | null;
+}
+
+const PDF_ANNOTATION_HIGHLIGHT_CLASS_MAP: Record<
+  PdfAnnotationHighlightRect["color"],
+  string
+> = {
+  yellow: "bg-amber-300/40 border-b border-amber-500/75 dark:bg-amber-400/28 dark:border-amber-400/80",
+  green: "bg-emerald-300/40 border-b border-emerald-500/75 dark:bg-emerald-400/28 dark:border-emerald-400/80",
+  blue: "bg-sky-300/40 border-b border-sky-500/75 dark:bg-sky-400/28 dark:border-sky-400/80",
+  pink: "bg-rose-300/40 border-b border-rose-500/75 dark:bg-rose-400/28 dark:border-rose-400/80",
+};
+
 export interface InAppPdfViewerProps {
   url: string;
   downloadUrl?: string;
   filename?: string;
   initialPage?: number;
+  /** 受控页码（用于嵌入式主画布无重复工具栏模式） */
+  page?: number;
+  /** 受控缩放百分比（50–250，用于嵌入式主画布模式） */
+  zoom?: number;
+  /** 嵌入式模式：隐藏内置重复工具栏与弹窗高度限制 */
+  embedded?: boolean;
+  /** 纸面护眼滤镜档位 */
+  paperTint?: PdfPaperTint;
+  /** 是否在 canvas 上方叠加透明可选中文本层 */
+  enableTextLayer?: boolean;
+  /** 当前页批注高亮摘录 */
+  annotationHighlights?: ReadonlyArray<PdfAnnotationHighlightInput>;
+  /** 当前聚焦批注 ID */
+  focusedAnnotationId?: string | null;
+  /** 点击批注高亮矩形时的回调 */
+  onAnnotationHighlightClick?: (annotationId: string) => void;
+  /** 文本层划词完成回调 */
+  onTextSelect?: (payload: PdfTextSelectionPayload) => void;
+  /** 暴露当前页 canvas 截图（imageDataUrl）捕获句柄供 OCR 使用 */
+  captureCanvasRef?: RefObject<(() => string | null) | null>;
+  /** 文档加载失败通知 */
+  onLoadError?: (message: string) => void;
   compact?: boolean;
   onPageChange?: (page: number, totalPages: number) => void;
   className?: string;
@@ -64,19 +120,42 @@ export default function InAppPdfViewer({
   downloadUrl,
   filename,
   initialPage = 1,
+  page: controlledPage,
+  zoom: controlledZoom,
+  embedded = false,
+  paperTint,
+  enableTextLayer = false,
+  annotationHighlights,
+  focusedAnnotationId = null,
+  onAnnotationHighlightClick,
+  onTextSelect,
+  captureCanvasRef,
+  onLoadError,
   compact = false,
   onPageChange,
   className = "",
 }: InAppPdfViewerProps) {
+  const effectiveInitialPage =
+    typeof controlledPage === "number" && Number.isFinite(controlledPage)
+      ? controlledPage
+      : initialPage;
   const [doc, setDoc] = useState<PdfDocumentProxy | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
 
   const [numPages, setNumPages] = useState<number | null>(null);
-  const [currentPage, setCurrentPage] = useState(() => Math.max(1, Math.floor(initialPage || 1)));
-  const [pageInput, setPageInput] = useState(() => String(Math.max(1, Math.floor(initialPage || 1))));
-  const [zoom, setZoom] = useState(100);
+  const [currentPage, setCurrentPage] = useState(() =>
+    Math.max(1, Math.floor(effectiveInitialPage || 1)),
+  );
+  const [pageInput, setPageInput] = useState(() =>
+    String(Math.max(1, Math.floor(effectiveInitialPage || 1))),
+  );
+  const [zoom, setZoom] = useState(() =>
+    typeof controlledZoom === "number" && Number.isFinite(controlledZoom)
+      ? clampPdfZoom(controlledZoom)
+      : 100,
+  );
   const [rotation, setRotation] = useState(0);
   const [renderingPage, setRenderingPage] = useState(false);
   const [pageRenderError, setPageRenderError] = useState<string | null>(null);
@@ -95,6 +174,10 @@ export default function InAppPdfViewer({
   const [activeMatchIdx, setActiveMatchIdx] = useState(-1);
   const [searchSummaryOpen, setSearchSummaryOpen] = useState(true);
   const [highlightRects, setHighlightRects] = useState<PdfHighlightRect[]>([]);
+  const [textLayerSpans, setTextLayerSpans] = useState<PdfTextLayerSpan[]>([]);
+  const [annotationHighlightRects, setAnnotationHighlightRects] = useState<
+    PdfAnnotationHighlightRect[]
+  >([]);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -102,23 +185,53 @@ export default function InAppPdfViewer({
   const textCacheRef = useRef<Map<number, string>>(new Map());
   const textItemsCacheRef = useRef<Map<number, PdfPositionedTextItem[]>>(new Map());
   const searchSessionRef = useRef(0);
-  const initialPageRef = useRef(initialPage);
-  initialPageRef.current = initialPage;
+  const initialPageRef = useRef(effectiveInitialPage);
+  initialPageRef.current = effectiveInitialPage;
   const numPagesRef = useRef<number | null>(numPages);
   numPagesRef.current = numPages;
   const onPageChangeRef = useRef(onPageChange);
   onPageChangeRef.current = onPageChange;
+  const onLoadErrorRef = useRef(onLoadError);
+  onLoadErrorRef.current = onLoadError;
 
   const resolvedDownloadUrl = downloadUrl || url;
   const resolvedFilename = filename || "document.pdf";
 
-  // Sync initialPage without tearing down the loaded PDFDocumentProxy or text caches
+  // Sync controlled page or initialPage without tearing down the loaded PDFDocumentProxy or text caches
   useEffect(() => {
-    const raw = Math.max(1, Math.floor(initialPage || 1));
+    const raw = Math.max(1, Math.floor(effectiveInitialPage || 1));
     const next = numPagesRef.current !== null ? clampPdfPage(raw, numPagesRef.current) : raw;
     setCurrentPage(next);
     setPageInput(String(next));
-  }, [url, initialPage]);
+  }, [url, effectiveInitialPage]);
+
+  // Sync controlled zoom when provided by host toolbar
+  useEffect(() => {
+    if (typeof controlledZoom === "number" && Number.isFinite(controlledZoom)) {
+      setZoom(clampPdfZoom(controlledZoom));
+    }
+  }, [controlledZoom]);
+
+  // Expose canvas imageDataUrl capture handle for authorized OCR workflows
+  useEffect(() => {
+    if (!captureCanvasRef) return;
+    captureCanvasRef.current = () => {
+      const canvas = canvasRef.current;
+      if (!canvas || canvas.width <= 0 || canvas.height <= 0) return null;
+      try {
+        return canvas.toDataURL("image/jpeg", 0.9);
+      } catch {
+        try {
+          return canvas.toDataURL("image/png");
+        } catch {
+          return null;
+        }
+      }
+    };
+    return () => {
+      captureCanvasRef.current = null;
+    };
+  }, [captureCanvasRef]);
 
   // Load PDF document lazily via pdfjs-dist (decoupled from external initialPage changes)
   useEffect(() => {
@@ -238,6 +351,7 @@ export default function InAppPdfViewer({
         }
         setErrorMsg(message);
         setLoading(false);
+        onLoadErrorRef.current?.(message);
       }
     }
 
@@ -408,6 +522,147 @@ export default function InAppPdfViewer({
       cancelled = true;
     };
   }, [doc, currentPage, zoom, rotation, committedSearchQuery, searchMatches, pageRenderError]);
+
+  // Compute transparent selectable text layer spans & annotation highlight rectangles for current page
+  useEffect(() => {
+    const hasAnnotations = Boolean(annotationHighlights && annotationHighlights.length > 0);
+    if (!doc || pageRenderError || (!enableTextLayer && !hasAnnotations)) {
+      setTextLayerSpans([]);
+      setAnnotationHighlightRects([]);
+      return;
+    }
+
+    let cancelled = false;
+    async function computeInteractiveLayers() {
+      if (!doc) return;
+      try {
+        const safePage = clampPdfPage(currentPage, doc.numPages);
+        const page = await doc.getPage(safePage);
+        if (cancelled) return;
+
+        let items = textItemsCacheRef.current.get(safePage);
+        if (!items) {
+          const content = await page.getTextContent();
+          if (cancelled) return;
+          const extracted: PdfPositionedTextItem[] = [];
+          for (const item of content.items) {
+            if (
+              "str" in item &&
+              typeof item.str === "string" &&
+              "transform" in item &&
+              Array.isArray(item.transform)
+            ) {
+              extracted.push({
+                str: item.str,
+                transform: item.transform as number[],
+                width: typeof item.width === "number" ? item.width : 0,
+                height: typeof item.height === "number" ? item.height : undefined,
+              });
+            }
+          }
+          items = extracted;
+          textItemsCacheRef.current.set(safePage, items);
+        }
+
+        const baseScale = zoom / 100;
+        const viewport = page.getViewport({
+          scale: baseScale * 1.25,
+          rotation,
+        });
+
+        const nextSpans = enableTextLayer
+          ? computePdfTextLayerSpans({
+              items,
+              viewportTransform: viewport.transform,
+              viewportScale: viewport.scale,
+              viewportWidth: viewport.width,
+              viewportHeight: viewport.height,
+            })
+          : [];
+
+        const nextAnnRects = hasAnnotations
+          ? computePdfAnnotationHighlightRects({
+              items,
+              annotations: annotationHighlights!,
+              viewportTransform: viewport.transform,
+              viewportScale: viewport.scale,
+              viewportWidth: viewport.width,
+              viewportHeight: viewport.height,
+            })
+          : [];
+
+        if (!cancelled) {
+          setTextLayerSpans(nextSpans);
+          setAnnotationHighlightRects(nextAnnRects);
+        }
+      } catch {
+        if (!cancelled) {
+          setTextLayerSpans([]);
+          setAnnotationHighlightRects([]);
+        }
+      }
+    }
+
+    void computeInteractiveLayers();
+    return () => {
+      cancelled = true;
+    };
+  }, [doc, currentPage, zoom, rotation, enableTextLayer, annotationHighlights, pageRenderError]);
+
+  const handleTextLayerSelectionCapture = useCallback(() => {
+    if (!onTextSelect || typeof window === "undefined") return;
+    const selection = window.getSelection?.();
+    const selectedText = selection?.toString().trim() ?? "";
+    if (!selectedText) {
+      onTextSelect({ text: "", clientRect: null });
+      return;
+    }
+    let clientRect: PdfTextSelectionPayload["clientRect"] = null;
+    try {
+      const range =
+        selection && typeof selection.rangeCount === "number" && selection.rangeCount > 0
+          ? selection.getRangeAt(0)
+          : null;
+      if (range && typeof range.getBoundingClientRect === "function") {
+        const rect = range.getBoundingClientRect();
+        if (rect.width > 0 || rect.height > 0) {
+          clientRect = {
+            top: rect.top,
+            left: rect.left,
+            width: rect.width,
+            height: rect.height,
+          };
+        }
+      }
+    } catch {
+      clientRect = null;
+    }
+    onTextSelect({ text: selectedText, clientRect });
+  }, [onTextSelect]);
+
+  const handleTextLayerClick = useCallback(
+    (e: ReactMouseEvent<HTMLDivElement>) => {
+      if (!onAnnotationHighlightClick || annotationHighlightRects.length === 0) return;
+      if (typeof window !== "undefined") {
+        const sel = window.getSelection?.()?.toString().trim() ?? "";
+        if (sel) return;
+      }
+      const rect = e.currentTarget.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      const hit = annotationHighlightRects.find(
+        (item) =>
+          x >= item.left &&
+          x <= item.left + item.width &&
+          y >= item.top &&
+          y <= item.top + item.height,
+      );
+      if (hit) {
+        onAnnotationHighlightClick(hit.annotationId);
+      }
+    },
+    [annotationHighlightRects, onAnnotationHighlightClick],
+  );
 
   const goToPage = useCallback(
     (nextPage: number) => {
@@ -600,7 +855,8 @@ export default function InAppPdfViewer({
       data-testid="in-app-pdf-viewer"
       className={`flex min-h-0 flex-col gap-2.5 ${className}`}
     >
-      {/* 顶栏阅读工具条（位于宽工作区/主画布内） */}
+      {/* 顶栏阅读工具条（位于宽工作区/主画布内；embedded 模式下交由宿主工具栏统一控制） */}
+      {!embedded ? (
       <div
         data-testid="in-app-pdf-toolbar"
         className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-soft px-3 py-2"
@@ -821,9 +1077,10 @@ export default function InAppPdfViewer({
           </Button>
         </div>
       </div>
+      ) : null}
 
       {/* 宽工作区工具栏下方可收起全文检索命中摘要条 */}
-      {!compact && searchMatches.length > 0 ? (
+      {!embedded && !compact && searchMatches.length > 0 ? (
         <div
           data-testid="in-app-pdf-search-summary-bar"
           className="flex items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-soft px-3 py-1.5"
@@ -950,8 +1207,12 @@ export default function InAppPdfViewer({
 
         <div
           ref={stageRef}
-          className={`relative flex min-w-0 flex-1 items-start justify-center overflow-auto rounded-sm border border-line-soft bg-paper-shade/45 p-4 ${
-            compact ? "max-h-[520px] min-h-[300px]" : "max-h-[68vh] min-h-[400px]"
+          className={`relative flex min-w-0 flex-1 items-start justify-center overflow-auto ${
+            embedded
+              ? "min-h-[34rem] p-2 sm:p-4"
+              : `rounded-sm border border-line-soft bg-paper-shade/45 p-4 ${
+                  compact ? "max-h-[520px] min-h-[300px]" : "max-h-[68vh] min-h-[400px]"
+                }`
           }`}
         >
           {loading ? (
@@ -998,13 +1259,41 @@ export default function InAppPdfViewer({
               <canvas
                 ref={canvasRef}
                 data-testid="in-app-pdf-canvas"
+                data-paper-tint={paperTint}
                 className="pdf-page-surface block rounded-sm border border-line-soft shadow-sm"
               />
+              {!renderingPage && !pageRenderError && annotationHighlightRects.length > 0 ? (
+                <div
+                  aria-hidden="true"
+                  data-testid="in-app-pdf-annotation-highlight-layer"
+                  className="pointer-events-none absolute inset-0 z-[1] overflow-hidden rounded-sm"
+                >
+                  {annotationHighlightRects.map((rect) => {
+                    const isFocused = focusedAnnotationId === rect.annotationId;
+                    return (
+                      <span
+                        key={rect.key}
+                        data-testid={`in-app-pdf-annotation-highlight-${rect.annotationId}`}
+                        data-highlight-color={rect.color}
+                        className={`absolute rounded-[2px] transition-shadow ${
+                          PDF_ANNOTATION_HIGHLIGHT_CLASS_MAP[rect.color]
+                        } ${isFocused ? "ring-2 ring-marker ring-offset-1" : ""}`}
+                        style={{
+                          left: `${rect.left}px`,
+                          top: `${rect.top}px`,
+                          width: `${rect.width}px`,
+                          height: `${rect.height}px`,
+                        }}
+                      />
+                    );
+                  })}
+                </div>
+              ) : null}
               {!renderingPage && !pageRenderError && highlightRects.length > 0 ? (
                 <div
                   aria-hidden="true"
                   data-testid="in-app-pdf-highlight-layer"
-                  className="pointer-events-none absolute inset-0 overflow-hidden rounded-sm"
+                  className="pointer-events-none absolute inset-0 z-[1] overflow-hidden rounded-sm"
                 >
                   {highlightRects.map((rect) => {
                     const isActiveRect = rect.matchIndexInPage === activeMatchIndexInCurrentPage;
@@ -1028,6 +1317,32 @@ export default function InAppPdfViewer({
                       />
                     );
                   })}
+                </div>
+              ) : null}
+              {!renderingPage && !pageRenderError && enableTextLayer && textLayerSpans.length > 0 ? (
+                <div
+                  data-testid="in-app-pdf-text-layer"
+                  onMouseUp={handleTextLayerSelectionCapture}
+                  onTouchEnd={handleTextLayerSelectionCapture}
+                  onClick={handleTextLayerClick}
+                  className="in-app-pdf-text-layer absolute inset-0 z-[2] overflow-hidden rounded-sm"
+                >
+                  {textLayerSpans.map((span) => (
+                    <span
+                      key={span.key}
+                      style={{
+                        position: "absolute",
+                        left: `${span.left}px`,
+                        top: `${span.top}px`,
+                        minWidth: `${span.width}px`,
+                        height: `${span.height}px`,
+                        fontSize: `${span.fontSize}px`,
+                        transform: span.angleDeg ? `rotate(${span.angleDeg}deg)` : undefined,
+                      }}
+                    >
+                      {span.str}
+                    </span>
+                  ))}
                 </div>
               ) : null}
               {renderingPage ? (

@@ -5,9 +5,50 @@ import type {
   TextbookAnnotationItem,
   TextbookChapterNode,
   TextbookSummary,
+  UserRole,
 } from "@shared/types";
 import type { AssistantContextPatch } from "@/features/agent/GlobalAssistantContext";
 import type { LightweightDocumentDetailResponse } from "@/lib/textbook-chunks-api";
+
+export type TextbookReaderViewMode = "pdf" | "text";
+
+const BUILTIN_TEXTBOOK_KEY_RE = /^builtin-textbooks\/[a-zA-Z0-9._-]+\.pdf$/i;
+
+/**
+ * 与后端 storage.IsBuiltinTextbookKey 对齐：识别系统内置教材 PDF 对象键。
+ * 内置教材受后端防篡改保护（POST /documents/:id/ocr-page 始终返回 403），前端不得暴露 OCR 补识入口。
+ */
+export function isBuiltinTextbookR2Key(r2Key?: string | null): boolean {
+  const trimmed = (r2Key ?? "").trim();
+  if (!trimmed) return false;
+  return BUILTIN_TEXTBOOK_KEY_RE.test(trimmed) || trimmed.startsWith("builtin-textbooks/");
+}
+
+/**
+ * 根据是否存在实体 PDF 决定默认阅读视图模式：
+ * 含 PDF 默认进入「PDF 原页」，无 PDF 自动停留在「文本精读」。
+ */
+export function resolveDefaultTextbookReaderMode(hasPdf: boolean): TextbookReaderViewMode {
+  return hasPdf ? "pdf" : "text";
+}
+
+/**
+ * 解析当前教材站内原版 PDF 流地址。
+ */
+export function resolveTextbookPdfUrl(
+  book: Pick<TextbookSummary, "id" | "hasPdf"> | null,
+  docDetail: LightweightDocumentDetailResponse | null,
+): string | null {
+  if (!book) return null;
+  const directUrl = docDetail?.pdfUrl?.trim() || docDetail?.document?.pdfUrl?.trim();
+  if (directUrl) return directUrl;
+  const hasDocOrPdf = shouldOpenTextbookPdfReader(
+    book.hasPdf,
+    docDetail?.document?.id ? true : undefined,
+  );
+  if (!hasDocOrPdf) return null;
+  return `/api/textbooks/${encodeURIComponent(book.id)}/pdf`;
+}
 
 export interface HighlightedTextSegment {
   text: string;
@@ -112,17 +153,44 @@ export function buildHighlightedTextSegments(
 
 /**
  * 判断当前教材页是否支持触发单页 OCR 补识：
- * 需已关联解析文档 ID，且当前页位于 scannedPages 或正文分块缺失（且未处于分块加载态）。
+ * 1. 考试锁定态一律禁止；
+ * 2. 内置教材（builtin-textbooks/*）受后端防篡改保护，一律禁止向前端暴露必败按钮；
+ * 3. 仅教师/管理员，或个人上传文档的拥有者（uploaderUserId === currentUserId）允许触发；
+ * 4. 需已关联解析文档 ID，且当前页位于 scannedPages 或正文分块缺失（且未处于分块加载态）。
  */
 export function canTriggerTextbookPageOcr(params: {
   docDetail: LightweightDocumentDetailResponse | null;
   currentPage: number;
   activeChunk: DocumentChunkItem | null;
   chunkLoadingPage: number | null;
+  userRole?: UserRole | null;
+  currentUserId?: string | null;
+  isExamLocked?: boolean;
 }): boolean {
-  const { docDetail, currentPage, activeChunk, chunkLoadingPage } = params;
+  const {
+    docDetail,
+    currentPage,
+    activeChunk,
+    chunkLoadingPage,
+    userRole,
+    currentUserId,
+    isExamLocked = false,
+  } = params;
+  if (isExamLocked) return false;
   const doc = docDetail?.document;
   if (!doc?.id) return false;
+  if (isBuiltinTextbookR2Key(doc.r2Key)) return false;
+
+  const isAdmin = userRole === "admin";
+  const isOwner = Boolean(
+    currentUserId && doc.uploaderUserId && doc.uploaderUserId === currentUserId,
+  );
+  const isAuthorizedTeacher =
+    userRole === "teacher" && (!currentUserId || !doc.uploaderUserId || isOwner);
+  if (!isAdmin && !isAuthorizedTeacher && !isOwner) {
+    return false;
+  }
+
   const isScannedPage = Array.isArray(doc.scannedPages) && doc.scannedPages.includes(currentPage);
   if (isScannedPage) return true;
   if (chunkLoadingPage === currentPage) return false;
