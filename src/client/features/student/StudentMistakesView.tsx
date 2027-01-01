@@ -39,6 +39,7 @@ import type {
   MistakeMasteryStatus,
   MistakeNotebookItem,
   MistakePreviousFsrsSnapshot,
+  MistakeReviewDayCount,
   MistakeReviewStats,
 } from "@shared/types";
 import { useI18n } from "@/i18n/context";
@@ -78,6 +79,10 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  BarChart,
+  type ChartConfig,
+} from "@/components/ui/chart";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { FlipCard, FlipCardBack, FlipCardFront, FlipCardTrigger } from "@/components/ui/flip-card";
@@ -167,6 +172,63 @@ const LATEX_MATH_PATTERN = /(?:\$\$[\s\S]+?\$\$|\$[^$\n]+\$|\\\([\s\S]+?\\\)|\\\
 export function hasMathFormula(text?: string | null): boolean {
   if (!text) return false;
   return LATEX_MATH_PATTERN.test(text);
+}
+
+const WEEKDAY_LABELS_ZH = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
+
+const REVIEW_TREND_CHART_CONFIG: ChartConfig = {
+  count: {
+    label: "复习题数",
+    color: "var(--ll-green, #2b5941)",
+  },
+};
+
+export type ReviewLast7DayPoint = {
+  date: string;
+  dayLabel: string;
+  count: number;
+};
+
+function formatIsoDateToWeekdayZh(dateStr: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
+  if (!match) return dateStr;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (Number.isNaN(dt.getTime())) return dateStr;
+  return WEEKDAY_LABELS_ZH[dt.getUTCDay()] ?? dateStr;
+}
+
+export function buildReviewLast7DaysChartData(
+  last7Days: MistakeReviewDayCount[] | undefined | null,
+  reviewedToday: number,
+  now: Date = new Date(),
+): ReviewLast7DayPoint[] {
+  const safeReviewedToday = Math.max(0, reviewedToday);
+  if (Array.isArray(last7Days) && last7Days.length > 0) {
+    const slice = last7Days.slice(-7);
+    return slice.map((entry, idx) => ({
+      date: entry.date,
+      dayLabel: formatIsoDateToWeekdayZh(entry.date),
+      count: idx === slice.length - 1 ? safeReviewedToday : Math.max(0, entry.count ?? 0),
+    }));
+  }
+
+  const points: ReviewLast7DayPoint[] = [];
+  for (let offset = 6; offset >= 0; offset -= 1) {
+    const dt = new Date(now.getTime() - offset * 24 * 60 * 60 * 1000);
+    const yyyy = dt.getFullYear();
+    const mm = String(dt.getMonth() + 1).padStart(2, "0");
+    const dd = String(dt.getDate()).padStart(2, "0");
+    const iso = `${yyyy}-${mm}-${dd}`;
+    points.push({
+      date: iso,
+      dayLabel: WEEKDAY_LABELS_ZH[dt.getDay()] ?? iso,
+      count: offset === 0 ? safeReviewedToday : 0,
+    });
+  }
+  return points;
 }
 
 interface QuickPasteStemBarProps {
@@ -1324,9 +1386,14 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
                             </div>
 
                             {pState.showHintIds[q.id] && q.hint && !graded ? (
-                              <p className="rounded-sm border border-dashed border-line bg-paper-shade/40 px-2 py-1 text-xs text-ink-muted">
-                                提示：{q.hint}
-                              </p>
+                              <div className="flex flex-wrap items-baseline gap-1 rounded-sm border border-dashed border-line bg-paper-shade/40 px-2 py-1 text-xs text-ink-muted">
+                                <span className="shrink-0">提示：</span>
+                                <RichMarkdownMath
+                                  content={q.hint}
+                                  inline
+                                  className="min-w-0 flex-1 text-ink-muted"
+                                />
+                              </div>
                             ) : null}
 
                             {isObjective && options.length > 0 ? (
@@ -1349,7 +1416,11 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
                                       }
                                       onClick={() => onUpdatePracticeAnswer(item.id, q.id, opt)}
                                     >
-                                      {opt}
+                                      <RichMarkdownMath
+                                        content={opt}
+                                        inline
+                                        className="text-left text-current"
+                                      />
                                     </Button>
                                   );
                                 })}
@@ -2902,6 +2973,17 @@ export function StudentMistakesView({
   const reviewedToday = computeReviewedTodayCount(stats?.reviewedToday, reviewedInSession);
   const reviewTotalTarget = Math.max(1, reviewedToday + dueQueue.length);
   const reviewPercent = Math.min(100, Math.round((reviewedToday / reviewTotalTarget) * 100));
+  const reviewStreakDays = Math.max(0, stats?.streakDays ?? 0);
+  const last7DaysChartData = useMemo(
+    () => buildReviewLast7DaysChartData(stats?.last7Days, reviewedToday),
+    [stats?.last7Days, reviewedToday],
+  );
+  const handleToggleFlipCardClick = useCallback(() => {
+    if (typeof window !== "undefined" && window.getSelection()?.toString()) {
+      return;
+    }
+    setFlipped((prev) => !prev);
+  }, []);
 
   const mistakesAssistantContext = useMemo(() => {
     const openPracticeEntry = Object.entries(practiceMap).find(([, st]) => st?.open);
@@ -3726,50 +3808,91 @@ export function StudentMistakesView({
 
           {/* =================== 沉浸翻转复习流 =================== */}
           <TabsContent value="review" className="mt-5 space-y-5">
-            {/* 今日复习进度与正字计数 */}
-            <Paper stock="slip" seed="review-progress-bar" className="space-y-3 p-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-3">
-                  <BookMarked className="size-4 text-marker" />
-                  <span className="font-hand text-base font-bold text-ink">
-                    今日复习进度：已完成 {reviewedToday} 题，剩余 {dueQueue.length} 题
-                  </span>
-                  <Tally
-                    count={reviewedToday}
-                    size="sm"
-                    tone="blue"
-                    seed="review-today-tally"
-                    data-testid="review-today-tally"
-                    className={reviewedToday === 0 ? "sr-only" : undefined}
-                  />
-                  {reviewedToday === 0 ? (
-                    <span
-                      data-testid="review-today-tally-zero"
-                      className="inline-flex items-center gap-1.5 text-xs text-ink-muted"
-                    >
-                      <span
-                        aria-hidden="true"
-                        className="inline-flex size-5 items-center justify-center rounded border border-dashed border-ink-muted/50 bg-paper-shade/40 font-mono text-xs tabular-nums"
-                      >
-                        0
-                      </span>
-                      <span>今日 0 笔 · 翻转首张卡片点亮</span>
+            {/* 今日复习进度与近 7 天复习趋势 */}
+            <Paper
+              stock="slip"
+              rules="none"
+              seed="review-progress-bar"
+              className="grid grid-cols-1 gap-4 p-4 lg:grid-cols-12 lg:items-center lg:gap-6"
+            >
+              <div className="space-y-3 lg:col-span-7">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <BookMarked className="size-4 text-marker" />
+                    <span className="font-hand text-base font-bold text-ink">
+                      今日复习进度：已完成 {reviewedToday} 题，剩余 {dueQueue.length} 题
                     </span>
+                    <Tally
+                      count={reviewedToday}
+                      size="sm"
+                      tone="blue"
+                      seed="review-today-tally"
+                      data-testid="review-today-tally"
+                      className={reviewedToday === 0 ? "sr-only" : undefined}
+                    />
+                    {reviewedToday === 0 ? (
+                      <span
+                        data-testid="review-today-tally-zero"
+                        className="inline-flex items-center gap-1.5 text-xs text-ink-muted"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="inline-flex size-5 items-center justify-center rounded border border-dashed border-ink-muted/50 bg-paper-shade/40 font-mono text-xs tabular-nums"
+                        >
+                          0
+                        </span>
+                        <span>今日 0 笔 · 翻转首张卡片点亮</span>
+                      </span>
+                    ) : null}
+                  </div>
+                  {lastUndo ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void handleUndoReview(lastUndo)}
+                    >
+                      <Undo2 className="size-3.5" />
+                      <span>撤销上次评分 (Ctrl+Z)</span>
+                    </Button>
                   ) : null}
                 </div>
-                {lastUndo ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => void handleUndoReview(lastUndo)}
-                  >
-                    <Undo2 className="size-3.5" />
-                    <span>撤销上次评分 (Ctrl+Z)</span>
-                  </Button>
-                ) : null}
+                <Progress value={reviewPercent} />
               </div>
-              <Progress value={reviewPercent} />
+
+              <div className="flex flex-col justify-between gap-1.5 border-t border-line-soft pt-3 lg:col-span-5 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-ink-soft">近 7 天复习趋势</span>
+                  <Badge
+                    variant="outline"
+                    data-testid="review-streak-badge"
+                    className={
+                      reviewStreakDays > 0
+                        ? "border-green/40 bg-green/10 px-2 py-0.5 text-xs font-semibold text-green"
+                        : "border-line-soft bg-paper-shade/40 px-2 py-0.5 text-xs text-ink-muted"
+                    }
+                  >
+                    连续 {reviewStreakDays} 天
+                  </Badge>
+                </div>
+                <div data-testid="review-7day-trend-chart" className="w-full">
+                  <BarChart
+                    config={REVIEW_TREND_CHART_CONFIG}
+                    data={last7DaysChartData}
+                    xKey="dayLabel"
+                    series={["count"]}
+                    showGrid={false}
+                    showYAxis={false}
+                    showXAxis
+                    showValues
+                    integerAxis
+                    tooltip
+                    valueFormatter={(v) => `${v} 题`}
+                    label="近 7 天每日复习量柱状趋势图"
+                    className="aspect-auto h-20 w-full"
+                  />
+                </div>
+              </div>
             </Paper>
 
             {activeReviewCard ? (
@@ -3779,15 +3902,15 @@ export function StudentMistakesView({
                   onFlippedChange={setFlipped}
                   trigger={false}
                   label="翻转查看错题解析与反思"
-                  className="h-80 w-full max-w-2xl sm:h-96"
+                  className="h-auto min-h-80 max-h-[min(34rem,70vh)] w-full max-w-2xl sm:min-h-96"
                 >
                   <FlipCardFront
                     rules="none"
                     seed={`flip-front-${activeReviewCard.id}`}
-                    onClick={() => setFlipped((prev) => !prev)}
+                    onClick={handleToggleFlipCardClick}
                     className="cursor-pointer items-start justify-between p-6 text-left font-sans text-base"
                   >
-                    <div className="flex w-full items-center justify-between gap-2">
+                    <div className="flex w-full shrink-0 items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <Badge variant="outline">{activeReviewCard.subject}</Badge>
                         <Badge variant="secondary">{activeReviewCard.knowledgePoint}</Badge>
@@ -3841,7 +3964,7 @@ export function StudentMistakesView({
                       ) : null}
                     </div>
 
-                    <div className="flex w-full items-center justify-between text-xs text-ink-muted">
+                    <div className="flex w-full shrink-0 items-center justify-between text-xs text-ink-muted">
                       <span>先在脑中回想解题第一步，点击卡片或按 Space 翻开背面</span>
                       <span>第 {reviewedInSession + 1} 张</span>
                     </div>
@@ -3850,10 +3973,10 @@ export function StudentMistakesView({
                   <FlipCardBack
                     rules="none"
                     seed={`flip-back-${activeReviewCard.id}`}
-                    onClick={() => setFlipped((prev) => !prev)}
+                    onClick={handleToggleFlipCardClick}
                     className="cursor-pointer items-start justify-between p-6 text-left font-sans text-base"
                   >
-                    <div className="flex w-full items-center justify-between gap-2">
+                    <div className="flex w-full shrink-0 items-center justify-between gap-2">
                       <span className="font-hand text-base font-bold text-ink-you">
                         标准解析与个人反思
                       </span>
@@ -3922,7 +4045,7 @@ export function StudentMistakesView({
                       ) : null}
                     </div>
 
-                    <div className="text-xs text-ink-muted">
+                    <div className="shrink-0 text-xs text-ink-muted">
                       按数字键 1-4 或点击下方 4 档印章按钮记录掌握情况（Space 翻面 · Ctrl+Z 撤销）
                     </div>
                   </FlipCardBack>
