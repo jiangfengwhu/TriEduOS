@@ -16,6 +16,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/mail"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
@@ -958,3 +959,327 @@ func TestPGWeeklyReportStore_ListMissingCandidatesWorkflowAndDemoGate(t *testing
 		t.Fatalf("expected CronExpr='0 19 * * 0' Timezone='Asia/Tokyo', got cron=%q tz=%q", c.CronExpr, c.Timezone)
 	}
 }
+
+type stubWeeklyMailer struct {
+	mu         sync.Mutex
+	configured bool
+	provider   string
+	sendFn     func(ctx context.Context, msg mail.Message) error
+	sent       []mail.Message
+}
+
+func (m *stubWeeklyMailer) Provider() string {
+	if m.provider != "" {
+		return m.provider
+	}
+	return "resend"
+}
+
+func (m *stubWeeklyMailer) IsConfigured() bool {
+	return m.configured
+}
+
+func (m *stubWeeklyMailer) Send(ctx context.Context, msg mail.Message) error {
+	if m.sendFn != nil {
+		if err := m.sendFn(ctx, msg); err != nil {
+			return err
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sent = append(m.sent, msg)
+	return nil
+}
+
+func (m *stubWeeklyMailer) sentCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.sent)
+}
+
+func (m *stubWeeklyMailer) sentMessages() []mail.Message {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]mail.Message, len(m.sent))
+	copy(out, m.sent)
+	return out
+}
+
+type idempotentFakeWeeklyReportStore struct {
+	*cursorFakeWeeklyReportStore
+	claimMu    sync.Mutex
+	claimedIDs map[string]bool
+}
+
+func newIdempotentFakeWeeklyReportStore(candidates []WeeklyReportCandidate) *idempotentFakeWeeklyReportStore {
+	return &idempotentFakeWeeklyReportStore{
+		cursorFakeWeeklyReportStore: newCursorFakeWeeklyReportStore(candidates),
+		claimedIDs:                  make(map[string]bool),
+	}
+}
+
+func (s *idempotentFakeWeeklyReportStore) ClaimWeeklyReportEmailDelivery(_ context.Context, reportID string) (bool, error) {
+	s.claimMu.Lock()
+	defer s.claimMu.Unlock()
+	if s.claimedIDs[reportID] {
+		return false, nil
+	}
+	s.claimedIDs[reportID] = true
+	return true, nil
+}
+
+func (s *idempotentFakeWeeklyReportStore) ReleaseWeeklyReportEmailDelivery(_ context.Context, reportID string) error {
+	s.claimMu.Lock()
+	defer s.claimMu.Unlock()
+	delete(s.claimedIDs, reportID)
+	return nil
+}
+
+func TestWeeklyReportScheduler_EmailSummaryDeliveryAndIdempotency(t *testing.T) {
+	candidates := []WeeklyReportCandidate{
+		{
+			SchoolID:                 "sch_mail",
+			SchoolName:               "星火实验中学",
+			ParentUserID:             "p_zh",
+			ParentEmail:              "parent.zh@school.edu",
+			ParentName:               "李家长",
+			PreferredLocale:          "zh-CN",
+			StudentUserID:            "s_zh",
+			StudentName:              "李明",
+			CronExpr:                 defaultWeeklyReportCronExpr,
+			Timezone:                 defaultWeeklyReportTimezone,
+			EnableWeeklyEmailSummary: true,
+			WeeklyEmailFrequency:     "weekly",
+		},
+		{
+			SchoolID:                 "sch_mail",
+			SchoolName:               "星火实验中学",
+			SchoolNameEn:             "Starlight School",
+			ParentUserID:             "p_en",
+			ParentEmail:              "parent.en@school.edu",
+			ParentName:               "王家长",
+			ParentNameEn:             "Alex Wang",
+			PreferredLocale:          "en",
+			StudentUserID:            "s_en",
+			StudentName:              "王小乐",
+			StudentNameEn:            "Leo Wang",
+			CronExpr:                 defaultWeeklyReportCronExpr,
+			Timezone:                 defaultWeeklyReportTimezone,
+			EnableWeeklyEmailSummary: true,
+			WeeklyEmailFrequency:     "weekly",
+		},
+		{
+			SchoolID:                 "sch_mail",
+			ParentUserID:             "p_unsub",
+			ParentEmail:              "unsub@school.edu",
+			ParentName:               "未订阅家长",
+			PreferredLocale:          "zh-CN",
+			StudentUserID:            "s_unsub",
+			StudentName:              "孩子A",
+			CronExpr:                 defaultWeeklyReportCronExpr,
+			Timezone:                 defaultWeeklyReportTimezone,
+			EnableWeeklyEmailSummary: false,
+			WeeklyEmailFrequency:     "off",
+		},
+		{
+			SchoolID:                 "sch_mail",
+			ParentUserID:             "p_demo",
+			ParentEmail:              "demo@school.edu",
+			ParentName:               "演示家长",
+			PreferredLocale:          "zh-CN",
+			IsDemo:                   true,
+			StudentUserID:            "s_demo",
+			StudentName:              "孩子B",
+			CronExpr:                 defaultWeeklyReportCronExpr,
+			Timezone:                 defaultWeeklyReportTimezone,
+			EnableWeeklyEmailSummary: true,
+			WeeklyEmailFrequency:     "weekly",
+		},
+		{
+			SchoolID:                 "sch_mail",
+			ParentUserID:             "p_no_email",
+			ParentEmail:              "invalid-email",
+			ParentName:               "无邮箱家长",
+			PreferredLocale:          "zh-CN",
+			StudentUserID:            "s_no_email",
+			StudentName:              "孩子C",
+			CronExpr:                 defaultWeeklyReportCronExpr,
+			Timezone:                 defaultWeeklyReportTimezone,
+			EnableWeeklyEmailSummary: true,
+			WeeklyEmailFrequency:     "weekly",
+		},
+	}
+
+	store := newIdempotentFakeWeeklyReportStore(candidates)
+	mailer := &stubWeeklyMailer{configured: true}
+	gen := &funcWeeklyReportGenerator{
+		fn: func(_ context.Context, parent *auth.AuthUser, studentID string, in GenerateWeeklyReportInput) (repository.ParentWeeklyReportItem, error) {
+			return repository.ParentWeeklyReportItem{
+				ID:            "pwr_" + parent.ID + "_" + studentID,
+				StudentUserID: studentID,
+				ParentUserID:  parent.ID,
+				WeekStart:     in.WeekStart,
+				WeekEnd:       in.WeekEnd,
+				Summary:       "Weekly progress summary",
+				Highlights:    []string{"On-time attendance"},
+				WeakPoints:    []string{"Pending math worksheet"},
+				ParentTips:    []string{"Review mistakes together"},
+			}, nil
+		},
+	}
+
+	svc := NewWeeklyReportSchedulerService(nil, nil)
+	svc.store = store
+	svc.generator = gen
+	svc.SetMailer(mailer)
+	svc.SetAppBaseURL("https://portal.school.edu")
+
+	fridayNightUTC := time.Date(2026, 12, 25, 13, 0, 0, 0, time.UTC) // Friday 21:00 CST (past 19:00 + 30m grace)
+	res1, err := svc.RunOnce(context.Background(), fridayNightUTC)
+	if err != nil {
+		t.Fatalf("first RunOnce failed: %v", err)
+	}
+	if res1.Generated != 5 || res1.EmailSent != 2 || res1.EmailFailed != 0 {
+		t.Fatalf("unexpected first run summary: %+v", res1)
+	}
+	if mailer.sentCount() != 2 {
+		t.Fatalf("expected 2 emails sent, got %d", mailer.sentCount())
+	}
+
+	msgs := mailer.sentMessages()
+	var sawZh, sawEn bool
+	for _, m := range msgs {
+		if m.To == "parent.zh@school.edu" {
+			sawZh = strings.Contains(m.Subject, "李明") && strings.Contains(m.HTMLBody, "https://portal.school.edu/#/parent/weekly-report?")
+		}
+		if m.To == "parent.en@school.edu" {
+			sawEn = strings.Contains(m.Subject, "Leo Wang") && strings.Contains(m.Subject, "Weekly Learning Summary")
+		}
+	}
+	if !sawZh || !sawEn {
+		t.Fatalf("expected both localized zh-CN and en emails, got: %+v", msgs)
+	}
+
+	// Simulate duplicate sweep returning the same candidates & report IDs (e.g., cursor wrap / retry):
+	// idempotency store must prevent duplicate email delivery.
+	res2, err := svc.RunOnce(context.Background(), fridayNightUTC)
+	if err != nil {
+		t.Fatalf("second RunOnce failed: %v", err)
+	}
+	if res2.EmailSent != 0 || mailer.sentCount() != 2 {
+		t.Fatalf("expected duplicate sweep to send 0 additional emails, got res2=%+v total=%d", res2, mailer.sentCount())
+	}
+}
+
+func TestWeeklyReportScheduler_EmailUnconfiguredAndFailureIsolation(t *testing.T) {
+	candidates := []WeeklyReportCandidate{
+		{
+			SchoolID:                 "sch_iso",
+			ParentUserID:             "p_fail",
+			ParentEmail:              "fail@school.edu",
+			ParentName:               "家长1",
+			PreferredLocale:          "zh-CN",
+			StudentUserID:            "s_fail",
+			StudentName:              "学生1",
+			CronExpr:                 defaultWeeklyReportCronExpr,
+			Timezone:                 defaultWeeklyReportTimezone,
+			EnableWeeklyEmailSummary: true,
+			WeeklyEmailFrequency:     "weekly",
+		},
+		{
+			SchoolID:                 "sch_iso",
+			ParentUserID:             "p_ok",
+			ParentEmail:              "ok@school.edu",
+			ParentName:               "家长2",
+			PreferredLocale:          "zh-CN",
+			StudentUserID:            "s_ok",
+			StudentName:              "学生2",
+			CronExpr:                 defaultWeeklyReportCronExpr,
+			Timezone:                 defaultWeeklyReportTimezone,
+			EnableWeeklyEmailSummary: true,
+			WeeklyEmailFrequency:     "weekly",
+		},
+	}
+
+	// 1. Unconfigured mailer silently skips email without blocking report generation or in-app notifications.
+	store1 := newIdempotentFakeWeeklyReportStore(candidates)
+	gen := &funcWeeklyReportGenerator{
+		fn: func(_ context.Context, parent *auth.AuthUser, studentID string, in GenerateWeeklyReportInput) (repository.ParentWeeklyReportItem, error) {
+			return repository.ParentWeeklyReportItem{
+				ID:            "pwr_" + parent.ID,
+				StudentUserID: studentID,
+				ParentUserID:  parent.ID,
+				WeekStart:     in.WeekStart,
+				WeekEnd:       in.WeekEnd,
+				Summary:       "Summary",
+			}, nil
+		},
+	}
+	svcUnconf := NewWeeklyReportSchedulerService(nil, nil)
+	svcUnconf.store = store1
+	svcUnconf.generator = gen
+	svcUnconf.SetMailer(&stubWeeklyMailer{configured: false})
+
+	fridayNightUTC := time.Date(2026, 12, 25, 13, 0, 0, 0, time.UTC)
+	resUnconf, err := svcUnconf.RunOnce(context.Background(), fridayNightUTC)
+	if err != nil {
+		t.Fatalf("unconfigured RunOnce failed: %v", err)
+	}
+	if resUnconf.Generated != 2 || resUnconf.EmailSent != 0 || resUnconf.EmailFailed != 0 || store1.notifiedCnt != 2 {
+		t.Fatalf("expected unconfigured mailer to silently skip without blocking notifications, got res=%+v notified=%d", resUnconf, store1.notifiedCnt)
+	}
+
+	// 2. Mailer failure for one candidate records backend error, releases claim, and does not block in-app notifications or sibling candidates.
+	store2 := newIdempotentFakeWeeklyReportStore(candidates)
+	var (
+		recMu   sync.Mutex
+		records []observability.ServerErrorRecord
+	)
+	flakyMailer := &stubWeeklyMailer{
+		configured: true,
+		sendFn: func(_ context.Context, msg mail.Message) error {
+			if msg.To == "fail@school.edu" {
+				return errors.New("smtp connection refused")
+			}
+			return nil
+		},
+	}
+	svcFail := NewWeeklyReportSchedulerService(nil, nil)
+	svcFail.store = store2
+	svcFail.generator = gen
+	svcFail.SetMailer(flakyMailer)
+	svcFail.SetErrorRecorder(observability.ErrorRecorderFunc(func(_ context.Context, rec observability.ServerErrorRecord) {
+		recMu.Lock()
+		records = append(records, rec)
+		recMu.Unlock()
+	}))
+
+	resFail, err := svcFail.RunOnce(context.Background(), fridayNightUTC)
+	if err != nil {
+		t.Fatalf("flaky mailer RunOnce failed: %v", err)
+	}
+	if resFail.Generated != 2 || resFail.SkippedOrFailed != 0 || resFail.EmailSent != 1 || resFail.EmailFailed != 1 {
+		t.Fatalf("unexpected flaky mailer run summary: %+v", resFail)
+	}
+	if store2.notifiedCnt != 2 {
+		t.Fatalf("expected in-app notifications for all 2 candidates despite mail error, got %d", store2.notifiedCnt)
+	}
+	recMu.Lock()
+	recCount := len(records)
+	recMu.Unlock()
+	if recCount != 1 {
+		t.Fatalf("expected 1 error recorded via ErrorRecorder, got %d", recCount)
+	}
+	// Verify failed delivery claim was released while succeeded one stayed claimed.
+	store2.claimMu.Lock()
+	failStillClaimed := store2.claimedIDs["pwr_p_fail"]
+	okStillClaimed := store2.claimedIDs["pwr_p_ok"]
+	store2.claimMu.Unlock()
+	if failStillClaimed {
+		t.Fatalf("expected failed email claim to be released for retry")
+	}
+	if !okStillClaimed {
+		t.Fatalf("expected succeeded email claim to remain persisted")
+	}
+}
+

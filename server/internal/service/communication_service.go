@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/mail"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
@@ -87,6 +88,8 @@ type CommunicationService struct {
 	voiceTranscriptionSvc *VoiceTranscriptionService
 	batchStore            teacherBatchStore
 	attachmentFinder      attachmentBindingFinder
+	mailer                mail.Mailer
+	appBaseURL            string
 
 	errorRecorderMu sync.RWMutex
 	errorRecorder   observability.ErrorRecorder
@@ -219,8 +222,22 @@ type UpdateNotificationPreferencesInput struct {
 	EnableAttendanceAlerts   *bool   `json:"enableAttendanceAlerts"`
 	EnableMessageAlerts      *bool   `json:"enableMessageAlerts"`
 	EnableAgentAlerts        *bool   `json:"enableAgentAlerts"`
+	EnableWeeklyEmailSummary *bool   `json:"enableWeeklyEmailSummary"`
+	WeeklyEmailFrequency     *string `json:"weeklyEmailFrequency"`
 	QuietHoursStart          *string `json:"quietHoursStart"`
 	QuietHoursEnd            *string `json:"quietHoursEnd"`
+}
+
+func (s *CommunicationService) SetMailer(m mail.Mailer) {
+	if s != nil {
+		s.mailer = m
+	}
+}
+
+func (s *CommunicationService) SetAppBaseURL(baseURL string) {
+	if s != nil {
+		s.appBaseURL = strings.TrimSpace(baseURL)
+	}
 }
 
 func (s *CommunicationService) UpdateNotificationPreferences(
@@ -277,6 +294,30 @@ func (s *CommunicationService) UpdateNotificationPreferences(
 	}
 	if in.EnableAgentAlerts != nil {
 		cur.EnableAgentAlerts = *in.EnableAgentAlerts
+	}
+	if in.WeeklyEmailFrequency != nil {
+		freq := strings.ToLower(strings.TrimSpace(*in.WeeklyEmailFrequency))
+		if freq != "off" && freq != "weekly" {
+			return repository.NotificationPreferences{}, apierror.BadRequest("VALIDATION_ERROR", "weeklyEmailFrequency must be either 'off' or 'weekly'")
+		}
+		cur.WeeklyEmailFrequency = freq
+		if in.EnableWeeklyEmailSummary == nil {
+			cur.EnableWeeklyEmailSummary = freq == "weekly"
+		}
+	}
+	if in.EnableWeeklyEmailSummary != nil {
+		cur.EnableWeeklyEmailSummary = *in.EnableWeeklyEmailSummary
+		if in.WeeklyEmailFrequency == nil {
+			if cur.EnableWeeklyEmailSummary {
+				cur.WeeklyEmailFrequency = "weekly"
+			} else {
+				cur.WeeklyEmailFrequency = "off"
+			}
+		} else if !cur.EnableWeeklyEmailSummary {
+			cur.WeeklyEmailFrequency = "off"
+		} else if cur.WeeklyEmailFrequency == "off" {
+			return repository.NotificationPreferences{}, apierror.BadRequest("VALIDATION_ERROR", "weeklyEmailFrequency must be 'weekly' when enableWeeklyEmailSummary is true")
+		}
 	}
 	return s.repo.UpsertNotificationPreferences(ctx, cur)
 }
@@ -1997,6 +2038,321 @@ func (s *CommunicationService) ListWeeklyReports(ctx context.Context, parent *au
 	}
 	s.repo.BackfillWeeklyReportsSubjectBreakdown(ctx, reports)
 	return reports, nil
+}
+
+type ParentWeeklyEmailSummaryPreview struct {
+	Subject              string   `json:"subject"`
+	PeriodLabel          string   `json:"periodLabel"`
+	Locale               string   `json:"locale"`
+	ChildName            string   `json:"childName"`
+	SchoolName           string   `json:"schoolName"`
+	Summary              string   `json:"summary"`
+	Highlights           []string `json:"highlights"`
+	AttentionItems       []string `json:"attentionItems"`
+	ParentTips           []string `json:"parentTips"`
+	AttendanceRate       *int     `json:"attendanceRate,omitempty"`
+	CompletedAssignments *int     `json:"completedAssignments,omitempty"`
+	TotalAssignments     *int     `json:"totalAssignments,omitempty"`
+	ReportURL            string   `json:"reportUrl"`
+	ReportID             *string  `json:"reportId,omitempty"`
+	IsSample             bool     `json:"isSample"`
+}
+
+type ParentWeeklyEmailSummaryPreviewResponse struct {
+	MailConfigured      bool                            `json:"mailConfigured"`
+	RecipientEmail      string                          `json:"recipientEmail"`
+	MaskedEmail         string                          `json:"maskedEmail"`
+	HasValidEmail       bool                            `json:"hasValidEmail"`
+	SubscriptionEnabled bool                            `json:"subscriptionEnabled"`
+	Frequency           string                          `json:"frequency"`
+	Preview             ParentWeeklyEmailSummaryPreview `json:"preview"`
+}
+
+type SendTestParentWeeklyEmailSummaryResponse struct {
+	Sent        bool   `json:"sent"`
+	MaskedEmail string `json:"maskedEmail"`
+	Subject     string `json:"subject"`
+}
+
+func extractMetricInt(snapshot map[string]any, key string) *int {
+	if snapshot == nil {
+		return nil
+	}
+	raw, ok := snapshot[key]
+	if !ok || raw == nil {
+		return nil
+	}
+	switch v := raw.(type) {
+	case int:
+		val := v
+		return &val
+	case int64:
+		val := int(v)
+		return &val
+	case float64:
+		val := int(v + 0.5)
+		return &val
+	default:
+		return nil
+	}
+}
+
+func (s *CommunicationService) buildParentWeeklySummaryEmailParams(
+	ctx context.Context,
+	parent *auth.AuthUser,
+	studentID string,
+	isTest bool,
+) (mail.ParentWeeklySummaryEmailParams, ParentWeeklyEmailSummaryPreview, error) {
+	locale := "zh-CN"
+	if parent != nil && strings.EqualFold(strings.TrimSpace(parent.PreferredLocale), "en") {
+		locale = "en"
+	}
+	isEnglish := locale == "en"
+
+	var (
+		childName    string
+		childNameEn  string
+		schoolName   string
+		schoolNameEn string
+	)
+	if pool := s.repo.Pool(); pool != nil {
+		_ = pool.QueryRow(
+			ctx,
+			`SELECT u.display_name, COALESCE(u.display_name_en, ''), sch.name, COALESCE(sch.name_en, '')
+			 FROM users u
+			 JOIN schools sch ON sch.id = u.school_id
+			 WHERE u.id = $1 AND u.school_id = $2
+			 LIMIT 1`,
+			studentID, parent.SchoolID,
+		).Scan(&childName, &childNameEn, &schoolName, &schoolNameEn)
+	}
+	resolvedChild := strings.TrimSpace(childName)
+	resolvedSchool := strings.TrimSpace(schoolName)
+	resolvedParent := strings.TrimSpace(parent.DisplayName)
+	if isEnglish {
+		if strings.TrimSpace(childNameEn) != "" {
+			resolvedChild = strings.TrimSpace(childNameEn)
+		}
+		if strings.TrimSpace(schoolNameEn) != "" {
+			resolvedSchool = strings.TrimSpace(schoolNameEn)
+		}
+		if strings.TrimSpace(parent.DisplayNameEn) != "" {
+			resolvedParent = strings.TrimSpace(parent.DisplayNameEn)
+		}
+	}
+
+	reports, err := s.repo.ListWeeklyReports(ctx, parent.ID, studentID)
+	if err != nil {
+		return mail.ParentWeeklySummaryEmailParams{}, ParentWeeklyEmailSummaryPreview{}, err
+	}
+
+	weekStart, weekEnd := ComputeWeeklyReportWindow(time.Now().UTC())
+	isSample := true
+	var (
+		reportIDPtr          *string
+		summary              string
+		highlights           []string
+		attention            []string
+		tips                 []string
+		attendanceRate       *int
+		completedAssignments *int
+		totalAssignments     *int
+	)
+
+	if len(reports) > 0 {
+		latest := reports[0]
+		isSample = false
+		rid := latest.ID
+		reportIDPtr = &rid
+		if strings.TrimSpace(latest.WeekStart) != "" {
+			weekStart = strings.TrimSpace(latest.WeekStart)
+		}
+		if strings.TrimSpace(latest.WeekEnd) != "" {
+			weekEnd = strings.TrimSpace(latest.WeekEnd)
+		}
+		summary = strings.TrimSpace(latest.Summary)
+		highlights = latest.Highlights
+		attention = latest.WeakPoints
+		tips = latest.ParentTips
+		attendanceRate = extractMetricInt(latest.MetricsSnapshot, "attendanceRate")
+		completedAssignments = extractMetricInt(latest.MetricsSnapshot, "completedAssignments")
+		totalAssignments = extractMetricInt(latest.MetricsSnapshot, "totalAssignments")
+	} else if isEnglish {
+		summary = "This preview shows how your child's weekly learning summary email will appear once the scheduled weekly growth report is generated."
+		highlights = []string{
+			"Attendance and classroom participation highlights for the week",
+			"Completed homework progress and positive teacher feedback",
+		}
+		attention = []string{
+			"Upcoming or pending assignments and key concepts to review gently",
+		}
+		tips = []string{
+			"Spend 10–15 minutes this weekend celebrating one concrete effort from the week",
+		}
+	} else {
+		summary = "当前暂无已生成的成长周报，以下为您展示每周邮件摘要的默认排版预览。开启订阅后，系统将在周报自动生成后向您的邮箱发送孩子本周的真实学情摘要。"
+		highlights = []string{
+			"本周出勤表现与课堂互动亮点将在此清晰呈现",
+			"已完成作业进展与老师的正向鼓励反馈",
+		}
+		attention = []string{
+			"临期或待完成作业提醒，以及需要轻量化巩固的薄弱知识点",
+		}
+		tips = []string{
+			"周末花 10 分钟先肯定孩子本周的一个具体进步，再一起梳理下周小计划",
+		}
+	}
+
+	ridStr := ""
+	if reportIDPtr != nil {
+		ridStr = *reportIDPtr
+	}
+	reportURL := mail.BuildParentWeeklyReportURL(s.appBaseURL, studentID, ridStr)
+	params := mail.ParentWeeklySummaryEmailParams{
+		To:                   strings.TrimSpace(parent.Email),
+		ParentName:           resolvedParent,
+		ChildName:            resolvedChild,
+		SchoolName:           resolvedSchool,
+		WeekStart:            weekStart,
+		WeekEnd:              weekEnd,
+		Locale:               locale,
+		Summary:              summary,
+		Highlights:           highlights,
+		AttentionItems:       attention,
+		ParentTips:           tips,
+		AttendanceRate:       attendanceRate,
+		CompletedAssignments: completedAssignments,
+		TotalAssignments:     totalAssignments,
+		ReportURL:            reportURL,
+		IsTest:               isTest,
+	}
+	msg := mail.BuildParentWeeklySummaryMessage(params)
+
+	periodLabel := weekStart
+	if weekEnd != "" && weekEnd != weekStart {
+		periodLabel = weekStart + " ~ " + weekEnd
+	}
+	if highlights == nil {
+		highlights = make([]string, 0)
+	}
+	if attention == nil {
+		attention = make([]string, 0)
+	}
+	if tips == nil {
+		tips = make([]string, 0)
+	}
+
+	preview := ParentWeeklyEmailSummaryPreview{
+		Subject:              msg.Subject,
+		PeriodLabel:          periodLabel,
+		Locale:               locale,
+		ChildName:            resolvedChild,
+		SchoolName:           resolvedSchool,
+		Summary:              summary,
+		Highlights:           highlights,
+		AttentionItems:       attention,
+		ParentTips:           tips,
+		AttendanceRate:       attendanceRate,
+		CompletedAssignments: completedAssignments,
+		TotalAssignments:     totalAssignments,
+		ReportURL:            reportURL,
+		ReportID:             reportIDPtr,
+		IsSample:             isSample,
+	}
+	return params, preview, nil
+}
+
+func (s *CommunicationService) GetParentWeeklyEmailSummaryPreview(
+	ctx context.Context,
+	parent *auth.AuthUser,
+	studentID string,
+) (ParentWeeklyEmailSummaryPreviewResponse, error) {
+	if err := s.ensureParentLinked(ctx, parent, studentID); err != nil {
+		return ParentWeeklyEmailSummaryPreviewResponse{}, err
+	}
+	prefs, err := s.repo.GetNotificationPreferences(ctx, parent.ID)
+	if err != nil {
+		return ParentWeeklyEmailSummaryPreviewResponse{}, err
+	}
+	_, preview, err := s.buildParentWeeklySummaryEmailParams(ctx, parent, studentID, false)
+	if err != nil {
+		return ParentWeeklyEmailSummaryPreviewResponse{}, err
+	}
+	email := strings.TrimSpace(parent.Email)
+	hasValid := mail.IsDeliverableParentEmail(email)
+	masked := ""
+	if hasValid {
+		masked = mail.MaskEmail(email)
+	}
+	mailConfigured := s.mailer != nil && s.mailer.IsConfigured()
+	return ParentWeeklyEmailSummaryPreviewResponse{
+		MailConfigured:      mailConfigured,
+		RecipientEmail:      email,
+		MaskedEmail:         masked,
+		HasValidEmail:       hasValid,
+		SubscriptionEnabled: prefs.EnableWeeklyEmailSummary && prefs.WeeklyEmailFrequency == "weekly",
+		Frequency:           prefs.WeeklyEmailFrequency,
+		Preview:             preview,
+	}, nil
+}
+
+func (s *CommunicationService) SendTestParentWeeklyEmailSummary(
+	ctx context.Context,
+	parent *auth.AuthUser,
+	studentID string,
+) (SendTestParentWeeklyEmailSummaryResponse, error) {
+	if err := s.ensureParentLinked(ctx, parent, studentID); err != nil {
+		return SendTestParentWeeklyEmailSummaryResponse{}, err
+	}
+	_, isDemoUser := auth.DemoUserIDs[parent.ID]
+	if parent.IsDemo || parent.IsSandbox || isDemoUser {
+		return SendTestParentWeeklyEmailSummaryResponse{}, apierror.Forbidden("DEMO_EMAIL_FORBIDDEN", "演示或沙盒账号暂不支持发送真实测试邮件")
+	}
+	if s.mailer == nil || !s.mailer.IsConfigured() {
+		return SendTestParentWeeklyEmailSummaryResponse{}, apierror.ServiceUnavailable("MAIL_NOT_CONFIGURED", "学校尚未启用邮件通道，请联系管理员配置 SMTP 或 Resend 邮件服务")
+	}
+	email := strings.TrimSpace(parent.Email)
+	if !mail.IsDeliverableParentEmail(email) {
+		return SendTestParentWeeklyEmailSummaryResponse{}, apierror.BadRequest("EMAIL_NOT_BOUND", "当前账号尚未绑定有效邮箱，请先在账号设置中补全邮箱")
+	}
+
+	params, _, err := s.buildParentWeeklySummaryEmailParams(ctx, parent, studentID, true)
+	if err != nil {
+		return SendTestParentWeeklyEmailSummaryResponse{}, err
+	}
+	msg := mail.BuildParentWeeklySummaryMessage(params)
+	sendCtx, cancel := context.WithTimeout(ctx, defaultWeeklyReportEmailTimeout)
+	defer cancel()
+	if err := s.mailer.Send(sendCtx, msg); err != nil {
+		slog.WarnContext(ctx, "parent_weekly_email_summary_test_send_failed",
+			slog.String("school_id", parent.SchoolID),
+			slog.String("parent_id", parent.ID),
+			slog.String("student_id", studentID),
+			slog.String("email", mail.MaskEmail(email)),
+			slog.String("provider", s.mailer.Provider()),
+			slog.String("error", err.Error()),
+		)
+		if rec := s.getErrorRecorder(); rec != nil {
+			rec.RecordBackendError(ctx, observability.ServerErrorRecord{
+				SchoolID:   parent.SchoolID,
+				ErrorType:  "parent_weekly_email_summary_test_failed",
+				Message:    err.Error(),
+				Route:      "/api/parent/children/:studentId/weekly-email-summary/test",
+				Role:       parent.Role,
+				HTTPStatus: 502,
+				Metadata: map[string]any{
+					"provider": s.mailer.Provider(),
+					"email":    mail.MaskEmail(email),
+				},
+			})
+		}
+		return SendTestParentWeeklyEmailSummaryResponse{}, apierror.Internal("测试邮件发送失败，请稍后重试或联系学校管理员检查邮件网关配置")
+	}
+	return SendTestParentWeeklyEmailSummaryResponse{
+		Sent:        true,
+		MaskedEmail: mail.MaskEmail(email),
+		Subject:     msg.Subject,
+	}, nil
 }
 
 const (

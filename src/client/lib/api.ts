@@ -146,6 +146,8 @@ import type {
   NotificationItem,
   NotificationListResponse,
   NotificationPreferences,
+  ParentWeeklyEmailSummaryPreviewResponse,
+  SendTestParentWeeklyEmailSummaryResponse,
   ParentChildHubResponse,
   ReviewLeaveRequestInput,
   ReviewLeaveRequestResponse,
@@ -3534,6 +3536,25 @@ export function updateNotificationPreferencesApi(
     method: "PUT",
     body: JSON.stringify(payload),
   });
+}
+
+export function fetchParentWeeklyEmailSummaryPreviewApi(
+  studentId: string,
+  signal?: AbortSignal,
+): Promise<ParentWeeklyEmailSummaryPreviewResponse> {
+  return requestJson<ParentWeeklyEmailSummaryPreviewResponse>(
+    `/parent/children/${encodeURIComponent(studentId)}/weekly-email-summary/preview`,
+    { signal },
+  );
+}
+
+export function sendTestParentWeeklyEmailSummaryApi(
+  studentId: string,
+): Promise<SendTestParentWeeklyEmailSummaryResponse> {
+  return requestJson<SendTestParentWeeklyEmailSummaryResponse>(
+    `/parent/children/${encodeURIComponent(studentId)}/weekly-email-summary/test`,
+    { method: "POST" },
+  );
 }
 
 // -------------------- Loop 10: BYOD Textbook Documents, Courseware Parsing & Annotations --------------------

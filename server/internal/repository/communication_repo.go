@@ -200,6 +200,8 @@ type NotificationPreferences struct {
 	EnableAttendanceAlerts   bool    `json:"enableAttendanceAlerts"`
 	EnableMessageAlerts      bool    `json:"enableMessageAlerts"`
 	EnableAgentAlerts        bool    `json:"enableAgentAlerts"`
+	EnableWeeklyEmailSummary bool    `json:"enableWeeklyEmailSummary"`
+	WeeklyEmailFrequency     string  `json:"weeklyEmailFrequency"`
 	QuietHoursStart          *string `json:"quietHoursStart"`
 	QuietHoursEnd            *string `json:"quietHoursEnd"`
 	UpdatedAt                string  `json:"updatedAt"`
@@ -215,6 +217,8 @@ func DefaultNotificationPreferences(userID string) NotificationPreferences {
 		EnableAttendanceAlerts:   true,
 		EnableMessageAlerts:      true,
 		EnableAgentAlerts:        true,
+		EnableWeeklyEmailSummary: false,
+		WeeklyEmailFrequency:     "off",
 		QuietHoursStart:          nil,
 		QuietHoursEnd:            nil,
 		UpdatedAt:                FormatISO(time.Now().UTC()),
@@ -420,20 +424,22 @@ func (r *CommunicationRepository) GetNotificationPreferences(ctx context.Context
 		pref      NotificationPreferences
 		g, a, an  int
 		at, m, ag int
+		we        int
 		updatedAt time.Time
 	)
 	err := r.pool.QueryRow(
 		ctx,
 		`SELECT user_id, enable_grade_alerts, grade_threshold, enable_assignment_alerts,
 		        enable_announcement_alerts, enable_attendance_alerts, enable_message_alerts,
-		        enable_agent_alerts, quiet_hours_start, quiet_hours_end, updated_at
+		        enable_agent_alerts, COALESCE(enable_weekly_email_summary, 0),
+		        COALESCE(weekly_email_frequency, 'off'), quiet_hours_start, quiet_hours_end, updated_at
 		 FROM notification_preferences
 		 WHERE user_id = $1
 		 LIMIT 1`,
 		userID,
 	).Scan(
 		&pref.UserID, &g, &pref.GradeThreshold, &a, &an, &at, &m, &ag,
-		&pref.QuietHoursStart, &pref.QuietHoursEnd, &updatedAt,
+		&we, &pref.WeeklyEmailFrequency, &pref.QuietHoursStart, &pref.QuietHoursEnd, &updatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -447,6 +453,13 @@ func (r *CommunicationRepository) GetNotificationPreferences(ctx context.Context
 	pref.EnableAttendanceAlerts = at == 1
 	pref.EnableMessageAlerts = m == 1
 	pref.EnableAgentAlerts = ag == 1
+	pref.EnableWeeklyEmailSummary = we == 1
+	if pref.WeeklyEmailFrequency != "weekly" {
+		pref.WeeklyEmailFrequency = "off"
+	}
+	if !pref.EnableWeeklyEmailSummary {
+		pref.WeeklyEmailFrequency = "off"
+	}
 	pref.UpdatedAt = FormatISO(updatedAt)
 	return pref, nil
 }
@@ -461,14 +474,22 @@ func (r *CommunicationRepository) UpsertNotificationPreferences(ctx context.Cont
 		}
 		return 0
 	}
+	freq := strings.ToLower(strings.TrimSpace(pref.WeeklyEmailFrequency))
+	if !pref.EnableWeeklyEmailSummary || freq != "weekly" {
+		freq = "off"
+		pref.EnableWeeklyEmailSummary = false
+	}
+	pref.WeeklyEmailFrequency = freq
+
 	now := time.Now().UTC()
 	_, err := r.pool.Exec(
 		ctx,
 		`INSERT INTO notification_preferences (
 		   user_id, enable_grade_alerts, grade_threshold, enable_assignment_alerts,
 		   enable_announcement_alerts, enable_attendance_alerts, enable_message_alerts,
-		   enable_agent_alerts, quiet_hours_start, quiet_hours_end, updated_at
-		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		   enable_agent_alerts, enable_weekly_email_summary, weekly_email_frequency,
+		   quiet_hours_start, quiet_hours_end, updated_at
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		 ON CONFLICT (user_id) DO UPDATE SET
 		   enable_grade_alerts = EXCLUDED.enable_grade_alerts,
 		   grade_threshold = EXCLUDED.grade_threshold,
@@ -477,6 +498,8 @@ func (r *CommunicationRepository) UpsertNotificationPreferences(ctx context.Cont
 		   enable_attendance_alerts = EXCLUDED.enable_attendance_alerts,
 		   enable_message_alerts = EXCLUDED.enable_message_alerts,
 		   enable_agent_alerts = EXCLUDED.enable_agent_alerts,
+		   enable_weekly_email_summary = EXCLUDED.enable_weekly_email_summary,
+		   weekly_email_frequency = EXCLUDED.weekly_email_frequency,
 		   quiet_hours_start = EXCLUDED.quiet_hours_start,
 		   quiet_hours_end = EXCLUDED.quiet_hours_end,
 		   updated_at = EXCLUDED.updated_at`,
@@ -488,6 +511,8 @@ func (r *CommunicationRepository) UpsertNotificationPreferences(ctx context.Cont
 		b2i(pref.EnableAttendanceAlerts),
 		b2i(pref.EnableMessageAlerts),
 		b2i(pref.EnableAgentAlerts),
+		b2i(pref.EnableWeeklyEmailSummary),
+		pref.WeeklyEmailFrequency,
 		pref.QuietHoursStart,
 		pref.QuietHoursEnd,
 		now,

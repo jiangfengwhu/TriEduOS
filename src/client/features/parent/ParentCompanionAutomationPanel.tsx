@@ -1,24 +1,38 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  AlertCircle,
   CalendarClock,
+  CheckCircle2,
+  Eye,
   Loader2,
+  Mail,
   Play,
   Plus,
   RefreshCw,
   Save,
+  Send,
+  Settings2,
+  Sparkles,
   Square,
   Trash2,
 } from "lucide-react";
-import type { AgentWorkflowItem } from "@shared/types";
+import type {
+  AgentWorkflowItem,
+  ParentWeeklyEmailSummaryPreviewResponse,
+} from "@shared/types";
 import {
   cancelAgentRunApi,
   createAgentWorkflowApi,
   deleteAgentWorkflowApi,
+  fetchParentWeeklyEmailSummaryPreviewApi,
   listAgentWorkflowsApi,
+  sendTestParentWeeklyEmailSummaryApi,
   toggleAgentWorkflowApi,
   triggerAgentWorkflowApi,
   updateAgentWorkflowApi,
+  updateNotificationPreferencesApi,
 } from "@/api";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -31,6 +45,14 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Paper } from "@/components/ui/paper";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -69,22 +91,27 @@ export interface ParentCompanionAutomationPanelProps {
   studentName?: string | null;
   initialAutoWorkflow?: AgentWorkflowItem | null;
   initialCustomWorkflows?: AgentWorkflowItem[];
+  initialEmailSummary?: ParentWeeklyEmailSummaryPreviewResponse | null;
+  onOpenAccountSettings?: () => void;
 }
 
 /**
  * 家长端宽幅伴学计划与自动周报管理面板（位于统一「AI 自动化与指令中心」主工作区）：
- * 承接 1000 字符补充关注点编辑与 `parent-custom-workflow-form` 自定义伴学计划完整 CRUD。
+ * 承接每周邮件摘要订阅与预览、1000 字符补充关注点编辑与 `parent-custom-workflow-form` 自定义伴学计划完整 CRUD。
  */
 export function ParentCompanionAutomationPanel({
   studentId,
   studentName,
   initialAutoWorkflow,
   initialCustomWorkflows,
+  initialEmailSummary,
+  onOpenAccountSettings,
 }: ParentCompanionAutomationPanelProps) {
   const { tn } = useI18nNamespace("parent");
   const { guardWrite } = useRoleSandboxWriteGuard("家长");
   const hasInitialData =
     initialAutoWorkflow !== undefined || initialCustomWorkflows !== undefined;
+  const hasInitialEmailSummary = initialEmailSummary !== undefined;
 
   const [autoWorkflow, setAutoWorkflow] = useState<AgentWorkflowItem | null>(
     initialAutoWorkflow ?? null,
@@ -110,6 +137,118 @@ export function ParentCompanionAutomationPanel({
   const [deleteWorkflowTarget, setDeleteWorkflowTarget] = useState<AgentWorkflowItem | null>(null);
   const [deletingWorkflowId, setDeletingWorkflowId] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
+
+  // Weekly email summary state
+  const [emailSummary, setEmailSummary] =
+    useState<ParentWeeklyEmailSummaryPreviewResponse | null>(initialEmailSummary ?? null);
+  const [emailSummaryStatus, setEmailSummaryStatus] = useState<"loading" | "loaded" | "error">(
+    hasInitialEmailSummary ? "loaded" : "loading",
+  );
+  const [savingEmailPref, setSavingEmailPref] = useState(false);
+  const [sendingTestEmail, setSendingTestEmail] = useState(false);
+  const [emailPreviewOpen, setEmailPreviewOpen] = useState(false);
+  const [emailRetryNonce, setEmailRetryNonce] = useState(0);
+
+  const loadEmailSummary = useCallback(
+    async (signal?: AbortSignal) => {
+      if (!studentId) {
+        setEmailSummary(null);
+        setEmailSummaryStatus("loaded");
+        return;
+      }
+      setEmailSummaryStatus("loading");
+      try {
+        const res = await fetchParentWeeklyEmailSummaryPreviewApi(studentId, signal);
+        if (signal?.aborted) return;
+        setEmailSummary(res);
+        setEmailSummaryStatus("loaded");
+      } catch {
+        if (signal?.aborted) return;
+        setEmailSummary(null);
+        setEmailSummaryStatus("error");
+      }
+    },
+    [studentId],
+  );
+
+  useEffect(() => {
+    if (hasInitialEmailSummary && emailRetryNonce === 0) return;
+    const controller = new AbortController();
+    void loadEmailSummary(controller.signal);
+    return () => controller.abort();
+  }, [hasInitialEmailSummary, loadEmailSummary, emailRetryNonce]);
+
+  const handleToggleWeeklyEmailSummary = async (nextEnabled: boolean) => {
+    if (!studentId || savingEmailPref || emailSummaryStatus !== "loaded" || !emailSummary) return;
+    if (!guardWrite("切换每周邮件摘要订阅")) return;
+    if (nextEnabled && !emailSummary.hasValidEmail) {
+      toast.warning(
+        tn("automation.emailToastNeedEmail", "请先在账号设置中绑定有效邮箱后再开启邮件摘要"),
+      );
+      return;
+    }
+    setSavingEmailPref(true);
+    try {
+      const res = await updateNotificationPreferencesApi({
+        enableWeeklyEmailSummary: nextEnabled,
+        weeklyEmailFrequency: nextEnabled ? "weekly" : "off",
+      });
+      const enabled = Boolean(
+        res.preferences.enableWeeklyEmailSummary &&
+          res.preferences.weeklyEmailFrequency === "weekly",
+      );
+      setEmailSummary((prev) =>
+        prev
+          ? {
+              ...prev,
+              subscriptionEnabled: enabled,
+              frequency: enabled ? "weekly" : "off",
+            }
+          : prev,
+      );
+      toast.success(
+        enabled
+          ? tn("automation.emailToastOn", "已开启每周邮件摘要推送")
+          : tn("automation.emailToastOff", "已关闭每周邮件摘要推送"),
+      );
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : tn("automation.emailToastSaveFailed", "保存邮件摘要订阅设置失败，请稍后重试"),
+      );
+    } finally {
+      setSavingEmailPref(false);
+    }
+  };
+
+  const handleSendTestWeeklyEmail = async () => {
+    if (!studentId || sendingTestEmail || !emailSummary) return;
+    if (!guardWrite("发送每周邮件摘要测试邮件")) return;
+    if (!emailSummary.hasValidEmail) {
+      toast.warning(
+        tn("automation.emailToastNeedEmail", "请先在账号设置中绑定有效邮箱后再开启邮件摘要"),
+      );
+      return;
+    }
+    setSendingTestEmail(true);
+    try {
+      const res = await sendTestParentWeeklyEmailSummaryApi(studentId);
+      toast.success(
+        tn("automation.emailToastTestSent", "测试邮件已发送至 {email}，请查收收件箱", {
+          email: res.maskedEmail || emailSummary.maskedEmail || emailSummary.recipientEmail,
+        }),
+      );
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : tn("automation.emailToastTestFailed", "测试邮件发送失败，请稍后重试"),
+      );
+    } finally {
+      setSendingTestEmail(false);
+    }
+  };
 
   const loadWorkflows = useCallback(
     async (signal?: AbortSignal) => {
@@ -372,6 +511,199 @@ export function ParentCompanionAutomationPanel({
       className="grid grid-cols-1 gap-6 lg:grid-cols-12"
       data-testid="parent-companion-automation-panel"
     >
+      {/* 顶部通栏：家长每周邮件摘要订阅与预览卡片（主工作区，低焦虑温暖排版） */}
+      <Paper
+        stock="paper"
+        rules="none"
+        seed={`parent-hub-weekly-email-${studentId}`}
+        data-testid="parent-weekly-email-summary-card"
+        className="space-y-4 p-5 lg:col-span-12"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <Mail className="size-4 shrink-0 text-green" aria-hidden="true" />
+              <h3 className="font-hand text-base font-bold text-ink">
+                {tn("automation.emailTitle", "每周邮件摘要")}
+                {studentName ? ` · ${studentName}` : ""}
+              </h3>
+              <Badge
+                variant={
+                  emailSummaryStatus === "error"
+                    ? "destructive"
+                    : emailSummary && !emailSummary.mailConfigured
+                      ? "outline"
+                      : emailSummary?.subscriptionEnabled
+                        ? "secondary"
+                        : "outline"
+                }
+                className="text-xs"
+                data-testid="parent-weekly-email-status-badge"
+              >
+                {emailSummaryStatus === "loading"
+                  ? tn("automation.statusLoading", "读取中…")
+                  : emailSummaryStatus === "error"
+                    ? tn("automation.statusError", "加载失败")
+                    : !emailSummary?.mailConfigured
+                      ? tn("automation.emailStatusUnconfigured", "通道未启用")
+                      : emailSummary.subscriptionEnabled
+                        ? tn("automation.emailStatusOn", "已开启 · 每周推送")
+                        : tn("automation.emailStatusOff", "未开启")}
+              </Badge>
+            </div>
+            <p className="text-xs leading-relaxed text-ink-soft">
+              {tn(
+                "automation.emailDesc",
+                "每周成长周报自动生成后，同步将孩子的出勤亮点、作业进展与待关注事项发送到您的个人邮箱，无需反复登录也能安心掌握近况。",
+              )}
+            </p>
+          </div>
+          {emailSummaryStatus === "loaded" && emailSummary ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="parent-weekly-email-preview-btn"
+                onClick={() => setEmailPreviewOpen(true)}
+              >
+                <Eye className="size-3.5" aria-hidden="true" />
+                <span>{tn("automation.emailPreviewBtn", "预览邮件摘要")}</span>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={
+                  sendingTestEmail || !emailSummary.mailConfigured || !emailSummary.hasValidEmail
+                }
+                data-testid="parent-weekly-email-test-send-btn"
+                onClick={() => void handleSendTestWeeklyEmail()}
+              >
+                {sendingTestEmail ? (
+                  <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Send className="size-3.5" aria-hidden="true" />
+                )}
+                <span>
+                  {sendingTestEmail
+                    ? tn("automation.emailTestSending", "发送中…")
+                    : tn("automation.emailTestSendBtn", "发送测试邮件")}
+                </span>
+              </Button>
+            </div>
+          ) : null}
+        </div>
+
+        {emailSummaryStatus === "loading" ? (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Skeleton className="h-16 w-full" />
+            <Skeleton className="h-16 w-full" />
+          </div>
+        ) : emailSummaryStatus === "error" ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/25 p-3.5">
+            <p className="text-xs text-red">
+              {tn("automation.emailLoadError", "暂时无法读取每周邮件摘要设置，请重试。")}
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setEmailRetryNonce((n) => n + 1)}
+            >
+              <RefreshCw className="size-3.5" aria-hidden="true" />
+              <span>{tn("automation.retry", "重新加载")}</span>
+            </Button>
+          </div>
+        ) : emailSummary ? (
+          <div className="space-y-3">
+            {!emailSummary.mailConfigured ? (
+              <Alert data-testid="parent-weekly-email-unconfigured-alert">
+                <AlertCircle className="size-4" aria-hidden="true" />
+                <AlertDescription className="text-xs leading-relaxed">
+                  {tn(
+                    "automation.emailChannelUnconfigured",
+                    "学校尚未启用邮件通道（需管理员配置 SMTP 或 Resend 服务）。站内成长周报与站内通知仍将照常生成。",
+                  )}
+                </AlertDescription>
+              </Alert>
+            ) : null}
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              {/* 绑定邮箱信息 */}
+              <div className="flex flex-col justify-between gap-2.5 rounded-sm border border-line-soft bg-paper-warm/30 p-3.5">
+                <div className="space-y-1">
+                  <span className="text-xs font-medium text-ink-muted">
+                    {tn("automation.emailBoundLabel", "当前接收邮箱")}
+                  </span>
+                  {emailSummary.hasValidEmail ? (
+                    <div
+                      className="flex items-center gap-2 text-sm font-medium text-ink"
+                      data-testid="parent-weekly-email-bound-address"
+                    >
+                      <CheckCircle2 className="size-4 shrink-0 text-green" aria-hidden="true" />
+                      <span className="truncate">{emailSummary.recipientEmail}</span>
+                    </div>
+                  ) : (
+                    <div className="space-y-1" data-testid="parent-weekly-email-unbound-notice">
+                      <p className="text-xs font-medium text-amber-800 dark:text-amber-300">
+                        {tn("automation.emailUnbound", "当前账号尚未绑定有效邮箱")}
+                      </p>
+                      <p className="text-xs leading-relaxed text-ink-soft">
+                        {tn(
+                          "automation.emailUnboundHint",
+                          "请先在应用内账号设置中补全或核对邮箱地址，随后即可开启每周邮件摘要。",
+                        )}
+                      </p>
+                    </div>
+                  )}
+                </div>
+                {!emailSummary.hasValidEmail && onOpenAccountSettings ? (
+                  <div>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      data-testid="parent-weekly-email-open-account-btn"
+                      onClick={onOpenAccountSettings}
+                    >
+                      <Settings2 className="size-3.5" aria-hidden="true" />
+                      <span>{tn("automation.emailGoAccountSettings", "前往账号设置")}</span>
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+
+              {/* 订阅开关控制 */}
+              <div className="flex items-center justify-between gap-4 rounded-sm border border-line-soft bg-paper-shade/25 p-3.5">
+                <div className="min-w-0 space-y-1">
+                  <label
+                    htmlFor="parent-weekly-email-toggle"
+                    className="block text-sm font-medium text-ink"
+                  >
+                    {tn("automation.emailToggleLabel", "开启每周邮件摘要")}
+                  </label>
+                  <p className="text-xs leading-relaxed text-ink-soft">
+                    {tn(
+                      "automation.emailToggleHint",
+                      "仅在自动周报生成后每周发送 1 封摘要，不含敏感隐私信息，随时可一键关闭。",
+                    )}
+                  </p>
+                </div>
+                <Switch
+                  id="parent-weekly-email-toggle"
+                  checked={emailSummary.subscriptionEnabled}
+                  disabled={savingEmailPref}
+                  data-testid="parent-weekly-email-toggle"
+                  aria-label={tn("automation.emailToggleLabel", "开启每周邮件摘要")}
+                  onCheckedChange={(checked) => void handleToggleWeeklyEmailSummary(checked)}
+                />
+              </div>
+            </div>
+          </div>
+        ) : null}
+      </Paper>
+
       {/* 左栏：自动周报定时与 1000 字符补充关注点 */}
       <Paper
         stock="paper"
@@ -764,6 +1096,173 @@ export function ParentCompanionAutomationPanel({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {/* 宽幅居中应用内邮件摘要预览弹窗 */}
+      <Dialog open={emailPreviewOpen} onOpenChange={setEmailPreviewOpen}>
+        <DialogContent
+          className="max-w-2xl"
+          data-testid="parent-weekly-email-preview-dialog"
+        >
+          <DialogHeader>
+            <div className="flex flex-wrap items-center gap-2">
+              <DialogTitle className="font-hand text-lg">
+                {tn("automation.emailPreviewDialogTitle", "每周邮件摘要预览")}
+              </DialogTitle>
+              {emailSummary?.preview.isSample ? (
+                <Badge variant="outline" className="text-xs">
+                  {tn("automation.emailPreviewSampleBadge", "默认样式示例")}
+                </Badge>
+              ) : null}
+            </div>
+            <DialogDescription className="text-xs leading-relaxed">
+              {tn(
+                "automation.emailPreviewDialogDesc",
+                "以下为将发送至您邮箱的结构化摘要内容预览，邮件内链接仅指向应用内周报页面并遵循标准登录校验。",
+              )}
+            </DialogDescription>
+          </DialogHeader>
+
+          {emailSummary ? (
+            <div className="max-h-[65vh] space-y-4 overflow-y-auto scrollbar-none pr-0.5">
+              {/* 邮件头信息 */}
+              <div className="space-y-1.5 rounded-sm border border-line-soft bg-paper-shade/30 p-3.5 text-xs">
+                <div className="flex flex-wrap items-baseline gap-2">
+                  <span className="shrink-0 font-medium text-ink-muted">
+                    {tn("automation.emailPreviewRecipient", "收件邮箱")}：
+                  </span>
+                  <span className="text-ink">
+                    {emailSummary.hasValidEmail
+                      ? emailSummary.recipientEmail
+                      : tn("automation.emailUnbound", "当前账号尚未绑定有效邮箱")}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-baseline gap-2">
+                  <span className="shrink-0 font-medium text-ink-muted">
+                    {tn("automation.emailPreviewSubject", "邮件主题")}：
+                  </span>
+                  <span className="font-medium text-ink">{emailSummary.preview.subject}</span>
+                </div>
+                <div className="flex flex-wrap items-baseline gap-2">
+                  <span className="shrink-0 font-medium text-ink-muted">
+                    {tn("automation.emailPreviewPeriod", "统计周期")}：
+                  </span>
+                  <span className="ll-num text-ink">{emailSummary.preview.periodLabel}</span>
+                </div>
+              </div>
+
+              {/* 邮件正文结构化渲染 */}
+              <div className="space-y-4 rounded-sm border border-line-soft bg-paper-warm/35 p-4 sm:p-5">
+                {(emailSummary.preview.attendanceRate !== undefined ||
+                  (emailSummary.preview.completedAssignments !== undefined &&
+                    emailSummary.preview.totalAssignments !== undefined &&
+                    emailSummary.preview.totalAssignments > 0)) ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {emailSummary.preview.attendanceRate !== undefined ? (
+                      <Badge variant="secondary" className="ll-num text-xs">
+                        {tn("automation.emailPreviewAttendance", "出勤率 {rate}%", {
+                          rate: emailSummary.preview.attendanceRate,
+                        })}
+                      </Badge>
+                    ) : null}
+                    {emailSummary.preview.completedAssignments !== undefined &&
+                    emailSummary.preview.totalAssignments !== undefined &&
+                    emailSummary.preview.totalAssignments > 0 ? (
+                      <Badge variant="outline" className="ll-num text-xs">
+                        {tn("automation.emailPreviewAssignments", "作业完成 {done}/{total} 项", {
+                          done: emailSummary.preview.completedAssignments,
+                          total: emailSummary.preview.totalAssignments,
+                        })}
+                      </Badge>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                <p className="text-sm leading-relaxed text-ink">{emailSummary.preview.summary}</p>
+
+                {emailSummary.preview.highlights.length > 0 ? (
+                  <div className="space-y-1.5">
+                    <h4 className="flex items-center gap-1.5 text-xs font-semibold text-green">
+                      <Sparkles className="size-3.5" aria-hidden="true" />
+                      <span>{tn("automation.emailPreviewHighlights", "出勤与作业亮点")}</span>
+                    </h4>
+                    <ul className="list-disc space-y-1 pl-5 text-xs leading-relaxed text-ink-soft">
+                      {emailSummary.preview.highlights.map((item, idx) => (
+                        <li key={idx}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+
+                {emailSummary.preview.attentionItems.length > 0 ? (
+                  <div className="space-y-1.5">
+                    <h4 className="text-xs font-semibold text-amber-800 dark:text-amber-300">
+                      {tn("automation.emailPreviewAttention", "待关注任务与提示")}
+                    </h4>
+                    <ul className="list-disc space-y-1 pl-5 text-xs leading-relaxed text-ink-soft">
+                      {emailSummary.preview.attentionItems.map((item, idx) => (
+                        <li key={idx}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+
+                {emailSummary.preview.parentTips.length > 0 ? (
+                  <div className="space-y-1.5">
+                    <h4 className="text-xs font-semibold text-ink">
+                      {tn("automation.emailPreviewTips", "家庭陪伴建议")}
+                    </h4>
+                    <ul className="list-disc space-y-1 pl-5 text-xs leading-relaxed text-ink-soft">
+                      {emailSummary.preview.parentTips.map((item, idx) => (
+                        <li key={idx}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+
+                <div className="rounded-sm border border-dashed border-line-soft bg-paper-shade/20 px-3 py-2 text-xs text-ink-muted">
+                  {tn(
+                    "automation.emailPreviewDeepLinkLabel",
+                    "邮件内将附带返回应用内完整周报的安全链接",
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          <DialogFooter className="gap-2 sm:justify-between">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={
+                sendingTestEmail ||
+                !emailSummary?.mailConfigured ||
+                !emailSummary?.hasValidEmail
+              }
+              data-testid="parent-weekly-email-preview-test-send-btn"
+              onClick={() => void handleSendTestWeeklyEmail()}
+            >
+              {sendingTestEmail ? (
+                <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Send className="size-3.5" aria-hidden="true" />
+              )}
+              <span>
+                {sendingTestEmail
+                  ? tn("automation.emailTestSending", "发送中…")
+                  : tn("automation.emailTestSendBtn", "发送测试邮件")}
+              </span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => setEmailPreviewOpen(false)}
+            >
+              {tn("automation.emailPreviewClose", "关闭预览")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
