@@ -507,6 +507,7 @@ export const LessonInlineEditor = memo(function LessonInlineEditor({
       {slashState ? (
         <Paper
           stock="index-card"
+          rules="none"
           seed={`${testIdPrefix}-slash-menu`}
           data-testid={`${testIdPrefix}-slash-menu`}
           className="space-y-1.5 p-2.5"
@@ -609,7 +610,7 @@ export const LessonInlineEditor = memo(function LessonInlineEditor({
       {activeRequest || previewText ? (
         <Paper
           stock="paper"
-          rules="ruled"
+          rules="none"
           seed={`${testIdPrefix}-preview-card`}
           data-testid={`${testIdPrefix}-preview`}
           className="space-y-3 border-ink-you/60 p-4"

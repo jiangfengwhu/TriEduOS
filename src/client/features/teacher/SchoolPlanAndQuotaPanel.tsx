@@ -1902,8 +1902,8 @@ export function SchoolPlanAndQuotaPanel({
       {/* 4. 成员扩容申请审批卡片 */}
       {showExpansionsSection ? (
         <Paper
-          stock="ledger"
-          rules="ledger"
+          stock="paper"
+          rules="none"
           seed="admin-quota-requests-paper"
           className="space-y-4 p-5"
           data-testid="admin-quota-requests-card"

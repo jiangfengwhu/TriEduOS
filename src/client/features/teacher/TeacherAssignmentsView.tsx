@@ -2022,7 +2022,7 @@ export function TeacherAssignmentsView({
         ) : (
           <Paper
             stock="paper"
-            rules="ruled"
+            rules="none"
             fastener="clip"
             seed={`student-paper-${activeSubmission.id}`}
             className="flex-1 space-y-4 p-5"

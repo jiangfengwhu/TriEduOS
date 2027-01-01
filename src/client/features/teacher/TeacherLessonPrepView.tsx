@@ -475,6 +475,7 @@ export const LessonReferencePane = memo(function LessonReferencePane({
 
           <Paper
             stock="index-card"
+            rules="none"
             seed="lesson-textbook-ref"
             data-testid="lesson-textbook-ref-card"
             className="space-y-3 p-4"

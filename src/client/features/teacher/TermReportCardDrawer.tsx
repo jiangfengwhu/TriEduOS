@@ -351,7 +351,7 @@ export function TermReportCardDrawer({
         >
 
           {/* 周期配置与全班生成栏 */}
-          <Paper stock="index-card" seed="trc-config-bar" className="space-y-3 p-3.5">
+          <Paper stock="index-card" rules="none" seed="trc-config-bar" className="space-y-3 p-3.5">
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
               <div className="space-y-1 sm:col-span-5">
                 <Label htmlFor="trc-term-name" className="text-xs font-bold text-ink">

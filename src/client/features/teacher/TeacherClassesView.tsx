@@ -336,13 +336,13 @@ export function getRosterTierGroupBadgeClassName(groupName: string): string {
   const normalized = groupName.trim();
   const base = "text-xs font-medium whitespace-nowrap";
   if (/冲刺|提高|拔高|竞赛|培优/.test(normalized)) {
-    return `${base} border-blue-500/40 bg-blue-500/12 text-blue-800 dark:border-blue-400/45 dark:bg-blue-400/15 dark:text-blue-200`;
+    return `${base} border-ink-you/45 bg-ink-you/10 text-ink-you dark:border-ink-you/55 dark:bg-ink-you/15 dark:text-ink-you`;
   }
   if (/基础|巩固|夯实|补差/.test(normalized)) {
-    return `${base} border-amber-500/40 bg-amber-500/12 text-amber-900 dark:border-amber-400/45 dark:bg-amber-400/15 dark:text-amber-200`;
+    return `${base} border-orange-text/45 bg-orange-text/10 text-orange-text dark:border-orange-text/55 dark:bg-orange-text/15 dark:text-orange-text`;
   }
   if (/进阶|拓展|实验|探究/.test(normalized)) {
-    return `${base} border-emerald-500/40 bg-emerald-500/12 text-emerald-900 dark:border-emerald-400/45 dark:bg-emerald-400/15 dark:text-emerald-200`;
+    return `${base} border-check-ink/45 bg-green/10 text-check-ink dark:border-green/55 dark:bg-green/15 dark:text-green`;
   }
   return `${base} border-ink-you/40 bg-ink-you/10 text-ink dark:border-ink-you/50 dark:bg-ink-you/20 dark:text-ink`;
 }
@@ -430,7 +430,7 @@ export const RosterStudentRow = memo(function RosterStudentRow({
             <Badge
               disableInk
               variant="outline"
-              className="max-w-full whitespace-normal border-emerald-700/40 bg-emerald-50 text-xs leading-snug text-emerald-900 dark:border-green/45 dark:bg-emerald-950/75 dark:text-emerald-200"
+              className="max-w-full whitespace-normal border-check-ink/45 bg-green/10 text-xs leading-snug text-check-ink dark:border-green/50 dark:bg-green/15 dark:text-green"
             >
               已绑定家长（
               {linkedParents
@@ -729,7 +729,7 @@ export const RosterStudentRow = memo(function RosterStudentRow({
             type="button"
             size="sm"
             variant="ghost"
-            className="text-red-800 hover:text-red-900 dark:text-red"
+            className="text-check-no hover:text-red dark:text-red"
             onClick={() => onRequestRemoveStudent(stu)}
           >
             <Trash2 className="size-3.5" />
@@ -2816,6 +2816,7 @@ export function TeacherClassesView({
                         <Paper
                           key={stu.studentId}
                           stock="index-card"
+                          rules="none"
                           tilt={false}
                           seed={`stu-login-card-${stu.studentId}`}
                           className="break-inside-avoid p-4"

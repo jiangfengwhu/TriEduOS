@@ -14,7 +14,7 @@ type IndexCardProps = Omit<PaperProps, "stock"> & {
   stack?: 0 | 1 | 2 | 3
 }
 
-function IndexCard({ className, children, ref, hole = false, flag = false, stack = 0, rules = "index", as = "div", seed, tilt, size, style, ...props }: IndexCardProps) {
+function IndexCard({ className, children, ref, hole = false, flag = false, stack = 0, rules = "none", as = "div", seed, tilt, size, style, ...props }: IndexCardProps) {
   const o = usePaperDecor({
     recipe: indexCardRecipe,
     params: { hole, flag: flag || "none", stack },

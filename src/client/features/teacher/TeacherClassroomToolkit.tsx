@@ -599,7 +599,7 @@ export function TeacherClassroomToolkit({
       <div className={compact ? "flex flex-col gap-5" : "grid grid-cols-1 gap-6 lg:grid-cols-12"}>
         {/* 随机点名抽签活页纸 + FlipCard */}
         <div className={compact ? "" : "lg:col-span-6"}>
-          <Paper stock="paper" rules="ruled" fastener="pin" seed="toolkit-random-picker" className="space-y-4 p-5">
+          <Paper stock="paper" rules="none" fastener="pin" seed="toolkit-random-picker" className="space-y-4 p-5">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="min-w-0 flex-1">
                 <h3 className="flex items-center gap-1.5 font-hand text-xl font-bold text-ink">
@@ -637,7 +637,7 @@ export function TeacherClassroomToolkit({
                 label={tn("toolkit.flipAria", "翻转点名签卡")}
                 className="h-44 w-full max-w-xs"
               >
-                <FlipCardFront seed="picker-front">
+                <FlipCardFront rules="none" seed="picker-front">
                   <Seal variant="wax" text={tn("toolkit.sealDraw", "抽签")} tone="marker" size={44} decorative />
                   <span className="mt-2 font-hand text-base text-ink-muted">
                     {loadingClassData
@@ -716,7 +716,7 @@ export function TeacherClassroomToolkit({
 
         {/* 课堂倒计时 + 小红花/表扬印章发放 */}
         <div className={compact ? "space-y-5" : "space-y-5 lg:col-span-6"}>
-          <Paper stock="index-card" seed="toolkit-timer" className="space-y-4 p-5">
+          <Paper stock="index-card" rules="none" seed="toolkit-timer" className="space-y-4 p-5">
             <div className="flex items-center justify-between">
               <h3 className="flex items-center gap-1.5 font-hand text-lg font-bold text-ink">
                 <Timer className="size-4 text-ink-you" />
@@ -1204,7 +1204,7 @@ export function TeacherClassroomToolkit({
             {groups.map((members, idx) => {
               const groupLabel = tn("toolkit.groupTitle", "第 {n} 探究小组", { n: idx + 1 });
               return (
-                <IndexCard key={idx} seed={`tk-grp-${idx}`} hole>
+                <IndexCard key={idx} seed={`tk-grp-${idx}`} rules="none" hole>
                   <IndexCardHeader className="flex flex-row items-center justify-between gap-2 pb-1.5">
                     <IndexCardTitle className="font-hand text-base font-bold text-ink">
                       {groupLabel}
