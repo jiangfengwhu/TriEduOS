@@ -38,8 +38,21 @@ import {
   type UploadedVoiceAttachment,
   type UseHomeSchoolMessageActionsResult,
 } from "@/features/messaging/useHomeSchoolMessageActions";
-import { MessageTimelineBubbleList } from "@/features/messaging/MessageTimelineBubbleList";
+import {
+  useAutoTranslateMessages,
+  type UseAutoTranslateMessagesResult,
+} from "@/features/messaging/useAutoTranslateMessages";
+import {
+  MessageTimelineBubbleList,
+  type MessageTranslationViewState,
+} from "@/features/messaging/MessageTimelineBubbleList";
 import { VoiceComposeBar } from "@/features/messaging/VoiceComposeBar";
+import {
+  getAutoTranslateStorageKey,
+  loadAutoTranslatePreference,
+  saveAutoTranslatePreference,
+  shouldAutoTranslateMessage,
+} from "@/lib/messaging-utils";
 
 class MiniNode {
   nodeType: number;
@@ -696,6 +709,358 @@ describe("共享家校消息 Hook 与气泡/语音输入组件", () => {
       expect(html).toContain('data-testid="parent-msg-voice-toggle-btn"');
       expect(html).not.toContain('data-testid="parent-msg-voice-send-btn" disabled=""');
       expect(html).not.toContain('data-testid="parent-msg-voice-toggle-btn" disabled=""');
+    });
+  });
+
+  describe("4. 消息气泡已读/未读回执与外来异语自动翻译判定", () => {
+    it("双端布局均仅为己方已送达未撤回消息渲染已读/未读回执，排除定时、撤回与对方消息", () => {
+      const readMine = makeMessage({
+        id: "m-read",
+        senderId: "teacher-1",
+        body: "请查收本周作业安排",
+        readAt: "2026-12-26T09:15:00.000Z",
+      });
+      const unreadMineNull = makeMessage({
+        id: "m-unread-null",
+        senderId: "teacher-1",
+        body: "明天上午九点家长会",
+        readAt: null,
+      });
+      const unreadMineUndefined = makeMessage({
+        id: "m-unread-undef",
+        senderId: "teacher-1",
+        body: "沙箱演示消息",
+        readAt: undefined as unknown as null,
+      });
+      const scheduledMine = makeMessage({
+        id: "m-scheduled",
+        senderId: "teacher-1",
+        body: "免打扰后送达",
+        deliveryStatus: "scheduled",
+        scheduledAt: "2026-12-27T08:00:00.000Z",
+        readAt: null,
+      });
+      const recalledMine = makeMessage({
+        id: "m-recalled",
+        senderId: "teacher-1",
+        body: "",
+        isRecalled: true,
+        readAt: "2026-12-26T09:20:00.000Z",
+      });
+      const incomingOther = makeMessage({
+        id: "m-other",
+        senderId: "parent-1",
+        senderRole: "parent",
+        senderName: "林妈妈",
+        body: "收到，谢谢老师",
+        readAt: "2026-12-26T09:16:00.000Z",
+      });
+
+      const allMsgs = [
+        readMine,
+        unreadMineNull,
+        unreadMineUndefined,
+        scheduledMine,
+        recalledMine,
+        incomingOther,
+      ];
+
+      for (const showSenderHeader of [false, true]) {
+        const html = renderToStaticMarkup(
+          createElement(MessageTimelineBubbleList, {
+            messages: allMsgs,
+            isMine: (m) => m.senderId === "teacher-1",
+            voiceTestIdPrefix: showSenderHeader ? "parent-msg-voice" : "teacher-msg-voice",
+            formatDate: (val) => (val === "2026-12-26T09:15:00.000Z" ? "12-26 09:15" : "12-26 09:00"),
+            onRecall: () => undefined,
+            showSenderHeader,
+            recalledText: "（已撤回）",
+            recallIcon: createElement("span", null, "↩"),
+            recallButtonClassName: "text-xs",
+            emptyText: "暂无消息",
+            scrollerClassName: "relative",
+            contentClassName: "flex flex-col gap-3",
+          }),
+        );
+
+        expect(html).toContain('data-testid="message-read-receipt-m-read"');
+        expect(html).toContain('data-read-status="read"');
+        expect(html).toContain('title="已读于 12-26 09:15"');
+        expect(html).toContain(">已读<");
+
+        expect(html).toContain('data-testid="message-read-receipt-m-unread-null"');
+        expect(html).toContain('data-testid="message-read-receipt-m-unread-undef"');
+        expect(html).toContain('data-read-status="unread"');
+        expect(html).toContain(">未读<");
+
+        expect(html).not.toContain('data-testid="message-read-receipt-m-scheduled"');
+        expect(html).not.toContain('data-testid="message-read-receipt-m-recalled"');
+        expect(html).not.toContain('data-testid="message-read-receipt-m-other"');
+      }
+    });
+
+    it("shouldAutoTranslateMessage 准确过滤异语/同语/己方/撤回/空白与纯数字消息", () => {
+      // 中文界面下：对方英文消息应自动翻译
+      expect(
+        shouldAutoTranslateMessage(
+          { body: "Hello teacher, when is the math quiz?", isRecalled: false },
+          "zh-CN",
+          false,
+        ),
+      ).toBe(true);
+      // 英文界面下：对方中文消息应自动翻译
+      expect(
+        shouldAutoTranslateMessage(
+          { body: "老师您好，请问周五的数学测验范围是什么？", isRecalled: false },
+          "en",
+          false,
+        ),
+      ).toBe(true);
+      // 同语种消息不翻译
+      expect(
+        shouldAutoTranslateMessage(
+          { body: "今天 Unit 3 测验不错", isRecalled: false },
+          "zh-CN",
+          false,
+        ),
+      ).toBe(false);
+      expect(
+        shouldAutoTranslateMessage(
+          { body: "Thanks for the update!", isRecalled: false },
+          "en",
+          false,
+        ),
+      ).toBe(false);
+      // 己方消息不翻译
+      expect(
+        shouldAutoTranslateMessage(
+          { body: "Great job today!", isRecalled: false },
+          "zh-CN",
+          true,
+        ),
+      ).toBe(false);
+      // 已撤回、空白或无文字消息不翻译
+      expect(
+        shouldAutoTranslateMessage({ body: "Hello", isRecalled: true }, "zh-CN", false),
+      ).toBe(false);
+      expect(
+        shouldAutoTranslateMessage({ body: "   ", isRecalled: false }, "zh-CN", false),
+      ).toBe(false);
+      expect(
+        shouldAutoTranslateMessage({ body: "100% 👍", isRecalled: false }, "zh-CN", false),
+      ).toBe(false);
+    });
+  });
+
+  describe("5. useAutoTranslateMessages：顺序翻译、轮询去重、切会话防串写、失败降级与手动收起尊重", () => {
+    let miniDoc: MiniDocument;
+    let container: MiniElement;
+    let root: Root | null = null;
+    const prevGlobals: Record<string, unknown> = {};
+    const storageMap = new Map<string, string>();
+
+    beforeEach(() => {
+      vi.clearAllMocks();
+      storageMap.clear();
+      miniDoc = new MiniDocument();
+      container = miniDoc.createElement("div");
+      miniDoc.body.appendChild(container);
+      const g = globalThis as Record<string, unknown>;
+      for (const key of ["document", "window", "HTMLElement", "Element", "Node", "IS_REACT_ACT_ENVIRONMENT"]) {
+        prevGlobals[key] = g[key];
+      }
+      g.document = miniDoc;
+      g.HTMLElement = MiniElement;
+      g.Element = MiniElement;
+      g.Node = MiniNode;
+      g.window = {
+        document: miniDoc,
+        HTMLElement: MiniElement,
+        HTMLIFrameElement: class {},
+        Element: MiniElement,
+        Node: MiniNode,
+        localStorage: {
+          getItem: (k: string) => storageMap.get(k) ?? null,
+          setItem: (k: string, v: string) => {
+            storageMap.set(k, v);
+          },
+          removeItem: (k: string) => {
+            storageMap.delete(k);
+          },
+        },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+      g.IS_REACT_ACT_ENVIRONMENT = true;
+      miniDoc.defaultView = g.window as Record<string, unknown>;
+      root = createRoot(container as unknown as Element);
+    });
+
+    afterEach(async () => {
+      if (root) {
+        await act(async () => {
+          root?.unmount();
+        });
+        root = null;
+      }
+      const g = globalThis as Record<string, unknown>;
+      for (const [key, val] of Object.entries(prevGlobals)) {
+        if (val === undefined) delete g[key];
+        else g[key] = val;
+      }
+    });
+
+    it("按用户持久化开关偏好，开启后顺序翻译异语消息且轮询更新不重复请求", async () => {
+      saveAutoTranslatePreference("user-A", true);
+      expect(loadAutoTranslatePreference("user-A")).toBe(true);
+      expect(loadAutoTranslatePreference("user-B")).toBe(false);
+      expect(storageMap.get(getAutoTranslateStorageKey("user-A"))).toBe("1");
+
+      const callOrder: string[] = [];
+      const translateSpy = vi.fn(
+        async (
+          msg: HomeSchoolThreadMessage,
+          opts: { silent: boolean; expectedThreadKey: string | null },
+        ) => {
+          expect(opts.silent).toBe(true);
+          callOrder.push(msg.id);
+        },
+      );
+
+      const msgs: HomeSchoolThreadMessage[] = [
+        makeMessage({ id: "en-1", senderId: "parent-1", body: "Hello teacher!" }),
+        makeMessage({ id: "zh-1", senderId: "parent-1", body: "谢谢老师" }),
+        makeMessage({ id: "mine-en", senderId: "teacher-1", body: "Welcome!" }),
+        makeMessage({ id: "en-2", senderId: "parent-1", body: "See you tomorrow." }),
+      ];
+
+      const hookRef: { current: UseAutoTranslateMessagesResult | null } = { current: null };
+
+      function Harness({
+        threadKey,
+        list,
+        translations = {},
+      }: {
+        threadKey: string | null;
+        list: HomeSchoolThreadMessage[];
+        translations?: Record<string, MessageTranslationViewState>;
+      }) {
+        hookRef.current = useAutoTranslateMessages({
+          userId: "user-A",
+          threadKey,
+          locale: "zh-CN",
+          messages: list,
+          isMine: (m) => m.senderId === "teacher-1",
+          translationsByMessageId: translations,
+          translateMessage: translateSpy,
+        });
+        return createElement("div", null, hookRef.current.autoTranslateEnabled ? "on" : "off");
+      }
+
+      await act(async () => {
+        root?.render(createElement(Harness, { threadKey: "stu-1:parent-1", list: msgs }));
+        await flushMicrotasks();
+      });
+
+      expect(callOrder).toEqual(["en-1", "en-2"]);
+      expect(translateSpy).toHaveBeenCalledTimes(2);
+
+      // 模拟轮询刷新返回新数组引用（含相同消息 + 1 条新异语消息）
+      const polledMsgs = [
+        ...msgs.map((m) => ({ ...m })),
+        makeMessage({ id: "en-3", senderId: "parent-1", body: "One more question." }),
+      ];
+      await act(async () => {
+        root?.render(createElement(Harness, { threadKey: "stu-1:parent-1", list: polledMsgs }));
+        await flushMicrotasks();
+      });
+
+      expect(callOrder).toEqual(["en-1", "en-2", "en-3"]);
+      expect(translateSpy).toHaveBeenCalledTimes(3);
+    });
+
+    it("切会话时中止旧会话后续自动翻译，失败静默降级且尊重用户手动收起译文", async () => {
+      saveAutoTranslatePreference("user-C", true);
+
+      let resolveFirst: (() => void) | null = null;
+      const called: Array<{ id: string; threadKey: string | null }> = [];
+      const translateSpy = vi.fn(
+        async (
+          msg: HomeSchoolThreadMessage,
+          opts: { silent: boolean; expectedThreadKey: string | null },
+        ) => {
+          called.push({ id: msg.id, threadKey: opts.expectedThreadKey });
+          if (msg.id === "a-1") {
+            await new Promise<void>((resolve) => {
+              resolveFirst = resolve;
+            });
+          } else if (msg.id === "b-fail") {
+            throw new Error("AI rate limit");
+          }
+        },
+      );
+
+      const hookRef: { current: UseAutoTranslateMessagesResult | null } = { current: null };
+
+      function Harness({
+        threadKey,
+        list,
+      }: {
+        threadKey: string | null;
+        list: HomeSchoolThreadMessage[];
+      }) {
+        hookRef.current = useAutoTranslateMessages({
+          userId: "user-C",
+          threadKey,
+          locale: "zh-CN",
+          messages: list,
+          isMine: (m) => m.senderId === "teacher-1",
+          translationsByMessageId: {},
+          translateMessage: translateSpy,
+        });
+        return createElement("div", null, threadKey ?? "none");
+      }
+
+      const threadAMsgs = [
+        makeMessage({ id: "a-1", senderId: "parent-1", body: "First message from A" }),
+        makeMessage({ id: "a-2", senderId: "parent-1", body: "Second message from A" }),
+      ];
+
+      await act(async () => {
+        root?.render(createElement(Harness, { threadKey: "thread-A", list: threadAMsgs }));
+        await flushMicrotasks();
+      });
+
+      expect(called).toEqual([{ id: "a-1", threadKey: "thread-A" }]);
+
+      // 在 a-1 仍在途时切换到 thread-B（含一条失败消息 + 一条正常消息）
+      const threadBMsgs = [
+        makeMessage({ id: "b-fail", senderId: "parent-2", body: "Will fail silently" }),
+        makeMessage({ id: "b-ok", senderId: "parent-2", body: "Will still translate" }),
+      ];
+      await act(async () => {
+        root?.render(createElement(Harness, { threadKey: "thread-B", list: threadBMsgs }));
+      });
+      await act(async () => {
+        resolveFirst?.();
+        await flushMicrotasks();
+      });
+
+      // a-2 绝不会被调用，thread-B 在 b-fail 静默失败后继续翻译 b-ok
+      expect(called.map((c) => c.id)).toEqual(["a-1", "b-fail", "b-ok"]);
+
+      // 手动收起 b-ok 后关闭再开启自动翻译，不再自动展开 b-ok
+      await act(async () => {
+        hookRef.current?.markManualVisibility("b-ok", false);
+        hookRef.current?.setAutoTranslateEnabled(false);
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        hookRef.current?.setAutoTranslateEnabled(true);
+        await flushMicrotasks();
+      });
+      // b-fail 可重试，但 b-ok 已被手动收起不会再触发自动翻译
+      expect(called.filter((c) => c.id === "b-ok").length).toBe(1);
     });
   });
 });
