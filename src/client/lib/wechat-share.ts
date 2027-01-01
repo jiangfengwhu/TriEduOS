@@ -1,5 +1,7 @@
+import { isAbortLikeError } from "./abort";
 import { requestBlob, requestJson } from "./api";
 import { triggerCsvDownload } from "./class-lifecycle-api";
+import { reportApiError } from "./errorReporter";
 
 function parseFilenameFromContentDisposition(
   header: string | null | undefined,
@@ -160,15 +162,30 @@ export async function fetchPublicShareApi(
   token: string,
   passcode?: string,
 ): Promise<PublicShareViewResponse> {
+  const path = `/api/public/share/${encodeURIComponent(token)}`;
   const headers: Record<string, string> = { Accept: "application/json" };
   if (passcode?.trim()) {
     headers["X-Share-Passcode"] = passcode.trim();
   }
-  const resp = await fetch(`/api/public/share/${encodeURIComponent(token)}`, {
-    method: "GET",
-    headers,
-    credentials: "omit",
-  });
+  let resp: Response;
+  try {
+    resp = await fetch(path, {
+      method: "GET",
+      headers,
+      credentials: "omit",
+    });
+  } catch (err) {
+    if (!isAbortLikeError(err)) {
+      reportApiError({
+        path,
+        method: "GET",
+        code: "PUBLIC_SHARE_NETWORK_ERROR",
+        message: err instanceof Error ? err.message : "公开分享链接网络请求失败",
+        error: err,
+      });
+    }
+    throw err;
+  }
   const data = (await resp.json().catch(() => ({}))) as {
     error?: string;
     message?: string;
@@ -180,6 +197,17 @@ export async function fetchPublicShareApi(
     ) as PublicShareFetchError;
     err.status = resp.status;
     err.code = data.code || "SHARE_LINK_UNAVAILABLE";
+    if (resp.status >= 500) {
+      reportApiError({
+        path,
+        method: "GET",
+        status: resp.status,
+        code: err.code,
+        message: err.message,
+        requestId: resp.headers.get("x-request-id") ?? undefined,
+        error: err,
+      });
+    }
     throw err;
   }
   return data as PublicShareViewResponse;
@@ -189,6 +217,7 @@ export async function submitPublicAnnouncementReceiptApi(
   token: string,
   payload: { studentName: string; signerNote?: string; passcode?: string },
 ): Promise<SubmitPublicReceiptResponse> {
+  const path = `/api/public/share/${encodeURIComponent(token)}/receipt`;
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     Accept: "application/json",
@@ -196,12 +225,26 @@ export async function submitPublicAnnouncementReceiptApi(
   if (payload.passcode?.trim()) {
     headers["X-Share-Passcode"] = payload.passcode.trim();
   }
-  const resp = await fetch(`/api/public/share/${encodeURIComponent(token)}/receipt`, {
-    method: "POST",
-    headers,
-    credentials: "omit",
-    body: JSON.stringify(payload),
-  });
+  let resp: Response;
+  try {
+    resp = await fetch(path, {
+      method: "POST",
+      headers,
+      credentials: "omit",
+      body: JSON.stringify(payload),
+    });
+  } catch (err) {
+    if (!isAbortLikeError(err)) {
+      reportApiError({
+        path,
+        method: "POST",
+        code: "PUBLIC_SHARE_RECEIPT_NETWORK_ERROR",
+        message: err instanceof Error ? err.message : "提交公开分享回执网络请求失败",
+        error: err,
+      });
+    }
+    throw err;
+  }
   const data = (await resp.json().catch(() => ({}))) as {
     error?: string;
     message?: string;
@@ -213,6 +256,17 @@ export async function submitPublicAnnouncementReceiptApi(
     ) as PublicShareFetchError;
     err.status = resp.status;
     err.code = data.code || "RECEIPT_SUBMIT_FAILED";
+    if (resp.status >= 500) {
+      reportApiError({
+        path,
+        method: "POST",
+        status: resp.status,
+        code: err.code,
+        message: err.message,
+        requestId: resp.headers.get("x-request-id") ?? undefined,
+        error: err,
+      });
+    }
     throw err;
   }
   return data as SubmitPublicReceiptResponse;

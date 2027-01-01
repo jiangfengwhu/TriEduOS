@@ -11,6 +11,7 @@ import {
   type ErrorInfo,
   type ReactNode,
 } from "react";
+import { markErrorReportedByBoundary, reportClientError } from "@/lib/errorReporter";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -293,6 +294,7 @@ export interface GradingContentErrorBoundaryProps {
 
 interface GradingContentErrorBoundaryState {
   hasError: boolean;
+  eventId?: string;
 }
 
 /**
@@ -305,22 +307,40 @@ export class GradingContentErrorBoundary extends Component<
 > {
   override state: GradingContentErrorBoundaryState = { hasError: false };
 
-  static getDerivedStateFromError(): GradingContentErrorBoundaryState {
+  static getDerivedStateFromError(error?: Error): GradingContentErrorBoundaryState {
+    markErrorReportedByBoundary(error);
     return { hasError: true };
   }
 
   override componentDidCatch(error: Error, info: ErrorInfo): void {
-    console.error("[GradingContentErrorBoundary]", error, info.componentStack);
+    markErrorReportedByBoundary(error);
+    const eventId = reportClientError({
+      error,
+      errorType: "ReactErrorBoundary",
+      message: error?.message || "Grading content render error",
+      stack: error?.stack,
+      componentStack: info.componentStack ?? undefined,
+      metadata: {
+        scope: "grading-content",
+        resetKey: this.props.resetKey,
+        compact: Boolean(this.props.compact),
+      },
+    });
+    this.setState({ eventId });
   }
 
   override componentDidUpdate(prevProps: GradingContentErrorBoundaryProps): void {
     if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
-      this.setState({ hasError: false });
+      this.setState(
+        this.state.eventId !== undefined
+          ? { hasError: false, eventId: undefined }
+          : { hasError: false },
+      );
     }
   }
 
   private handleRetry = (): void => {
-    this.setState({ hasError: false });
+    this.setState({ hasError: false, eventId: undefined });
   };
 
   override render() {
@@ -335,6 +355,14 @@ export class GradingContentErrorBoundary extends Component<
             <div className="inline-flex items-center gap-1 text-xs text-ink-muted">
               <AlertTriangle className="size-3 shrink-0 text-red" aria-hidden="true" />
               <span>已降级纯文本</span>
+              {this.state.eventId ? (
+                <code
+                  className="font-mono text-xs text-ink-muted"
+                  data-testid="grading-content-error-event-id"
+                >
+                  {this.state.eventId}
+                </code>
+              ) : null}
             </div>
             <div
               data-testid="grading-content-fallback-text"
@@ -353,9 +381,17 @@ export class GradingContentErrorBoundary extends Component<
           className={`space-y-2.5 rounded-sm border border-line-soft bg-paper-shade/40 p-3.5 ${this.props.className ?? ""}`}
         >
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
-            <span className="flex items-center gap-1.5 font-medium text-ink">
+            <span className="flex flex-wrap items-center gap-1.5 font-medium text-ink">
               <AlertTriangle className="size-3.5 shrink-0 text-red" aria-hidden="true" />
               <span>富文本或互动教具渲染异常，已自动回退为纯文本展示，不影响继续批改。</span>
+              {this.state.eventId ? (
+                <code
+                  className="rounded-sm border border-line-soft bg-paper px-1.5 py-0.5 font-mono text-xs text-ink-muted"
+                  data-testid="grading-content-error-event-id"
+                >
+                  {this.state.eventId}
+                </code>
+              ) : null}
             </span>
             <Button
               type="button"

@@ -1,4 +1,6 @@
+import { isAbortLikeError } from "./abort";
 import { API_BASE } from "./api-config";
+import { reportApiError } from "./errorReporter";
 
 export const OFFLINE_QUEUE_DB_NAME = "trieduos-offline-queue-v1";
 export const OFFLINE_QUEUE_STORE_NAME = "mutations";
@@ -565,6 +567,15 @@ export class OfflineWriteQueueManager {
           item.updatedAt = new Date(this.nowFn()).toISOString();
           if (item.retryCount >= MAX_OFFLINE_AUTO_RETRIES) {
             item.status = "failed";
+            if (!isAbortLikeError(err)) {
+              reportApiError({
+                path: `${API_BASE}${item.path}`,
+                method: item.method,
+                code: "OFFLINE_REPLAY_EXHAUSTED",
+                message: `离线队列重放失败（已耗尽重试）：${message}`,
+                error: err,
+              });
+            }
           } else {
             item.status = "queued";
             shouldScheduleRetry = true;
@@ -621,6 +632,19 @@ export class OfflineWriteQueueManager {
               OFFLINE_RETRY_MAX_DELAY_MS,
               OFFLINE_RETRY_BASE_DELAY_MS * 2 ** (item.retryCount - 1),
             );
+          }
+          if (response.status >= 500 || item.status === "failed") {
+            reportApiError({
+              path: `${API_BASE}${item.path}`,
+              method: item.method,
+              status: response.status,
+              code:
+                item.status === "failed"
+                  ? "OFFLINE_REPLAY_EXHAUSTED"
+                  : "OFFLINE_REPLAY_SERVER_ERROR",
+              message: item.lastError,
+              requestId: response.headers.get("x-request-id") ?? undefined,
+            });
           }
           await this.storage.put(item);
           await this.reloadScopedItems();

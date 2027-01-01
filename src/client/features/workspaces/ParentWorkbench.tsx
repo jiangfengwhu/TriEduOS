@@ -27,6 +27,7 @@ import {
   listParentWeeklyReports,
   type ParentWeeklyReportWithChecklist,
 } from "@/api";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -1423,7 +1424,12 @@ export function ParentWorkbench({
             </Paper>
           ) : activeChild ? (
             /* 4 大核心子场景分发（按 activeChild.studentId 严格隔离实例生命周期） */
-            <Suspense fallback={<ParentViewFallback />}>
+            <ErrorBoundary
+              variant="section"
+              scope="parent-tab"
+              resetKeys={[safeTab, activeChild.studentId]}
+            >
+              <Suspense fallback={<ParentViewFallback />}>
               {isActiveTabLoading ? (
                 <ParentViewFallback />
               ) : (
@@ -1575,7 +1581,8 @@ export function ParentWorkbench({
                   )}
                 </Reveal>
               )}
-            </Suspense>
+              </Suspense>
+            </ErrorBoundary>
           ) : null}
         </>
       )}

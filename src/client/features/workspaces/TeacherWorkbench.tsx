@@ -28,6 +28,7 @@ import {
   isTeacherCommandAllowedForClassRole,
 } from "@/lib/class-role-capabilities";
 import { normalizeRemediationContext } from "@/lib/remediation-context";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
 import { Reveal } from "@/components/ui/reveal";
@@ -1030,7 +1031,8 @@ export function TeacherWorkbench({
         </div>
       ) : null}
 
-      <Suspense fallback={<TeacherViewFallback />}>
+      <ErrorBoundary variant="section" scope="teacher-tab" resetKeys={[activeTab]}>
+        <Suspense fallback={<TeacherViewFallback />}>
         <Reveal key={activeTab} effect="soak" threshold={0.01} immediate>
         {activeTabAccess.level === "restricted" && activeClass ? (
           <SubstituteAccessGuardPanel
@@ -1225,7 +1227,8 @@ export function TeacherWorkbench({
           />
         )}
         </Reveal>
-      </Suspense>
+        </Suspense>
+      </ErrorBoundary>
 
       {/* 全局快捷课堂工具箱与学科教具工作台（单层互斥弹窗） */}
       {toolkitSheetOpen || activeSubjectToolId !== null ? (
