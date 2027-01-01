@@ -282,6 +282,18 @@ export function simulateProjectileTrajectory(
     { t: 0, x, y, vx, vy, speed: Math.hypot(vx, vy) },
   ];
 
+  // 边界情况：初始高度 h0 <= 0 且初始竖直速度 vy <= 0（如平抛或向下发射），t = 0 即位于地面
+  if (y <= 0 && vy <= 0) {
+    return {
+      flightTimeSec: 0,
+      maxHeightM: 0,
+      apexXM: 0,
+      horizontalRangeM: 0,
+      impactSpeedMs: Math.hypot(vx, vy),
+      points,
+    };
+  }
+
   let maxHeightM = y;
   let apexXM = x;
 
@@ -309,11 +321,12 @@ export function simulateProjectileTrajectory(
     const nvy = vy + (dt / 6) * (ay1 + 2 * ay2 + 2 * ay3 + ay4);
     const nt = t + dt;
 
-    if (ny <= 0 && i > 0) {
+    if (ny <= 0) {
       const denom = y - ny;
-      const frac = denom > 1e-9 ? y / denom : 1;
-      const lx = x + frac * (nx - x);
-      const lt = t + frac * dt;
+      const rawFrac = denom > 1e-9 ? y / denom : 1;
+      const frac = Math.min(1, Math.max(0, rawFrac));
+      const lx = Math.max(0, x + frac * (nx - x));
+      const lt = Math.max(0, t + frac * dt);
       const lvx = vx + frac * (nvx - vx);
       const lvy = vy + frac * (nvy - vy);
       points.push({
