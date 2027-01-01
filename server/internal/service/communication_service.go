@@ -1837,7 +1837,12 @@ func (s *CommunicationService) ListWeeklyReports(ctx context.Context, parent *au
 	if err := s.ensureParentLinked(ctx, parent, studentID); err != nil {
 		return nil, err
 	}
-	return s.repo.ListWeeklyReports(ctx, parent.ID, studentID)
+	reports, err := s.repo.ListWeeklyReports(ctx, parent.ID, studentID)
+	if err != nil {
+		return nil, err
+	}
+	s.repo.BackfillWeeklyReportsSubjectBreakdown(ctx, reports)
+	return reports, nil
 }
 
 const (
@@ -1877,7 +1882,12 @@ func (s *CommunicationService) GetWeeklyReport(ctx context.Context, parent *auth
 	if err := s.ensureParentLinked(ctx, parent, studentID); err != nil {
 		return nil, err
 	}
-	return s.repo.GetWeeklyReport(ctx, parent.ID, studentID, reportID)
+	rep, err := s.repo.GetWeeklyReport(ctx, parent.ID, studentID, reportID)
+	if err != nil {
+		return nil, err
+	}
+	s.repo.BackfillWeeklyReportSubjectBreakdown(ctx, rep)
+	return rep, nil
 }
 
 func (s *CommunicationService) UpdateWeeklyReportChecklist(

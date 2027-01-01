@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
@@ -2542,6 +2543,129 @@ func (r *CommunicationRepository) GetWeeklyReport(ctx context.Context, parentID,
 		return nil, apierror.Internal("Failed to load weekly report")
 	}
 	return rep, nil
+}
+
+func snapshotIntValue(snapshot map[string]any, key string) int {
+	if snapshot == nil {
+		return 0
+	}
+	raw, ok := snapshot[key]
+	if !ok || raw == nil {
+		return 0
+	}
+	switch v := raw.(type) {
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case float64:
+		return int(v)
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			return int(n)
+		}
+		if f, err := v.Float64(); err == nil {
+			return int(f)
+		}
+	}
+	return 0
+}
+
+// NeedsSubjectBreakdownBackfill reports whether a historical weekly report snapshot
+// is missing subjectBreakdown while having at least one assignment in the period.
+func NeedsSubjectBreakdownBackfill(snapshot map[string]any) bool {
+	if snapshot == nil || snapshotIntValue(snapshot, "totalAssignments") <= 0 {
+		return false
+	}
+	raw, exists := snapshot["subjectBreakdown"]
+	if !exists || raw == nil {
+		return true
+	}
+	switch v := raw.(type) {
+	case []any:
+		return len(v) == 0
+	case []ai.ParentWeeklySubjectMetric:
+		return len(v) == 0
+	default:
+		return false
+	}
+}
+
+func normalizeWeeklyDateOnly(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) >= 10 {
+		return trimmed[:10]
+	}
+	return trimmed
+}
+
+// BackfillWeeklyReportsSubjectBreakdown fills missing subjectBreakdown entries on demand
+// for historical reports that have totalAssignments > 0, without issuing extra queries
+// for reports that already contain subject breakdown data or have zero assignments.
+func (r *CommunicationRepository) BackfillWeeklyReportsSubjectBreakdown(ctx context.Context, reports []ParentWeeklyReportItem) {
+	if r == nil || r.pool == nil || len(reports) == 0 {
+		return
+	}
+	aiRepo := NewAIRepository(r.pool)
+	classIDsByStudent := make(map[string][]string)
+
+	for i := range reports {
+		rep := &reports[i]
+		if !NeedsSubjectBreakdownBackfill(rep.MetricsSnapshot) {
+			continue
+		}
+		startDate := normalizeWeeklyDateOnly(rep.WeekStart)
+		endDate := normalizeWeeklyDateOnly(rep.WeekEnd)
+		if startDate == "" || endDate == "" || strings.TrimSpace(rep.StudentUserID) == "" {
+			continue
+		}
+		classIDs, cached := classIDsByStudent[rep.StudentUserID]
+		if !cached {
+			ids, _, err := aiRepo.GetStudentEnrolledClasses(ctx, rep.StudentUserID)
+			if err != nil {
+				classIDsByStudent[rep.StudentUserID] = nil
+				continue
+			}
+			classIDs = ids
+			classIDsByStudent[rep.StudentUserID] = classIDs
+		}
+		if len(classIDs) == 0 {
+			continue
+		}
+		agg, err := aiRepo.AggregateWeeklyPeriodData(ctx, rep.StudentUserID, classIDs, startDate, endDate, rep.Locale)
+		if err != nil || len(agg.SubjectBreakdown) == 0 {
+			continue
+		}
+		if rep.MetricsSnapshot == nil {
+			rep.MetricsSnapshot = map[string]any{}
+		}
+		rep.MetricsSnapshot["subjectBreakdown"] = agg.SubjectBreakdown
+	}
+}
+
+// BackfillWeeklyReportSubjectBreakdown fills missing subjectBreakdown for a single historical report.
+func (r *CommunicationRepository) BackfillWeeklyReportSubjectBreakdown(ctx context.Context, rep *ParentWeeklyReportItem) {
+	if r == nil || r.pool == nil || rep == nil || !NeedsSubjectBreakdownBackfill(rep.MetricsSnapshot) {
+		return
+	}
+	startDate := normalizeWeeklyDateOnly(rep.WeekStart)
+	endDate := normalizeWeeklyDateOnly(rep.WeekEnd)
+	if startDate == "" || endDate == "" || strings.TrimSpace(rep.StudentUserID) == "" {
+		return
+	}
+	aiRepo := NewAIRepository(r.pool)
+	classIDs, _, err := aiRepo.GetStudentEnrolledClasses(ctx, rep.StudentUserID)
+	if err != nil || len(classIDs) == 0 {
+		return
+	}
+	agg, err := aiRepo.AggregateWeeklyPeriodData(ctx, rep.StudentUserID, classIDs, startDate, endDate, rep.Locale)
+	if err != nil || len(agg.SubjectBreakdown) == 0 {
+		return
+	}
+	if rep.MetricsSnapshot == nil {
+		rep.MetricsSnapshot = map[string]any{}
+	}
+	rep.MetricsSnapshot["subjectBreakdown"] = agg.SubjectBreakdown
 }
 
 func (r *CommunicationRepository) UpdateWeeklyReportChecklist(
