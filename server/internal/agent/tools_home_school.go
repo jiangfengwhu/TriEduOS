@@ -573,16 +573,164 @@ func checkParentCanMessageTeacher(
 	studentID, teacherID string,
 	getEligibleTeachers func(ctx context.Context, studentID string) ([]repository.HomeSchoolContactTeacher, error),
 ) error {
+	return checkParentCanMessageTeacherAndClass(ctx, studentID, teacherID, "", getEligibleTeachers)
+}
+
+func checkParentCanMessageTeacherAndClass(
+	ctx context.Context,
+	studentID, teacherID, classID string,
+	getEligibleTeachers func(ctx context.Context, studentID string) ([]repository.HomeSchoolContactTeacher, error),
+) error {
 	eligible, err := getEligibleTeachers(ctx, studentID)
 	if err != nil {
 		return err
 	}
+	reqClassID := strings.TrimSpace(classID)
 	for _, t := range eligible {
-		if t.TeacherID == teacherID {
+		if t.TeacherID != teacherID {
+			continue
+		}
+		if reqClassID == "" || reqClassID == strings.TrimSpace(t.ClassID) || slices.Contains(t.EligibleClassIDs, reqClassID) {
 			return nil
 		}
+		return NewGuardError(http.StatusForbidden, "FORBIDDEN", "Specified classId does not belong to a class this teacher teaches for your bound child")
 	}
 	return NewGuardError(http.StatusForbidden, "FORBIDDEN", "You can only message teachers of classes your bound child is enrolled in")
+}
+
+func validateScheduledAtArg(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	if _, err := time.Parse(time.RFC3339Nano, trimmed); err != nil {
+		if _, err2 := time.Parse(time.RFC3339, trimmed); err2 != nil {
+			return NewGuardError(http.StatusBadRequest, "VALIDATION_ERROR", "scheduledAt must be a valid RFC3339 timestamp")
+		}
+	}
+	return nil
+}
+
+func resolveCommRepo(execCtx *ToolExecutionContext) *repository.CommunicationRepository {
+	if execCtx == nil || execCtx.Services == nil {
+		return nil
+	}
+	if execCtx.Services.CommRepo != nil {
+		return execCtx.Services.CommRepo
+	}
+	if execCtx.Services.Pool != nil {
+		return repository.NewCommunicationRepository(execCtx.Services.Pool)
+	}
+	return nil
+}
+
+func findEligibleTeacher(eligible []repository.HomeSchoolContactTeacher, teacherID string) *repository.HomeSchoolContactTeacher {
+	for i := range eligible {
+		if eligible[i].TeacherID == teacherID {
+			return &eligible[i]
+		}
+	}
+	return nil
+}
+
+func resolveParentAutoScheduledAtFromEligible(eligible []repository.HomeSchoolContactTeacher, teacherID string) *string {
+	t := findEligibleTeacher(eligible, teacherID)
+	if t == nil || !t.InQuietHours || t.NextAvailableAt == nil {
+		return nil
+	}
+	nextAt := strings.TrimSpace(*t.NextAvailableAt)
+	if nextAt == "" {
+		return nil
+	}
+	return &nextAt
+}
+
+func buildSendHomeSchoolMessagePreview(
+	ctx context.Context,
+	args map[string]any,
+	execCtx *ToolExecutionContext,
+	getEligibleTeachers func(ctx context.Context, studentID string) ([]repository.HomeSchoolContactTeacher, error),
+) (ConfirmationPreview, error) {
+	subj := fallbackText(strArg(args, "subject"), "家校沟通消息")
+	bodyPreview := textutil.TruncateRunes(strArg(args, "body"), 64)
+	title := fmt.Sprintf("确认发送家校消息：《%s》", subj)
+	summary := fmt.Sprintf("将发送正式家校沟通消息（正文预览：%s），确认前不会发送或推送通知。", bodyPreview)
+
+	if scheduledAt := strArg(args, "scheduledAt"); scheduledAt != "" {
+		summary = fmt.Sprintf("将定时于 %s 发送正式家校沟通消息（正文预览：%s），确认前不会发送或推送通知。", scheduledAt, bodyPreview)
+		return ConfirmationPreview{Title: title, Summary: summary}, nil
+	}
+
+	if execCtx != nil && execCtx.User != nil && execCtx.User.Role == "parent" && getEligibleTeachers != nil {
+		studentID := strArg(args, "studentId")
+		teacherID := strArg(args, "teacherId")
+		if studentID != "" && teacherID != "" {
+			if eligible, err := getEligibleTeachers(ctx, studentID); err == nil {
+				if t := findEligibleTeacher(eligible, teacherID); t != nil && t.InQuietHours && t.NextAvailableAt != nil {
+					if nextAt := strings.TrimSpace(*t.NextAvailableAt); nextAt != "" {
+						quietWindow := ""
+						if t.QuietHoursStart != nil && t.QuietHoursEnd != nil &&
+							strings.TrimSpace(*t.QuietHoursStart) != "" && strings.TrimSpace(*t.QuietHoursEnd) != "" {
+							quietWindow = fmt.Sprintf("（%s-%s）", strings.TrimSpace(*t.QuietHoursStart), strings.TrimSpace(*t.QuietHoursEnd))
+						}
+						teacherLabel := fallbackText(strings.TrimSpace(t.DisplayName), "目标教师")
+						summary = fmt.Sprintf(
+							"%s当前处于免打扰时段%s，将自动顺延至 %s 定时发送（正文预览：%s），确认前不会发送或推送通知。",
+							teacherLabel, quietWindow, nextAt, bodyPreview,
+						)
+					}
+				}
+			}
+		}
+	}
+
+	return ConfirmationPreview{
+		Title:   title,
+		Summary: summary,
+	}, nil
+}
+
+func buildSendHomeSchoolMessageResultCard(studentID string, m repository.HomeSchoolThreadMessage) ToolHandlerResult {
+	itemTitle := m.Subject
+	if itemTitle == "" {
+		itemTitle = "致 " + m.RecipientName
+	}
+	metrics := []ResultCardMetric{
+		{Label: "消息 ID", Value: m.ID},
+		{Label: "接收人", Value: m.RecipientName},
+	}
+	title := fmt.Sprintf("家校私信已发送给 %s", m.RecipientName)
+	summary := fmt.Sprintf("已围绕学生 %s 向 %s 发送私信：%s", studentID, m.RecipientName, textutil.TruncateRunes(m.Body, 80))
+	badge := "已发送"
+
+	if m.DeliveryStatus == repository.MessageDeliveryStatusScheduled {
+		badge = "定时发送"
+		title = fmt.Sprintf("家校私信已定时发送给 %s", m.RecipientName)
+		scheduledVal := ""
+		if m.ScheduledAt != nil {
+			scheduledVal = strings.TrimSpace(*m.ScheduledAt)
+		}
+		if scheduledVal != "" {
+			metrics = append(metrics, ResultCardMetric{Label: "预计送达时间", Value: scheduledVal})
+			summary = fmt.Sprintf("已围绕学生 %s 为 %s 创建定时私信，预计将于 %s 送达：%s", studentID, m.RecipientName, scheduledVal, textutil.TruncateRunes(m.Body, 80))
+		} else {
+			summary = fmt.Sprintf("已围绕学生 %s 为 %s 创建定时私信：%s", studentID, m.RecipientName, textutil.TruncateRunes(m.Body, 80))
+		}
+	}
+
+	return ToolHandlerResult{
+		CardType: "message",
+		Title:    title,
+		Summary:  summary,
+		Metrics:  metrics,
+		Items: []ResultCardItem{{
+			ID:       m.ID,
+			Title:    itemTitle,
+			Subtitle: textutil.TruncateRunes(m.Body, 120),
+			Badge:    badge,
+		}},
+		Data: m,
+	}
 }
 
 func checkTeacherCanMessageParent(
@@ -621,15 +769,19 @@ func sendHomeSchoolMessageTool() *ToolDefinition {
 			AdditionalProperties: new(false),
 			Required:             []string{"studentId", "body"},
 			Properties: map[string]*JSONSchema{
-				"studentId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "关联学生 ID"},
-				"teacherId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "家长发消息时必填：目标教师 ID"},
-				"parentId":  {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "教师发消息时必填：目标家长 ID"},
-				"classId":   {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "可选关联班级 ID"},
-				"subject":   {Type: "string", MaxLength: new(120), Description: "可选消息主题"},
-				"body":      {Type: "string", MinLength: new(1), MaxLength: new(2000), Description: "私信正文内容"},
+				"studentId":   {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "关联学生 ID"},
+				"teacherId":   {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "家长发消息时必填：目标教师 ID"},
+				"parentId":    {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "教师发消息时必填：目标家长 ID"},
+				"classId":     {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "可选关联班级 ID"},
+				"subject":     {Type: "string", MaxLength: new(120), Description: "可选消息主题"},
+				"body":        {Type: "string", MinLength: new(1), MaxLength: new(2000), Description: "私信正文内容"},
+				"scheduledAt": {Type: "string", MaxLength: new(64), Description: "可选定时发送时间（RFC3339 时间戳）；家长省略且教师处于免打扰时段时将自动顺延至下一个可联系时间"},
 			},
 		},
 		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
+			if err := validateScheduledAtArg(strArg(args, "scheduledAt")); err != nil {
+				return err
+			}
 			studentID := strArg(args, "studentId")
 			if execCtx.User.Role == "parent" {
 				teacherID := strArg(args, "teacherId")
@@ -639,14 +791,11 @@ func sendHomeSchoolMessageTool() *ToolDefinition {
 				if err := AssertParentLinkedToChild(ctx, execCtx, studentID); err != nil {
 					return err
 				}
-				if execCtx.Services == nil || (execCtx.Services.CommRepo == nil && execCtx.Services.Pool == nil) {
+				commRepo := resolveCommRepo(execCtx)
+				if commRepo == nil {
 					return nil
 				}
-				commRepo := execCtx.Services.CommRepo
-				if commRepo == nil {
-					commRepo = repository.NewCommunicationRepository(execCtx.Services.Pool)
-				}
-				return checkParentCanMessageTeacher(ctx, studentID, teacherID, commRepo.GetEligibleTeachersForStudent)
+				return checkParentCanMessageTeacherAndClass(ctx, studentID, teacherID, strArg(args, "classId"), commRepo.GetEligibleTeachersForStudent)
 			}
 			if execCtx.User.Role == "teacher" {
 				parentID := strArg(args, "parentId")
@@ -685,69 +834,56 @@ func sendHomeSchoolMessageTool() *ToolDefinition {
 			}
 			return nil
 		},
-		BuildConfirmationPreview: func(_ context.Context, args map[string]any, _ *ToolExecutionContext) (ConfirmationPreview, error) {
-			subj := fallbackText(strArg(args, "subject"), "家校沟通消息")
-			bodyPreview := textutil.TruncateRunes(strArg(args, "body"), 64)
-			return ConfirmationPreview{
-				Title:   fmt.Sprintf("确认发送家校消息：《%s》", subj),
-				Summary: fmt.Sprintf("将发送正式家校沟通消息（正文预览：%s），确认前不会发送或推送通知。", bodyPreview),
-			}, nil
+		BuildConfirmationPreview: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ConfirmationPreview, error) {
+			var getEligible func(context.Context, string) ([]repository.HomeSchoolContactTeacher, error)
+			if commRepo := resolveCommRepo(execCtx); commRepo != nil {
+				getEligible = commRepo.GetEligibleTeachersForStudent
+			}
+			return buildSendHomeSchoolMessagePreview(ctx, args, execCtx, getEligible)
 		},
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
 			var classPtr *string
 			if cid := strArg(args, "classId"); cid != "" {
 				classPtr = &cid
 			}
-			msgIn := service.SendThreadMessageInput{
-				Subject: strArg(args, "subject"),
-				Body:    strArg(args, "body"),
-				ClassID: classPtr,
+			var scheduledPtr *string
+			if rawScheduled := strArg(args, "scheduledAt"); rawScheduled != "" {
+				scheduledPtr = &rawScheduled
 			}
 			studentID := strArg(args, "studentId")
-			var msg any
-			var msgID, recipientName, subject, body string
 			if execCtx.User.Role == "parent" {
-				m, err := execCtx.Services.CommSvc.SendParentThreadMessage(ctx, execCtx.User, studentID, strArg(args, "teacherId"), msgIn)
+				teacherID := strArg(args, "teacherId")
+				if scheduledPtr == nil {
+					if commRepo := resolveCommRepo(execCtx); commRepo != nil {
+						if eligible, err := commRepo.GetEligibleTeachersForStudent(ctx, studentID); err == nil {
+							scheduledPtr = resolveParentAutoScheduledAtFromEligible(eligible, teacherID)
+						}
+					}
+				}
+				msgIn := service.SendThreadMessageInput{
+					Subject:     strArg(args, "subject"),
+					Body:        strArg(args, "body"),
+					ClassID:     classPtr,
+					ScheduledAt: scheduledPtr,
+				}
+				m, err := execCtx.Services.CommSvc.SendParentThreadMessage(ctx, execCtx.User, studentID, teacherID, msgIn)
 				if err != nil {
 					return ToolHandlerResult{}, err
 				}
-				msg = m
-				msgID = m.ID
-				recipientName = m.RecipientName
-				subject = m.Subject
-				body = m.Body
-			} else {
-				m, err := execCtx.Services.CommSvc.SendTeacherThreadMessage(ctx, execCtx.User, studentID, strArg(args, "parentId"), msgIn)
-				if err != nil {
-					return ToolHandlerResult{}, err
-				}
-				msg = m
-				msgID = m.ID
-				recipientName = m.RecipientName
-				subject = m.Subject
-				body = m.Body
+				return buildSendHomeSchoolMessageResultCard(studentID, m), nil
 			}
 
-			itemTitle := subject
-			if itemTitle == "" {
-				itemTitle = "致 " + recipientName
+			msgIn := service.SendThreadMessageInput{
+				Subject:     strArg(args, "subject"),
+				Body:        strArg(args, "body"),
+				ClassID:     classPtr,
+				ScheduledAt: scheduledPtr,
 			}
-			return ToolHandlerResult{
-				CardType: "message",
-				Title:    fmt.Sprintf("家校私信已发送给 %s", recipientName),
-				Summary:  fmt.Sprintf("已围绕学生 %s 向 %s 发送私信：%s", studentID, recipientName, textutil.TruncateRunes(body, 80)),
-				Metrics: []ResultCardMetric{
-					{Label: "消息 ID", Value: msgID},
-					{Label: "接收人", Value: recipientName},
-				},
-				Items: []ResultCardItem{{
-					ID:       msgID,
-					Title:    itemTitle,
-					Subtitle: textutil.TruncateRunes(body, 120),
-					Badge:    "已发送",
-				}},
-				Data: msg,
-			}, nil
+			m, err := execCtx.Services.CommSvc.SendTeacherThreadMessage(ctx, execCtx.User, studentID, strArg(args, "parentId"), msgIn)
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+			return buildSendHomeSchoolMessageResultCard(studentID, m), nil
 		},
 	}
 }
