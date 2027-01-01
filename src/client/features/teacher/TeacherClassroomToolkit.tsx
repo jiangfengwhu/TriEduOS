@@ -26,6 +26,11 @@ import {
   listClassStudents,
 } from "@/api";
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
+import {
+  getAsyncErrorMessage,
+  isAbortLikeError,
+  useLatestAsyncRequest,
+} from "@/lib/use-latest-async-request";
 import { useCloseOnRouteChange } from "@/hooks/use-close-on-route-change";
 import {
   getSubjectTagLabel,
@@ -68,7 +73,10 @@ import {
   StickyNoteFooter,
   StickyNoteTitle,
 } from "@/components/ui/sticky-note";
-import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
+import {
+  WorkbenchErrorState,
+  useRoleSandboxWriteGuard,
+} from "@/features/shared/workbench-primitives";
 
 export interface TeacherClassroomToolkitProps {
   classes: SchoolClassSummary[];
@@ -80,8 +88,6 @@ export interface TeacherClassroomToolkitProps {
   /** 当由外层 Sheet/工作台统一托管学科教具弹窗时传入，避免双层 Dialog 叠压 */
   onLaunchSubjectTool?: (toolId: SubjectToolId) => void;
 }
-
-const DEFAULT_DEMO_NAMES = ["林星辰", "周子墨", "陈雨桐", "王浩然", "苏明月", "陆嘉禾"];
 
 const LazySubjectToolHost = lazy(() =>
   import("@/features/subject-tools/SubjectToolHost").then((m) => ({
@@ -98,6 +104,7 @@ export function TeacherClassroomToolkit({
   onLaunchSubjectTool,
 }: TeacherClassroomToolkitProps) {
   const { guardWrite } = useRoleSandboxWriteGuard("教师");
+  const classDataRequest = useLatestAsyncRequest();
   const activeClass = useMemo(
     () => classes.find((c) => c.id === selectedClassId) ?? classes[0] ?? null,
     [classes, selectedClassId],
@@ -105,6 +112,9 @@ export function TeacherClassroomToolkit({
 
   const [students, setStudents] = useState<ClassStudentSummary[]>([]);
   const [behaviorSummary, setBehaviorSummary] = useState<ClassBehaviorSummaryResponse | null>(null);
+  const [loadingClassData, setLoadingClassData] = useState(false);
+  const [rosterError, setRosterError] = useState<string | null>(null);
+  const [behaviorError, setBehaviorError] = useState<string | null>(null);
 
   // Random picker with FlipCard
   const [flipped, setFlipped] = useState(false);
@@ -200,22 +210,59 @@ export function TeacherClassroomToolkit({
     );
   };
 
-  const loadClassData = useCallback(async (classId: string) => {
-    if (!classId) return;
-    const [stuRes, behRes] = await Promise.allSettled([
-      listClassStudents(classId),
-      fetchClassBehaviorSummary(classId, 20),
-    ]);
-    if (stuRes.status === "fulfilled") setStudents(stuRes.value.students ?? []);
-    if (behRes.status === "fulfilled") setBehaviorSummary(behRes.value);
-  }, []);
+  const loadClassData = useCallback(
+    async (classId: string) => {
+      if (!classId) return;
+      const req = classDataRequest.begin();
+      setLoadingClassData(true);
+      setRosterError(null);
+      setBehaviorError(null);
+      try {
+        const [stuRes, behRes] = await Promise.allSettled([
+          listClassStudents(classId),
+          fetchClassBehaviorSummary(classId, 20),
+        ]);
+        if (!req.isCurrent()) return;
+
+        if (stuRes.status === "fulfilled") {
+          setStudents(stuRes.value.students ?? []);
+        } else if (!isAbortLikeError(stuRes.reason)) {
+          setStudents([]);
+          setRosterError(getAsyncErrorMessage(stuRes.reason, "加载班级学生名单失败，请重试"));
+        }
+
+        if (behRes.status === "fulfilled") {
+          setBehaviorSummary(behRes.value);
+        } else if (!isAbortLikeError(behRes.reason)) {
+          setBehaviorSummary(null);
+          setBehaviorError(getAsyncErrorMessage(behRes.reason, "加载课堂表扬记录失败"));
+        }
+      } finally {
+        if (req.isCurrent()) {
+          setLoadingClassData(false);
+        }
+      }
+    },
+    [classDataRequest],
+  );
 
   useEffect(() => {
+    classDataRequest.cancel();
+    setStudents([]);
+    setBehaviorSummary(null);
+    setRosterError(null);
+    setBehaviorError(null);
+    setPickedStudent(null);
+    setPickedHistory([]);
+    setFlipped(false);
+    setGroups([]);
     setPraiseSearch("");
     if (activeClass?.id) {
       void loadClassData(activeClass.id);
+    } else {
+      setLoadingClassData(false);
     }
-  }, [activeClass?.id, loadClassData]);
+  }, [activeClass?.id, classDataRequest, loadClassData]);
 
   useAgentWorkspaceRefresh(
     ["behavior"],
@@ -242,12 +289,10 @@ export function TeacherClassroomToolkit({
     return () => window.clearInterval(timer);
   }, [running]);
 
-  const rosterPool = useMemo(() => {
-    if (students.length > 0) {
-      return students.map((s) => ({ id: s.studentId, name: s.displayName }));
-    }
-    return DEFAULT_DEMO_NAMES.map((name, i) => ({ id: `demo-${i}`, name }));
-  }, [students]);
+  const rosterPool = useMemo(
+    () => students.map((s) => ({ id: s.studentId, name: s.displayName })),
+    [students],
+  );
 
   const filteredPraiseRoster = useMemo(() => {
     const q = praiseSearch.trim().toLowerCase();
@@ -256,6 +301,7 @@ export function TeacherClassroomToolkit({
   }, [praiseSearch, rosterPool]);
 
   const handleDrawStudent = () => {
+    if (rosterPool.length === 0) return;
     const remaining = rosterPool.filter((s) => !pickedHistory.includes(s.id));
     const pool = remaining.length > 0 ? remaining : rosterPool;
     const chosen = pool[Math.floor(Math.random() * pool.length)];
@@ -266,6 +312,7 @@ export function TeacherClassroomToolkit({
   };
 
   const handleShuffleGroups = () => {
+    if (rosterPool.length === 0) return;
     const shuffled = [...rosterPool].sort(() => Math.random() - 0.5);
     const buckets: string[][] = Array.from({ length: groupCount }, () => []);
     shuffled.forEach((stu, i) => {
@@ -298,6 +345,20 @@ export function TeacherClassroomToolkit({
 
   return (
     <div className="flex flex-col gap-6">
+      {rosterError ? (
+        <WorkbenchErrorState
+          compact
+          title="班级学生名单加载失败"
+          error={rosterError}
+          retrying={loadingClassData}
+          onRetry={() => {
+            if (activeClass?.id) void loadClassData(activeClass.id);
+          }}
+          testId="toolkit-roster-error-state"
+          retryTestId="toolkit-roster-retry-btn"
+        />
+      ) : null}
+
       <div className={compact ? "flex flex-col gap-5" : "grid grid-cols-1 gap-6 lg:grid-cols-12"}>
         {/* 随机点名抽签活页纸 + FlipCard */}
         <div className={compact ? "" : "lg:col-span-6"}>
@@ -312,7 +373,18 @@ export function TeacherClassroomToolkit({
                   点击翻牌抽取一位同学（已自动防重复：{pickedHistory.length}/{rosterPool.length}）
                 </p>
               </div>
-              <Button type="button" size="sm" variant="ghost" className="shrink-0" onClick={() => { setPickedHistory([]); setFlipped(false); }}>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="shrink-0"
+                disabled={rosterPool.length === 0 && pickedHistory.length === 0}
+                onClick={() => {
+                  setPickedHistory([]);
+                  setPickedStudent(null);
+                  setFlipped(false);
+                }}
+              >
                 <RotateCcw className="size-3.5" />
                 <span>重置签筒</span>
               </Button>
@@ -328,7 +400,13 @@ export function TeacherClassroomToolkit({
                 <FlipCardFront seed="picker-front">
                   <Seal variant="wax" text="抽签" tone="marker" size={44} decorative />
                   <span className="mt-2 font-hand text-base text-ink-muted">
-                    点击下方按钮随机点名
+                    {loadingClassData
+                      ? "正在读取本班名单..."
+                      : rosterError
+                        ? "名单加载失败，请先点击重试"
+                        : rosterPool.length === 0
+                          ? "当前班级暂无学生"
+                          : "点击下方按钮随机点名"}
                   </span>
                 </FlipCardFront>
                 <FlipCardBack seed="picker-back">
@@ -341,7 +419,13 @@ export function TeacherClassroomToolkit({
               </FlipCard>
 
               <div className="flex flex-wrap items-center justify-center gap-2">
-                <Button type="button" size="sm" onClick={handleDrawStudent}>
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="toolkit-draw-student-btn"
+                  disabled={loadingClassData || Boolean(rosterError) || rosterPool.length === 0}
+                  onClick={handleDrawStudent}
+                >
                   <Sparkles className="size-4" />
                   <span>抽一位同学</span>
                 </Button>
@@ -445,7 +529,20 @@ export function TeacherClassroomToolkit({
                   className="h-8 pl-8 text-xs"
                 />
               </div>
-              {filteredPraiseRoster.length === 0 ? (
+              {loadingClassData && rosterPool.length === 0 ? (
+                <p className="py-3 text-center text-xs text-ink-muted">正在加载本班学生名单...</p>
+              ) : rosterError ? (
+                <p className="py-3 text-center text-xs text-red">
+                  学生名单加载失败，请点击上方重试按钮恢复。
+                </p>
+              ) : rosterPool.length === 0 ? (
+                <p
+                  data-testid="toolkit-roster-empty-state"
+                  className="py-3 text-center text-xs text-ink-muted"
+                >
+                  当前班级暂无学生，请先在「班级管理」导入花名册后再开展点名、表扬与分组。
+                </p>
+              ) : filteredPraiseRoster.length === 0 ? (
                 <p className="py-3 text-center text-xs text-ink-muted">
                   未找到匹配「{praiseSearch.trim()}」的学生
                 </p>
@@ -469,7 +566,9 @@ export function TeacherClassroomToolkit({
               )}
             </StickyNoteContent>
             <StickyNoteFooter className="mt-2 text-xs text-ink-muted">
-              近期累计表扬记录：{behaviorSummary?.recentLogs?.length ?? 0} 条
+              {behaviorError
+                ? `课堂表扬记录加载失败：${behaviorError}`
+                : `近期累计表扬记录：${behaviorSummary?.recentLogs?.length ?? 0} 条`}
             </StickyNoteFooter>
           </StickyNote>
         </div>
@@ -495,14 +594,28 @@ export function TeacherClassroomToolkit({
                 {n} 组
               </Button>
             ))}
-            <Button type="button" size="sm" onClick={handleShuffleGroups}>
+            <Button
+              type="button"
+              size="sm"
+              data-testid="toolkit-shuffle-groups-btn"
+              disabled={loadingClassData || Boolean(rosterError) || rosterPool.length === 0}
+              onClick={handleShuffleGroups}
+            >
               <Shuffle className="size-3.5" />
               <span>一键分组</span>
             </Button>
           </div>
         </div>
         <Separator />
-        {groups.length === 0 ? (
+        {loadingClassData && rosterPool.length === 0 ? (
+          <p className="text-sm text-ink-muted">正在加载本班学生名单...</p>
+        ) : rosterError ? (
+          <p className="text-sm text-red">班级名单加载失败，请点击顶部「重新加载」后再生成小组。</p>
+        ) : rosterPool.length === 0 ? (
+          <p className="text-sm text-ink-muted">
+            当前班级暂无学生，请先在「班级管理」导入学生花名册后再一键分组。
+          </p>
+        ) : groups.length === 0 ? (
           <p className="text-sm text-ink-muted">选择组数并点击「一键分组」，立即生成本节课合作探究小组卡片。</p>
         ) : (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">

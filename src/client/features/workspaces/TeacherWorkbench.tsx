@@ -42,6 +42,7 @@ import {
 import { openAIAutomationHub } from "@/features/shell/ai-automation-hub-events";
 import { WorkspacePageView } from "@/features/shell/WorkspaceRouteContext";
 import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
+import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import type { ShellCommandGroup } from "@/features/shell/AppShell";
 import { TeacherOverviewView } from "@/features/teacher/TeacherOverviewView";
 import type { RecycleBinFilterType } from "@/features/teacher/TeacherRecycleBinPanel";
@@ -391,6 +392,10 @@ export function TeacherWorkbench({
   const assignments = useMemo(() => workspace?.assignments ?? [], [workspace?.assignments]);
   const announcements = workspace?.announcements ?? [];
   const isAdmin = workspace?.currentUser?.role === "admin";
+
+  useAgentWorkspaceRefresh(["classes"], () => {
+    onRefreshWorkspace?.();
+  });
 
   const [selectedClassId, setSelectedClassId] = useState<string>(
     () => workspace?.defaultClassId || classes[0]?.id || "",
@@ -1253,13 +1258,18 @@ export function TeacherWorkbench({
         testId="teacher-recycle-bin-workspace"
         breadcrumbLabel="教务回收站"
         title="教务回收站"
-        description="误删的教案、作业、班级公告与班级均可在此按分类筛查、一键恢复或清理过期项。"
+        description={
+          isAdmin
+            ? "误删的教案、作业、班级公告、班级与教材文档均可在此按分类筛查、一键恢复或清理过期项。"
+            : "误删的教案、作业、班级公告、班级与教材文档均可在此按分类筛查或一键恢复。"
+        }
         icon={<Trash2 className="size-5 text-ink-you" />}
       >
         <Suspense fallback={<TeacherViewFallback />}>
           <TeacherRecycleBinPanel
             defaultEntityType={recycleBinFilter}
             active={recycleBinOpen}
+            canPurgeExpired={isAdmin}
             onRestored={onRefreshWorkspace}
           />
         </Suspense>

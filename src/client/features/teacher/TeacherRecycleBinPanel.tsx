@@ -32,9 +32,23 @@ import {
 } from "@/lib/agent-store";
 import { formatShortMonthDayTime } from "@/lib/datetime";
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
-import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
+import {
+  getAsyncErrorMessage,
+  isAbortLikeError,
+  useLatestAsyncRequest,
+} from "@/lib/use-latest-async-request";
+import {
+  WorkbenchErrorState,
+  useRoleSandboxWriteGuard,
+} from "@/features/shared/workbench-primitives";
 
-export type RecycleBinFilterType = "all" | "lesson_plan" | "assignment" | "announcement" | "class";
+export type RecycleBinFilterType =
+  | "all"
+  | "lesson_plan"
+  | "assignment"
+  | "announcement"
+  | "class"
+  | "textbook_document";
 
 export const ENTITY_TYPE_LABELS: Record<string, string> = {
   lesson_plan: "活页教案",
@@ -44,7 +58,9 @@ export const ENTITY_TYPE_LABELS: Record<string, string> = {
   textbook_document: "教材文档",
 };
 
-function resolveRefreshDomainsForEntityType(entityType: string): AgentWorkspaceRefreshDomain[] {
+export function resolveRefreshDomainsForEntityType(
+  entityType: string,
+): AgentWorkspaceRefreshDomain[] {
   switch (entityType) {
     case "lesson_plan":
       return ["lesson_plans", "recycle_bin"];
@@ -52,6 +68,10 @@ function resolveRefreshDomainsForEntityType(entityType: string): AgentWorkspaceR
       return ["assignments", "recycle_bin"];
     case "announcement":
       return ["announcements", "recycle_bin"];
+    case "class":
+      return ["classes", "recycle_bin"];
+    case "textbook_document":
+      return ["textbook_documents", "recycle_bin"];
     default:
       return ["recycle_bin"];
   }
@@ -74,6 +94,8 @@ export interface TeacherRecycleBinPanelProps {
   active?: boolean;
   /** 是否展示内嵌标题栏（如在系统设置页签内展示；在 WorkspacePageView 内通常隐藏避免重复标题） */
   showHeader?: boolean;
+  /** 受控管理员能力开关：仅管理员可清理全校过期项，默认关闭以避免普通教师误触发 403 */
+  canPurgeExpired?: boolean;
   title?: string;
   description?: string;
   onRestored?: (item: RecycleBinItem) => void;
@@ -83,14 +105,17 @@ export function TeacherRecycleBinPanel({
   defaultEntityType = "all",
   active = true,
   showHeader = false,
+  canPurgeExpired = false,
   title = "教务回收站",
-  description = "误删的教案、作业、班级公告与班级均可在此按分类筛查、一键恢复或清理过期项。",
+  description = "误删的教案、作业、班级公告、班级与教材文档均可在此按分类筛查或一键恢复。",
   onRestored,
 }: TeacherRecycleBinPanelProps) {
   const { guardWrite } = useRoleSandboxWriteGuard("教师");
+  const loadRequest = useLatestAsyncRequest();
   const [entityFilter, setEntityFilter] = useState<RecycleBinFilterType>(defaultEntityType);
   const [items, setItems] = useState<RecycleBinItem[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<RecycleBinItem | null>(null);
 
   useEffect(() => {
@@ -100,22 +125,31 @@ export function TeacherRecycleBinPanel({
   }, [active, defaultEntityType]);
 
   const loadItems = useCallback(async () => {
+    const req = loadRequest.begin();
     setLoading(true);
+    setLoadError(null);
     try {
-      const res = await listRecycleBin("all");
+      const res = await listRecycleBin("all", req.signal);
+      if (!req.isCurrent()) return;
       setItems(res.items ?? []);
-    } catch {
+    } catch (err) {
+      if (isAbortLikeError(err) || !req.isCurrent()) return;
       setItems([]);
+      setLoadError(getAsyncErrorMessage(err, "加载回收站记录失败，请稍后重试"));
     } finally {
-      setLoading(false);
+      if (req.isCurrent()) {
+        setLoading(false);
+      }
     }
-  }, []);
+  }, [loadRequest]);
 
   useEffect(() => {
     if (active) {
       void loadItems();
+    } else {
+      loadRequest.cancel();
     }
-  }, [active, loadItems]);
+  }, [active, loadItems, loadRequest]);
 
   useAgentWorkspaceRefresh(
     ["recycle_bin"],
@@ -132,6 +166,7 @@ export function TeacherRecycleBinPanel({
       assignment: 0,
       announcement: 0,
       class: 0,
+      textbook_document: 0,
     };
     for (const item of items) {
       const et: string = item.entityType;
@@ -139,7 +174,8 @@ export function TeacherRecycleBinPanel({
         et === "lesson_plan" ||
         et === "assignment" ||
         et === "announcement" ||
-        et === "class"
+        et === "class" ||
+        et === "textbook_document"
       ) {
         map[et] += 1;
       }
@@ -182,6 +218,7 @@ export function TeacherRecycleBinPanel({
   };
 
   const handlePurgeExpired = async () => {
+    if (!canPurgeExpired) return;
     if (!guardWrite("清理回收站过期项目")) return;
     try {
       const res = await purgeExpiredRecycleBin();
@@ -206,15 +243,17 @@ export function TeacherRecycleBinPanel({
               <h3 className="font-hand text-xl font-bold text-ink">{title}</h3>
               <p className="text-xs text-ink-muted">{description}</p>
             </div>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              data-testid="recycle-bin-purge-expired-btn"
-              onClick={() => void handlePurgeExpired()}
-            >
-              清理过期项
-            </Button>
+            {canPurgeExpired ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="recycle-bin-purge-expired-btn"
+                onClick={() => void handlePurgeExpired()}
+              >
+                清理过期项
+              </Button>
+            ) : null}
           </div>
         ) : null}
 
@@ -236,15 +275,20 @@ export function TeacherRecycleBinPanel({
               <TabsTrigger value="announcement" className="text-xs" data-testid="recycle-filter-announcement">
                 {ENTITY_TYPE_LABELS.announcement} ({counts.announcement})
               </TabsTrigger>
-              {counts.class > 0 || entityFilter === "class" ? (
-                <TabsTrigger value="class" className="text-xs" data-testid="recycle-filter-class">
-                  {ENTITY_TYPE_LABELS.class} ({counts.class})
-                </TabsTrigger>
-              ) : null}
+              <TabsTrigger value="class" className="text-xs" data-testid="recycle-filter-class">
+                {ENTITY_TYPE_LABELS.class} ({counts.class})
+              </TabsTrigger>
+              <TabsTrigger
+                value="textbook_document"
+                className="text-xs"
+                data-testid="recycle-filter-textbook_document"
+              >
+                {ENTITY_TYPE_LABELS.textbook_document} ({counts.textbook_document})
+              </TabsTrigger>
             </TabsList>
           </Tabs>
 
-          {!showHeader ? (
+          {!showHeader && canPurgeExpired ? (
             <Button
               type="button"
               size="sm"
@@ -261,13 +305,22 @@ export function TeacherRecycleBinPanel({
 
         {loading ? (
           <p className="py-10 text-center text-sm text-ink-muted">正在加载回收站记录...</p>
+        ) : loadError ? (
+          <WorkbenchErrorState
+            title="回收站记录加载失败"
+            error={loadError}
+            onRetry={() => void loadItems()}
+            seed="module-recycle-error"
+            testId="recycle-bin-error-state"
+            retryTestId="recycle-bin-retry-btn"
+          />
         ) : filteredItems.length === 0 ? (
           <Empty seed="module-recycle-empty">
             <EmptyHeader>
               <EmptyMedia doodle="leaf" size={56} />
               <EmptyTitle>当前分类暂无回收站记录</EmptyTitle>
               <EmptyDescription>
-                删除的教案、作业或班级公告会暂存于此，方便随时一键恢复。
+                删除的教案、作业、班级公告、班级或教材文档会暂存于此，方便随时一键恢复。
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
