@@ -53,6 +53,7 @@ import type {
   SchoolTeacherOption,
   StudentProfile360Response,
   StudentProfile360ScoreItem,
+  UserRole,
 } from "@shared/types";
 import { useI18n } from "@/i18n/context";
 import {
@@ -63,6 +64,7 @@ import {
   createClass,
   createClassStudyGroup,
   exportClassStudentsCsv,
+  extractSeatLimitErrorDetails,
   fetchClassInviteCode,
   fetchStudentProfile360Api,
   importClassStudents,
@@ -72,6 +74,7 @@ import {
   listClassStudyGroups,
   listClassTeachers,
   listSchoolTeachers,
+  openSchoolBillingCenter,
   removeClassStudent,
   removeClassTeacher,
   resetClassStudentPassword,
@@ -86,6 +89,7 @@ import {
   type ClassStudentClaimCodeItem,
   type ClassTeacherRole,
   type ClassTeacherSummary,
+  type SeatLimitErrorDetails,
 } from "@/api";
 import { generateQrSvgData } from "@/lib/qrcode";
 import {
@@ -186,6 +190,7 @@ import {
   BehaviorLogEncouragementBadge,
   StudentProfile360LoopbackCard,
 } from "./StudentProfile360LoopbackCard";
+import { SeatLimitUpgradeDialog } from "./SeatLimitUpgradeDialog";
 import { TermReportCardDrawer } from "./TermReportCardDrawer";
 import {
   useWorkspaceUrlSubView,
@@ -286,7 +291,9 @@ export interface TeacherClassesViewProps {
   selectedClassId: string;
   onSelectClassId: (classId: string) => void;
   currentUserId?: string;
+  currentUserRole?: UserRole;
   onNavigateTab?: (tab: TeacherTabId) => void;
+  onOpenSchoolBilling?: () => void;
   onCreateTargetedAssignment?: (draft: LessonPlanToAssignmentDraft) => void;
   onMessageStudent?: (studentId: string, classId?: string, parentId?: string) => void;
   onRefreshWorkspace?: () => void;
@@ -858,7 +865,9 @@ export function TeacherClassesView({
   selectedClassId,
   onSelectClassId,
   currentUserId,
+  currentUserRole,
   onNavigateTab,
+  onOpenSchoolBilling,
   onCreateTargetedAssignment,
   onMessageStudent,
   onRefreshWorkspace,
@@ -868,8 +877,12 @@ export function TeacherClassesView({
   pendingEntityFocus,
   onClearEntityFocus,
 }: TeacherClassesViewProps) {
-  const { locale } = useI18n();
+  const { t, locale } = useI18n();
   const { guardWrite } = useRoleSandboxWriteGuard("教师");
+  const [seatLimitPrompt, setSeatLimitPrompt] = useState<{
+    details: SeatLimitErrorDetails;
+    actionContext: string;
+  } | null>(null);
   const [statusFilter, setStatusFilter] = useState<ClassStatusFilter>("active");
   const [classes, setClasses] = useState<ClassLifecycleSummary[]>(
     initialClasses.map((c) => ({ ...c })),
@@ -1744,6 +1757,16 @@ export function TeacherClassesView({
       await loadRoster(activeClass.id);
       onRefreshWorkspace?.();
     } catch (err) {
+      const seatDetails = extractSeatLimitErrorDetails(err, t);
+      if (seatDetails) {
+        setSeatLimitPrompt({
+          details: seatDetails,
+          actionContext: activeClass
+            ? `班级「${activeClass.className}」学生花名册批量导入（本次 ${parsedImport.items.length} 人）`
+            : `班级学生花名册批量导入（本次 ${parsedImport.items.length} 人）`,
+        });
+        return;
+      }
       toast.error(err instanceof Error ? err.message : "导入学生失败");
     } finally {
       setImportingStudents(false);
@@ -4183,6 +4206,24 @@ export function TeacherClassesView({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <SeatLimitUpgradeDialog
+        open={seatLimitPrompt !== null}
+        onOpenChange={(open) => {
+          if (!open) setSeatLimitPrompt(null);
+        }}
+        details={seatLimitPrompt?.details ?? null}
+        userRole={currentUserRole ?? "teacher"}
+        actionContext={seatLimitPrompt?.actionContext}
+        onNavigateToBilling={() => {
+          setImportOpen(false);
+          if (onOpenSchoolBilling) {
+            onOpenSchoolBilling();
+          } else {
+            openSchoolBillingCenter("plans");
+          }
+        }}
+      />
     </div>
   );
 }
