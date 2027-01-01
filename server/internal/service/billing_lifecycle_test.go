@@ -813,6 +813,9 @@ func (s *stubBillingStore) ActivateFamilyAIPack(_ context.Context, in repository
 				cp := p
 				return &cp, nil
 			}
+			if p.Status != "pending" {
+				return nil, apierror.Conflict("FAMILY_PACK_STATE_INVALID", "status not pending")
+			}
 			paidAt := in.PaidAt.UTC().Format(time.RFC3339)
 			p.Status = "active"
 			p.ProviderTradeNo = in.ProviderTradeNo
@@ -824,6 +827,26 @@ func (s *stubBillingStore) ActivateFamilyAIPack(_ context.Context, in repository
 		}
 	}
 	return nil, apierror.NotFound("ORDER_NOT_FOUND", "not found")
+}
+
+func (s *stubBillingStore) CancelFamilyAIPack(_ context.Context, schoolID, parentUserID, packID string) (*repository.FamilyAIPack, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.familyPacks[packID]
+	if !ok || p.SchoolID != schoolID || p.ParentUserID != parentUserID {
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "家庭 AI 加量包订单不存在")
+	}
+	if p.Status != "pending" {
+		if p.Status == "active" {
+			return nil, apierror.Conflict("ORDER_CANCEL_NOT_ALLOWED", "该家庭 AI 加量包订单已支付生效，无法取消")
+		}
+		return nil, apierror.Conflict("ORDER_CANCEL_NOT_ALLOWED", "仅待支付状态的家庭 AI 加量包订单允许取消")
+	}
+	p.Status = "cancelled"
+	p.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	s.familyPacks[packID] = p
+	cp := p
+	return &cp, nil
 }
 
 func (s *stubBillingStore) BeginFamilyAIPackRefund(_ context.Context, in repository.BeginFamilyAIPackRefundInput) (*repository.FamilyAIPack, error) {
@@ -1749,5 +1772,52 @@ func TestScheduledFreeDowngradePaidRenewalOrderAndLegacyInvalidDefense(t *testin
 	}
 	if completed.Order.Status != "paid" || completed.Plan == nil || completed.Plan.PlanCode != "campus_standard" || completed.Plan.MaxSeats != 400 || completed.Plan.BillingCycle != "monthly" || completed.Plan.CurrentPeriodEnd == nil {
 		t.Fatalf("expected renewal order payment to activate campus_standard 400 monthly, got order=%+v plan=%+v", completed.Order, completed.Plan)
+	}
+}
+
+func TestCancelFamilyAIPackServiceRoleAuditAndConflict(t *testing.T) {
+	store := newStubBillingStore()
+	gw := NewMockSignedPaymentGateway("cancel-secret")
+	svc := NewBillingService(store, gw)
+
+	parent := &auth.AuthUser{ID: "par_cancel_1", SchoolID: "sch_cancel_1", Role: "parent"}
+	student := &auth.AuthUser{ID: "stu_cancel_1", SchoolID: "sch_cancel_1", Role: "student"}
+	teacher := &auth.AuthUser{ID: "tch_cancel_1", SchoolID: "sch_cancel_1", Role: "teacher"}
+
+	// 创建待支付加量包
+	res, err := svc.PurchaseFamilyAIPack(context.Background(), parent, PurchaseFamilyPackInput{
+		PackCode: "family_boost_200k",
+	})
+	if err != nil || res == nil || res.Pack == nil || res.Pack.Status != "pending" {
+		t.Fatalf("PurchaseFamilyAIPack failed: res=%+v err=%v", res, err)
+	}
+
+	// 非家长角色必须被 MINOR_PAYMENT_FORBIDDEN 拦截
+	for _, actor := range []*auth.AuthUser{student, teacher} {
+		_, err := svc.CancelFamilyAIPack(context.Background(), actor, res.Pack.ID)
+		if appErr, ok := err.(*apierror.AppError); !ok || appErr.Code != "MINOR_PAYMENT_FORBIDDEN" {
+			t.Fatalf("expected MINOR_PAYMENT_FORBIDDEN for role %s, got %v", actor.Role, err)
+		}
+	}
+
+	// 家长取消 pending 订单成功
+	cancelled, err := svc.CancelFamilyAIPack(context.Background(), parent, res.Pack.ID)
+	if err != nil || cancelled == nil || cancelled.Status != "cancelled" {
+		t.Fatalf("expected cancelled pack, got pack=%+v err=%v", cancelled, err)
+	}
+
+	// 已激活订单拒绝取消（409 ORDER_CANCEL_NOT_ALLOWED）
+	res2, err := svc.PurchaseFamilyAIPack(context.Background(), parent, PurchaseFamilyPackInput{
+		PackCode: "family_boost_600k",
+	})
+	if err != nil {
+		t.Fatalf("second PurchaseFamilyAIPack failed: %v", err)
+	}
+	if _, err := svc.ConfirmSandboxFamilyAIPack(context.Background(), parent, res2.Pack.ID); err != nil {
+		t.Fatalf("ConfirmSandboxFamilyAIPack failed: %v", err)
+	}
+	_, err = svc.CancelFamilyAIPack(context.Background(), parent, res2.Pack.ID)
+	if appErr, ok := err.(*apierror.AppError); !ok || appErr.Code != "ORDER_CANCEL_NOT_ALLOWED" {
+		t.Fatalf("expected ORDER_CANCEL_NOT_ALLOWED for active pack, got %v", err)
 	}
 }
