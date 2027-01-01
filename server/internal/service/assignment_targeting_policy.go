@@ -337,6 +337,15 @@ func (s *AssignmentService) GetAssignmentDetail(ctx context.Context, user *auth.
 	}
 	res := s.formatAssignmentForUserWithAttempt(*rec, user, subStatus, startedAt)
 	if user.Role == "student" {
+		eff := s.resolveStudentEffectiveDueDate(ctx, *rec, user.ID)
+		res["dueAt"] = repository.FormatISO(eff.EffectiveDueAt)
+		res["effectiveDueAt"] = repository.FormatISO(eff.EffectiveDueAt)
+		res["originalDueAt"] = repository.FormatISO(eff.OriginalDueAt)
+		res["isExtended"] = eff.IsExtended
+		if eff.IsExtended {
+			res["extensionReason"] = eff.Reason
+			res["waiveLatePenalty"] = eff.WaiveLatePenalty
+		}
 		res["startedAt"] = repository.FormatISOPtr(startedAt)
 		res["cloudDraft"] = parseCloudDraftJSON(draftAnswersJSON, draftUpdatedAt)
 		res["draftUpdatedAt"] = repository.FormatISOPtr(draftUpdatedAt)

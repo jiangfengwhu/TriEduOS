@@ -2382,7 +2382,8 @@ func (s *AssignmentService) StartAssignmentAttempt(ctx context.Context, student 
 	}
 
 	now := time.Now().UTC()
-	if err := validateStartAttemptPolicy(*rec, now); err != nil {
+	effDue := s.resolveStudentEffectiveDueDate(ctx, *rec, student.ID)
+	if err := validateStartAttemptPolicyWithDue(*rec, effDue, now); err != nil {
 		return nil, err
 	}
 	var (
@@ -2506,7 +2507,8 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 	}
 
 	now := time.Now().UTC()
-	isLate, lateErr := evaluateLateSubmissionPolicy(*rec, now)
+	effDue := s.resolveStudentEffectiveDueDate(ctx, *rec, student.ID)
+	isLate, lateErr := evaluateLateSubmissionPolicyForStudent(*rec, effDue, now)
 	if lateErr != nil {
 		return nil, lateErr
 	}
@@ -2588,7 +2590,7 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 	var nextGradeReleasedAt *time.Time
 	if evalRes.ShouldAutoFinalize {
 		if evalRes.FinalAutoScore != nil {
-			adjusted, penalty := computeLatePenalty(*evalRes.FinalAutoScore, *rec, isLate)
+			adjusted, penalty := computeLatePenaltyForStudent(*evalRes.FinalAutoScore, *rec, isLate, effDue)
 			score = &adjusted
 			latePenaltyApplied = penalty
 		} else {
@@ -2884,7 +2886,8 @@ func (s *AssignmentService) UnsubmitAssignment(ctx context.Context, student *aut
 		return nil, apierror.Internal("Failed to load submission")
 	}
 	now := time.Now().UTC()
-	if err := validateUnsubmitPolicy(*rec, status, startedAt, now); err != nil {
+	effDue := s.resolveStudentEffectiveDueDate(ctx, *rec, student.ID)
+	if err := validateUnsubmitPolicyWithDue(*rec, effDue, status, startedAt, now); err != nil {
 		return nil, err
 	}
 	_, err = s.repo.Pool().Exec(
@@ -3936,6 +3939,7 @@ type gradebookAssignmentCol struct {
 	SubmittedCount     int              `json:"submittedCount"`
 	ReturnedCount      int              `json:"returnedCount"`
 	ExcusedCount       int              `json:"excusedCount"`
+	ExtendedCount      int              `json:"extendedCount,omitempty"`
 	TargetStudentCount int              `json:"targetStudentCount"`
 	CompletionRate     float64          `json:"completionRate"`
 	KnowledgePts       []string         `json:"-"`
@@ -3957,6 +3961,12 @@ type gradebookCellData struct {
 	SubmittedAt        *string  `json:"submittedAt,omitempty"`
 	ReturnedAt         *string  `json:"returnedAt,omitempty"`
 	RevisionCount      int      `json:"revisionCount,omitempty"`
+	IsExtended         bool     `json:"isExtended,omitempty"`
+	EffectiveDueAt     *string  `json:"effectiveDueAt,omitempty"`
+	OriginalDueAt      *string  `json:"originalDueAt,omitempty"`
+	ExtensionReason    *string  `json:"extensionReason,omitempty"`
+	WaiveLatePenalty   *bool    `json:"waiveLatePenalty,omitempty"`
+	IsOverdue          bool     `json:"isOverdue,omitempty"`
 	KnowledgeGaps      []string `json:"-"`
 }
 
@@ -3978,6 +3988,26 @@ func computeGradebookTargetedMatrixWithRules(
 	missingPolicy string,
 	dropLowestRules map[string]int,
 ) gradebookMatrixResult {
+	return computeGradebookTargetedMatrixWithOverrides(
+		students, asgList, subMatrix, nil, time.Now().UTC(),
+		hasCustomWeights, weightsMap, missingPolicy, dropLowestRules,
+	)
+}
+
+func computeGradebookTargetedMatrixWithOverrides(
+	students []repository.ClassStudentSummary,
+	asgList []gradebookAssignmentCol,
+	subMatrix map[string]map[string]gradebookCellData,
+	overrideMatrix map[string]map[string]repository.AssignmentDueOverrideRecord,
+	now time.Time,
+	hasCustomWeights bool,
+	weightsMap map[string]float64,
+	missingPolicy string,
+	dropLowestRules map[string]int,
+) gradebookMatrixResult {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
 	totalExpectedCells := 0
 	totalSubmittedCells := 0
 	weakPoints := make([]map[string]any, 0)
@@ -3990,6 +4020,7 @@ func computeGradebookTargetedMatrixWithRules(
 		subCnt := 0
 		returnedCnt := 0
 		excusedCnt := 0
+		extendedCnt := 0
 		targetCnt := 0
 		below60Cnt := 0
 		gapSet := make(map[string]struct{})
@@ -4001,6 +4032,11 @@ func computeGradebookTargetedMatrixWithRules(
 		for _, st := range students {
 			if !a.TargetSet.Contains(st.StudentID) {
 				continue
+			}
+			if overrideMatrix != nil {
+				if _, hasOv := overrideMatrix[st.StudentID][a.ID]; hasOv {
+					extendedCnt++
+				}
 			}
 			c, hasSub := subMatrix[st.StudentID][a.ID]
 			if hasSub && c.Status == "excused" {
@@ -4039,6 +4075,7 @@ func computeGradebookTargetedMatrixWithRules(
 		a.SubmittedCount = subCnt
 		a.ReturnedCount = returnedCnt
 		a.ExcusedCount = excusedCnt
+		a.ExtendedCount = extendedCnt
 		a.TargetStudentCount = targetCnt
 		totalExpectedCells += targetCnt
 		totalSubmittedCells += subCnt
@@ -4088,7 +4125,31 @@ func computeGradebookTargetedMatrixWithRules(
 				cells[a.ID] = map[string]any{"status": "not_assigned", "score": nil}
 				continue
 			}
+			var ovPtr *repository.AssignmentDueOverrideRecord
+			if overrideMatrix != nil {
+				if ov, hasOv := overrideMatrix[st.StudentID][a.ID]; hasOv {
+					ovCopy := ov
+					ovPtr = &ovCopy
+				}
+			}
+			globalDueTime := parseISOOrDefault(a.DueAt, time.Time{})
+			effDue := ResolveEffectiveDueDate(globalDueTime, ovPtr)
+			effDueISO := repository.FormatISO(effDue.EffectiveDueAt)
+			origDueISO := repository.FormatISO(effDue.OriginalDueAt)
+
 			if c, ok := subMatrix[st.StudentID][a.ID]; ok {
+				if effDue.IsExtended {
+					reasonStr := effDue.Reason
+					waiveBool := effDue.WaiveLatePenalty
+					c.IsExtended = true
+					c.EffectiveDueAt = &effDueISO
+					c.OriginalDueAt = &origDueISO
+					c.ExtensionReason = &reasonStr
+					c.WaiveLatePenalty = &waiveBool
+				}
+				if c.Status == "pending" && !effDue.EffectiveDueAt.IsZero() && now.After(effDue.EffectiveDueAt) {
+					c.IsOverdue = true
+				}
 				isDraft := c.IsDraftGrade || !IsSubmissionGradeReleased(c.GradeReleaseStatus)
 				if isDraft {
 					// 成绩册汇总单元格在未放分前隐藏草稿分与草稿评语，避免泄露
@@ -4121,7 +4182,21 @@ func computeGradebookTargetedMatrixWithRules(
 				}
 			} else {
 				assignedCount++
-				cells[a.ID] = map[string]any{"status": "pending", "score": nil}
+				pendingCell := map[string]any{
+					"status": "pending",
+					"score":  nil,
+				}
+				if !effDue.EffectiveDueAt.IsZero() && now.After(effDue.EffectiveDueAt) {
+					pendingCell["isOverdue"] = true
+				}
+				if effDue.IsExtended {
+					pendingCell["isExtended"] = true
+					pendingCell["effectiveDueAt"] = effDueISO
+					pendingCell["originalDueAt"] = origDueISO
+					pendingCell["extensionReason"] = effDue.Reason
+					pendingCell["waiveLatePenalty"] = effDue.WaiveLatePenalty
+				}
+				cells[a.ID] = pendingCell
 			}
 		}
 
@@ -4391,10 +4466,13 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 		}
 	}
 
-	// Compute per-assignment stats, weak points, and per-student rows (respecting targeted assignments, excused exclusion & drop-lowest rules)
+	// Load per-student due overrides for all gradebook assignments in a single batch query
+	overrideMatrix, _ := s.repo.ListAssignmentDueOverridesByAssignmentIDs(ctx, asgIDs)
+
+	// Compute per-assignment stats, weak points, and per-student rows (respecting targeted assignments, excused exclusion, personal extensions & drop-lowest rules)
 	totalStudents := len(students)
 	totalAssignments := len(asgList)
-	matrix := computeGradebookTargetedMatrixWithRules(students, asgList, subMatrix, hasCustomWeights, weightsMap, missingPolicy, dropLowestRules)
+	matrix := computeGradebookTargetedMatrixWithOverrides(students, asgList, subMatrix, overrideMatrix, time.Now().UTC(), hasCustomWeights, weightsMap, missingPolicy, dropLowestRules)
 	totalExpectedCells := matrix.totalExpectedCells
 	totalSubmittedCells := matrix.totalSubmittedCell
 	weakPoints := matrix.weakPoints
@@ -4498,6 +4576,7 @@ type StudentAssignmentRowParams struct {
 	TimeoutReason            *string
 	GradeReleaseStatus       *string
 	GradeReleasedAt          *time.Time
+	DueOverride              *repository.AssignmentDueOverrideRecord
 	VersionCount             int
 	ImportedMistakeCount     int
 	Now                      time.Time
@@ -4525,6 +4604,15 @@ func (s *AssignmentService) BuildStudentAssignmentItem(p StudentAssignmentRowPar
 	}
 
 	item := s.formatAssignmentForUserAt(p.Assignment, p.Student, st, p.StartedAt, now)
+	effDue := ResolveEffectiveDueDate(p.Assignment.DueAt, p.DueOverride)
+	item["dueAt"] = repository.FormatISO(effDue.EffectiveDueAt)
+	item["effectiveDueAt"] = repository.FormatISO(effDue.EffectiveDueAt)
+	item["originalDueAt"] = repository.FormatISO(effDue.OriginalDueAt)
+	item["isExtended"] = effDue.IsExtended
+	if effDue.IsExtended {
+		item["extensionReason"] = effDue.Reason
+		item["waiveLatePenalty"] = effDue.WaiveLatePenalty
+	}
 	item["serverNow"] = repository.FormatISO(now)
 	item["className"] = p.ClassName
 	item["classNameEn"] = p.ClassNameEn
@@ -4702,12 +4790,14 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 		        s.draft_answers_json, s.draft_updated_at, s.timed_out, s.time_limit_exceeded_seconds, s.timeout_reason,
 		        COALESCE(s.grade_release_status, 'released'), s.grade_released_at,
 		        COALESCE((SELECT COUNT(*)::int FROM submission_versions sv WHERE sv.submission_id = s.id), 0),
-		        COALESCE(sm.mistake_count, 0)
+		        COALESCE(sm.mistake_count, 0),
+		        ado.extended_due_at, COALESCE(ado.waive_late_penalty, TRUE), COALESCE(ado.reason, '')
 		 FROM class_enrollments ce
 		 JOIN grades_classes gc ON gc.id = ce.class_id
 		 JOIN assignments a ON a.class_id = ce.class_id
 		 LEFT JOIN subjects_courses sc ON sc.id = a.course_id
 		 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = ce.student_user_id
+		 LEFT JOIN assignment_due_overrides ado ON ado.assignment_id = a.id AND ado.student_user_id = ce.student_user_id
 		 LEFT JOIN (
 		   SELECT submission_id, COUNT(*)::int AS mistake_count
 		   FROM student_mistakes
@@ -4717,7 +4807,7 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 		 WHERE ce.student_user_id = $1 AND a.deleted_at IS NULL AND a.status != 'draft'
 		   AND (a.publish_at IS NULL OR a.publish_at <= NOW())
 		   AND (a.target_student_ids_json = '[]' OR a.target_student_ids_json::jsonb ? $1)
-		 ORDER BY a.due_at ASC LIMIT 100`,
+		 ORDER BY COALESCE(ado.extended_due_at, a.due_at) ASC LIMIT 100`,
 		student.ID,
 	)
 	if err != nil {
@@ -4735,9 +4825,11 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 			flaggedJSON, aiFBJSON, rubScoresJSON, qScoresJSON                                    *string
 			draftAnswersJSON, timeoutReason, gradeReleaseStatus                                  *string
 			score, aiScore, latePenalty                                                          *float64
-			subAt, gradAt, retAt, startAt, draftUpdatedAt, gradeReleasedAt                       *time.Time
+			subAt, gradAt, retAt, startAt, draftUpdatedAt, gradeReleasedAt, extendedDueAt        *time.Time
 			voiceDuration, revCount, exceededSec                                                 *int
 			isLate, timedOut                                                                     *bool
+			waiveLatePenalty                                                                     bool
+			extensionReason                                                                      string
 			versionCount, importedMistakeCount                                                   int
 		)
 		if rows.Scan(
@@ -4760,15 +4852,27 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 			&draftAnswersJSON, &draftUpdatedAt, &timedOut, &exceededSec, &timeoutReason,
 			&gradeReleaseStatus, &gradeReleasedAt, &versionCount,
 			&importedMistakeCount,
+			&extendedDueAt, &waiveLatePenalty, &extensionReason,
 		) != nil {
 			continue
 		}
 		if !isAssignmentVisibleToStudent(a.TargetStudentIDsJSON, student.ID) {
 			continue
 		}
+		var dueOverride *repository.AssignmentDueOverrideRecord
+		if extendedDueAt != nil {
+			dueOverride = &repository.AssignmentDueOverrideRecord{
+				AssignmentID:     a.ID,
+				StudentUserID:    student.ID,
+				ExtendedDueAt:    *extendedDueAt,
+				WaiveLatePenalty: waiveLatePenalty,
+				Reason:           extensionReason,
+			}
+		}
 		item := s.BuildStudentAssignmentItem(StudentAssignmentRowParams{
 			Assignment:               a,
 			Student:                  student,
+			DueOverride:              dueOverride,
 			ClassName:                cname,
 			ClassNameEn:              cnameEn,
 			CourseNameZh:             courseNameZh,
@@ -6694,6 +6798,11 @@ type WorkspaceAssignmentItem struct {
 	AssignmentType           string   `json:"assignmentType"`
 	AttachmentKey            *string  `json:"attachmentKey"`
 	DueAt                    string   `json:"dueAt"`
+	EffectiveDueAt           string   `json:"effectiveDueAt,omitempty"`
+	OriginalDueAt            string   `json:"originalDueAt,omitempty"`
+	IsExtended               bool     `json:"isExtended,omitempty"`
+	ExtensionReason          string   `json:"extensionReason,omitempty"`
+	WaiveLatePenalty         *bool    `json:"waiveLatePenalty,omitempty"`
 	PublishAt                *string  `json:"publishAt"`
 	IsScheduled              bool     `json:"isScheduled"`
 	MaxScore                 int      `json:"maxScore"`
@@ -7604,12 +7713,14 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 				       COALESCE(s.grade_release_status, 'released') AS grade_release_status,
 				       COALESCE(s.is_late, FALSE) AS is_late,
 				       COALESCE(sub_counts.submitted_count, 0) AS submitted_count,
-				       COALESCE(enr_counts.enrolled_count, 0) AS enrolled_count
+				       COALESCE(enr_counts.enrolled_count, 0) AS enrolled_count,
+				       ado.extended_due_at, COALESCE(ado.waive_late_penalty, TRUE), COALESCE(ado.reason, '')
 				FROM scoped_assignments sa
 				LEFT JOIN submissions s ON s.assignment_id = sa.id AND s.student_user_id = $%d
+				LEFT JOIN assignment_due_overrides ado ON ado.assignment_id = sa.id AND ado.student_user_id = $%d
 				LEFT JOIN sub_counts ON sub_counts.assignment_id = sa.id
 				LEFT JOIN enr_counts ON enr_counts.class_id = sa.class_id
-				ORDER BY sa.due_at ASC`, whereClause, subParamIdx)
+				ORDER BY COALESCE(ado.extended_due_at, sa.due_at) ASC`, whereClause, subParamIdx, subParamIdx)
 		}
 
 		now := time.Now().UTC()
@@ -7653,6 +7764,9 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 					gradeReleaseStatus   string
 					isLateFlag           bool
 					enrolledCount        int
+					extendedDueAt        *time.Time
+					waiveLatePenalty     bool
+					extensionReason      string
 				)
 				if aRows.Scan(
 					&item.ID, &item.CourseID, &item.ClassID, &item.CourseNameZh, &item.CourseNameEn,
@@ -7662,8 +7776,30 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 					&subStatus, &item.Score, &item.Feedback,
 					&item.VoiceFeedbackKey, &item.VoiceFeedbackMime, &item.VoiceFeedbackDurationSec,
 					&gradeReleaseStatus, &isLateFlag, &item.SubmittedCount, &enrolledCount,
+					&extendedDueAt, &waiveLatePenalty, &extensionReason,
 				) == nil {
-					item.DueAt = repository.FormatISO(dueAt)
+					if role == "student" || role == "parent" {
+						var ov *repository.AssignmentDueOverrideRecord
+						if extendedDueAt != nil {
+							ov = &repository.AssignmentDueOverrideRecord{
+								ExtendedDueAt:    *extendedDueAt,
+								WaiveLatePenalty: waiveLatePenalty,
+								Reason:           extensionReason,
+							}
+						}
+						effDue := ResolveEffectiveDueDate(dueAt, ov)
+						item.DueAt = repository.FormatISO(effDue.EffectiveDueAt)
+						item.EffectiveDueAt = repository.FormatISO(effDue.EffectiveDueAt)
+						item.OriginalDueAt = repository.FormatISO(effDue.OriginalDueAt)
+						item.IsExtended = effDue.IsExtended
+						if effDue.IsExtended {
+							item.ExtensionReason = effDue.Reason
+							waiveCopy := effDue.WaiveLatePenalty
+							item.WaiveLatePenalty = &waiveCopy
+						}
+					} else {
+						item.DueAt = repository.FormatISO(dueAt)
+					}
 					item.PublishAt = repository.FormatISOPtr(publishAt)
 					item.IsScheduled = item.Status == "published" && publishAt != nil && publishAt.After(now)
 					rawSt := "pending"

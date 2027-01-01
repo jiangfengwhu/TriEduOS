@@ -40,8 +40,12 @@ import type {
   SwapTimetableSlotsRequest,
   SwapTimetableSlotsResponse,
   AssignmentItem,
+  AssignmentExtensionsResponse,
   AssignmentQuestion,
   AssignmentQuestionAnalyticsResponse,
+  RevokeAssignmentExtensionsResponse,
+  UpsertAssignmentExtensionsPayload,
+  UpsertAssignmentExtensionsResponse,
   AvailableTeachersResponse,
   ClassMistakesAnalyticsResponse,
   TimetableHandoverPackResponse,
@@ -2159,6 +2163,46 @@ export function listAssignmentSubmissions(
 ): Promise<{ assignment: AssignmentItem; submissions: SubmissionItem[] }> {
   return requestJson<{ assignment: AssignmentItem; submissions: SubmissionItem[] }>(
     `/assignments/${encodeURIComponent(assignmentId)}/submissions`,
+  );
+}
+
+export function fetchAssignmentExtensionsApi(
+  assignmentId: string,
+): Promise<AssignmentExtensionsResponse> {
+  return requestJson<AssignmentExtensionsResponse>(
+    `/assignments/${encodeURIComponent(assignmentId)}/extensions`,
+  );
+}
+
+export function upsertAssignmentExtensionsApi(
+  assignmentId: string,
+  payload: UpsertAssignmentExtensionsPayload,
+): Promise<UpsertAssignmentExtensionsResponse> {
+  return requestJson<UpsertAssignmentExtensionsResponse>(
+    `/assignments/${encodeURIComponent(assignmentId)}/extensions`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function revokeAssignmentExtensionApi(
+  assignmentId: string,
+  studentIds: string[],
+): Promise<RevokeAssignmentExtensionsResponse> {
+  if (studentIds.length === 1) {
+    return requestJson<RevokeAssignmentExtensionsResponse>(
+      `/assignments/${encodeURIComponent(assignmentId)}/extensions/${encodeURIComponent(studentIds[0])}`,
+      { method: "DELETE" },
+    );
+  }
+  return requestJson<RevokeAssignmentExtensionsResponse>(
+    `/assignments/${encodeURIComponent(assignmentId)}/extensions`,
+    {
+      method: "DELETE",
+      body: JSON.stringify({ studentIds }),
+    },
   );
 }
 

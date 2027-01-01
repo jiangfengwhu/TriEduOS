@@ -2953,16 +2953,18 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 				        s.status, s.score, s.feedback,
 				        s.voice_feedback_key, s.voice_feedback_mime, s.voice_feedback_duration_sec,
 				        s.ai_suggested_score, s.ai_feedback_json,
-				        s.submitted_at, s.graded_at, COALESCE(s.grade_release_status, 'released'), COALESCE(s.is_late, FALSE)
+				        s.submitted_at, s.graded_at, COALESCE(s.grade_release_status, 'released'), COALESCE(s.is_late, FALSE),
+				        ado.extended_due_at, COALESCE(ado.waive_late_penalty, TRUE), COALESCE(ado.reason, '')
 				 FROM assignments a
 				 JOIN grades_classes gc ON gc.id = a.class_id
 				 LEFT JOIN subjects_courses sc ON sc.id = a.course_id
 				 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = $1
+				 LEFT JOIN assignment_due_overrides ado ON ado.assignment_id = a.id AND ado.student_user_id = $1
 				 WHERE a.class_id = ANY($2) AND a.deleted_at IS NULL AND a.status != 'draft'
 				   AND (a.publish_at IS NULL OR a.publish_at <= NOW())
 				   AND (COALESCE(NULLIF(BTRIM(a.target_student_ids_json), ''), '[]') = '[]'
 				        OR COALESCE(NULLIF(BTRIM(a.target_student_ids_json), ''), '[]')::jsonb ? $1)
-				 ORDER BY a.due_at DESC LIMIT 40`,
+				 ORDER BY COALESCE(ado.extended_due_at, a.due_at) DESC LIMIT 40`,
 				studentID, classIDs,
 			)
 			if err == nil {
@@ -2974,9 +2976,10 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 						cnzh, cnen, subStatus, feedback, voiceKey, voiceMime, aiFBJSON *string
 						voiceDuration                                                  *int
 						score, aiSuggested                                             *float64
-						subAt, gradAt                                                                         *time.Time
+						subAt, gradAt, extendedDueAt                                                          *time.Time
 						gradeReleaseStatus                                                                    *string
-						isLateFlag                                                                            bool
+						isLateFlag, waiveLatePenalty                                                          bool
+						extensionReason                                                                       string
 					)
 					if asgRows.Scan(
 						&id, &cid, &courseID, &tzh, &ten, &atype, &dueAt, &maxScore, &status,
@@ -2984,6 +2987,7 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 						&cname, &cnameEn, &cnzh, &cnen,
 						&subStatus, &score, &feedback, &voiceKey, &voiceMime, &voiceDuration, &aiSuggested, &aiFBJSON, &subAt, &gradAt,
 						&gradeReleaseStatus, &isLateFlag,
+						&extendedDueAt, &waiveLatePenalty, &extensionReason,
 					) == nil {
 						rawSt := "pending"
 						if subStatus != nil && *subStatus != "" {
@@ -3028,12 +3032,25 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 						if cnen != nil && *cnen != "" {
 							courseNameEn = *cnen
 						}
-						policyMeta := ComputeAssignmentLatePolicyMeta(dueAt, latePolicy, lateWindowMinutes, lateDeductPercent, targetIDsJSON)
-						localAsgs = append(localAsgs, map[string]any{
+						var overrideRec *repository.AssignmentDueOverrideRecord
+						if extendedDueAt != nil {
+							overrideRec = &repository.AssignmentDueOverrideRecord{
+								ExtendedDueAt:    *extendedDueAt,
+								WaiveLatePenalty: waiveLatePenalty,
+								Reason:           extensionReason,
+							}
+						}
+						effDue := ResolveEffectiveDueDate(dueAt, overrideRec)
+						policyMeta := ComputeAssignmentLatePolicyMeta(effDue.EffectiveDueAt, latePolicy, lateWindowMinutes, lateDeductPercent, targetIDsJSON)
+						asgMap := map[string]any{
 							"id": id, "classId": cid, "className": cname, "classNameEn": cnameEn,
 							"courseId": courseID, "courseNameZh": courseNameZh, "courseNameEn": courseNameEn,
 							"titleZh": tzh, "titleEn": ten, "assignmentType": atype,
-							"dueAt": repository.FormatISO(dueAt), "maxScore": maxScore, "status": status,
+							"dueAt":          repository.FormatISO(effDue.EffectiveDueAt),
+							"effectiveDueAt": repository.FormatISO(effDue.EffectiveDueAt),
+							"originalDueAt":  repository.FormatISO(effDue.OriginalDueAt),
+							"isExtended":     effDue.IsExtended,
+							"maxScore":       maxScore, "status": status,
 							"latePolicy": policyMeta.LatePolicy, "lateWindowMinutes": policyMeta.LateWindowMinutes,
 							"lateDeductPercent": policyMeta.LateDeductPercent, "lateCutoffAt": policyMeta.LateCutoffAt,
 							"isTargeted":       policyMeta.IsTargeted,
@@ -3043,7 +3060,12 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 							"gradePendingRelease": gradePendingRelease,
 							"aiSuggestedScore":    aiSuggested, "aiFeedback": aiFB,
 							"submittedAt": repository.FormatISOPtr(subAt), "gradedAt": repository.FormatISOPtr(gradAt),
-						})
+						}
+						if effDue.IsExtended {
+							asgMap["extensionReason"] = effDue.Reason
+							asgMap["waiveLatePenalty"] = effDue.WaiveLatePenalty
+						}
+						localAsgs = append(localAsgs, asgMap)
 					}
 				}
 				asgRows.Close()
@@ -3785,12 +3807,14 @@ func (s *CommunicationService) GetUnifiedParentFeed(ctx context.Context, parent 
 				        gc.class_name, gc.class_name_en,
 				        sc.name_zh, sc.name_en,
 				        s.status, s.score, s.feedback, s.submitted_at, s.graded_at,
-				        COALESCE(s.grade_release_status, 'released'), COALESCE(s.is_late, FALSE)
+				        COALESCE(s.grade_release_status, 'released'), COALESCE(s.is_late, FALSE),
+				        ado.extended_due_at, COALESCE(ado.waive_late_penalty, TRUE), COALESCE(ado.reason, '')
 				 FROM class_enrollments ce
 				 JOIN assignments a ON a.class_id = ce.class_id
 				 JOIN grades_classes gc ON gc.id = a.class_id
 				 LEFT JOIN subjects_courses sc ON sc.id = a.course_id
 				 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = ce.student_user_id
+				 LEFT JOIN assignment_due_overrides ado ON ado.assignment_id = a.id AND ado.student_user_id = ce.student_user_id
 				 WHERE ce.student_user_id = ANY($1)
 				   AND a.class_id = ANY($2)
 				   AND a.deleted_at IS NULL
@@ -3798,7 +3822,7 @@ func (s *CommunicationService) GetUnifiedParentFeed(ctx context.Context, parent 
 				   AND (a.publish_at IS NULL OR a.publish_at <= NOW())
 				   AND (COALESCE(NULLIF(BTRIM(a.target_student_ids_json), ''), '[]') = '[]'
 				        OR COALESCE(NULLIF(BTRIM(a.target_student_ids_json), ''), '[]')::jsonb ? ce.student_user_id)
-				 ORDER BY a.due_at DESC
+				 ORDER BY COALESCE(ado.extended_due_at, a.due_at) DESC
 				 LIMIT 120`,
 				studentIDs, allClassIDs,
 			)
@@ -3811,9 +3835,10 @@ func (s *CommunicationService) GetUnifiedParentFeed(ctx context.Context, parent 
 						maxScore, lateWindowMinutes, lateDeductPercent                                             int
 						cnzh, cnen, subStatus, feedback                                                            *string
 						score                                                                                      *float64
-						subAt, gradAt                                                                              *time.Time
+						subAt, gradAt, extendedDueAt                                                               *time.Time
 						gradeReleaseStatus                                                                         *string
-						isLateFlag                                                                                 bool
+						isLateFlag, waiveLatePenalty                                                               bool
+						extensionReason                                                                            string
 					)
 					if asgRows.Scan(
 						&sid, &id, &cid, &courseID, &tzh, &ten, &atype, &dueAt, &maxScore, &status,
@@ -3821,6 +3846,7 @@ func (s *CommunicationService) GetUnifiedParentFeed(ctx context.Context, parent 
 						&cname, &cnameEn, &cnzh, &cnen,
 						&subStatus, &score, &feedback, &subAt, &gradAt,
 						&gradeReleaseStatus, &isLateFlag,
+						&extendedDueAt, &waiveLatePenalty, &extensionReason,
 					) != nil {
 						continue
 					}
@@ -3876,6 +3902,16 @@ func (s *CommunicationService) GetUnifiedParentFeed(ctx context.Context, parent 
 					if cnen != nil && *cnen != "" {
 						courseNameEn = *cnen
 					}
+					var overrideRec *repository.AssignmentDueOverrideRecord
+					if extendedDueAt != nil {
+						overrideRec = &repository.AssignmentDueOverrideRecord{
+							ExtendedDueAt:    *extendedDueAt,
+							WaiveLatePenalty: waiveLatePenalty,
+							Reason:           extensionReason,
+						}
+					}
+					effDue := ResolveEffectiveDueDate(dueAt, overrideRec)
+					dueAt = effDue.EffectiveDueAt
 					policyMeta := ComputeAssignmentLatePolicyMeta(dueAt, latePolicy, lateWindowMinutes, lateDeductPercent, targetIDsJSON)
 
 					if st == "pending" || st == "returned" {
