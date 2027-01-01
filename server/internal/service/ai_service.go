@@ -2147,7 +2147,47 @@ func (s *AIService) RecognizeMistakePhoto(ctx context.Context, user *auth.AuthUs
 	sanitizedIn.Subject = pii.Mask(in.Subject)
 	res := ai.RecognizeMistakePhoto(ctx, s.registry, sanitizedIn)
 	if res.Draft != nil {
-		SanitizeMistakePhotoDraftOutput(ctx, safetyMeta, res.Draft)
+		minorBlocked := SanitizeMistakePhotoDraftOutput(ctx, safetyMeta, res.Draft)
+		if !minorBlocked && res.Draft.IsBlankQuestion {
+			guardOpts := SocraticGuardOptions{
+				Ctx:              ctx,
+				Role:             "student",
+				Locale:           in.Locale,
+				ScaffoldStage:    "understand",
+				Subject:          res.Draft.Subject,
+				OnGuardrailEvent: s.recordGuardrailEvent,
+			}
+			if user != nil {
+				guardOpts.Role = user.Role
+				guardOpts.UserID = user.ID
+				guardOpts.SchoolID = user.SchoolID
+			}
+			if ref := strings.TrimSpace(res.LeakedCorrectAnswer); ref != "" {
+				guardOpts.ReferenceAnswers = []string{ref}
+			}
+
+			guardRes := GuardSocraticOutput(res.Draft.ErrorReason, guardOpts)
+			if guardRes.Leaked {
+				res.Draft.ErrorReason = guardRes.Reply
+				res.Draft.AnswerGuardTriggered = true
+			} else if res.Draft.AnswerGuardTriggered {
+				// Underlying ai.RecognizeMistakePhoto already caught a leak (in CorrectAnswer or ErrorReason).
+				// Run GuardSocraticOutput on the raw ErrorReason so exact Socratic rule hits are audited to ai_guardrail_events.
+				rawGuardRes := GuardSocraticOutput(res.RawErrorReason, guardOpts)
+				if rawGuardRes.Leaked {
+					res.Draft.ErrorReason = rawGuardRes.Reply
+				} else if guardOpts.Role == "" || guardOpts.Role == "student" {
+					EmitGuardrailEvent(ctx, s.recordGuardrailEvent, GuardrailEventRecord{
+						SchoolID:      guardOpts.SchoolID,
+						StudentUserID: guardOpts.UserID,
+						Role:          "student",
+						Category:      SafetyCategoryAnswerLeak,
+						RuleHit:       "mistake_photo_blank_answer_guard",
+						Action:        "rewrite_socratic_reply",
+					})
+				}
+			}
+		}
 		res.Draft.Subject = pii.Mask(res.Draft.Subject)
 		res.Draft.KnowledgePoint = pii.Mask(res.Draft.KnowledgePoint)
 		res.Draft.QuestionText = pii.Mask(res.Draft.QuestionText)
