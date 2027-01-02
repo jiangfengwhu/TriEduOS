@@ -1107,6 +1107,7 @@ export interface RemindMissingSubmissionsResponse {
   notifiedParents: number;
   skippedWithoutParent: number;
   alreadyRemindedCount: number;
+  skippedExtendedCount?: number;
   remindedCount?: number;
   remindedStudentIds?: string[];
 }

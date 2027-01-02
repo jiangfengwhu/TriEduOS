@@ -309,26 +309,30 @@ func archiveSubmissionVersionTx(
 }
 
 type releasedSubmissionSideEffect struct {
-	SubmissionID       string
-	AssignmentID       string
-	StudentID          string
-	StudentSchoolID    string
-	ClassID            string
-	CourseID           string
-	TitleZh            string
-	CourseSubject      string
-	QuestionsJSON      string
-	KnowledgePtsJSON   string
-	TextbookID         *string
-	ChapterID          *string
-	MaxScore           int
-	RevisionCount      int
-	SubContent         string
-	SubAnswersJSON     string
-	Score              float64
-	Feedback           string
-	AIFeedbackJSON     *string
-	QuestionScoresJSON *string
+	SubmissionID             string
+	AssignmentID             string
+	StudentID                string
+	StudentSchoolID          string
+	ClassID                  string
+	CourseID                 string
+	TitleZh                  string
+	CourseSubject            string
+	QuestionsJSON            string
+	KnowledgePtsJSON         string
+	TextbookID               *string
+	ChapterID                *string
+	MaxScore                 int
+	RevisionCount            int
+	SubContent               string
+	SubAnswersJSON           string
+	Score                    float64
+	Feedback                 string
+	AIFeedbackJSON           *string
+	QuestionScoresJSON       *string
+	EventKind                string
+	SubmissionSource         string
+	ExplicitWrongQuestionIDs []string
+	SkipNotifications        bool
 }
 
 // releasedGradeAssignmentMetaCache 按作业 ID 缓存作业级 JSON 反序列化结果，
@@ -445,8 +449,10 @@ func buildReleasedGradeBKTObservationsWithCache(
 	return allObs
 }
 
-// dispatchReleasedGradeSideEffects 在成绩正式放分后，批量预加载并聚合执行 BKT 写回、错题自动入库与学生/家长通知。
-func (s *AssignmentService) dispatchReleasedGradeSideEffects(
+// afterSubmissionGradedAndReleased 统一批改放分后置飞轮管线：
+// 在数据库主事务提交后以 best-effort 方式执行元数据缓存、幂等 BKT 观测写回、
+// 批量错题候选筛选与入库、家长绑定批量预加载及学生/家长低焦虑通知分发。
+func (s *AssignmentService) afterSubmissionGradedAndReleased(
 	ctx context.Context,
 	teacher *auth.AuthUser,
 	items []releasedSubmissionSideEffect,
@@ -473,12 +479,12 @@ func (s *AssignmentService) dispatchReleasedGradeSideEffects(
 		}
 	}
 
-	// 2. 单次批量预加载全班学生关联的家长 ID 映射（失败时记录告警并降级为空映射，不阻断学生通知）
+	// 2. 单次批量预加载需要通知的学生的关联家长 ID 映射（失败时记录告警并降级为空映射，不阻断学生通知）
 	var parentsByStudent map[string][]string
 	if pool != nil {
 		studentIDs := make([]string, 0, len(items))
 		for _, it := range items {
-			if it.StudentID != "" {
+			if it.StudentID != "" && !it.SkipNotifications {
 				studentIDs = append(studentIDs, it.StudentID)
 			}
 		}
@@ -498,14 +504,27 @@ func (s *AssignmentService) dispatchReleasedGradeSideEffects(
 	}
 
 	// 3. 复用作业级缓存组装全班候选错题与学生/家长通知列表
+	ingestSource := "release_grade"
+	hasGradedEvent := false
+	hasReleasedEvent := false
 	for _, it := range items {
+		eventKind := strings.TrimSpace(it.EventKind)
+		if eventKind == "" {
+			eventKind = "released"
+		}
+		if eventKind == "graded" {
+			hasGradedEvent = true
+		} else {
+			hasReleasedEvent = true
+		}
+
 		if s.mistakeIngestor != nil && it.StudentID != "" {
 			questions := metaCache.questions(it.AssignmentID, it.QuestionsJSON)
 			var effectiveQScores []QuestionScoreItem
 			if it.QuestionScoresJSON != nil && strings.TrimSpace(*it.QuestionScoresJSON) != "" {
 				_ = json.Unmarshal([]byte(*it.QuestionScoresJSON), &effectiveQScores)
 			}
-			skipFullScoreNoBreakdown := it.MaxScore > 0 && it.Score >= float64(it.MaxScore) && len(effectiveQScores) == 0
+			skipFullScoreNoBreakdown := it.MaxScore > 0 && it.Score >= float64(it.MaxScore) && len(effectiveQScores) == 0 && len(it.ExplicitWrongQuestionIDs) == 0
 			if !skipFullScoreNoBreakdown {
 				var answers []map[string]any
 				_ = json.Unmarshal([]byte(it.SubAnswersJSON), &answers)
@@ -522,7 +541,18 @@ func (s *AssignmentService) dispatchReleasedGradeSideEffects(
 						commentByQID[qid] = strings.TrimSpace(item.Comment)
 					}
 				}
-				cands, _ := SelectMistakeImportCandidates(questions, ansByQ, "", it.TitleZh, it.SubContent, effectiveQScores)
+				cands, _ := SelectMistakeImportCandidatesWithOptions(
+					questions,
+					ansByQ,
+					"",
+					it.TitleZh,
+					it.SubContent,
+					effectiveQScores,
+					MistakeImportSelectOptions{
+						SubmissionSource:         it.SubmissionSource,
+						ExplicitWrongQuestionIDs: it.ExplicitWrongQuestionIDs,
+					},
+				)
 				if len(cands) > 0 {
 					targetSchoolID := it.StudentSchoolID
 					if targetSchoolID == "" && teacher != nil {
@@ -562,6 +592,10 @@ func (s *AssignmentService) dispatchReleasedGradeSideEffects(
 			}
 		}
 
+		if it.SkipNotifications {
+			continue
+		}
+
 		schoolID := it.StudentSchoolID
 		if teacher != nil && teacher.SchoolID != "" {
 			schoolID = teacher.SchoolID
@@ -569,11 +603,19 @@ func (s *AssignmentService) dispatchReleasedGradeSideEffects(
 		normalizedScore := repository.ComputeNormalizedScorePercent(it.Score, it.MaxScore)
 		subID := it.SubmissionID
 		sid := it.StudentID
+
+		stuTitleZh := fmt.Sprintf("作业成绩已发布：%s（%.0f/%d 分）", it.TitleZh, it.Score, it.MaxScore)
+		stuTitleEn := fmt.Sprintf("Grade Released: %s (%.0f/%d)", it.TitleZh, it.Score, it.MaxScore)
+		if eventKind == "graded" {
+			stuTitleZh = fmt.Sprintf("作业已批改：%s（%.0f/%d 分）", it.TitleZh, it.Score, it.MaxScore)
+			stuTitleEn = fmt.Sprintf("Assignment Graded: %s (%.0f/%d)", it.TitleZh, it.Score, it.MaxScore)
+		}
+
 		allNotifs = append(allNotifs, repository.NotificationInput{
 			SchoolID: schoolID, UserID: it.StudentID, Role: "student",
 			Category: "grade", Severity: "info",
-			Title:           fmt.Sprintf("作业成绩已发布：%s（%.0f/%d 分）", it.TitleZh, it.Score, it.MaxScore),
-			TitleEn:         fmt.Sprintf("Grade Released: %s (%.0f/%d)", it.TitleZh, it.Score, it.MaxScore),
+			Title:           stuTitleZh,
+			TitleEn:         stuTitleEn,
 			Body:            it.Feedback,
 			BodyEn:          it.Feedback,
 			TargetView:      "assignments",
@@ -584,7 +626,7 @@ func (s *AssignmentService) dispatchReleasedGradeSideEffects(
 
 		if linkedParents := parentsByStudent[it.StudentID]; len(linkedParents) > 0 {
 			parentCopy := BuildParentLowAnxietyGradeNotification(ParentGradeNotificationInput{
-				EventKind:       "released",
+				EventKind:       eventKind,
 				TitleZh:         it.TitleZh,
 				TitleEn:         it.TitleZh,
 				Score:           it.Score,
@@ -611,9 +653,13 @@ func (s *AssignmentService) dispatchReleasedGradeSideEffects(
 		}
 	}
 
+	if hasGradedEvent && !hasReleasedEvent {
+		ingestSource = "grade_submission"
+	}
+
 	// 4. 批量执行全班错题幂等查重与入库（兼容仅实现原 MistakeIngestor 的注入对象）
 	if len(allMistakeInputs) > 0 {
-		AutoIngestMistakesBatchBestEffort(ctx, s.mistakeIngestor, allMistakeInputs, "release_grade")
+		AutoIngestMistakesBatchBestEffort(ctx, s.mistakeIngestor, allMistakeInputs, ingestSource)
 	}
 
 	// 5. 批量分发学生与家长通知
@@ -621,6 +667,15 @@ func (s *AssignmentService) dispatchReleasedGradeSideEffects(
 		repository.DispatchNotifications(ctx, pool, allNotifs)
 	}
 	return studentNotifCount, parentNotifCount
+}
+
+// dispatchReleasedGradeSideEffects 保留为 afterSubmissionGradedAndReleased 的兼容委托入口。
+func (s *AssignmentService) dispatchReleasedGradeSideEffects(
+	ctx context.Context,
+	teacher *auth.AuthUser,
+	items []releasedSubmissionSideEffect,
+) (int, int) {
+	return s.afterSubmissionGradedAndReleased(ctx, teacher, items)
 }
 
 // ReleaseAssignmentGrades 按作业批量统一放分（事务内幂等更新状态、记录审计日志，仅对本次由 draft 转为 released 的记录发送通知与写回 BKT）。
@@ -702,6 +757,7 @@ func (s *AssignmentService) ReleaseAssignmentGrades(ctx context.Context, teacher
 						Feedback:           strings.TrimSpace(fb),
 						AIFeedbackJSON:     aiFBJSON,
 						QuestionScoresJSON: qScoresJSON,
+						EventKind:          "released",
 					})
 				}
 			}
@@ -779,7 +835,7 @@ func (s *AssignmentService) ReleaseAssignmentGrades(ctx context.Context, teacher
 		gradesReleasedAtOut = repository.FormatISO(*rec.GradesReleasedAt)
 	}
 
-	studentNotifs, parentNotifs := s.dispatchReleasedGradeSideEffects(ctx, teacher, newlyReleased)
+	studentNotifs, parentNotifs := s.afterSubmissionGradedAndReleased(ctx, teacher, newlyReleased)
 	return map[string]any{
 		"assignmentId":          assignmentID,
 		"releasedCount":         len(releasedIDs),
@@ -908,7 +964,7 @@ func (s *AssignmentService) SetSubmissionGradeRelease(ctx context.Context, teach
 		if feedback != nil {
 			fbText = strings.TrimSpace(*feedback)
 		}
-		s.dispatchReleasedGradeSideEffects(ctx, teacher, []releasedSubmissionSideEffect{{
+		s.afterSubmissionGradedAndReleased(ctx, teacher, []releasedSubmissionSideEffect{{
 			SubmissionID:       submissionID,
 			AssignmentID:       assignmentID,
 			StudentID:          studentID,
@@ -929,6 +985,7 @@ func (s *AssignmentService) SetSubmissionGradeRelease(ctx context.Context, teach
 			Feedback:           fbText,
 			AIFeedbackJSON:     aiFeedbackJSON,
 			QuestionScoresJSON: qScoresJSON,
+			EventKind:          "released",
 		}})
 	}
 

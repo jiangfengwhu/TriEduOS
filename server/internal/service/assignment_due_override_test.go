@@ -1,11 +1,18 @@
 package service
 
 import (
+	"context"
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
@@ -263,5 +270,174 @@ func TestBuildStudentAssignmentItemIncludesExtensionFields(t *testing.T) {
 	}
 	if item["extensionReason"] != "病假两天" {
 		t.Fatalf("expected extensionReason preserved, got %v", item["extensionReason"])
+	}
+}
+
+func TestUpsertAssignmentDueOverrides_ParentNotifyAndRemindSkipsActiveExtensions_PG(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping PostgreSQL integration test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("pgxpool.New: %v", err)
+	}
+	defer pool.Close()
+
+	migDir := filepath.Join("..", "..", "migrations")
+	if _, err := db.RunMigrations(ctx, pool, migDir); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+
+	suffix := fmt.Sprintf("ext_sync_%d", time.Now().UnixNano())
+	schoolID := "sch_" + suffix
+	teacherID := "usr_t_" + suffix
+	stuActiveID := "usr_sa_" + suffix
+	stuNoParentID := "usr_snp_" + suffix
+	stuExpiredID := "usr_se_" + suffix
+	parentID := "usr_p_" + suffix
+	classID := "cls_" + suffix
+	courseID := "crs_" + suffix
+	asgID := "asg_" + suffix
+
+	t.Cleanup(func() {
+		cCtx, cCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cCancel()
+		_, _ = pool.Exec(cCtx, `DELETE FROM notifications WHERE user_id = ANY($1)`, []string{stuActiveID, stuNoParentID, stuExpiredID, parentID})
+		_, _ = pool.Exec(cCtx, `DELETE FROM assignment_due_overrides WHERE assignment_id = $1`, asgID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM parent_student_links WHERE student_user_id = $1`, stuActiveID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM assignments WHERE id = $1`, asgID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM subjects_courses WHERE id = $1`, courseID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM class_enrollments WHERE class_id = $1`, classID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM grades_classes WHERE id = $1`, classID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM users WHERE id = ANY($1)`, []string{teacherID, stuActiveID, stuNoParentID, stuExpiredID, parentID})
+		_, _ = pool.Exec(cCtx, `DELETE FROM schools WHERE id = $1`, schoolID)
+	})
+
+	if _, err := pool.Exec(ctx, `INSERT INTO schools (id, code, name, name_en) VALUES ($1, $2, '延期协同测试校', 'Ext Sync School')`, schoolID, "code_"+suffix); err != nil {
+		t.Fatalf("insert school: %v", err)
+	}
+	for _, u := range []struct{ id, role, name string }{
+		{teacherID, "teacher", "延期测试老师"},
+		{stuActiveID, "student", "有效延期学生"},
+		{stuNoParentID, "student", "无家长延期学生"},
+		{stuExpiredID, "student", "延期已过期学生"},
+		{parentID, "parent", "有效延期学生家长"},
+	} {
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO users (id, school_id, email, display_name, display_name_en, role) VALUES ($1, $2, $3, $4, $4, $5)`,
+			u.id, schoolID, u.id+"@test.edu", u.name, u.role,
+		); err != nil {
+			t.Fatalf("insert user %s: %v", u.id, err)
+		}
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relationship) VALUES ($1, $2, $3, 'father')`,
+		"psl_"+suffix, parentID, stuActiveID,
+	); err != nil {
+		t.Fatalf("insert parent link: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO grades_classes (id, school_id, stage, grade_level, class_name, class_name_en, subject, academic_year, homeroom_teacher_id)
+		 VALUES ($1, $2, 'middle', 8, '八年级三班', 'Grade 8 Class 3', '数学', '2025-2026', $3)`,
+		classID, schoolID, teacherID,
+	); err != nil {
+		t.Fatalf("insert class: %v", err)
+	}
+	for idx, sid := range []string{stuActiveID, stuNoParentID, stuExpiredID} {
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO class_enrollments (id, class_id, student_user_id) VALUES ($1, $2, $3)`,
+			fmt.Sprintf("ce_%d_%s", idx, suffix), classID, sid,
+		); err != nil {
+			t.Fatalf("insert enrollment %s: %v", sid, err)
+		}
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO subjects_courses (id, school_id, class_id, teacher_user_id, code, name_zh, name_en, stage)
+		 VALUES ($1, $2, $3, $4, $5, '数学', 'Math', 'middle')`,
+		courseID, schoolID, classID, teacherID, "MATH_EXT_"+suffix,
+	); err != nil {
+		t.Fatalf("insert course: %v", err)
+	}
+
+	now := time.Now().UTC()
+	pastDue := now.Add(-6 * time.Hour)
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO assignments (id, course_id, class_id, teacher_user_id, title_zh, title_en, assignment_type, due_at, max_score, status)
+		 VALUES ($1, $2, $3, $4, '延期催交协同作业', 'Extension Sync Homework', 'homework', $5, 100, 'published')`,
+		asgID, courseID, classID, teacherID, pastDue,
+	); err != nil {
+		t.Fatalf("insert assignment: %v", err)
+	}
+
+	asgRepo := repository.NewAssignmentRepository(pool)
+	classRepo := repository.NewClassRepository(pool)
+	svc := NewAssignmentService(asgRepo, classRepo, nil, nil)
+	teacher := &auth.AuthUser{ID: teacherID, SchoolID: schoolID, Role: "teacher"}
+
+	// 1. 为 stuActiveID（已绑家长）和 stuNoParentID（未绑家长）授予未来 24h 有效延期
+	waiveTrue := true
+	if _, err := svc.UpsertAssignmentExtensions(ctx, teacher, asgID, UpsertAssignmentExtensionsInput{
+		StudentIDs:       []string{stuActiveID, stuNoParentID},
+		ExtendedDueAt:    now.Add(24 * time.Hour).Format(time.RFC3339),
+		WaiveLatePenalty: &waiveTrue,
+		Reason:           "请假补交",
+	}); err != nil {
+		t.Fatalf("UpsertAssignmentExtensions failed: %v", err)
+	}
+
+	// 验证学生端与已绑定家长均收到 info 级延期通知，且未绑定家长时不报错
+	var parExtNotifCount int
+	var parTitle, parSeverity, parTargetView string
+	if err := pool.QueryRow(ctx,
+		`SELECT COUNT(*), COALESCE(MAX(title), ''), COALESCE(MAX(severity), ''), COALESCE(MAX(target_view), '')
+		 FROM notifications
+		 WHERE target_entity_id = $1 AND user_id = $2 AND role = 'parent' AND category = 'assignment' AND child_student_id = $3`,
+		asgID, parentID, stuActiveID,
+	).Scan(&parExtNotifCount, &parTitle, &parSeverity, &parTargetView); err != nil {
+		t.Fatalf("query parent extension notification: %v", err)
+	}
+	if parExtNotifCount != 1 || parSeverity != "info" || parTargetView != "overview" || !strings.Contains(parTitle, "家校同步") {
+		t.Fatalf("期望已绑定家长收到 1 条低焦虑延期通知，实际 count=%d severity=%s targetView=%s title=%q",
+			parExtNotifCount, parSeverity, parTargetView, parTitle)
+	}
+
+	// 2. 为 stuExpiredID 写入一条已过期的延期（extended_due_at <= NOW()）
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO assignment_due_overrides (id, assignment_id, student_user_id, extended_due_at, waive_late_penalty, reason, granted_by)
+		 VALUES ($1, $2, $3, $4, TRUE, '过期延期', $5)`,
+		"ado_exp_"+suffix, asgID, stuExpiredID, now.Add(-1*time.Hour), teacherID,
+	); err != nil {
+		t.Fatalf("insert expired override: %v", err)
+	}
+
+	// 3. 调用 RemindMissingStudents：应跳过 2 位有效延期学生（skippedExtendedCount=2），仅提醒 1 位过期延期学生
+	remRes, err := svc.RemindMissingStudents(ctx, teacher, asgID, nil)
+	if err != nil {
+		t.Fatalf("RemindMissingStudents failed: %v", err)
+	}
+	if remRes["skippedExtendedCount"] != 2 {
+		t.Fatalf("期望 skippedExtendedCount=2，实际 %+v", remRes)
+	}
+	if remRes["remindedStudents"] != 1 {
+		t.Fatalf("期望仅提醒 1 位延期已过期学生，实际 %+v", remRes)
+	}
+	remindedIDs, _ := remRes["remindedStudentIds"].([]string)
+	if len(remindedIDs) != 1 || remindedIDs[0] != stuExpiredID {
+		t.Fatalf("期望 remindedStudentIds=[%s]，实际 %+v", stuExpiredID, remindedIDs)
+	}
+
+	// 确认有效延期学生的家长未收到 warning 催交预警
+	var parWarnCount int
+	_ = pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM notifications
+		 WHERE target_entity_id = $1 AND user_id = $2 AND role = 'parent' AND severity = 'warning'`,
+		asgID, parentID,
+	).Scan(&parWarnCount)
+	if parWarnCount != 0 {
+		t.Fatalf("有效延期学生的家长不应收到催交 warning 通知，实际 %d", parWarnCount)
 	}
 }
