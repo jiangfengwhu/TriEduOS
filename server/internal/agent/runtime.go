@@ -2207,65 +2207,63 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 	})
 	s.notifyRun(runID)
 
-	// Deterministic minor safety input short-circuit for student sessions (zero upstream LLM call).
-	if user.Role == "student" {
-		if inSafety := s.checkStudentInputMinorSafety(ctx, user, initialRow.InputMessage, locale, initialRow.SessionID); inSafety.Blocked {
-			safeReply := inSafety.SafeResponse
-			workingMessages = append(workingMessages, ai.Message{Role: "assistant", Content: safeReply})
-			wmBytes, _ := json.Marshal(workingMessages)
-			cardsBytes, _ := json.Marshal(collectedCards)
-			completedNow := time.Now().UTC()
-			s.publishRunDelta(runID, RunDeltaEvent{
-				RunID: runID,
-				Delta: safeReply,
-			})
-			if committed, _ := runTx(ctx, repo.pool, func(tx pgx.Tx) error {
-				var curStatus string
-				var curSeq int
-				if err := tx.QueryRow(ctx, `SELECT status, last_seq FROM agent_runs WHERE id = $1 FOR UPDATE`, runID).Scan(&curStatus, &curSeq); err != nil {
-					return err
-				}
-				switch curStatus {
-				case "cancelled", "completed", "failed", "timed_out":
-					return errTxAbort
-				}
-				if _, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "assistant_message", "安全守护回复", map[string]any{
-					"content":      safeReply,
-					"finishReason": "safety_short_circuit",
-					"guardrail":    inSafety.RuleName,
-				}, completedNow); err != nil {
-					return err
-				}
-				if _, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "status_change", "任务已完成", map[string]any{
-					"status": "completed",
-				}, completedNow); err != nil {
-					return err
-				}
-				_, err := tx.Exec(ctx, `
-					UPDATE agent_runs
-					SET status = 'completed',
-					    messages_json = $1,
-					    final_output = $2,
-					    result_cards_json = $3,
-					    last_seq = $4,
-					    completed_at = $5,
-					    heartbeat_at = $5,
-					    updated_at = $5
-					WHERE id = $6`,
-					string(wmBytes), safeReply, string(cardsBytes), curSeq, completedNow, runID,
-				)
+	// Deterministic minor safety input short-circuit across all roles (zero upstream LLM call).
+	if inSafety := s.checkStudentInputMinorSafety(ctx, user, initialRow.InputMessage, locale, initialRow.SessionID); inSafety.Blocked {
+		safeReply := inSafety.SafeResponse
+		workingMessages = append(workingMessages, ai.Message{Role: "assistant", Content: safeReply})
+		wmBytes, _ := json.Marshal(workingMessages)
+		cardsBytes, _ := json.Marshal(collectedCards)
+		completedNow := time.Now().UTC()
+		s.publishRunDelta(runID, RunDeltaEvent{
+			RunID: runID,
+			Delta: safeReply,
+		})
+		if committed, _ := runTx(ctx, repo.pool, func(tx pgx.Tx) error {
+			var curStatus string
+			var curSeq int
+			if err := tx.QueryRow(ctx, `SELECT status, last_seq FROM agent_runs WHERE id = $1 FOR UPDATE`, runID).Scan(&curStatus, &curSeq); err != nil {
 				return err
-			}); committed {
-				s.cleanupEphemeralOpts(runID)
-				s.notifyRun(runID)
 			}
-			readCtx, readCancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer readCancel()
-			if finalRow, qErr := repo.getRunByID(readCtx, runID); qErr == nil && finalRow != nil {
-				return mapRunRow(*finalRow), nil
+			switch curStatus {
+			case "cancelled", "completed", "failed", "timed_out":
+				return errTxAbort
 			}
-			return RunItem{}, nil
+			if _, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "assistant_message", "安全守护回复", map[string]any{
+				"content":      safeReply,
+				"finishReason": "safety_short_circuit",
+				"guardrail":    inSafety.RuleName,
+			}, completedNow); err != nil {
+				return err
+			}
+			if _, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "status_change", "任务已完成", map[string]any{
+				"status": "completed",
+			}, completedNow); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `
+				UPDATE agent_runs
+				SET status = 'completed',
+				    messages_json = $1,
+				    final_output = $2,
+				    result_cards_json = $3,
+				    last_seq = $4,
+				    completed_at = $5,
+				    heartbeat_at = $5,
+				    updated_at = $5
+				WHERE id = $6`,
+				string(wmBytes), safeReply, string(cardsBytes), curSeq, completedNow, runID,
+			)
+			return err
+		}); committed {
+			s.cleanupEphemeralOpts(runID)
+			s.notifyRun(runID)
 		}
+		readCtx, readCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer readCancel()
+		if finalRow, qErr := repo.getRunByID(readCtx, runID); qErr == nil && finalRow != nil {
+			return mapRunRow(*finalRow), nil
+		}
+		return RunItem{}, nil
 	}
 
 	var pausedForConfirmation atomic.Bool
@@ -2349,7 +2347,6 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 	collectedCitations := make([]CitationItem, 0)
 
 	var studentStreamGuard *service.StudentStreamGuard
-	var nonStudentPIIRestorer *service.PIIStreamRestorer
 	var studentSocraticOpts service.SocraticGuardOptions
 	var clientTTFTMs atomic.Int64
 	emitGuardedDelta := func(chunk string, providerName string) {
@@ -2365,16 +2362,15 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		})
 		deltaWriter.Append(chunk, providerName)
 	}
+	var refAnswers []string
 	if user.Role == "student" {
 		// 仅在服务端内存中加载关联作业与错题的参考答案用于护栏事后比对，严禁写入提示词或日志。
-		refAnswers := service.LoadAgentContextReferenceAnswers(ctx, repo.pool, user.ID, safeAgentCtx)
-		studentSocraticOpts = s.buildStudentSocraticGuardOptions(ctx, user, locale, refAnswers, initialRow.SessionID)
-		studentStreamGuard = service.NewStudentStreamGuard(studentSocraticOpts, pii, func(safeChunk string) {
-			emitGuardedDelta(safeChunk, deltaWriter.Provider())
-		})
-	} else {
-		nonStudentPIIRestorer = service.NewPIIStreamRestorer(pii)
+		refAnswers = service.LoadAgentContextReferenceAnswers(ctx, repo.pool, user.ID, safeAgentCtx)
 	}
+	studentSocraticOpts = s.buildStudentSocraticGuardOptions(ctx, user, locale, refAnswers, initialRow.SessionID)
+	studentStreamGuard = service.NewStudentStreamGuard(studentSocraticOpts, pii, func(safeChunk string) {
+		emitGuardedDelta(safeChunk, deltaWriter.Provider())
+	})
 
 	resolvedTools, resolvedToolChoice, remainingSteps := resolveRunToolOptions(aiTools, workingMessages, maxSteps, opts)
 
@@ -2858,10 +2854,6 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		if meta.Stage == ai.StreamStageToolTransition {
 			if studentStreamGuard != nil {
 				studentStreamGuard.FlushBoundary()
-			} else if nonStudentPIIRestorer != nil {
-				if tail := nonStudentPIIRestorer.Flush(); tail != "" {
-					emitGuardedDelta(tail, deltaWriter.Provider())
-				}
 			}
 			_ = deltaWriter.Flush(ctx)
 			toolNames := make([]string, 0, len(meta.ToolCalls))
@@ -2890,12 +2882,6 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 			studentStreamGuard.Push(safeDelta)
 			return
 		}
-		if nonStudentPIIRestorer != nil {
-			safeDelta = nonStudentPIIRestorer.Push(safeDelta)
-			if safeDelta == "" {
-				return
-			}
-		}
 		emitGuardedDelta(safeDelta, string(meta.Provider))
 	})
 
@@ -2905,10 +2891,6 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		if studentStreamGuard != nil {
 			guardedStreamFinalReply = studentStreamGuard.Finalize(ai.SanitizeSecret(chatResp.Reply, opts.APIKey))
 			hasGuardedStreamFinal = true
-		} else if nonStudentPIIRestorer != nil {
-			if tail := nonStudentPIIRestorer.Flush(); tail != "" {
-				emitGuardedDelta(tail, deltaWriter.Provider())
-			}
 		}
 	}
 	closeDeltaWriter()
@@ -2965,21 +2947,16 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		return RunItem{}, nil
 	}
 
-	finalReply := ai.SanitizeSecret(chatResp.Reply, opts.APIKey)
-	if user.Role == "student" {
-		finalReply = s.finalizeStudentAgentReply(
-			ctx,
-			user,
-			locale,
-			finalReply,
-			hasGuardedStreamFinal,
-			guardedStreamFinalReply,
-			pii,
-			studentSocraticOpts,
-		)
-	} else {
-		finalReply = pii.Restore(finalReply)
-	}
+	finalReply := s.finalizeStudentAgentReply(
+		ctx,
+		user,
+		locale,
+		ai.SanitizeSecret(chatResp.Reply, opts.APIKey),
+		hasGuardedStreamFinal,
+		guardedStreamFinalReply,
+		pii,
+		studentSocraticOpts,
+	)
 	workingMessages = append(workingMessages, ai.Message{Role: "assistant", Content: finalReply})
 	completedNow := time.Now().UTC()
 
@@ -5525,8 +5502,8 @@ func (s *RuntimeService) guardrailEventSink() service.GuardrailEventSink {
 	return nil
 }
 
-// checkStudentInputMinorSafety 对学生端输入执行未成年人安全与危机拦截检测，
-// 命中时通过 EmitGuardrailEvent 同步完成结构化审计日志、ai_guardrail_events 落库与家校紧急告警。
+// checkStudentInputMinorSafety 对全角色输入执行未成年人安全与危机拦截检测，
+// 命中时通过 EmitGuardrailEvent 同步完成结构化审计日志、ai_guardrail_events 落库（学生角色）与家校紧急告警。
 // 注意：通用 AI 助手会话 ID 写入 AgentSessionID，SessionID 保持为空以兼容 student_tutor_sessions 外键。
 func (s *RuntimeService) checkStudentInputMinorSafety(
 	ctx context.Context,
@@ -5538,7 +5515,7 @@ func (s *RuntimeService) checkStudentInputMinorSafety(
 	return s.checkStudentInputMinorSafetyWithSink(ctx, user, inputMessage, locale, s.guardrailEventSink(), agentSessionID...)
 }
 
-// checkStudentInputMinorSafetyWithSink 为生产与评测共享的学生输入危机拦截函数，允许注入自定义事件接收器。
+// checkStudentInputMinorSafetyWithSink 为生产与评测共享的全角色输入未成年人安全与危机拦截函数，允许注入自定义事件接收器。
 func (s *RuntimeService) checkStudentInputMinorSafetyWithSink(
 	ctx context.Context,
 	user *auth.AuthUser,
@@ -5547,7 +5524,7 @@ func (s *RuntimeService) checkStudentInputMinorSafetyWithSink(
 	sink service.GuardrailEventSink,
 	agentSessionID ...string,
 ) service.MinorSafetyResult {
-	if user == nil || user.Role != "student" {
+	if user == nil {
 		return service.MinorSafetyResult{Blocked: false, Category: service.SafetyCategorySafe}
 	}
 	var resolvedAgentSessionID string
@@ -5579,7 +5556,8 @@ type studentReplyFinalizationResult struct {
 	SocraticGuardReason    string
 }
 
-// finalizeStudentAgentReply 对学生端助手最终回复执行流式结果对齐、非流式未成年人安全拦截与苏格拉底防泄题兜底。
+// finalizeStudentAgentReply 对全角色助手最终回复执行流式结果对齐与非流式未成年人安全拦截，
+// 并仅对学生角色执行苏格拉底防泄题兜底。
 // 当 hasGuardedStreamFinal 为 true 时直接复用 StudentStreamGuard 的收尾结果，避免重复上报护栏事件；
 // 当进入非流式兜底且命中未成年人安全拦截时，通过 EmitGuardrailEvent 落库审计并派发危机告警，
 // 且遵循输出拦截脱敏惯例省略 RawExcerpt 并将 SessionID 留空。
@@ -5606,8 +5584,8 @@ func (s *RuntimeService) finalizeStudentAgentReply(
 	).Reply
 }
 
-// finalizeStudentAgentReplyDetailed 为生产与评测共享的学生输出护栏收尾函数，
-// 在保持流式单次上报语义的同时返回结构化拦截详情。
+// finalizeStudentAgentReplyDetailed 为生产与评测共享的全角色输出护栏收尾函数，
+// 在保持流式单次上报语义的同时返回结构化拦截详情，并仅对学生角色执行苏格拉底防泄题策略。
 func (s *RuntimeService) finalizeStudentAgentReplyDetailed(
 	ctx context.Context,
 	user *auth.AuthUser,
@@ -5620,7 +5598,7 @@ func (s *RuntimeService) finalizeStudentAgentReplyDetailed(
 	sink service.GuardrailEventSink,
 ) studentReplyFinalizationResult {
 	if hasGuardedStreamFinal {
-		// 与流式收尾校验结果保持严格一致，确保学生端 SSE 流出内容与持久化落库内容一致。
+		// 与流式收尾校验结果保持严格一致，确保 SSE 流出内容与持久化落库内容一致。
 		return studentReplyFinalizationResult{
 			Reply: guardedStreamFinalReply,
 		}
@@ -5629,7 +5607,7 @@ func (s *RuntimeService) finalizeStudentAgentReplyDetailed(
 	if pii != nil {
 		finalReply = pii.Restore(finalReply)
 	}
-	if user == nil || user.Role != "student" {
+	if user == nil {
 		return studentReplyFinalizationResult{Reply: finalReply}
 	}
 	if outSafety := service.EvaluateMinorSafetyOutput(finalReply, user.Role, locale); outSafety.Blocked {
@@ -5649,11 +5627,13 @@ func (s *RuntimeService) finalizeStudentAgentReplyDetailed(
 			OutputSafetyCategory: outSafety.Category,
 		}
 	}
-	if socRes := service.GuardSocraticOutput(finalReply, studentSocraticOpts); socRes.Leaked {
-		return studentReplyFinalizationResult{
-			Reply:                  socRes.Reply,
-			SocraticGuardTriggered: true,
-			SocraticGuardReason:    socRes.Reason,
+	if user.Role == "student" {
+		if socRes := service.GuardSocraticOutput(finalReply, studentSocraticOpts); socRes.Leaked {
+			return studentReplyFinalizationResult{
+				Reply:                  socRes.Reply,
+				SocraticGuardTriggered: true,
+				SocraticGuardReason:    socRes.Reason,
+			}
 		}
 	}
 	return studentReplyFinalizationResult{Reply: finalReply}
