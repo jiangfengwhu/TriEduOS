@@ -1001,23 +1001,23 @@ type AIRubricScoreSuggestion struct {
 }
 
 type AIGradeSuggestion struct {
-	SuggestedScore          int                       `json:"suggestedScore"`
-	MaxScore                int                       `json:"maxScore"`
-	Strengths               []string                  `json:"strengths"`
-	Weaknesses              []string                  `json:"weaknesses"`
-	KnowledgeGaps           []string                  `json:"knowledgeGaps"`
-	Feedback                string                    `json:"feedback"`
-	RubricScores            []AIRubricScoreSuggestion `json:"rubricScores,omitempty"`
-	SuggestedWrongQuestionIDs []string                `json:"suggestedWrongQuestionIds,omitempty"`
-	AttachmentWarnings      []string                  `json:"attachmentWarnings,omitempty"`
-	AnalyzedImageCount      int                       `json:"analyzedImageCount,omitempty"`
-	Provider                ProviderID                `json:"provider"`
-	Model                   string                    `json:"model"`
-	UsedFallback            bool                      `json:"usedFallback"`
-	Degraded                bool                      `json:"degraded"`
-	DegradeReason           string                    `json:"degradeReason,omitempty"`
-	EmptySubmissionGuard    bool                      `json:"emptySubmissionGuard,omitempty"`
-	RawModelReply           string                    `json:"-"`
+	SuggestedScore            int                       `json:"suggestedScore"`
+	MaxScore                  int                       `json:"maxScore"`
+	Strengths                 []string                  `json:"strengths"`
+	Weaknesses                []string                  `json:"weaknesses"`
+	KnowledgeGaps             []string                  `json:"knowledgeGaps"`
+	Feedback                  string                    `json:"feedback"`
+	RubricScores              []AIRubricScoreSuggestion `json:"rubricScores,omitempty"`
+	SuggestedWrongQuestionIDs []string                  `json:"suggestedWrongQuestionIds,omitempty"`
+	AttachmentWarnings        []string                  `json:"attachmentWarnings,omitempty"`
+	AnalyzedImageCount        int                       `json:"analyzedImageCount,omitempty"`
+	Provider                  ProviderID                `json:"provider"`
+	Model                     string                    `json:"model"`
+	UsedFallback              bool                      `json:"usedFallback"`
+	Degraded                  bool                      `json:"degraded"`
+	DegradeReason             string                    `json:"degradeReason,omitempty"`
+	EmptySubmissionGuard      bool                      `json:"emptySubmissionGuard,omitempty"`
+	RawModelReply             string                    `json:"-"`
 }
 
 func buildFallbackRubricScores(rubric []GeneratedAssignmentRubricItem, ratio float64, locale string) []AIRubricScoreSuggestion {
@@ -2520,13 +2520,7 @@ func GradePracticeSubjectiveAnswer(ctx context.Context, registry *Registry, in P
 			isCorrect := ratio >= 0.85
 			earned := 0
 			if in.MaxPoints > 0 {
-				earned = int(math.Round(float64(in.MaxPoints) * ratio))
-				if earned < 0 {
-					earned = 0
-				}
-				if earned > in.MaxPoints {
-					earned = in.MaxPoints
-				}
+				earned = min(max(int(math.Round(float64(in.MaxPoints)*ratio)), 0), in.MaxPoints)
 				if isCorrect && ratio >= 0.999 {
 					earned = in.MaxPoints
 				}

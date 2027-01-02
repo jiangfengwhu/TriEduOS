@@ -645,7 +645,7 @@ func BenchmarkRunStepMeta(b *testing.B) {
 	b.Run("Before_DualScanUnmarshal_K50_M10", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			for m := 0; m < reconciles; m++ {
+			for range reconciles {
 				fbOut := make(map[string]runFallbackMeta)
 				for _, r := range rows {
 					if r.stepType != "assistant_message" && r.stepType != "status_change" {
@@ -682,7 +682,7 @@ func BenchmarkRunStepMeta(b *testing.B) {
 	b.Run("After_SkipNonTerminalAndSinglePreFilteredScan_K50_M10", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			for m := 0; m < reconciles; m++ {
+			for m := range reconciles {
 				// First M-1 reconciles are non-terminal: skip metadata scan completely.
 				isTerminal := m == reconciles-1
 				if !isTerminal {

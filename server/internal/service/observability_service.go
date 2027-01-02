@@ -29,39 +29,39 @@ import (
 )
 
 const (
-	defaultObsQueueSize          = 256
-	defaultObsBackendBatchSize   = 32
-	defaultObsWriteTimeout       = 2 * time.Second
-	defaultObsEventRetentionDays = 30
-	defaultObsGroupRetentionDays = 90
-	defaultObsCleanupBatchSize   = 500
-	defaultObsCleanupBudget      = 30 * time.Second
-	defaultObsSamplingWindow     = 1 * time.Minute
-	defaultObsSamplingBurst      = 5
-	defaultObsSamplingInterval   = 10
-	defaultObsSamplingMaxPerWin  = 20
-	defaultObsSamplerMaxKeys     = 10000
-	defaultObsSamplerLazyEvicts  = 4
-	defaultObsDropWarnInterval   = 1 * time.Minute
-	defaultObsAlertCooldown         = 15 * time.Minute
-	defaultObsAlert5xxWindow        = 5 * time.Minute
-	defaultObsAlert5xxThreshold     = 20
-	defaultObsAlertClientWindow     = 5 * time.Minute
-	defaultObsAlertClientThreshold  = 10
-	defaultObsAlertDropThreshold    = int64(10)
-	defaultObsAlertQueueSize        = 64
-	defaultObsClientAlertQueueSize  = 32
-	defaultObsAlertHTTPTimeout      = 5 * time.Second
-	defaultObsAlertMaxKeys          = 2048
-	defaultObsAlertLazyEvicts       = 4
-	defaultObsAnonIPPerMinute       = 20
-	defaultObsUserPerMinute         = 60
-	defaultObsAnonEventsPerMinute   = 30
-	defaultObsUserEventsPerMinute   = 120
-	defaultObsMaxBatchEvents        = 20
-	defaultObsMaxAnonBatchEvents    = 5
-	defaultObsEventQuotaMaxEntries  = 10000
-	defaultObsEventQuotaStaleAfter  = 10 * time.Minute
+	defaultObsQueueSize            = 256
+	defaultObsBackendBatchSize     = 32
+	defaultObsWriteTimeout         = 2 * time.Second
+	defaultObsEventRetentionDays   = 30
+	defaultObsGroupRetentionDays   = 90
+	defaultObsCleanupBatchSize     = 500
+	defaultObsCleanupBudget        = 30 * time.Second
+	defaultObsSamplingWindow       = 1 * time.Minute
+	defaultObsSamplingBurst        = 5
+	defaultObsSamplingInterval     = 10
+	defaultObsSamplingMaxPerWin    = 20
+	defaultObsSamplerMaxKeys       = 10000
+	defaultObsSamplerLazyEvicts    = 4
+	defaultObsDropWarnInterval     = 1 * time.Minute
+	defaultObsAlertCooldown        = 15 * time.Minute
+	defaultObsAlert5xxWindow       = 5 * time.Minute
+	defaultObsAlert5xxThreshold    = 20
+	defaultObsAlertClientWindow    = 5 * time.Minute
+	defaultObsAlertClientThreshold = 10
+	defaultObsAlertDropThreshold   = int64(10)
+	defaultObsAlertQueueSize       = 64
+	defaultObsClientAlertQueueSize = 32
+	defaultObsAlertHTTPTimeout     = 5 * time.Second
+	defaultObsAlertMaxKeys         = 2048
+	defaultObsAlertLazyEvicts      = 4
+	defaultObsAnonIPPerMinute      = 20
+	defaultObsUserPerMinute        = 60
+	defaultObsAnonEventsPerMinute  = 30
+	defaultObsUserEventsPerMinute  = 120
+	defaultObsMaxBatchEvents       = 20
+	defaultObsMaxAnonBatchEvents   = 5
+	defaultObsEventQuotaMaxEntries = 10000
+	defaultObsEventQuotaStaleAfter = 10 * time.Minute
 )
 
 var (
@@ -778,20 +778,20 @@ func (a *observabilityAlerter) observeClientError(in repository.RecordErrorInput
 			}
 			// Frontend alerts are strictly capped at warning severity regardless of client-supplied httpStatus.
 			toSend = &ObservabilityAlertPayload{
-				AlertType:      "client_error_spike",
-				Severity:       "warning",
-				Title:          fmt.Sprintf("[TriEduOS] 前端错误聚合告警（%d 次 / %s）: %s", len(times), a.cfg.ClientErrorWindow, in.ErrorType),
-				Summary:        in.Message,
-				Environment:    a.cfg.Environment,
-				SchoolID:       schoolID,
-				Fingerprint:    in.Fingerprint,
-				Source:         "frontend",
-				ErrorType:      in.ErrorType,
-				Route:          in.Route,
-				ReleaseVersion: in.ReleaseVersion,
-				HTTPStatus:     status,
-				Count:          int64(len(times)),
-				WindowSeconds:  int(a.cfg.ClientErrorWindow.Seconds()),
+				AlertType:       "client_error_spike",
+				Severity:        "warning",
+				Title:           fmt.Sprintf("[TriEduOS] 前端错误聚合告警（%d 次 / %s）: %s", len(times), a.cfg.ClientErrorWindow, in.ErrorType),
+				Summary:         in.Message,
+				Environment:     a.cfg.Environment,
+				SchoolID:        schoolID,
+				Fingerprint:     in.Fingerprint,
+				Source:          "frontend",
+				ErrorType:       in.ErrorType,
+				Route:           in.Route,
+				ReleaseVersion:  in.ReleaseVersion,
+				HTTPStatus:      status,
+				Count:           int64(len(times)),
+				WindowSeconds:   int(a.cfg.ClientErrorWindow.Seconds()),
 				Guidance:        "请前往平台内部运维台（/ops/observability）排查高频前端异常分组与受影响路由。",
 				Timestamp:       now.Format(time.RFC3339),
 				cooldownKey:     cdKey,
@@ -839,9 +839,9 @@ func (a *observabilityAlerter) observeError(in repository.RecordErrorInput, dbRe
 				Route:          in.Route,
 				ReleaseVersion: in.ReleaseVersion,
 				HTTPStatus:     status,
-				Guidance:    "请前往平台内部运维台（/ops/observability）排查已重开的错误分组并核对发布版本。",
-				Timestamp:   now.Format(time.RFC3339),
-				cooldownKey: cdKey,
+				Guidance:       "请前往平台内部运维台（/ops/observability）排查已重开的错误分组并核对发布版本。",
+				Timestamp:      now.Format(time.RFC3339),
+				cooldownKey:    cdKey,
 			})
 		}
 	} else if dbResult.IsNew {
@@ -864,9 +864,9 @@ func (a *observabilityAlerter) observeError(in repository.RecordErrorInput, dbRe
 				Route:          in.Route,
 				ReleaseVersion: in.ReleaseVersion,
 				HTTPStatus:     status,
-				Guidance:    "请前往平台内部运维台（/ops/observability）查看堆栈与受影响角色，必要时使用 scripts/symbolicate-stack.mjs 还原源码。",
-				Timestamp:   now.Format(time.RFC3339),
-				cooldownKey: cdKey,
+				Guidance:       "请前往平台内部运维台（/ops/observability）查看堆栈与受影响角色，必要时使用 scripts/symbolicate-stack.mjs 还原源码。",
+				Timestamp:      now.Format(time.RFC3339),
+				cooldownKey:    cdKey,
 			})
 		}
 	}
@@ -905,9 +905,9 @@ func (a *observabilityAlerter) observeError(in repository.RecordErrorInput, dbRe
 					HTTPStatus:     status,
 					Count:          int64(len(times)),
 					WindowSeconds:  int(a.cfg.ServerErrorWindow.Seconds()),
-					Guidance:    "请立即检查后端服务健康状态、数据库连接池及平台内部运维台（/ops/observability）中的高频错误分组。",
-					Timestamp:   now.Format(time.RFC3339),
-					cooldownKey: cdKey,
+					Guidance:       "请立即检查后端服务健康状态、数据库连接池及平台内部运维台（/ops/observability）中的高频错误分组。",
+					Timestamp:      now.Format(time.RFC3339),
+					cooldownKey:    cdKey,
 				})
 			}
 		}
@@ -1104,7 +1104,7 @@ func (a *observabilityAlerter) send(ctx context.Context, payload ObservabilityAl
 	}
 	maxAttempts := 1 + len(backoffs)
 
-	for attempt := 0; attempt < maxAttempts; attempt++ {
+	for attempt := range maxAttempts {
 		if ctx.Err() != nil {
 			failAndRollback()
 			return

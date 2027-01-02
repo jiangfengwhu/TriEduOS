@@ -20,7 +20,8 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
 )
 
-func strPtr(s string) *string { return &s }
+//go:fix inline
+func strPtr(s string) *string { return new(s) }
 
 func TestValidateSubmissionAttachmentKeys_MultiDedupeLimitSecurityAndFallback(t *testing.T) {
 	ctx := context.Background()
@@ -52,7 +53,7 @@ func TestValidateSubmissionAttachmentKeys_MultiDedupeLimitSecurityAndFallback(t 
 			ctx,
 			student1,
 			"",
-			strPtr(stu1Page3), // ignored when AttachmentKeys is non-empty
+			new(stu1Page3), // ignored when AttachmentKeys is non-empty
 			[]string{"  " + stu1Page1 + " ", stu1Page2, stu1Page1, "", stu1Page3},
 		)
 		if err != nil {
@@ -74,7 +75,7 @@ func TestValidateSubmissionAttachmentKeys_MultiDedupeLimitSecurityAndFallback(t 
 			ctx,
 			student1,
 			"",
-			strPtr(" "+stu1Page2+" "),
+			new(" "+stu1Page2+" "),
 			nil,
 		)
 		if err != nil {

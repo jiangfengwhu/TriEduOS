@@ -1006,7 +1006,8 @@ func (s *stubBillingStore) ListStudentLinkedParentIDs(_ context.Context, _, _ st
 	return []string{"par_1"}, nil
 }
 
-func (s *stubBillingStore) DispatchBillingNotifications(_ context.Context, _ []repository.NotificationInput) {}
+func (s *stubBillingStore) DispatchBillingNotifications(_ context.Context, _ []repository.NotificationInput) {
+}
 
 func TestBillingProrationSameCycleAndCycleSwitch(t *testing.T) {
 	store := newStubBillingStore()
@@ -1319,10 +1320,8 @@ func TestConcurrentWebhookIdempotency(t *testing.T) {
 	const concurrency = 10
 	var wg sync.WaitGroup
 	errCh := make(chan error, concurrency)
-	for i := 0; i < concurrency; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range concurrency {
+		wg.Go(func() {
 			_, wErr := svc.HandlePaymentWebhook(context.Background(), gw.ProviderName(), PaymentWebhookInput{
 				OrderNo:         checkout.Order.OrderNo,
 				ProviderTradeNo: checkout.Session.ProviderTradeNo,
@@ -1332,7 +1331,7 @@ func TestConcurrentWebhookIdempotency(t *testing.T) {
 			if wErr != nil {
 				errCh <- wErr
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	close(errCh)

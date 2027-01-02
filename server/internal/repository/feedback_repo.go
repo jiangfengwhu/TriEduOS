@@ -258,10 +258,7 @@ func (r *FeedbackRepository) ListFeedback(ctx context.Context, filter FeedbackLi
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
-	offset := filter.Offset
-	if offset < 0 {
-		offset = 0
-	}
+	offset := max(filter.Offset, 0)
 
 	var summary FeedbackSummary
 	const summaryQ = `
@@ -367,10 +364,7 @@ func (r *FeedbackRepository) ListMyFeedback(ctx context.Context, filter MyFeedba
 	if limit > MaxMyFeedbackPageLimit {
 		limit = MaxMyFeedbackPageLimit
 	}
-	offset := filter.Offset
-	if offset < 0 {
-		offset = 0
-	}
+	offset := max(filter.Offset, 0)
 
 	var summary FeedbackSummary
 	const summaryQ = `
@@ -777,10 +771,7 @@ func (s *MemoryFeedbackStore) ListFeedback(_ context.Context, filter FeedbackLis
 	}
 
 	total := int64(len(matched))
-	offset := filter.Offset
-	if offset < 0 {
-		offset = 0
-	}
+	offset := max(filter.Offset, 0)
 	limit := filter.Limit
 	if limit <= 0 || limit > 100 {
 		limit = 20
@@ -788,10 +779,7 @@ func (s *MemoryFeedbackStore) ListFeedback(_ context.Context, filter FeedbackLis
 	if offset >= len(matched) {
 		return []UserFeedbackTicket{}, total, summary, nil
 	}
-	end := offset + limit
-	if end > len(matched) {
-		end = len(matched)
-	}
+	end := min(offset+limit, len(matched))
 	return matched[offset:end], total, summary, nil
 }
 
@@ -826,10 +814,7 @@ func (s *MemoryFeedbackStore) ListMyFeedback(_ context.Context, filter MyFeedbac
 	}
 
 	total := int64(len(matched))
-	offset := filter.Offset
-	if offset < 0 {
-		offset = 0
-	}
+	offset := max(filter.Offset, 0)
 	limit := filter.Limit
 	if limit <= 0 {
 		limit = 20
@@ -840,10 +825,7 @@ func (s *MemoryFeedbackStore) ListMyFeedback(_ context.Context, filter MyFeedbac
 	if offset >= len(matched) {
 		return []UserFeedbackTicket{}, total, summary, nil
 	}
-	end := offset + limit
-	if end > len(matched) {
-		end = len(matched)
-	}
+	end := min(offset+limit, len(matched))
 	return matched[offset:end], total, summary, nil
 }
 

@@ -25,10 +25,10 @@ import (
 // recordingGateway 用于追踪外部退款网关调用次数、透传的幂等键并按需注入故障或同步栅栏。
 type recordingGateway struct {
 	*MockSignedPaymentGateway
-	mu            sync.Mutex
-	refundCalls   int
-	idemKeys      []string
-	onRefundHook  func(orderNo, tradeNo string, amountCents int, reason, idempotencyKey string) (*PaymentRefundResult, error)
+	mu           sync.Mutex
+	refundCalls  int
+	idemKeys     []string
+	onRefundHook func(orderNo, tradeNo string, amountCents int, reason, idempotencyKey string) (*PaymentRefundResult, error)
 }
 
 func newRecordingGateway() *recordingGateway {
@@ -258,11 +258,9 @@ func TestTwoPhaseFamilyAIPackRefundVsReserveRace(t *testing.T) {
 		var refundErr error
 		var refundedPack *repository.FamilyAIPack
 		var wg sync.WaitGroup
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			refundedPack, refundErr = svc.RefundFamilyAIPack(context.Background(), parent, "fpk_pending_1", RefundFamilyPackRequest{Reason: "冻结测试"})
-		}()
+		})
 
 		<-enteredGateway
 		// 此时加量包处于 refund_pending，子女发起 AI 预占必须被彻底排除
@@ -280,7 +278,7 @@ func TestTwoPhaseFamilyAIPackRefundVsReserveRace(t *testing.T) {
 
 	// 子测试 3：多轮并发竞态压测（-race），验证绝不出现「外部已退款但本地返回 409 且保持 active」
 	t.Run("concurrent race never refunds externally while keeping pack active", func(t *testing.T) {
-		for round := 0; round < 30; round++ {
+		for round := range 30 {
 			store := newRaceAwareBillingStore()
 			gw := newRecordingGateway()
 			svc := NewBillingService(store, gw)

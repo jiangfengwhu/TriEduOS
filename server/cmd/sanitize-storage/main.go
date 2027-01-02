@@ -26,7 +26,7 @@ func main() {
 	}
 
 	var cats []storage.Category
-	for _, part := range strings.Split(*categories, ",") {
+	for part := range strings.SplitSeq(*categories, ",") {
 		if trimmed := strings.TrimSpace(part); trimmed != "" {
 			cats = append(cats, storage.Category(trimmed))
 		}

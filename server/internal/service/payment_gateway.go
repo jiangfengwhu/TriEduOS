@@ -64,8 +64,8 @@ func parseTimestampedSignature(signature string) (tsRaw string, ts int64, v1Valu
 	if sig == "" {
 		return "", 0, nil, false
 	}
-	parts := strings.Split(sig, ",")
-	for _, p := range parts {
+	parts := strings.SplitSeq(sig, ",")
+	for p := range parts {
 		kv := strings.SplitN(strings.TrimSpace(p), "=", 2)
 		if len(kv) != 2 {
 			continue

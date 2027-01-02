@@ -195,8 +195,8 @@ func makeValidTestPNGDataURL(t *testing.T, r, g, b uint8) string {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
 	c := color.RGBA{R: r, G: g, B: b, A: 255}
-	for y := 0; y < 2; y++ {
-		for x := 0; x < 2; x++ {
+	for y := range 2 {
+		for x := range 2 {
 			img.SetRGBA(x, y, c)
 		}
 	}

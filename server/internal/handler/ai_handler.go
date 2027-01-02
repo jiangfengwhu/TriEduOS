@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"net/http"
 	"strconv"
@@ -46,11 +47,11 @@ type AIHandler struct {
 	meteringSvc           *service.AIMeteringService
 	billingSvc            *service.BillingService
 	now                   func() time.Time
-	testLimiter       atomic.Pointer[middleware.BoundedRateLimiter]
-	chatLimiter       atomic.Pointer[middleware.BoundedRateLimiter]
-	governor          *middleware.AIGovernor
-	recorderMu        sync.RWMutex
-	errorRecorder     observability.ErrorRecorder
+	testLimiter           atomic.Pointer[middleware.BoundedRateLimiter]
+	chatLimiter           atomic.Pointer[middleware.BoundedRateLimiter]
+	governor              *middleware.AIGovernor
+	recorderMu            sync.RWMutex
+	errorRecorder         observability.ErrorRecorder
 }
 
 func NewAIHandler(svc *service.AIService, authenticator *auth.Authenticator, isProd bool) *AIHandler {
@@ -647,18 +648,18 @@ func (h *AIHandler) getAIStatus(c *gin.Context) {
 // MyAIQuotaResponse 表示当前登录用户所属学校与自身角色生效的聚合 AI 平台配额状态。
 // 严禁包含其他用户或全校明细数据。
 type MyAIQuotaResponse struct {
-	Role                    string                            `json:"role"`
-	PolicyRole              string                            `json:"policyRole"`
-	Enabled                 bool                              `json:"enabled"`
-	Unlimited               bool                              `json:"unlimited"`
-	DailyTokenLimit         int64                             `json:"dailyTokenLimit"`
-	TodayPlatformTokens     int64                             `json:"todayPlatformTokens"`
-	RemainingTokens         *int64                            `json:"remainingTokens"`
-	Exceeded                bool                              `json:"exceeded"`
-	RPMLimit                int                               `json:"rpmLimit"`
-	MaxConcurrent           int                               `json:"maxConcurrent"`
-	ResetAt                 string                            `json:"resetAt"`
-	Degraded                bool                              `json:"degraded,omitempty"`
+	Role                      string                            `json:"role"`
+	PolicyRole                string                            `json:"policyRole"`
+	Enabled                   bool                              `json:"enabled"`
+	Unlimited                 bool                              `json:"unlimited"`
+	DailyTokenLimit           int64                             `json:"dailyTokenLimit"`
+	TodayPlatformTokens       int64                             `json:"todayPlatformTokens"`
+	RemainingTokens           *int64                            `json:"remainingTokens"`
+	Exceeded                  bool                              `json:"exceeded"`
+	RPMLimit                  int                               `json:"rpmLimit"`
+	MaxConcurrent             int                               `json:"maxConcurrent"`
+	ResetAt                   string                            `json:"resetAt"`
+	Degraded                  bool                              `json:"degraded,omitempty"`
 	CanUsePersonalBYOK        bool                              `json:"canUsePersonalByok"`
 	SchoolPlan                *service.SchoolPlanSummary        `json:"schoolPlan,omitempty"`
 	PendingExpansionRequest   *repository.QuotaExpansionRequest `json:"pendingExpansionRequest,omitempty"`
@@ -1009,9 +1010,7 @@ func serveAIStreamOrJSON[T any](h *AIHandler, c *gin.Context, cfg aiStreamPipeli
 		if err != nil {
 			errCode, errMsg, isInternal := resolveSSEStreamErrorDetail(err, cfg.apiKey)
 			meta := make(map[string]any, len(cfg.errorMeta)+1)
-			for k, v := range cfg.errorMeta {
-				meta[k] = v
-			}
+			maps.Copy(meta, cfg.errorMeta)
 			errPayload := gin.H{}
 			if cfg.enrichStreamError != nil {
 				cfg.enrichStreamError(err, meta, errPayload)

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -596,9 +597,7 @@ func (s *MistakeService) ReviewMistakesBatchForStudent(
 
 	now := time.Now().UTC()
 	workingMistakes := make(map[string]repository.MistakeRow, len(loaded))
-	for id, row := range loaded {
-		workingMistakes[id] = row
-	}
+	maps.Copy(workingMistakes, loaded)
 	practiceDeltas := make(map[string]int, len(uniqueIDs))
 	preparedLogs := make([]preparedReviewLog, 0, len(normalizedItems))
 	outcomes := make([]BatchReviewMistakeOutcome, 0, len(normalizedItems))
@@ -1727,10 +1726,10 @@ func (s *MistakeService) AutoIngestMistakesBatch(ctx context.Context, inputs []A
 		}
 		for rows.Next() {
 			var (
-				snap   existingMistakeSnapshot
-				stuID  string
-				subID  string
-				qText  string
+				snap  existingMistakeSnapshot
+				stuID string
+				subID string
+				qText string
 			)
 			if scanErr := rows.Scan(&snap.id, &stuID, &subID, &qText, &snap.errorReason, &snap.correctAnswer, &snap.fsrsReps); scanErr != nil {
 				rows.Close()
@@ -1952,6 +1951,7 @@ type MistakeImportCandidate struct {
 //   - When importing a whole paper with structured questions, skips correctly answered objective questions
 //     and skips subjective questions where teacher-recorded score >= maxPoints.
 //   - Only falls back to whole-submission import when the assignment has no structured questions.
+//
 // IsPaperScanArchiveLogContent returns true when content is a system-generated bulk paper scan
 // archive log rather than actual typed student answer text, preventing mistake notebook pollution.
 func IsPaperScanArchiveLogContent(content string) bool {
