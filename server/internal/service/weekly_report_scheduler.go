@@ -347,10 +347,10 @@ type WeeklyReportSchedulerService struct {
 	now               func() time.Time
 	bgWg              sync.WaitGroup
 
-	stateMu        sync.Mutex
-	cursor         weeklyReportCursor
-	failedUntil    map[string]time.Time
-	sentEmailKeys  map[string]struct{}
+	stateMu       sync.Mutex
+	cursor        weeklyReportCursor
+	failedUntil   map[string]time.Time
+	sentEmailKeys map[string]struct{}
 }
 
 func NewWeeklyReportSchedulerService(pool *pgxpool.Pool, aiSvc *AIService) *WeeklyReportSchedulerService {

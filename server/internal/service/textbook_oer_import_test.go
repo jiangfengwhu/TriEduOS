@@ -210,9 +210,9 @@ func TestBuildOERQuestionInsertRow_DefaultsAndNilSlices(t *testing.T) {
 
 func TestBulkInsertOERQuestions_BatchBoundaries(t *testing.T) {
 	cases := []struct {
-		name           string
-		count          int
-		expectedCalls  int
+		name            string
+		count           int
+		expectedCalls   int
 		expectedBatches []int
 	}{
 		{name: "Zero", count: 0, expectedCalls: 0, expectedBatches: nil},

@@ -458,5 +458,3 @@ func TestLoadTrustedPreviewDomainsAndCSPFrameAllowlist(t *testing.T) {
 		}
 	}
 }
-
-

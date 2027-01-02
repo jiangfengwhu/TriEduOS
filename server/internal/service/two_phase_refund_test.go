@@ -25,10 +25,10 @@ import (
 // recordingGateway 用于追踪外部退款网关调用次数、透传的幂等键并按需注入故障或同步栅栏。
 type recordingGateway struct {
 	*MockSignedPaymentGateway
-	mu            sync.Mutex
-	refundCalls   int
-	idemKeys      []string
-	onRefundHook  func(orderNo, tradeNo string, amountCents int, reason, idempotencyKey string) (*PaymentRefundResult, error)
+	mu           sync.Mutex
+	refundCalls  int
+	idemKeys     []string
+	onRefundHook func(orderNo, tradeNo string, amountCents int, reason, idempotencyKey string) (*PaymentRefundResult, error)
 }
 
 func newRecordingGateway() *recordingGateway {

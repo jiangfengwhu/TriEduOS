@@ -36,15 +36,15 @@ type SchoolPlanPricingTier struct {
 }
 
 type FamilyAIPackOffer struct {
-	PackCode     string   `json:"packCode"`
-	PackName     string   `json:"packName"`
-	Description  string   `json:"description"`
-	TotalTokens  int64    `json:"totalTokens"`
-	PriceCents   int      `json:"priceCents"`
-	Currency     string   `json:"currency"`
-	ValidDays    int      `json:"validDays"`
-	Recommended  bool     `json:"recommended,omitempty"`
-	Highlights   []string `json:"highlights"`
+	PackCode    string   `json:"packCode"`
+	PackName    string   `json:"packName"`
+	Description string   `json:"description"`
+	TotalTokens int64    `json:"totalTokens"`
+	PriceCents  int      `json:"priceCents"`
+	Currency    string   `json:"currency"`
+	ValidDays   int      `json:"validDays"`
+	Recommended bool     `json:"recommended,omitempty"`
+	Highlights  []string `json:"highlights"`
 }
 
 func DefaultSchoolPricingCatalog() []SchoolPlanPricingTier {
@@ -270,11 +270,11 @@ type WebhookProcessResult struct {
 }
 
 type CreateSchoolCheckoutInput struct {
-	SchoolID      string `json:"schoolId,omitempty"`
-	PlanCode      string `json:"planCode"`
-	BillingCycle  string `json:"billingCycle"` // "monthly" | "annual"
-	SeatCount     int    `json:"seatCount"`
-	AutoComplete  *bool  `json:"autoComplete,omitempty"`
+	SchoolID     string `json:"schoolId,omitempty"`
+	PlanCode     string `json:"planCode"`
+	BillingCycle string `json:"billingCycle"` // "monthly" | "annual"
+	SeatCount    int    `json:"seatCount"`
+	AutoComplete *bool  `json:"autoComplete,omitempty"`
 }
 
 type SchoolCheckoutResponse struct {

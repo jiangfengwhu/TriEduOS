@@ -160,19 +160,19 @@ type ParentConferenceSlotView struct {
 
 // ParentConferenceMyBooking 为家长本人当前学生的预约详情。
 type ParentConferenceMyBooking struct {
-	ID            string `json:"id"`
-	EventID       string `json:"eventId"`
-	SlotID        string `json:"slotId"`
-	StudentID     string `json:"studentId"`
-	StartAt       string `json:"startAt"`
-	EndAt         string `json:"endAt"`
-	StartTime     string `json:"startTime"`
-	EndTime       string `json:"endTime"`
-	Note          string `json:"note"`
-	Status        string `json:"status"`
-	CanModify     bool   `json:"canModify"`
-	CreatedAt     string `json:"createdAt"`
-	UpdatedAt     string `json:"updatedAt"`
+	ID        string `json:"id"`
+	EventID   string `json:"eventId"`
+	SlotID    string `json:"slotId"`
+	StudentID string `json:"studentId"`
+	StartAt   string `json:"startAt"`
+	EndAt     string `json:"endAt"`
+	StartTime string `json:"startTime"`
+	EndTime   string `json:"endTime"`
+	Note      string `json:"note"`
+	Status    string `json:"status"`
+	CanModify bool   `json:"canModify"`
+	CreatedAt string `json:"createdAt"`
+	UpdatedAt string `json:"updatedAt"`
 }
 
 // ParentConferenceEventView 为家长端可见的活动卡片与分档列表。
@@ -1152,13 +1152,13 @@ func (r *ParentConferenceRepository) RescheduleBookingAtomic(
 
 	err := WithTxInternal(ctx, r.pool, "failed to begin reschedule transaction", "failed to commit reschedule transaction", func(tx pgx.Tx) error {
 		var (
-			eventID        string
-			oldSlotID      string
-			studentUserID  string
-			ownerParentID  string
-			currentNote    string
-			bookingStatus  string
-			createdAt      time.Time
+			eventID       string
+			oldSlotID     string
+			studentUserID string
+			ownerParentID string
+			currentNote   string
+			bookingStatus string
+			createdAt     time.Time
 		)
 		err := tx.QueryRow(
 			ctx,

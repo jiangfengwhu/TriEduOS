@@ -1006,7 +1006,8 @@ func (s *stubBillingStore) ListStudentLinkedParentIDs(_ context.Context, _, _ st
 	return []string{"par_1"}, nil
 }
 
-func (s *stubBillingStore) DispatchBillingNotifications(_ context.Context, _ []repository.NotificationInput) {}
+func (s *stubBillingStore) DispatchBillingNotifications(_ context.Context, _ []repository.NotificationInput) {
+}
 
 func TestBillingProrationSameCycleAndCycleSwitch(t *testing.T) {
 	store := newStubBillingStore()

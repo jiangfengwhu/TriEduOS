@@ -1143,8 +1143,8 @@ func TestAuthService_BatchGenerateClassParentLinks_MaterializesLegacyPreInvites(
 
 type emailAutoClaimAuthStore struct {
 	fakeAuthStore
-	unclaimedByEmail map[string]*auth.AuthUser
-	activeEmails     map[string]bool
+	unclaimedByEmail  map[string]*auth.AuthUser
+	activeEmails      map[string]bool
 	sessionCreatedFor string
 }
 

@@ -1801,4 +1801,3 @@ func TestCancelFamilyAIPackRouteAuthAndConflict(t *testing.T) {
 		t.Fatalf("expected 409 ORDER_CANCEL_NOT_ALLOWED for active pack, got %d body=%s", wCancelActive.Code, wCancelActive.Body.String())
 	}
 }
-

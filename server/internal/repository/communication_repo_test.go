@@ -934,10 +934,10 @@ func TestFetchAndMarkThreadMessages_ScanPagePaginationEquivalence(t *testing.T) 
 
 	const pageSize = 35
 	var (
-		before   *ThreadMessagesCursor
-		pages    [][]HomeSchoolThreadMessage
-		pageNum  int
-		seenIDs  = make(map[string]struct{}, len(allAsc))
+		before  *ThreadMessagesCursor
+		pages   [][]HomeSchoolThreadMessage
+		pageNum int
+		seenIDs = make(map[string]struct{}, len(allAsc))
 	)
 
 	for {
@@ -1242,6 +1242,3 @@ func BenchmarkFetchAndMarkThreadMessages(b *testing.B) {
 		b.ReportMetric(float64(totalUnmarshals.Load())/float64(b.N), "unmarshals/op")
 	})
 }
-
-
-

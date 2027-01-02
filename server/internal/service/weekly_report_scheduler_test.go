@@ -1282,4 +1282,3 @@ func TestWeeklyReportScheduler_EmailUnconfiguredAndFailureIsolation(t *testing.T
 		t.Fatalf("expected succeeded email claim to remain persisted")
 	}
 }
-

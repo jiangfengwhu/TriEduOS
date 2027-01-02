@@ -880,4 +880,3 @@ func TestUpdateTextbookChapters_PostgreSQLOwnershipAndConflictRollback(t *testin
 	assertChapterTitle(chBuiltin, "内置原版章节")
 	assertChapterTitle(chB, "B校原版章节")
 }
-
