@@ -820,42 +820,53 @@ func (g *AIGovernor) CheckBackgroundQuota(ctx context.Context, schoolID, role st
 	return nil
 }
 
-// AcquireBackgroundAdmission enforces unified background admission across replicas via GovernanceStore:
-// 1) daily platform token quota + TTL reservation (fail-closed; demo low quota & demoForceMock isolation)
-// 2) user & school concurrency leases with TTL
-// 3) user & school sliding-window RPM & TPM budgets (with idempotent post-call reconciliation / refund)
-// Checks daily quota and concurrency BEFORE consuming RPM/TPM so rejected runs never waste rate budget.
-func (g *AIGovernor) AcquireBackgroundAdmission(
+type policyResolveOptions struct {
+	failClosed         bool
+	lookupFailLogEvent string
+	lookupFailMessage  string
+}
+
+type resolvedAdmissionPolicy struct {
+	policy            *repository.AIQuotaPolicy
+	demoPolicyApplied bool
+	userRPM           int
+	userMaxConcurr    int
+	userTPM           int64
+	schoolRPM         int
+	schoolMaxConcurr  int
+	schoolTPM         int64
+}
+
+func (g *AIGovernor) resolveAdmissionPolicy(
 	ctx context.Context,
-	schoolID, userID, role string,
+	schoolID, role string,
 	isDemo bool,
-) (func(), bool, error) {
-	if g == nil {
-		return func() {}, false, nil
-	}
+	opts policyResolveOptions,
+) (resolvedAdmissionPolicy, error) {
 	sid := strings.TrimSpace(schoolID)
-	uid := strings.TrimSpace(userID)
 	rl := strings.TrimSpace(role)
 
-	// 1. Load effective school/role quota policy (fail-closed for background jobs).
 	var policy *repository.AIQuotaPolicy
 	if g.quotaProvider != nil && sid != "" {
 		p, err := g.getEffectiveQuotaPolicy(ctx, sid, rl)
 		if err != nil {
-			slog.WarnContext(ctx, "ai_background_quota_policy_lookup_failed",
+			slog.WarnContext(ctx, opts.lookupFailLogEvent,
 				slog.String("school_id", sid),
 				slog.String("role", rl),
 				slog.String("error", err.Error()),
 			)
-			return nil, false, apierror.ServiceUnavailable(
-				"AI_QUOTA_UNAVAILABLE",
-				"学校 AI 配额策略查询异常，本次定时工作流已安全跳过。",
-			)
+			if opts.failClosed {
+				return resolvedAdmissionPolicy{}, apierror.ServiceUnavailable(
+					"AI_QUOTA_UNAVAILABLE",
+					opts.lookupFailMessage,
+				)
+			}
+		} else {
+			policy = p
 		}
-		policy = p
 	}
 
-	// 演示账号独立配额隔离：与前台中间件保持一致，无学校配额策略时强制套用演示默认低配额策略。
+	// 演示账号独立配额隔离：当学校未配置生效配额策略时强制套用演示默认低配额策略。
 	demoPolicyApplied := false
 	if isDemo && (policy == nil || !policy.Enabled || policy.DailyTokenLimit <= 0) {
 		demoRole := rl
@@ -873,23 +884,60 @@ func (g *AIGovernor) AcquireBackgroundAdmission(
 		demoPolicyApplied = true
 	}
 
-	userRPMLimit := g.defaultUserRPM
+	userRPM := g.defaultUserRPM
 	userMaxConcurr := g.defaultUserConcurr
-	userTPMLimit := g.defaultUserTPM
+	userTPM := g.defaultUserTPM
 	if policy != nil && policy.Enabled {
 		if policy.RPMLimit > 0 {
-			userRPMLimit = policy.RPMLimit
+			userRPM = policy.RPMLimit
 		}
 		if policy.MaxConcurrent > 0 {
 			userMaxConcurr = policy.MaxConcurrent
 		}
 	}
 	if demoPolicyApplied && g.demoTPMLimit > 0 {
-		userTPMLimit = min(userTPMLimit, g.demoTPMLimit)
+		userTPM = min(userTPM, g.demoTPMLimit)
 	}
-	schoolRPMLimit := max(g.defaultSchoolRPM, userRPMLimit)
-	schoolMaxConcurr := max(g.defaultSchoolConcur, userMaxConcurr)
-	schoolTPMLimit := max(g.defaultSchoolTPM, userTPMLimit)
+
+	return resolvedAdmissionPolicy{
+		policy:            policy,
+		demoPolicyApplied: demoPolicyApplied,
+		userRPM:           userRPM,
+		userMaxConcurr:    userMaxConcurr,
+		userTPM:           userTPM,
+		schoolRPM:         max(g.defaultSchoolRPM, userRPM),
+		schoolMaxConcurr:  max(g.defaultSchoolConcur, userMaxConcurr),
+		schoolTPM:         max(g.defaultSchoolTPM, userTPM),
+	}, nil
+}
+
+// AcquireBackgroundAdmission enforces unified background admission across replicas via GovernanceStore:
+// 1) daily platform token quota + TTL reservation (fail-closed; demo low quota & demoForceMock isolation)
+// 2) user & school concurrency leases with TTL
+// 3) user & school sliding-window RPM & TPM budgets (with idempotent post-call reconciliation / refund)
+// Checks daily quota and concurrency BEFORE consuming RPM/TPM so rejected runs never waste rate budget.
+func (g *AIGovernor) AcquireBackgroundAdmission(
+	ctx context.Context,
+	schoolID, userID, role string,
+	isDemo bool,
+) (func(), bool, error) {
+	if g == nil {
+		return func() {}, false, nil
+	}
+	sid := strings.TrimSpace(schoolID)
+	uid := strings.TrimSpace(userID)
+	rl := strings.TrimSpace(role)
+
+	// 1. Load effective school/role quota policy and resolve rate/concurrency limits (fail-closed for background jobs).
+	resolved, err := g.resolveAdmissionPolicy(ctx, sid, rl, isDemo, policyResolveOptions{
+		failClosed:         true,
+		lookupFailLogEvent: "ai_background_quota_policy_lookup_failed",
+		lookupFailMessage:  "学校 AI 配额策略查询异常，本次定时工作流已安全跳过。",
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	policy := resolved.policy
 
 	now := g.now()
 	est := g.bgEstimatedTokensPerRun
@@ -959,17 +1007,17 @@ func (g *AIGovernor) AcquireBackgroundAdmission(
 		rateChecks = append(rateChecks, AdmissionRateCheck{
 			ScopeKey:        "rpm:" + userKey,
 			Delta:           1,
-			Limit:           int64(userRPMLimit),
+			Limit:           int64(resolved.userRPM),
 			Window:          g.rpmWindow,
 			RejectedCode:    "AI_RPM_LIMITED",
 			RejectedMessage: "当前用户 AI 请求频率已达上限，本次定时工作流已顺延至下一周期。",
 		})
-		if !forceMockActive && userTPMLimit > 0 {
+		if !forceMockActive && resolved.userTPM > 0 {
 			reservedUserTPM = true
 			rateChecks = append(rateChecks, AdmissionRateCheck{
 				ScopeKey:        "tpm:" + userKey,
 				Delta:           est,
-				Limit:           userTPMLimit,
+				Limit:           resolved.userTPM,
 				Window:          g.rpmWindow,
 				RejectedCode:    "AI_TPM_LIMITED",
 				RejectedMessage: "当前用户 AI 每分钟令牌速率已达上限，本次定时工作流已顺延至下一周期。",
@@ -980,17 +1028,17 @@ func (g *AIGovernor) AcquireBackgroundAdmission(
 		rateChecks = append(rateChecks, AdmissionRateCheck{
 			ScopeKey:        "rpm:school:" + sid,
 			Delta:           1,
-			Limit:           int64(schoolRPMLimit),
+			Limit:           int64(resolved.schoolRPM),
 			Window:          g.rpmWindow,
 			RejectedCode:    "AI_SCHOOL_RPM_LIMITED",
 			RejectedMessage: "当前学校 AI 请求频率已达上限，本次定时工作流已顺延至下一周期。",
 		})
-		if !forceMockActive && schoolTPMLimit > 0 {
+		if !forceMockActive && resolved.schoolTPM > 0 {
 			reservedSchoolTPM = true
 			rateChecks = append(rateChecks, AdmissionRateCheck{
 				ScopeKey:        "tpm:school:" + sid,
 				Delta:           est,
-				Limit:           schoolTPMLimit,
+				Limit:           resolved.schoolTPM,
 				Window:          g.rpmWindow,
 				RejectedCode:    "AI_SCHOOL_TPM_LIMITED",
 				RejectedMessage: "当前学校 AI 每分钟令牌速率已达上限，本次定时工作流已顺延至下一周期。",
@@ -1000,9 +1048,9 @@ func (g *AIGovernor) AcquireBackgroundAdmission(
 
 	admRes, admErr := g.store.AcquireAdmission(ctx, AdmissionRequest{
 		UserKey:     userKey,
-		UserLimit:   userMaxConcurr,
+		UserLimit:   resolved.userMaxConcurr,
 		SchoolID:    sid,
-		SchoolLimit: schoolMaxConcurr,
+		SchoolLimit: resolved.schoolMaxConcurr,
 		LeaseTTL:    g.leaseTTL,
 		RateChecks:  rateChecks,
 		Now:         now,
@@ -1081,29 +1129,15 @@ func (g *AIGovernor) ReserveBatchDailyTokens(
 		return func() {}, nil
 	}
 
-	policy, err := g.getEffectiveQuotaPolicy(ctx, sid, rl)
+	resolved, err := g.resolveAdmissionPolicy(ctx, sid, rl, isDemo, policyResolveOptions{
+		failClosed:         true,
+		lookupFailLogEvent: "ai_batch_quota_policy_lookup_failed",
+		lookupFailMessage:  "学校 AI 配额策略查询异常，请稍后重试。",
+	})
 	if err != nil {
-		slog.WarnContext(ctx, "ai_batch_quota_policy_lookup_failed",
-			slog.String("school_id", sid),
-			slog.String("role", rl),
-			slog.String("error", err.Error()),
-		)
-		return nil, apierror.ServiceUnavailable("AI_QUOTA_UNAVAILABLE", "学校 AI 配额策略查询异常，请稍后重试。")
+		return nil, err
 	}
-	if isDemo && (policy == nil || !policy.Enabled || policy.DailyTokenLimit <= 0) {
-		demoRole := rl
-		if demoRole == "" {
-			demoRole = "*"
-		}
-		policy = &repository.AIQuotaPolicy{
-			SchoolID:        sid,
-			Role:            demoRole,
-			DailyTokenLimit: g.demoDailyTokenLimit,
-			RPMLimit:        g.demoRPMLimit,
-			MaxConcurrent:   g.demoMaxConcurrent,
-			Enabled:         true,
-		}
-	}
+	policy := resolved.policy
 	if policy == nil || !policy.Enabled || policy.DailyTokenLimit <= 0 {
 		return func() {}, nil
 	}
@@ -1185,36 +1219,15 @@ func (g *AIGovernor) CheckPageQuotaAndTPM(
 		return nil
 	}
 
-	var policy *repository.AIQuotaPolicy
-	if g.quotaProvider != nil && sid != "" {
-		p, err := g.getEffectiveQuotaPolicy(ctx, sid, rl)
-		if err != nil {
-			slog.WarnContext(ctx, "ai_page_quota_policy_lookup_failed",
-				slog.String("school_id", sid),
-				slog.String("role", rl),
-				slog.String("error", err.Error()),
-			)
-			return apierror.ServiceUnavailable("AI_QUOTA_UNAVAILABLE", "学校 AI 配额策略查询异常，已暂停剩余页面自动识别。")
-		}
-		policy = p
+	resolved, err := g.resolveAdmissionPolicy(ctx, sid, rl, isDemo, policyResolveOptions{
+		failClosed:         true,
+		lookupFailLogEvent: "ai_page_quota_policy_lookup_failed",
+		lookupFailMessage:  "学校 AI 配额策略查询异常，已暂停剩余页面自动识别。",
+	})
+	if err != nil {
+		return err
 	}
-
-	demoPolicyApplied := false
-	if isDemo && (policy == nil || !policy.Enabled || policy.DailyTokenLimit <= 0) {
-		demoRole := rl
-		if demoRole == "" {
-			demoRole = "*"
-		}
-		policy = &repository.AIQuotaPolicy{
-			SchoolID:        sid,
-			Role:            demoRole,
-			DailyTokenLimit: g.demoDailyTokenLimit,
-			RPMLimit:        g.demoRPMLimit,
-			MaxConcurrent:   g.demoMaxConcurrent,
-			Enabled:         true,
-		}
-		demoPolicyApplied = true
-	}
+	policy := resolved.policy
 
 	now := g.now()
 	if g.quotaProvider != nil && sid != "" && policy != nil && policy.Enabled && policy.DailyTokenLimit > 0 {
@@ -1232,28 +1245,22 @@ func (g *AIGovernor) CheckPageQuotaAndTPM(
 		}
 	}
 
-	userTPMLimit := g.defaultUserTPM
-	if demoPolicyApplied && g.demoTPMLimit > 0 {
-		userTPMLimit = min(userTPMLimit, g.demoTPMLimit)
-	}
-	schoolTPMLimit := max(g.defaultSchoolTPM, userTPMLimit)
-
 	rateChecks := make([]AdmissionRateCheck, 0, 2)
-	if uid != "" && userTPMLimit > 0 {
+	if uid != "" && resolved.userTPM > 0 {
 		rateChecks = append(rateChecks, AdmissionRateCheck{
 			ScopeKey:        "tpm:user:" + uid,
 			Delta:           0,
-			Limit:           userTPMLimit,
+			Limit:           resolved.userTPM,
 			Window:          g.rpmWindow,
 			RejectedCode:    "AI_TPM_LIMITED",
 			RejectedMessage: "当前用户 AI 每分钟令牌速率已达上限，已暂停剩余页面自动识别。",
 		})
 	}
-	if sid != "" && schoolTPMLimit > 0 {
+	if sid != "" && resolved.schoolTPM > 0 {
 		rateChecks = append(rateChecks, AdmissionRateCheck{
 			ScopeKey:        "tpm:school:" + sid,
 			Delta:           0,
-			Limit:           schoolTPMLimit,
+			Limit:           resolved.schoolTPM,
 			Window:          g.rpmWindow,
 			RejectedCode:    "AI_SCHOOL_TPM_LIMITED",
 			RejectedMessage: "当前学校 AI 每分钟令牌速率已达上限，已暂停剩余页面自动识别。",
@@ -1356,56 +1363,12 @@ func (g *AIGovernor) middleware(endpoint string, asyncHandoff bool) gin.HandlerF
 			}
 		}
 
-		// Load effective school/role quota policy if configured (via short-TTL cache).
-		var policy *repository.AIQuotaPolicy
-		if g.quotaProvider != nil && schoolID != "" {
-			p, err := g.getEffectiveQuotaPolicy(reqCtx, schoolID, role)
-			if err != nil {
-				slog.WarnContext(reqCtx, "ai_quota_policy_lookup_failed",
-					slog.String("school_id", schoolID),
-					slog.String("role", role),
-					slog.String("error", err.Error()),
-				)
-			} else {
-				policy = p
-			}
-		}
-
-		// 演示账号独立配额隔离：当学校未配置生效配额策略时强制套用演示默认低配额策略。
-		demoPolicyApplied := false
-		if isDemo && (policy == nil || !policy.Enabled || policy.DailyTokenLimit <= 0) {
-			demoRole := role
-			if demoRole == "" {
-				demoRole = "*"
-			}
-			policy = &repository.AIQuotaPolicy{
-				SchoolID:        schoolID,
-				Role:            demoRole,
-				DailyTokenLimit: g.demoDailyTokenLimit,
-				RPMLimit:        g.demoRPMLimit,
-				MaxConcurrent:   g.demoMaxConcurrent,
-				Enabled:         true,
-			}
-			demoPolicyApplied = true
-		}
-
-		userRPMLimit := g.defaultUserRPM
-		userMaxConcurr := g.defaultUserConcurr
-		userTPMLimit := g.defaultUserTPM
-		if policy != nil && policy.Enabled {
-			if policy.RPMLimit > 0 {
-				userRPMLimit = policy.RPMLimit
-			}
-			if policy.MaxConcurrent > 0 {
-				userMaxConcurr = policy.MaxConcurrent
-			}
-		}
-		if demoPolicyApplied && g.demoTPMLimit > 0 {
-			userTPMLimit = min(userTPMLimit, g.demoTPMLimit)
-		}
-		schoolRPMLimit := max(g.defaultSchoolRPM, userRPMLimit)
-		schoolMaxConcurr := max(g.defaultSchoolConcur, userMaxConcurr)
-		schoolTPMLimit := max(g.defaultSchoolTPM, userTPMLimit)
+		// Load effective school/role quota policy and resolve rate/concurrency limits (fail-open for foreground).
+		resolved, _ := g.resolveAdmissionPolicy(reqCtx, schoolID, role, isDemo, policyResolveOptions{
+			failClosed:         false,
+			lookupFailLogEvent: "ai_quota_policy_lookup_failed",
+		})
+		policy := resolved.policy
 
 		// 1. Daily Platform Token Quota Check FIRST (before concurrency & RPM/TPM so rejected requests never waste RPM).
 		// Request-level and school-level BYOK requests (and demoForceMock requests routed to Mock) are exempt.
@@ -1512,7 +1475,7 @@ func (g *AIGovernor) middleware(endpoint string, asyncHandoff bool) gin.HandlerF
 		rateChecks = append(rateChecks, AdmissionRateCheck{
 			ScopeKey:        "rpm:" + userKey,
 			Delta:           1,
-			Limit:           int64(userRPMLimit),
+			Limit:           int64(resolved.userRPM),
 			Window:          g.rpmWindow,
 			RejectedCode:    "AI_RPM_LIMITED",
 			RejectedMessage: "AI 请求过于频繁，请稍后再试。",
@@ -1521,38 +1484,37 @@ func (g *AIGovernor) middleware(endpoint string, asyncHandoff bool) gin.HandlerF
 			rateChecks = append(rateChecks, AdmissionRateCheck{
 				ScopeKey:        "rpm:school:" + schoolID,
 				Delta:           1,
-				Limit:           int64(schoolRPMLimit),
+				Limit:           int64(resolved.schoolRPM),
 				Window:          g.rpmWindow,
 				RejectedCode:    "AI_SCHOOL_RPM_LIMITED",
 				RejectedMessage: "当前学校 AI 请求频率已达上限，请稍后再试。",
 			})
 		}
-		if userTPMLimit > 0 {
+		if resolved.userTPM > 0 {
 			rateChecks = append(rateChecks, AdmissionRateCheck{
 				ScopeKey:        "tpm:" + userKey,
 				Delta:           0,
-				Limit:           userTPMLimit,
+				Limit:           resolved.userTPM,
 				Window:          g.rpmWindow,
 				RejectedCode:    "AI_TPM_LIMITED",
 				RejectedMessage: "当前用户 AI 每分钟令牌速率已达上限，请稍后再试。",
 			})
 		}
-		if schoolID != "" && schoolTPMLimit > 0 {
+		if schoolID != "" && resolved.schoolTPM > 0 {
 			rateChecks = append(rateChecks, AdmissionRateCheck{
 				ScopeKey:        "tpm:school:" + schoolID,
 				Delta:           0,
-				Limit:           schoolTPMLimit,
+				Limit:           resolved.schoolTPM,
 				Window:          g.rpmWindow,
 				RejectedCode:    "AI_SCHOOL_TPM_LIMITED",
 				RejectedMessage: "当前学校 AI 每分钟令牌速率已达上限，请稍后再试。",
 			})
 		}
-
 		release, code, msg, retryAfter := g.acquireAdmission(reqCtx, AdmissionRequest{
 			UserKey:     userKey,
-			UserLimit:   userMaxConcurr,
+			UserLimit:   resolved.userMaxConcurr,
 			SchoolID:    schoolID,
-			SchoolLimit: schoolMaxConcurr,
+			SchoolLimit: resolved.schoolMaxConcurr,
 			LeaseTTL:    g.leaseTTL,
 			RateChecks:  rateChecks,
 			Now:         g.now(),
