@@ -1,12 +1,6 @@
 import type { NamespaceDictionary } from "../../types";
 
 export const studentZhCN: NamespaceDictionary = {
-  "workbench.role": "学生端",
-  "workbench.nav.overview": "今日自习桌",
-  "workbench.nav.assignments": "我的作业本",
-  "workbench.nav.mistakes": "错题与学情",
-  "workbench.nav.textbooks": "电子教材库",
-  "workbench.nav.schedule": "课表与通知",
   "assignments.breadcrumbHome": "我的作业本",
   "assignments.backToList": "返回作业目录",
 
