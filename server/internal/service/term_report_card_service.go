@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"strings"
 	"time"
@@ -413,15 +414,11 @@ func buildTermReportCardSnapshot(
 
 	catAvgs := make(map[string]float64)
 	if rawCats, ok := row["categoryAverages"].(map[string]float64); ok {
-		for k, v := range rawCats {
-			catAvgs[k] = v
-		}
+		maps.Copy(catAvgs, rawCats)
 	}
 	effWeights := make(map[string]float64)
 	if rawW, ok := row["effectiveWeights"].(map[string]float64); ok {
-		for k, v := range rawW {
-			effWeights[k] = v
-		}
+		maps.Copy(effWeights, rawW)
 	}
 
 	attRate := 100.0

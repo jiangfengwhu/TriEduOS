@@ -2328,7 +2328,7 @@ func truncateStringList(items []string, limit int, maxRune int) ([]string, bool)
 	truncated := len(items) > limit
 	n := min(len(items), limit)
 	out := make([]string, 0, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		s := strings.TrimSpace(items[i])
 		if s == "" {
 			continue
@@ -2372,7 +2372,7 @@ func BuildLessonPlanCardPayload(lp *repository.LessonPlanItem, mode string) Gene
 	flowTrunc := len(lp.TeachingFlow) > maxPayloadLessonPlanSteps
 	flowLimit := min(len(lp.TeachingFlow), maxPayloadLessonPlanSteps)
 	flowItems := make([]map[string]any, 0, flowLimit)
-	for i := 0; i < flowLimit; i++ {
+	for i := range flowLimit {
 		step := lp.TeachingFlow[i]
 		stepTitle := fallbackText(mapStr(step, "title"), fallbackText(mapStr(step, "phase"), fallbackText(mapStr(step, "step"), fmt.Sprintf("环节 %d", i+1))))
 		stepDur := mapInt(step, "durationMinutes")
@@ -2391,7 +2391,7 @@ func BuildLessonPlanCardPayload(lp *repository.LessonPlanItem, mode string) Gene
 	exTrunc := len(lp.DifferentiatedExercises) > maxPayloadLessonPlanSteps
 	exLimit := min(len(lp.DifferentiatedExercises), maxPayloadLessonPlanSteps)
 	exerciseItems := make([]map[string]any, 0, exLimit)
-	for i := 0; i < exLimit; i++ {
+	for i := range exLimit {
 		ex := lp.DifferentiatedExercises[i]
 		level := fallbackText(mapStr(ex, "level"), fallbackText(mapStr(ex, "tier"), "分层练习"))
 		prompt := fallbackText(mapStr(ex, "prompt"), fallbackText(mapStr(ex, "question"), fallbackText(mapStr(ex, "title"), mapStr(ex, "content"))))
@@ -2950,7 +2950,7 @@ func BuildClassMistakesClusterPayload(res *service.ClassMistakesAnalyticsResult)
 	groupLimit := min(len(res.KnowledgeGroups), maxPayloadMistakeClusters)
 	payloadGroups := make([]map[string]any, 0, groupLimit)
 	topKPs := make([]string, 0, 3)
-	for i := 0; i < groupLimit; i++ {
+	for i := range groupLimit {
 		g := res.KnowledgeGroups[i]
 		if len(topKPs) < 3 && strings.TrimSpace(g.KnowledgePoint) != "" {
 			topKPs = append(topKPs, g.KnowledgePoint)
@@ -2980,7 +2980,7 @@ func BuildClassMistakesClusterPayload(res *service.ClassMistakesAnalyticsResult)
 	freqTrunc := len(res.FrequentMistakes) > maxPayloadFrequentMistakes
 	freqLimit := min(len(res.FrequentMistakes), maxPayloadFrequentMistakes)
 	payloadFreq := make([]map[string]any, 0, freqLimit)
-	for i := 0; i < freqLimit; i++ {
+	for i := range freqLimit {
 		fm := res.FrequentMistakes[i]
 		reasons, _ := truncateStringList(fm.ErrorReasons, 4, 48)
 		payloadFreq = append(payloadFreq, map[string]any{
@@ -2998,7 +2998,7 @@ func BuildClassMistakesClusterPayload(res *service.ClassMistakesAnalyticsResult)
 
 	weakLimit := min(len(res.WeakNodes), maxPayloadMistakeClusters)
 	payloadWeakNodes := make([]map[string]any, 0, weakLimit)
-	for i := 0; i < weakLimit; i++ {
+	for i := range weakLimit {
 		wn := res.WeakNodes[i]
 		payloadWeakNodes = append(payloadWeakNodes, map[string]any{
 			"nodeId":           wn.NodeID,
@@ -3085,7 +3085,7 @@ func BuildStudentLearningHubPayload(
 	asgTrunc := len(pendingAsgs) > maxPayloadHubAssignments
 	asgLimit := min(len(pendingAsgs), maxPayloadHubAssignments)
 	payloadAsgs := make([]map[string]any, 0, asgLimit)
-	for i := 0; i < asgLimit; i++ {
+	for i := range asgLimit {
 		a := pendingAsgs[i]
 		id := mapStr(a, "id")
 		cid := mapStr(a, "classId")
@@ -3113,7 +3113,7 @@ func BuildStudentLearningHubPayload(
 	ttTrunc := len(timetable) > maxPayloadHubTimetable
 	ttLimit := min(len(timetable), maxPayloadHubTimetable)
 	payloadTimetable := make([]map[string]any, 0, ttLimit)
-	for i := 0; i < ttLimit; i++ {
+	for i := range ttLimit {
 		m, ok := convertStructOrMap(timetable[i])
 		if !ok {
 			continue

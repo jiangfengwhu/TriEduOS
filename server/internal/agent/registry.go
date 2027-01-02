@@ -433,11 +433,9 @@ func enrichToolArgsFromContext(
 			if eid == "" {
 				continue
 			}
-			for _, want := range entityTypes {
-				if et == want {
-					cloned[propName] = eid
-					return true
-				}
+			if slices.Contains(entityTypes, et) {
+				cloned[propName] = eid
+				return true
 			}
 		}
 		return false

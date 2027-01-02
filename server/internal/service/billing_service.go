@@ -714,13 +714,7 @@ func (s *BillingService) computeSchoolOrderWithProration(
 		pEnd, errE := time.Parse(time.RFC3339, *currentPlan.CurrentPeriodEnd)
 		if errS == nil && errE == nil && pEnd.After(now) && pEnd.After(pStart) {
 			totalDays := max(1, int(math.Ceil(pEnd.Sub(pStart).Hours()/24.0)))
-			remDays := int(math.Ceil(pEnd.Sub(now).Hours() / 24.0))
-			if remDays < 0 {
-				remDays = 0
-			}
-			if remDays > totalDays {
-				remDays = totalDays
-			}
+			remDays := min(max(int(math.Ceil(pEnd.Sub(now).Hours()/24.0)), 0), totalDays)
 
 			curCycle := strings.TrimSpace(currentPlan.BillingCycle)
 			if curCycle != "annual" {
@@ -741,10 +735,7 @@ func (s *BillingService) computeSchoolOrderWithProration(
 				}
 			}
 			curPeriodTotal := curUnit * currentPlan.MaxSeats * curMonths
-			creditCents := int(math.Round(float64(curPeriodTotal) * float64(remDays) / float64(totalDays)))
-			if creditCents < 0 {
-				creditCents = 0
-			}
+			creditCents := max(int(math.Round(float64(curPeriodTotal)*float64(remDays)/float64(totalDays))), 0)
 
 			pEndStr := pEnd.UTC().Format(time.RFC3339)
 			preview.CurrentPlanCode = currentPlan.PlanCode

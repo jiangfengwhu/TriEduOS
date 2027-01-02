@@ -123,7 +123,7 @@ func (g *funcWeeklyReportGenerator) GenerateParentWeeklyReport(
 
 func makeTestCandidates(schoolID string, count int, startIdx int) []WeeklyReportCandidate {
 	out := make([]WeeklyReportCandidate, 0, count)
-	for i := 0; i < count; i++ {
+	for i := range count {
 		idx := startIdx + i
 		out = append(out, WeeklyReportCandidate{
 			SchoolID:        schoolID,

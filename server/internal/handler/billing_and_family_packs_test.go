@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -998,11 +999,8 @@ func (m *memBillingStore) DeductFamilyAIPackTokens(_ context.Context, in reposit
 			if p.StudentUserID != nil && *p.StudentUserID == in.UserID {
 				matched = true
 			} else if p.StudentUserID == nil {
-				for _, pid := range m.parentLinks[in.UserID] {
-					if pid == p.ParentUserID {
-						matched = true
-						break
-					}
+				if slices.Contains(m.parentLinks[in.UserID], p.ParentUserID) {
+					matched = true
 				}
 			}
 		}
@@ -1056,11 +1054,8 @@ func (m *memBillingStore) GetUserActiveFamilyPackSummary(_ context.Context, scho
 			if p.StudentUserID != nil && *p.StudentUserID == userID {
 				matched = true
 			} else if p.StudentUserID == nil {
-				for _, pid := range m.parentLinks[userID] {
-					if pid == p.ParentUserID {
-						matched = true
-						break
-					}
+				if slices.Contains(m.parentLinks[userID], p.ParentUserID) {
+					matched = true
 				}
 			}
 		}
@@ -1075,10 +1070,8 @@ func (m *memBillingStore) GetUserActiveFamilyPackSummary(_ context.Context, scho
 func (m *memBillingStore) IsParentLinkedToStudentInSchool(_ context.Context, _, parentUserID, studentUserID string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, pid := range m.parentLinks[studentUserID] {
-		if pid == parentUserID {
-			return true, nil
-		}
+	if slices.Contains(m.parentLinks[studentUserID], parentUserID) {
+		return true, nil
 	}
 	return false, nil
 }
@@ -1531,7 +1524,7 @@ func TestPaymentWebhookRateLimitingByIPAndProvider(t *testing.T) {
 	adminHandler.RegisterRoutes(r.Group("/api"))
 
 	body := []byte(`{"orderNo":"ORD-RL-1","providerTradeNo":"trd_rl_1","amountCents":100,"signature":"bad"}`)
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		req := httptest.NewRequest(http.MethodPost, "/api/billing/webhook/mock_gateway", bytes.NewReader(body))
 		req.RemoteAddr = "203.0.113.10:12345"
 		req.Header.Set("Content-Type", "application/json")
@@ -1577,7 +1570,7 @@ func TestPaymentWebhookRateLimitingByIPAndProvider(t *testing.T) {
 	r2 := gin.New()
 	adminHandler2.RegisterRoutes(r2.Group("/api"))
 
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		req := httptest.NewRequest(http.MethodPost, "/api/billing/webhook/stripe", bytes.NewReader(body))
 		req.RemoteAddr = fmt.Sprintf("198.51.100.%d:12345", i+1)
 		req.Header.Set("Content-Type", "application/json")

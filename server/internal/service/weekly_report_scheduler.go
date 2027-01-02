@@ -839,14 +839,14 @@ func isWeeklyReportScheduleDue(cronExpr, timezone string, now time.Time, grace t
 	weekStartLocal := time.Date(localNow.Year(), localNow.Month(), localNow.Day()-(weekday-1), 0, 0, 0, 0, loc)
 
 	firstHour := -1
-	for h := 0; h < 24; h++ {
+	for h := range 24 {
 		if sched.hours[h] {
 			firstHour = h
 			break
 		}
 	}
 	firstMinute := -1
-	for m := 0; m < 60; m++ {
+	for m := range 60 {
 		if sched.minutes[m] {
 			firstMinute = m
 			break
@@ -856,7 +856,7 @@ func isWeeklyReportScheduleDue(cronExpr, timezone string, now time.Time, grace t
 		return false
 	}
 
-	for d := 0; d < 7; d++ {
+	for d := range 7 {
 		day := weekStartLocal.AddDate(0, 0, d)
 		if !sched.months[int(day.Month())] {
 			continue

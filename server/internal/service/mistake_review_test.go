@@ -299,16 +299,14 @@ func TestReviewMistake_ConcurrentRowLock_Postgres(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make(chan error, workers)
 	start := make(chan struct{})
-	for i := 0; i < workers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range workers {
+		wg.Go(func() {
 			<-start
 			_, revErr := svc.ReviewMistake(ctx, student, mistakeID, FSRSRatingGood, nil, "flashcard")
 			if revErr != nil {
 				errs <- revErr
 			}
-		}()
+		})
 	}
 	close(start)
 	wg.Wait()

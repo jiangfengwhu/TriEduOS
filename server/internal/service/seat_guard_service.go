@@ -249,10 +249,7 @@ func (s *SchoolSeatGuardService) buildSeatCapacityPreview(
 	if activeSeats+int64(requestedNewSeats) > int64(maxSeats) {
 		deficit = activeSeats + int64(requestedNewSeats) - int64(maxSeats)
 	}
-	utilPct := int((activeSeats * 100) / int64(maxSeats))
-	if utilPct > 100 {
-		utilPct = 100
-	}
+	utilPct := min(int((activeSeats*100)/int64(maxSeats)), 100)
 	projectedPct := int(((activeSeats + int64(requestedNewSeats)) * 100) / int64(maxSeats))
 	nearLimit := utilPct >= 85 || projectedPct >= 85
 

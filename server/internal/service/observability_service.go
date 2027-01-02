@@ -1104,7 +1104,7 @@ func (a *observabilityAlerter) send(ctx context.Context, payload ObservabilityAl
 	}
 	maxAttempts := 1 + len(backoffs)
 
-	for attempt := 0; attempt < maxAttempts; attempt++ {
+	for attempt := range maxAttempts {
 		if ctx.Err() != nil {
 			failAndRollback()
 			return

@@ -581,7 +581,7 @@ func TestUpdateTextbookChapters_OwnershipWhitelistAndRace(t *testing.T) {
 		errCh := make(chan error, 30)
 		u1 := "ch_a_u1"
 
-		for i := 0; i < 10; i++ {
+		for range 10 {
 			wg.Add(3)
 			go func() {
 				defer wg.Done()

@@ -2520,13 +2520,7 @@ func GradePracticeSubjectiveAnswer(ctx context.Context, registry *Registry, in P
 			isCorrect := ratio >= 0.85
 			earned := 0
 			if in.MaxPoints > 0 {
-				earned = int(math.Round(float64(in.MaxPoints) * ratio))
-				if earned < 0 {
-					earned = 0
-				}
-				if earned > in.MaxPoints {
-					earned = in.MaxPoints
-				}
+				earned = min(max(int(math.Round(float64(in.MaxPoints)*ratio)), 0), in.MaxPoints)
 				if isCorrect && ratio >= 0.999 {
 					earned = in.MaxPoints
 				}

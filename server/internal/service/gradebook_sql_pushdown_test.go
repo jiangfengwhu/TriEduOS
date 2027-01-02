@@ -161,32 +161,32 @@ func TestGradebookSQLPushdown_EdgeCasesAndScalePostgresIntegration(t *testing.T)
 	validRubric := `[{"criterion":"思路完整","score":20,"comment":"` + strings.Repeat("详细解题步骤与AI诊断评语内容，", 8) + `"}]`
 
 	edgeRubrics := []*string{
-		nil,                              // 0: NULL -> false
-		strPtrLocal(""),                  // 1: empty string -> false
-		strPtrLocal("   \t\n\r  "),       // 2: whitespace only -> false
-		strPtrLocal("[]"),                // 3: empty JSON array -> false
-		strPtrLocal("  [] \n "),          // 4: padded empty JSON array -> false
-		strPtrLocal(validRubric),         // 5: valid non-empty rubric -> true
-		strPtrLocal(`[{"id":"r1"}]`),     // 6: valid non-empty rubric -> true
-		strPtrLocal(` [ {"id":"r2"} ] `), // 7: padded non-empty rubric -> true
-		strPtrLocal("[]"),                // 8: empty array -> false
-		nil,                              // 9: NULL -> false
-		strPtrLocal(validRubric),         // 10: valid -> true
+		nil,                      // 0: NULL -> false
+		new(""),                  // 1: empty string -> false
+		new("   \t\n\r  "),       // 2: whitespace only -> false
+		new("[]"),                // 3: empty JSON array -> false
+		new("  [] \n "),          // 4: padded empty JSON array -> false
+		new(validRubric),         // 5: valid non-empty rubric -> true
+		new(`[{"id":"r1"}]`),     // 6: valid non-empty rubric -> true
+		new(` [ {"id":"r2"} ] `), // 7: padded non-empty rubric -> true
+		new("[]"),                // 8: empty array -> false
+		nil,                      // 9: NULL -> false
+		new(validRubric),         // 10: valid -> true
 	}
 	expectedHasRub := []bool{false, false, false, false, false, true, true, true, false, false, true}
 
 	edgeAIFeedbacks := []*string{
-		nil,             // 0: NULL -> []
-		strPtrLocal(""), // 1: empty string -> []
-		strPtrLocal(`{"summary":"` + largePadding + `","knowledgeGaps":["二次函数配方法","配方法应用"]}`),        // 2: valid JSON with knowledgeGaps
-		strPtrLocal(`{"summary":"good","knowledgeGaps":["一元二次方程",null,123,{"nested":true},"因式分解"]}`), // 3: mixed array -> only strings extracted
-		strPtrLocal(`{"summary":"no gaps key"}`),                              // 4: missing knowledgeGaps -> []
-		strPtrLocal(`{"summary":"non-array","knowledgeGaps":"not-an-array"}`), // 5: string knowledgeGaps -> []
-		strPtrLocal(`{"summary":"null gaps","knowledgeGaps":null}`),           // 6: null knowledgeGaps -> []
-		strPtrLocal(`{"summary":"obj gaps","knowledgeGaps":{"a":1}}`),         // 7: object knowledgeGaps -> []
-		strPtrLocal(`["root-is-array"]`),                                      // 8: non-object JSON root -> []
-		strPtrLocal(`{broken json without closing brace`),                     // 9: malformed JSON -> [] (must NOT error!)
-		strPtrLocal(`{"summary":"empty gaps","knowledgeGaps":[]}`),            // 10: empty array -> []
+		nil,     // 0: NULL -> []
+		new(""), // 1: empty string -> []
+		new(`{"summary":"` + largePadding + `","knowledgeGaps":["二次函数配方法","配方法应用"]}`),        // 2: valid JSON with knowledgeGaps
+		new(`{"summary":"good","knowledgeGaps":["一元二次方程",null,123,{"nested":true},"因式分解"]}`), // 3: mixed array -> only strings extracted
+		new(`{"summary":"no gaps key"}`),                              // 4: missing knowledgeGaps -> []
+		new(`{"summary":"non-array","knowledgeGaps":"not-an-array"}`), // 5: string knowledgeGaps -> []
+		new(`{"summary":"null gaps","knowledgeGaps":null}`),           // 6: null knowledgeGaps -> []
+		new(`{"summary":"obj gaps","knowledgeGaps":{"a":1}}`),         // 7: object knowledgeGaps -> []
+		new(`["root-is-array"]`),                                      // 8: non-object JSON root -> []
+		new(`{broken json without closing brace`),                     // 9: malformed JSON -> [] (must NOT error!)
+		new(`{"summary":"empty gaps","knowledgeGaps":[]}`),            // 10: empty array -> []
 	}
 
 	totalSubs := numStudents * numAssignments
@@ -208,8 +208,8 @@ func TestGradebookSQLPushdown_EdgeCasesAndScalePostgresIntegration(t *testing.T)
 				subRubrics = append(subRubrics, edgeRubrics[i])
 				subAIFBs = append(subAIFBs, edgeAIFeedbacks[i])
 			} else {
-				subRubrics = append(subRubrics, strPtrLocal(validRubric))
-				subAIFBs = append(subAIFBs, strPtrLocal(bulkAIFB))
+				subRubrics = append(subRubrics, new(validRubric))
+				subAIFBs = append(subAIFBs, new(bulkAIFB))
 			}
 		}
 	}
@@ -327,6 +327,7 @@ func TestGradebookSQLPushdown_EdgeCasesAndScalePostgresIntegration(t *testing.T)
 	}
 }
 
+//go:fix inline
 func strPtrLocal(s string) *string {
-	return &s
+	return new(s)
 }

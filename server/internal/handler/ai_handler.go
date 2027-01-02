@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"net/http"
 	"strconv"
@@ -1009,9 +1010,7 @@ func serveAIStreamOrJSON[T any](h *AIHandler, c *gin.Context, cfg aiStreamPipeli
 		if err != nil {
 			errCode, errMsg, isInternal := resolveSSEStreamErrorDetail(err, cfg.apiKey)
 			meta := make(map[string]any, len(cfg.errorMeta)+1)
-			for k, v := range cfg.errorMeta {
-				meta[k] = v
-			}
+			maps.Copy(meta, cfg.errorMeta)
 			errPayload := gin.H{}
 			if cfg.enrichStreamError != nil {
 				cfg.enrichStreamError(err, meta, errPayload)

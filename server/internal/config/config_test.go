@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -446,13 +447,7 @@ func TestLoadTrustedPreviewDomainsAndCSPFrameAllowlist(t *testing.T) {
 	}
 	frameDomains := cfg.EffectiveCSPFrameDomains()
 	for _, want := range []string{"meet.campus.edu.cn", "zoom.us", "checkout.stripe.com", "pay.campus.edu.cn", "openapi.alipay.com", "docs.campus.edu.cn"} {
-		found := false
-		for _, got := range frameDomains {
-			if got == want {
-				found = true
-				break
-			}
-		}
+		found := slices.Contains(frameDomains, want)
 		if !found {
 			t.Fatalf("expected EffectiveCSPFrameDomains to include %q, got %#v", want, frameDomains)
 		}

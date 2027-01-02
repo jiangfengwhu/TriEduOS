@@ -801,7 +801,7 @@ func buildSyntheticThreadRecords(total int, baseTime time.Time) []fakeThreadMess
 	studentID := "usr_student_01"
 	recalledBy := "usr_parent_01"
 	records := make([]fakeThreadMessageRecord, 0, total)
-	for i := 0; i < total; i++ {
+	for i := range total {
 		// Create intentional same-millisecond timestamp clusters every 5 messages.
 		ts := baseTime.Add(time.Duration(i/3) * time.Millisecond)
 		id := fmt.Sprintf("msg_%04d", i)
@@ -1047,7 +1047,7 @@ func TestFetchAndMarkThreadMessages_KeysetCursorPagination(t *testing.T) {
 
 	baseTime := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
 	const totalInserted = 150
-	for i := 0; i < totalInserted; i++ {
+	for i := range totalInserted {
 		// Create intentional same-millisecond timestamps every 3 messages.
 		createdAt := baseTime.Add(time.Duration(i/3) * time.Millisecond)
 		id := fmt.Sprintf("msg_pg_cursor_%04d", i)

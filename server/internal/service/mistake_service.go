@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -596,9 +597,7 @@ func (s *MistakeService) ReviewMistakesBatchForStudent(
 
 	now := time.Now().UTC()
 	workingMistakes := make(map[string]repository.MistakeRow, len(loaded))
-	for id, row := range loaded {
-		workingMistakes[id] = row
-	}
+	maps.Copy(workingMistakes, loaded)
 	practiceDeltas := make(map[string]int, len(uniqueIDs))
 	preparedLogs := make([]preparedReviewLog, 0, len(normalizedItems))
 	outcomes := make([]BatchReviewMistakeOutcome, 0, len(normalizedItems))
