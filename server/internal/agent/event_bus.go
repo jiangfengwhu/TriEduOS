@@ -19,7 +19,17 @@ const (
 	StreamEventTypeDelta         = "delta"
 	StreamEventTypeCardPreview   = "card_preview"
 	StreamEventTypeCitationDelta = "citation_delta"
+	StreamEventTypeRunSteered    = "run.steered"
 )
+
+// RunSteeredEvent notifies SSE clients that a mid-run steering instruction was absorbed at a step boundary.
+type RunSteeredEvent struct {
+	SteerID    string `json:"steerId"`
+	RunID      string `json:"runId"`
+	Message    string `json:"message"`
+	Step       int    `json:"step,omitempty"`
+	InjectedAt string `json:"injectedAt"`
+}
 
 // CardPreviewEvent carries a progressive, pre-persistence structured card preview emitted during tool execution.
 type CardPreviewEvent struct {
@@ -53,13 +63,14 @@ type RunDeltaStreamEvent struct {
 	ToolName     string            `json:"toolName,omitempty"`
 	CardPreview  *CardPreviewEvent `json:"cardPreview,omitempty"`
 	Citations    []CitationItem    `json:"citations,omitempty"`
+	RunSteered   *RunSteeredEvent  `json:"runSteered,omitempty"`
 	RequiresSync bool              `json:"-"`
 }
 
 // NormalizedEventType returns the canonical SSE event type for a real-time stream event.
 func (e RunDeltaStreamEvent) NormalizedEventType() string {
 	switch e.EventType {
-	case StreamEventTypeCardPreview, StreamEventTypeCitationDelta, StreamEventTypeDelta:
+	case StreamEventTypeCardPreview, StreamEventTypeCitationDelta, StreamEventTypeRunSteered, StreamEventTypeDelta:
 		return e.EventType
 	default:
 		return StreamEventTypeDelta
@@ -207,10 +218,6 @@ func (r *runEventRing) append(ev RunDeltaStreamEvent, size int) (oversized bool)
 		r.items = r.items[1:]
 	}
 	return oversized
-}
-
-func (r *runEventRing) replayAfter(afterSeq uint64) []RunDeltaStreamEvent {
-	return r.replayAfterWithStatus(afterSeq).Events
 }
 
 func (r *runEventRing) replayAfterWithStatus(afterSeq uint64) ReplayEventsResult {
@@ -606,6 +613,10 @@ func (b *runEventBus) publishEvent(runID string, ev RunDeltaStreamEvent) uint64 
 		}
 	case StreamEventTypeCitationDelta:
 		if len(ev.Citations) == 0 {
+			return 0
+		}
+	case StreamEventTypeRunSteered:
+		if ev.RunSteered == nil {
 			return 0
 		}
 	default:

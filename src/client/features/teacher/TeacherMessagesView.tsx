@@ -10,6 +10,7 @@ import {
   ClipboardList,
   Clock,
   FileText,
+  Languages,
   Mail,
   Megaphone,
   MessageSquare,
@@ -92,6 +93,7 @@ import {
   MessageTimelineBubbleList,
   type MessageTranslationViewState,
 } from "@/features/messaging/MessageTimelineBubbleList";
+import { useAutoTranslateMessages } from "@/features/messaging/useAutoTranslateMessages";
 import { useHomeSchoolMessageActions } from "@/features/messaging/useHomeSchoolMessageActions";
 import { VoiceComposeBar } from "@/features/messaging/VoiceComposeBar";
 import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
@@ -162,7 +164,7 @@ export function TeacherMessagesView({
   pendingEntityFocus,
   onClearEntityFocus,
 }: TeacherMessagesViewProps) {
-  const { tn } = useI18nNamespace("teacher");
+  const { tn, locale } = useI18nNamespace("teacher");
   const { isSandbox, guardWrite } = useRoleSandboxWriteGuard("教师");
   const activeClass = useMemo(
     () => classes.find((c) => c.id === selectedClassId) ?? classes[0] ?? null,
@@ -216,6 +218,11 @@ export function TeacherMessagesView({
   const activeThreadKey = activeContact
     ? `${activeContact.studentId}:${activeContact.parentId}`
     : null;
+  const activeThreadKeyRef = useRef<string | null>(activeThreadKey);
+  activeThreadKeyRef.current = activeThreadKey;
+  const markManualTranslationVisibilityRef = useRef<(messageId: string, visible: boolean) => void>(
+    () => {},
+  );
   const isThreadLoading = Boolean(
     activeThreadKey && (loadingThread || loadedThreadKey !== activeThreadKey),
   );
@@ -587,17 +594,28 @@ export function TeacherMessagesView({
     }
   });
 
-  const handleTranslateMessage = useCallback(
-    async (msg: HomeSchoolThreadMessage) => {
+  const runTranslateMessage = useCallback(
+    async (
+      msg: HomeSchoolThreadMessage,
+      options?: { silent?: boolean; expectedThreadKey?: string | null },
+    ) => {
       if (msg.isRecalled || !msg.body.trim()) return;
-      const targetLocale = resolveDefaultTranslationTargetLocale(msg.body, "zh-CN");
+      const silent = Boolean(options?.silent);
+      const expectedThreadKey = options?.expectedThreadKey ?? activeThreadKeyRef.current;
+      const targetLocale = resolveDefaultTranslationTargetLocale(msg.body, locale);
       const cacheKey = `${msg.id}:${targetLocale}`;
       const cached = translationCacheRef.current.get(cacheKey);
 
       if (cached) {
+        if (expectedThreadKey && activeThreadKeyRef.current !== expectedThreadKey) return;
         setTranslationsByMessageId((prev) => {
           const current = prev[msg.id];
-          const nextVisible = !(current?.visible && current.targetLocale === cached.targetLocale);
+          const nextVisible = silent
+            ? true
+            : !(current?.visible && current.targetLocale === cached.targetLocale);
+          if (!silent) {
+            markManualTranslationVisibilityRef.current(msg.id, nextVisible);
+          }
           return {
             ...prev,
             [msg.id]: {
@@ -608,6 +626,13 @@ export function TeacherMessagesView({
             },
           };
         });
+        return;
+      }
+
+      if (!silent) {
+        markManualTranslationVisibilityRef.current(msg.id, true);
+      }
+      if (expectedThreadKey && activeThreadKeyRef.current !== expectedThreadKey) {
         return;
       }
 
@@ -634,6 +659,9 @@ export function TeacherMessagesView({
           translatedText: res.translatedText,
           targetLocale: res.targetLocale,
         });
+        if (expectedThreadKey && activeThreadKeyRef.current !== expectedThreadKey) {
+          return;
+        }
         setTranslationsByMessageId((prev) => ({
           ...prev,
           [msg.id]: {
@@ -644,16 +672,44 @@ export function TeacherMessagesView({
           },
         }));
       } catch (err) {
+        if (expectedThreadKey && activeThreadKeyRef.current !== expectedThreadKey) {
+          return;
+        }
         setTranslationsByMessageId((prev) => {
           const next = { ...prev };
           delete next[msg.id];
           return next;
         });
-        toast.error(err instanceof Error ? err.message : "消息翻译失败，请稍后重试");
+        if (!silent) {
+          toast.error(err instanceof Error ? err.message : "消息翻译失败，请稍后重试");
+        }
       }
     },
+    [currentUserId, locale],
+  );
+
+  const handleTranslateMessage = useCallback(
+    (msg: HomeSchoolThreadMessage) => runTranslateMessage(msg, { silent: false }),
+    [runTranslateMessage],
+  );
+
+  const isTeacherOwnMessage = useCallback(
+    (msg: HomeSchoolThreadMessage) => msg.senderId === currentUserId || msg.senderRole === "teacher",
     [currentUserId],
   );
+
+  const { autoTranslateEnabled, toggleAutoTranslate, markManualVisibility } =
+    useAutoTranslateMessages({
+      userId: currentUserId,
+      threadKey: activeThreadKey,
+      locale,
+      messages: threadMessages,
+      loading: isThreadLoading,
+      isMine: isTeacherOwnMessage,
+      translationsByMessageId,
+      translateMessage: runTranslateMessage,
+    });
+  markManualTranslationVisibilityRef.current = markManualVisibility;
 
   const unreadContactCount = useMemo(
     () => contacts.filter((c) => (c.unreadCount ?? 0) > 0).length,
@@ -1250,7 +1306,26 @@ export function TeacherMessagesView({
                           <p className="text-xs text-ink-muted">{activeContact.className}</p>
                         </div>
                       </div>
-                      <Badge variant="outline">{tn("msg.paperLetterBadge", "纸质信笺")}</Badge>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={autoTranslateEnabled ? "default" : "outline"}
+                          aria-pressed={autoTranslateEnabled}
+                          data-testid="teacher-auto-translate-toggle"
+                          title={
+                            autoTranslateEnabled
+                              ? tn("msg.autoTranslateOnHint", "已开启：自动翻译对方发来的异语消息")
+                              : tn("msg.autoTranslateOffHint", "开启后自动翻译对方发来的异语消息")
+                          }
+                          onClick={toggleAutoTranslate}
+                          className="min-h-9 gap-1.5 px-2.5 text-xs sm:min-h-0 sm:h-7"
+                        >
+                          <Languages className="size-3.5 shrink-0" />
+                          <span>{tn("msg.autoTranslate", "自动翻译")}</span>
+                        </Button>
+                        <Badge variant="outline">{tn("msg.paperLetterBadge", "纸质信笺")}</Badge>
+                      </div>
                     </div>
                     <Separator />
 

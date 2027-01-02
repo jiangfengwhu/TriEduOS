@@ -133,9 +133,11 @@ describe("AI 助手体验与状态护栏回归测试", () => {
         scenario: "textbook_analysis",
       });
       expect(studentQuota.offerPersonalKey).toBe(false);
+      expect(studentQuota.offerFamilyPack).not.toBe(true);
       expect(studentQuota.isQuotaExceeded).toBe(true);
       expect(studentQuota.message).not.toContain("教案");
       expect(studentQuota.message).not.toContain("API Key");
+      expect(studentQuota.message).not.toContain("加量包");
 
       const authErr = new ApiError(401, "Unauthorized", "UNAUTHORIZED");
       const parentAuth = classifyAIError(authErr, {
@@ -143,8 +145,56 @@ describe("AI 助手体验与状态护栏回归测试", () => {
         scenario: "leave_reason",
       });
       expect(parentAuth.offerPersonalKey).toBe(false);
+      expect(parentAuth.offerFamilyPack).not.toBe(true);
       expect(parentAuth.message).not.toContain("教案");
       expect(parentAuth.message).not.toContain("API Key");
+    });
+
+    it("家长角色触发学校每日额度耗尽时返回家庭 AI 加量包一键入口，鉴权失败与限流时不误导加购", () => {
+      const quotaErr = new ApiError(429, "今日 AI 调用次数已达上限", "AI_DAILY_QUOTA_EXCEEDED");
+      const parentZh = classifyAIError(quotaErr, {
+        role: "parent",
+        scenario: "parent_message",
+        locale: "zh-CN",
+      });
+      expect(parentZh.offerPersonalKey).toBe(false);
+      expect(parentZh.offerFamilyPack).toBe(true);
+      expect(parentZh.isQuotaExceeded).toBe(true);
+      expect(parentZh.actionLabel).toBe("购买家庭 AI 加量包");
+      expect(parentZh.message).toContain("购买家庭 AI 加量包");
+      expect(parentZh.message).toContain("当前消息内容已完整保留");
+      expect(parentZh.message).not.toContain("教案");
+      expect(parentZh.message).not.toContain("API Key");
+
+      const parentEn = classifyAIError(quotaErr, {
+        role: "parent",
+        scenario: "leave_reason",
+        locale: "en",
+      });
+      expect(parentEn.offerPersonalKey).toBe(false);
+      expect(parentEn.offerFamilyPack).toBe(true);
+      expect(parentEn.isQuotaExceeded).toBe(true);
+      expect(parentEn.actionLabel).toBe("Buy Family AI Pack");
+      expect(parentEn.message).toContain("buy a Family AI Pack");
+      expect(parentEn.message).toContain("Your current leave note has been preserved.");
+
+      const forbiddenErr = new ApiError(403, "Forbidden", "FORBIDDEN");
+      const parentForbidden = classifyAIError(forbiddenErr, {
+        role: "parent",
+        scenario: "parent_message",
+      });
+      expect(parentForbidden.offerPersonalKey).toBe(false);
+      expect(parentForbidden.offerFamilyPack).not.toBe(true);
+      expect(parentForbidden.isAuthError).toBe(true);
+
+      const rateLimitErr = new ApiError(429, "Too Many Requests", "RATE_LIMITED");
+      const parentRateLimited = classifyAIError(rateLimitErr, {
+        role: "parent",
+        scenario: "parent_message",
+      });
+      expect(parentRateLimited.offerPersonalKey).toBe(false);
+      expect(parentRateLimited.offerFamilyPack).not.toBe(true);
+      expect(parentRateLimited.isRateLimited).toBe(true);
     });
 
     it("管理员在私信场景遇到 403 时提供鉴权指引且不含教案文案", () => {

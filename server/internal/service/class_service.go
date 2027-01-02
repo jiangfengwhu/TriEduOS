@@ -1592,7 +1592,7 @@ func BuildRosterCSV(rows []repository.ClassStudentExportRow) ([]byte, error) {
 	buf.Write([]byte{0xEF, 0xBB, 0xBF})
 
 	w := csv.NewWriter(&buf)
-	header := []string{"中文姓名", "英文姓名", "邮箱", "入班时间", "家长绑定状态", "已绑定家长数"}
+	header := []string{"学号", "中文姓名", "英文姓名", "邮箱", "入班时间", "家长绑定状态", "已绑定家长数"}
 	if err := w.Write(header); err != nil {
 		return nil, err
 	}
@@ -1602,6 +1602,7 @@ func BuildRosterCSV(rows []repository.ClassStudentExportRow) ([]byte, error) {
 			parentStatus = "已绑定"
 		}
 		record := []string{
+			SanitizeCSVCell(r.StudentNo),
 			SanitizeCSVCell(r.DisplayName),
 			SanitizeCSVCell(r.DisplayNameEn),
 			SanitizeCSVCell(r.Email),

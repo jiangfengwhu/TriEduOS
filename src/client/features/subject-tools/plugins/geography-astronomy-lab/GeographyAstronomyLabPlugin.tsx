@@ -67,8 +67,8 @@ export function GeographyAstronomyLabPlugin({
   );
 
   const orbitAngleRad = ((state.earthOrbit.dayOfYear - 80) / 365) * 2 * Math.PI;
-  const earthOrbitX = 148 + Math.cos(orbitAngleRad) * 92;
-  const earthOrbitY = 152 - Math.sin(orbitAngleRad) * 68;
+  const earthOrbitX = 148 + Math.cos(orbitAngleRad) * 86;
+  const earthOrbitY = 152 - Math.sin(orbitAngleRad) * 62;
 
   /* ---------------- Tab 2：等高线地形与剖面图 ---------------- */
   const profile = useMemo(
@@ -239,8 +239,8 @@ export function GeographyAstronomyLabPlugin({
                 <ellipse
                   cx={148}
                   cy={152}
-                  rx={92}
-                  ry={68}
+                  rx={86}
+                  ry={62}
                   fill="none"
                   stroke="var(--ll-line, #c7bfb0)"
                   strokeDasharray="4 4"
@@ -250,16 +250,44 @@ export function GeographyAstronomyLabPlugin({
                   太阳
                 </text>
                 <circle cx={earthOrbitX} cy={earthOrbitY} r={11} fill="var(--ll-ink-you, #2c5b8c)" />
-                <text x={148} y={76} textAnchor="middle" fontSize="10" fill="var(--ll-ink-muted, #6b5f52)">
+                <text
+                  x={148}
+                  y={62}
+                  textAnchor="middle"
+                  fontSize="10"
+                  fill="var(--ll-ink-muted, #6b5f52)"
+                  data-testid="geo-solar-term-summer"
+                >
                   夏至
                 </text>
-                <text x={148} y={236} textAnchor="middle" fontSize="10" fill="var(--ll-ink-muted, #6b5f52)">
+                <text
+                  x={148}
+                  y={248}
+                  textAnchor="middle"
+                  fontSize="10"
+                  fill="var(--ll-ink-muted, #6b5f52)"
+                  data-testid="geo-solar-term-winter"
+                >
                   冬至
                 </text>
-                <text x={256} y={156} fontSize="10" fill="var(--ll-ink-muted, #6b5f52)">
+                <text
+                  x={258}
+                  y={156}
+                  textAnchor="start"
+                  fontSize="10"
+                  fill="var(--ll-ink-muted, #6b5f52)"
+                  data-testid="geo-solar-term-spring"
+                >
                   春分
                 </text>
-                <text x={22} y={156} fontSize="10" fill="var(--ll-ink-muted, #6b5f52)">
+                <text
+                  x={38}
+                  y={156}
+                  textAnchor="end"
+                  fontSize="10"
+                  fill="var(--ll-ink-muted, #6b5f52)"
+                  data-testid="geo-solar-term-autumn"
+                >
                   秋分
                 </text>
 

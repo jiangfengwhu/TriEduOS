@@ -16,6 +16,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/mail"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
@@ -122,7 +123,7 @@ func (g *funcWeeklyReportGenerator) GenerateParentWeeklyReport(
 
 func makeTestCandidates(schoolID string, count int, startIdx int) []WeeklyReportCandidate {
 	out := make([]WeeklyReportCandidate, 0, count)
-	for i := 0; i < count; i++ {
+	for i := range count {
 		idx := startIdx + i
 		out = append(out, WeeklyReportCandidate{
 			SchoolID:        schoolID,
@@ -858,9 +859,9 @@ func TestPGWeeklyReportStore_ListMissingCandidatesWorkflowAndDemoGate(t *testing
 
 	// Create a real non-demo school and a demo school.
 	if _, err := pool.Exec(ctx, `
-		INSERT INTO schools (id, name, code, is_demo)
-		VALUES ('sch_real_wrs', '实测实验中学', 'REALWRS', FALSE),
-		       ('sch_demo_wrs', '演示体验学校', 'DEMOWRS', TRUE)
+		INSERT INTO schools (id, name, name_en, code, is_demo)
+		VALUES ('sch_real_wrs', '实测实验中学', 'Real Test High School', 'REALWRS', FALSE),
+		       ('sch_demo_wrs', '演示体验学校', 'Demo Experience School', 'DEMOWRS', TRUE)
 		ON CONFLICT (id) DO NOTHING
 	`); err != nil {
 		t.Fatalf("insert schools failed: %v", err)
@@ -871,32 +872,38 @@ func TestPGWeeklyReportStore_ListMissingCandidatesWorkflowAndDemoGate(t *testing
 	// 2) p_disabled + s_disabled: real school, disabled workflow (even with announcement alerts enabled) -> MUST be skipped
 	// 3) p_existing + s_existing: real school, enabled workflow, already has report for week -> MUST be skipped
 	// 4) p_demo_sch + s_demo_sch: demo school, enabled workflow -> MUST be skipped
-	// 5) p_demo_usr + s_demo_usr: real school, user.is_demo = TRUE, enabled workflow -> MUST be skipped
+	// 5) usr_parent_01 (in auth.DemoUserIDs) + s_demo_usr: real school, built-in demo user, enabled workflow -> MUST be skipped
 	if _, err := pool.Exec(ctx, `
-		INSERT INTO users (id, school_id, email, password_hash, role, display_name, status, is_demo)
+		INSERT INTO users (id, school_id, email, display_name, display_name_en, role, status)
 		VALUES
-			('usr_p_enabled',  'sch_real_wrs', 'p_enabled@example.com',  'hash', 'parent',  '开启周报家长', 'active', FALSE),
-			('usr_s_enabled',  'sch_real_wrs', 's_enabled@example.com',  'hash', 'student', '开启周报学生', 'active', FALSE),
-			('usr_p_disabled', 'sch_real_wrs', 'p_disabled@example.com', 'hash', 'parent',  '关闭周报家长', 'active', FALSE),
-			('usr_s_disabled', 'sch_real_wrs', 's_disabled@example.com', 'hash', 'student', '关闭周报学生', 'active', FALSE),
-			('usr_p_existing', 'sch_real_wrs', 'p_existing@example.com', 'hash', 'parent',  '已有周报家长', 'active', FALSE),
-			('usr_s_existing', 'sch_real_wrs', 's_existing@example.com', 'hash', 'student', '已有周报学生', 'active', FALSE),
-			('usr_p_demo_sch', 'sch_demo_wrs', 'p_demo_sch@example.com', 'hash', 'parent',  '演示校家长',   'active', FALSE),
-			('usr_s_demo_sch', 'sch_demo_wrs', 's_demo_sch@example.com', 'hash', 'student', '演示校学生',   'active', FALSE),
-			('usr_p_demo_usr', 'sch_real_wrs', 'p_demo_usr@example.com', 'hash', 'parent',  '演示号家长',   'active', TRUE),
-			('usr_s_demo_usr', 'sch_real_wrs', 's_demo_usr@example.com', 'hash', 'student', '演示号学生',   'active', FALSE)
+			('usr_p_enabled',  'sch_real_wrs', 'p_enabled@example.com',  '开启周报家长', 'Enabled Parent',  'parent',  'active'),
+			('usr_s_enabled',  'sch_real_wrs', 's_enabled@example.com',  '开启周报学生', 'Enabled Student', 'student', 'active'),
+			('usr_p_disabled', 'sch_real_wrs', 'p_disabled@example.com', '关闭周报家长', 'Disabled Parent', 'parent',  'active'),
+			('usr_s_disabled', 'sch_real_wrs', 's_disabled@example.com', '关闭周报学生', 'Disabled Student', 'student', 'active'),
+			('usr_p_existing', 'sch_real_wrs', 'p_existing@example.com', '已有周报家长', 'Existing Parent', 'parent',  'active'),
+			('usr_s_existing', 'sch_real_wrs', 's_existing@example.com', '已有周报学生', 'Existing Student', 'student', 'active'),
+			('usr_p_demo_sch', 'sch_demo_wrs', 'p_demo_sch@example.com', '演示校家长',   'Demo School Parent', 'parent',  'active'),
+			('usr_s_demo_sch', 'sch_demo_wrs', 's_demo_sch@example.com', '演示校学生',   'Demo School Student', 'student', 'active'),
+			('usr_s_demo_usr', 'sch_real_wrs', 's_demo_usr@example.com', '演示号学生',   'Demo User Student', 'student', 'active')
 	`); err != nil {
 		t.Fatalf("insert users failed: %v", err)
 	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO users (id, school_id, email, display_name, display_name_en, role, status)
+		VALUES ('usr_parent_01', 'sch_real_wrs', 'p_demo_usr@example.com', '演示号家长', 'Demo User Parent', 'parent', 'active')
+		ON CONFLICT (id) DO UPDATE SET school_id = EXCLUDED.school_id, status = 'active'
+	`); err != nil {
+		t.Fatalf("upsert demo user failed: %v", err)
+	}
 
 	if _, err := pool.Exec(ctx, `
-		INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relation)
+		INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relationship)
 		VALUES
-			('psl_1', 'usr_p_enabled',  'usr_s_enabled',  'parent'),
-			('psl_2', 'usr_p_disabled', 'usr_s_disabled', 'parent'),
-			('psl_3', 'usr_p_existing', 'usr_s_existing', 'parent'),
-			('psl_4', 'usr_p_demo_sch', 'usr_s_demo_sch', 'parent'),
-			('psl_5', 'usr_p_demo_usr', 'usr_s_demo_usr', 'parent')
+			('psl_1', 'usr_p_enabled',  'usr_s_enabled',  'guardian'),
+			('psl_2', 'usr_p_disabled', 'usr_s_disabled', 'guardian'),
+			('psl_3', 'usr_p_existing', 'usr_s_existing', 'guardian'),
+			('psl_4', 'usr_p_demo_sch', 'usr_s_demo_sch', 'guardian'),
+			('psl_5', 'usr_parent_01',  'usr_s_demo_usr', 'guardian')
 	`); err != nil {
 		t.Fatalf("insert parent_student_links failed: %v", err)
 	}
@@ -919,7 +926,7 @@ func TestPGWeeklyReportStore_ListMissingCandidatesWorkflowAndDemoGate(t *testing
 			('agwf_disabled', 'sch_real_wrs', 'usr_p_disabled', 'parent', 'usr_s_disabled', '每周成长简报', 'parent_weekly_growth_brief', '0 19 * * 5', 'Asia/Shanghai', '', FALSE, $1, $1),
 			('agwf_existing', 'sch_real_wrs', 'usr_p_existing', 'parent', 'usr_s_existing', '每周成长简报', 'parent_weekly_growth_brief', '0 19 * * 5', 'Asia/Shanghai', '', TRUE,  $1, $1),
 			('agwf_demo_sch', 'sch_demo_wrs', 'usr_p_demo_sch', 'parent', 'usr_s_demo_sch', '每周成长简报', 'parent_weekly_growth_brief', '0 19 * * 5', 'Asia/Shanghai', '', TRUE,  $1, $1),
-			('agwf_demo_usr', 'sch_real_wrs', 'usr_p_demo_usr', 'parent', 'usr_s_demo_usr', '每周成长简报', 'parent_weekly_growth_brief', '0 19 * * 5', 'Asia/Shanghai', '', TRUE,  $1, $1)
+			('agwf_demo_usr', 'sch_real_wrs', 'usr_parent_01',  'parent', 'usr_s_demo_usr', '每周成长简报', 'parent_weekly_growth_brief', '0 19 * * 5', 'Asia/Shanghai', '', TRUE,  $1, $1)
 	`, nowUTC); err != nil {
 		t.Fatalf("insert agent_workflows failed: %v", err)
 	}
@@ -950,5 +957,328 @@ func TestPGWeeklyReportStore_ListMissingCandidatesWorkflowAndDemoGate(t *testing
 	}
 	if c.CronExpr != "0 19 * * 0" || c.Timezone != "Asia/Tokyo" {
 		t.Fatalf("expected CronExpr='0 19 * * 0' Timezone='Asia/Tokyo', got cron=%q tz=%q", c.CronExpr, c.Timezone)
+	}
+}
+
+type stubWeeklyMailer struct {
+	mu         sync.Mutex
+	configured bool
+	provider   string
+	sendFn     func(ctx context.Context, msg mail.Message) error
+	sent       []mail.Message
+}
+
+func (m *stubWeeklyMailer) Provider() string {
+	if m.provider != "" {
+		return m.provider
+	}
+	return "resend"
+}
+
+func (m *stubWeeklyMailer) IsConfigured() bool {
+	return m.configured
+}
+
+func (m *stubWeeklyMailer) Send(ctx context.Context, msg mail.Message) error {
+	if m.sendFn != nil {
+		if err := m.sendFn(ctx, msg); err != nil {
+			return err
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sent = append(m.sent, msg)
+	return nil
+}
+
+func (m *stubWeeklyMailer) sentCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.sent)
+}
+
+func (m *stubWeeklyMailer) sentMessages() []mail.Message {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]mail.Message, len(m.sent))
+	copy(out, m.sent)
+	return out
+}
+
+type idempotentFakeWeeklyReportStore struct {
+	*cursorFakeWeeklyReportStore
+	claimMu    sync.Mutex
+	claimedIDs map[string]bool
+}
+
+func newIdempotentFakeWeeklyReportStore(candidates []WeeklyReportCandidate) *idempotentFakeWeeklyReportStore {
+	return &idempotentFakeWeeklyReportStore{
+		cursorFakeWeeklyReportStore: newCursorFakeWeeklyReportStore(candidates),
+		claimedIDs:                  make(map[string]bool),
+	}
+}
+
+func (s *idempotentFakeWeeklyReportStore) ClaimWeeklyReportEmailDelivery(_ context.Context, reportID string) (bool, error) {
+	s.claimMu.Lock()
+	defer s.claimMu.Unlock()
+	if s.claimedIDs[reportID] {
+		return false, nil
+	}
+	s.claimedIDs[reportID] = true
+	return true, nil
+}
+
+func (s *idempotentFakeWeeklyReportStore) ReleaseWeeklyReportEmailDelivery(_ context.Context, reportID string) error {
+	s.claimMu.Lock()
+	defer s.claimMu.Unlock()
+	delete(s.claimedIDs, reportID)
+	return nil
+}
+
+func TestWeeklyReportScheduler_EmailSummaryDeliveryAndIdempotency(t *testing.T) {
+	candidates := []WeeklyReportCandidate{
+		{
+			SchoolID:                 "sch_mail",
+			SchoolName:               "星火实验中学",
+			ParentUserID:             "p_zh",
+			ParentEmail:              "parent.zh@school.edu",
+			ParentName:               "李家长",
+			PreferredLocale:          "zh-CN",
+			StudentUserID:            "s_zh",
+			StudentName:              "李明",
+			CronExpr:                 defaultWeeklyReportCronExpr,
+			Timezone:                 defaultWeeklyReportTimezone,
+			EnableWeeklyEmailSummary: true,
+			WeeklyEmailFrequency:     "weekly",
+		},
+		{
+			SchoolID:                 "sch_mail",
+			SchoolName:               "星火实验中学",
+			SchoolNameEn:             "Starlight School",
+			ParentUserID:             "p_en",
+			ParentEmail:              "parent.en@school.edu",
+			ParentName:               "王家长",
+			ParentNameEn:             "Alex Wang",
+			PreferredLocale:          "en",
+			StudentUserID:            "s_en",
+			StudentName:              "王小乐",
+			StudentNameEn:            "Leo Wang",
+			CronExpr:                 defaultWeeklyReportCronExpr,
+			Timezone:                 defaultWeeklyReportTimezone,
+			EnableWeeklyEmailSummary: true,
+			WeeklyEmailFrequency:     "weekly",
+		},
+		{
+			SchoolID:                 "sch_mail",
+			ParentUserID:             "p_unsub",
+			ParentEmail:              "unsub@school.edu",
+			ParentName:               "未订阅家长",
+			PreferredLocale:          "zh-CN",
+			StudentUserID:            "s_unsub",
+			StudentName:              "孩子A",
+			CronExpr:                 defaultWeeklyReportCronExpr,
+			Timezone:                 defaultWeeklyReportTimezone,
+			EnableWeeklyEmailSummary: false,
+			WeeklyEmailFrequency:     "off",
+		},
+		{
+			SchoolID:                 "sch_mail",
+			ParentUserID:             "p_demo",
+			ParentEmail:              "demo@school.edu",
+			ParentName:               "演示家长",
+			PreferredLocale:          "zh-CN",
+			IsDemo:                   true,
+			StudentUserID:            "s_demo",
+			StudentName:              "孩子B",
+			CronExpr:                 defaultWeeklyReportCronExpr,
+			Timezone:                 defaultWeeklyReportTimezone,
+			EnableWeeklyEmailSummary: true,
+			WeeklyEmailFrequency:     "weekly",
+		},
+		{
+			SchoolID:                 "sch_mail",
+			ParentUserID:             "p_no_email",
+			ParentEmail:              "invalid-email",
+			ParentName:               "无邮箱家长",
+			PreferredLocale:          "zh-CN",
+			StudentUserID:            "s_no_email",
+			StudentName:              "孩子C",
+			CronExpr:                 defaultWeeklyReportCronExpr,
+			Timezone:                 defaultWeeklyReportTimezone,
+			EnableWeeklyEmailSummary: true,
+			WeeklyEmailFrequency:     "weekly",
+		},
+	}
+
+	store := newIdempotentFakeWeeklyReportStore(candidates)
+	mailer := &stubWeeklyMailer{configured: true}
+	gen := &funcWeeklyReportGenerator{
+		fn: func(_ context.Context, parent *auth.AuthUser, studentID string, in GenerateWeeklyReportInput) (repository.ParentWeeklyReportItem, error) {
+			return repository.ParentWeeklyReportItem{
+				ID:            "pwr_" + parent.ID + "_" + studentID,
+				StudentUserID: studentID,
+				ParentUserID:  parent.ID,
+				WeekStart:     in.WeekStart,
+				WeekEnd:       in.WeekEnd,
+				Summary:       "Weekly progress summary",
+				Highlights:    []string{"On-time attendance"},
+				WeakPoints:    []string{"Pending math worksheet"},
+				ParentTips:    []string{"Review mistakes together"},
+			}, nil
+		},
+	}
+
+	svc := NewWeeklyReportSchedulerService(nil, nil)
+	svc.store = store
+	svc.generator = gen
+	svc.SetMailer(mailer)
+	svc.SetAppBaseURL("https://portal.school.edu")
+
+	fridayNightUTC := time.Date(2026, 12, 25, 13, 0, 0, 0, time.UTC) // Friday 21:00 CST (past 19:00 + 30m grace)
+	res1, err := svc.RunOnce(context.Background(), fridayNightUTC)
+	if err != nil {
+		t.Fatalf("first RunOnce failed: %v", err)
+	}
+	if res1.Generated != 5 || res1.EmailSent != 2 || res1.EmailFailed != 0 {
+		t.Fatalf("unexpected first run summary: %+v", res1)
+	}
+	if mailer.sentCount() != 2 {
+		t.Fatalf("expected 2 emails sent, got %d", mailer.sentCount())
+	}
+
+	msgs := mailer.sentMessages()
+	var sawZh, sawEn bool
+	for _, m := range msgs {
+		if m.To == "parent.zh@school.edu" {
+			sawZh = strings.Contains(m.Subject, "李明") && strings.Contains(m.HTMLBody, "https://portal.school.edu/#/parent/weekly-report?")
+		}
+		if m.To == "parent.en@school.edu" {
+			sawEn = strings.Contains(m.Subject, "Leo Wang") && strings.Contains(m.Subject, "Weekly Learning Summary")
+		}
+	}
+	if !sawZh || !sawEn {
+		t.Fatalf("expected both localized zh-CN and en emails, got: %+v", msgs)
+	}
+
+	// Simulate duplicate sweep returning the same candidates & report IDs (e.g., cursor wrap / retry):
+	// idempotency store must prevent duplicate email delivery.
+	res2, err := svc.RunOnce(context.Background(), fridayNightUTC)
+	if err != nil {
+		t.Fatalf("second RunOnce failed: %v", err)
+	}
+	if res2.EmailSent != 0 || mailer.sentCount() != 2 {
+		t.Fatalf("expected duplicate sweep to send 0 additional emails, got res2=%+v total=%d", res2, mailer.sentCount())
+	}
+}
+
+func TestWeeklyReportScheduler_EmailUnconfiguredAndFailureIsolation(t *testing.T) {
+	candidates := []WeeklyReportCandidate{
+		{
+			SchoolID:                 "sch_iso",
+			ParentUserID:             "p_fail",
+			ParentEmail:              "fail@school.edu",
+			ParentName:               "家长1",
+			PreferredLocale:          "zh-CN",
+			StudentUserID:            "s_fail",
+			StudentName:              "学生1",
+			CronExpr:                 defaultWeeklyReportCronExpr,
+			Timezone:                 defaultWeeklyReportTimezone,
+			EnableWeeklyEmailSummary: true,
+			WeeklyEmailFrequency:     "weekly",
+		},
+		{
+			SchoolID:                 "sch_iso",
+			ParentUserID:             "p_ok",
+			ParentEmail:              "ok@school.edu",
+			ParentName:               "家长2",
+			PreferredLocale:          "zh-CN",
+			StudentUserID:            "s_ok",
+			StudentName:              "学生2",
+			CronExpr:                 defaultWeeklyReportCronExpr,
+			Timezone:                 defaultWeeklyReportTimezone,
+			EnableWeeklyEmailSummary: true,
+			WeeklyEmailFrequency:     "weekly",
+		},
+	}
+
+	// 1. Unconfigured mailer silently skips email without blocking report generation or in-app notifications.
+	store1 := newIdempotentFakeWeeklyReportStore(candidates)
+	gen := &funcWeeklyReportGenerator{
+		fn: func(_ context.Context, parent *auth.AuthUser, studentID string, in GenerateWeeklyReportInput) (repository.ParentWeeklyReportItem, error) {
+			return repository.ParentWeeklyReportItem{
+				ID:            "pwr_" + parent.ID,
+				StudentUserID: studentID,
+				ParentUserID:  parent.ID,
+				WeekStart:     in.WeekStart,
+				WeekEnd:       in.WeekEnd,
+				Summary:       "Summary",
+			}, nil
+		},
+	}
+	svcUnconf := NewWeeklyReportSchedulerService(nil, nil)
+	svcUnconf.store = store1
+	svcUnconf.generator = gen
+	svcUnconf.SetMailer(&stubWeeklyMailer{configured: false})
+
+	fridayNightUTC := time.Date(2026, 12, 25, 13, 0, 0, 0, time.UTC)
+	resUnconf, err := svcUnconf.RunOnce(context.Background(), fridayNightUTC)
+	if err != nil {
+		t.Fatalf("unconfigured RunOnce failed: %v", err)
+	}
+	if resUnconf.Generated != 2 || resUnconf.EmailSent != 0 || resUnconf.EmailFailed != 0 || store1.notifiedCnt != 2 {
+		t.Fatalf("expected unconfigured mailer to silently skip without blocking notifications, got res=%+v notified=%d", resUnconf, store1.notifiedCnt)
+	}
+
+	// 2. Mailer failure for one candidate records backend error, releases claim, and does not block in-app notifications or sibling candidates.
+	store2 := newIdempotentFakeWeeklyReportStore(candidates)
+	var (
+		recMu   sync.Mutex
+		records []observability.ServerErrorRecord
+	)
+	flakyMailer := &stubWeeklyMailer{
+		configured: true,
+		sendFn: func(_ context.Context, msg mail.Message) error {
+			if msg.To == "fail@school.edu" {
+				return errors.New("smtp connection refused")
+			}
+			return nil
+		},
+	}
+	svcFail := NewWeeklyReportSchedulerService(nil, nil)
+	svcFail.store = store2
+	svcFail.generator = gen
+	svcFail.SetMailer(flakyMailer)
+	svcFail.SetErrorRecorder(observability.ErrorRecorderFunc(func(_ context.Context, rec observability.ServerErrorRecord) {
+		recMu.Lock()
+		records = append(records, rec)
+		recMu.Unlock()
+	}))
+
+	resFail, err := svcFail.RunOnce(context.Background(), fridayNightUTC)
+	if err != nil {
+		t.Fatalf("flaky mailer RunOnce failed: %v", err)
+	}
+	if resFail.Generated != 2 || resFail.SkippedOrFailed != 0 || resFail.EmailSent != 1 || resFail.EmailFailed != 1 {
+		t.Fatalf("unexpected flaky mailer run summary: %+v", resFail)
+	}
+	if store2.notifiedCnt != 2 {
+		t.Fatalf("expected in-app notifications for all 2 candidates despite mail error, got %d", store2.notifiedCnt)
+	}
+	recMu.Lock()
+	recCount := len(records)
+	recMu.Unlock()
+	if recCount != 1 {
+		t.Fatalf("expected 1 error recorded via ErrorRecorder, got %d", recCount)
+	}
+	// Verify failed delivery claim was released while succeeded one stayed claimed.
+	store2.claimMu.Lock()
+	failStillClaimed := store2.claimedIDs["pwr_p_fail"]
+	okStillClaimed := store2.claimedIDs["pwr_p_ok"]
+	store2.claimMu.Unlock()
+	if failStillClaimed {
+		t.Fatalf("expected failed email claim to be released for retry")
+	}
+	if !okStillClaimed {
+		t.Fatalf("expected succeeded email claim to remain persisted")
 	}
 }

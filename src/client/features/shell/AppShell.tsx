@@ -561,6 +561,7 @@ function AppShellAutomationHubSlot({
   overrideStudentId,
   overrideStudentName,
   overrideExamLocked,
+  onOpenAccountSettings,
 }: {
   open: boolean;
   role: WorkspaceRole;
@@ -574,6 +575,7 @@ function AppShellAutomationHubSlot({
   overrideStudentId: string | null;
   overrideStudentName: string | null;
   overrideExamLocked: boolean | null;
+  onOpenAccountSettings: () => void;
 }) {
   const { context } = useGlobalAssistantState();
   const { openWithFocusTarget } = useGlobalAssistantActions();
@@ -617,6 +619,7 @@ function AppShellAutomationHubSlot({
           studentId={overrideStudentId ?? context.studentId ?? null}
           studentName={overrideStudentName ?? context.studentName ?? null}
           isExamLocked={overrideExamLocked ?? Boolean(context.isExamLocked)}
+          onOpenAccountSettings={onOpenAccountSettings}
         />
       </Suspense>
     </ErrorBoundary>
@@ -1683,6 +1686,10 @@ function AppShellInner({
             overrideStudentId={automationHubStudentId}
             overrideStudentName={automationHubStudentName}
             overrideExamLocked={automationHubExamLocked}
+            onOpenAccountSettings={() => {
+              setAutomationHubOpen(false);
+              openPreferencesCenter("security");
+            }}
           />
         ) : null}
 

@@ -36,15 +36,15 @@ type SchoolPlanPricingTier struct {
 }
 
 type FamilyAIPackOffer struct {
-	PackCode     string   `json:"packCode"`
-	PackName     string   `json:"packName"`
-	Description  string   `json:"description"`
-	TotalTokens  int64    `json:"totalTokens"`
-	PriceCents   int      `json:"priceCents"`
-	Currency     string   `json:"currency"`
-	ValidDays    int      `json:"validDays"`
-	Recommended  bool     `json:"recommended,omitempty"`
-	Highlights   []string `json:"highlights"`
+	PackCode    string   `json:"packCode"`
+	PackName    string   `json:"packName"`
+	Description string   `json:"description"`
+	TotalTokens int64    `json:"totalTokens"`
+	PriceCents  int      `json:"priceCents"`
+	Currency    string   `json:"currency"`
+	ValidDays   int      `json:"validDays"`
+	Recommended bool     `json:"recommended,omitempty"`
+	Highlights  []string `json:"highlights"`
 }
 
 func DefaultSchoolPricingCatalog() []SchoolPlanPricingTier {
@@ -270,11 +270,11 @@ type WebhookProcessResult struct {
 }
 
 type CreateSchoolCheckoutInput struct {
-	SchoolID      string `json:"schoolId,omitempty"`
-	PlanCode      string `json:"planCode"`
-	BillingCycle  string `json:"billingCycle"` // "monthly" | "annual"
-	SeatCount     int    `json:"seatCount"`
-	AutoComplete  *bool  `json:"autoComplete,omitempty"`
+	SchoolID     string `json:"schoolId,omitempty"`
+	PlanCode     string `json:"planCode"`
+	BillingCycle string `json:"billingCycle"` // "monthly" | "annual"
+	SeatCount    int    `json:"seatCount"`
+	AutoComplete *bool  `json:"autoComplete,omitempty"`
 }
 
 type SchoolCheckoutResponse struct {
@@ -618,13 +618,6 @@ func (s *BillingService) SetClock(fn func() time.Time) {
 	}
 }
 
-func (s *BillingService) Gateway() PaymentGateway {
-	if s == nil {
-		return nil
-	}
-	return s.gateway
-}
-
 func calculateSchoolOrderPricing(tier SchoolPlanPricingTier, billingCycle string, seatCount int) (cycle string, unitPrice, subtotal, discount, total int, dailyLimit int64, err error) {
 	if !tier.RequiresCheckout {
 		return "", 0, 0, 0, 0, 0, apierror.BadRequest("PLAN_NOT_PURCHASABLE", "免费版或试用版无需发起付费结账")
@@ -721,13 +714,7 @@ func (s *BillingService) computeSchoolOrderWithProration(
 		pEnd, errE := time.Parse(time.RFC3339, *currentPlan.CurrentPeriodEnd)
 		if errS == nil && errE == nil && pEnd.After(now) && pEnd.After(pStart) {
 			totalDays := max(1, int(math.Ceil(pEnd.Sub(pStart).Hours()/24.0)))
-			remDays := int(math.Ceil(pEnd.Sub(now).Hours() / 24.0))
-			if remDays < 0 {
-				remDays = 0
-			}
-			if remDays > totalDays {
-				remDays = totalDays
-			}
+			remDays := min(max(int(math.Ceil(pEnd.Sub(now).Hours()/24.0)), 0), totalDays)
 
 			curCycle := strings.TrimSpace(currentPlan.BillingCycle)
 			if curCycle != "annual" {
@@ -748,10 +735,7 @@ func (s *BillingService) computeSchoolOrderWithProration(
 				}
 			}
 			curPeriodTotal := curUnit * currentPlan.MaxSeats * curMonths
-			creditCents := int(math.Round(float64(curPeriodTotal) * float64(remDays) / float64(totalDays)))
-			if creditCents < 0 {
-				creditCents = 0
-			}
+			creditCents := max(int(math.Round(float64(curPeriodTotal)*float64(remDays)/float64(totalDays))), 0)
 
 			pEndStr := pEnd.UTC().Format(time.RFC3339)
 			preview.CurrentPlanCode = currentPlan.PlanCode
@@ -2514,6 +2498,54 @@ func (s *BillingService) ConfirmSandboxFamilyAIPack(
 		return nil, err
 	}
 	return res.FamilyPack, nil
+}
+
+// CancelFamilyAIPack 严格仅允许家长角色取消归属当前学校与自身的待支付家庭 AI 加量包订单，
+// 通过仓储条件更新防止与异步支付成功 Webhook 竞态覆写，并写入审计日志。
+func (s *BillingService) CancelFamilyAIPack(
+	ctx context.Context,
+	user *auth.AuthUser,
+	packID string,
+) (*repository.FamilyAIPack, error) {
+	if user == nil || strings.TrimSpace(user.ID) == "" {
+		return nil, apierror.Unauthorized("UNAUTHORIZED", "请先登录后再操作")
+	}
+	if strings.TrimSpace(user.Role) != "parent" {
+		return nil, apierror.Forbidden("MINOR_PAYMENT_FORBIDDEN", "依据 K-12 未成年人支付保护规范，仅限家长账号取消家庭 AI 加量包订单")
+	}
+	schoolID := strings.TrimSpace(user.SchoolID)
+	if schoolID == "" {
+		return nil, apierror.Forbidden("FORBIDDEN", "当前家长账号未绑定学校")
+	}
+	pid := strings.TrimSpace(packID)
+	if pid == "" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "家庭 AI 加量包订单 ID 不能为空")
+	}
+	if s == nil || s.store == nil {
+		return nil, apierror.Internal("家庭加量包服务未就绪")
+	}
+
+	cancelled, err := s.store.CancelFamilyAIPack(ctx, schoolID, user.ID, pid)
+	if err != nil {
+		return nil, err
+	}
+	if s.auditSvc != nil {
+		_ = s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     schoolID,
+			ActorID:      user.ID,
+			ActorRole:    user.Role,
+			Action:       "billing.family_ai_pack_order_cancelled",
+			ResourceType: "family_ai_pack",
+			ResourceID:   cancelled.ID,
+			AfterSnapshot: map[string]any{
+				"orderNo":    cancelled.OrderNo,
+				"packCode":   cancelled.PackCode,
+				"priceCents": cancelled.PriceCents,
+				"status":     cancelled.Status,
+			},
+		})
+	}
+	return cancelled, nil
 }
 
 // RefundFamilyAIPack 仅限绑定家长对未使用（used_tokens == 0）且在退款窗口内的生效加量包发起原路退款。

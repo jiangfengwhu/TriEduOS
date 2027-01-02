@@ -13,6 +13,7 @@ import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   filterSubjectToolPluginsByTag,
   getSubjectTagLabel,
+  getSubjectToolShortName,
   listSubjectToolPlugins,
   resolveCanonicalSubjectToolId,
   SUBJECT_FILTER_TABS,
@@ -170,12 +171,13 @@ export function SubjectToolWorkspaceModal({
                     type="button"
                     size="sm"
                     variant={isSelected ? "secondary" : "outline"}
+                    title={plugin.name}
                     data-testid={`workbench-switch-tool-${plugin.id}`}
                     className="h-7 shrink-0 gap-1.5 px-2.5 text-xs"
                     onClick={() => onSelectToolId(plugin.id)}
                   >
                     <Icon className="size-3.5 shrink-0" />
-                    <span className="whitespace-nowrap">{plugin.name.split("与")[0]}</span>
+                    <span className="whitespace-nowrap">{getSubjectToolShortName(plugin)}</span>
                   </Button>
                 );
               })}

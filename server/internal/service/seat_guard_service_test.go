@@ -143,9 +143,7 @@ func TestSchoolSeatGuard_ConcurrentLockPreventsOversell(t *testing.T) {
 	var rejected atomic.Int32
 	var wg sync.WaitGroup
 	for range 5 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			err := guard.WithSchoolSeatLock(context.Background(), "sch_race", 2, func() error {
 				time.Sleep(5 * time.Millisecond)
 				store.mu.Lock()
@@ -158,7 +156,7 @@ func TestSchoolSeatGuard_ConcurrentLockPreventsOversell(t *testing.T) {
 			} else {
 				rejected.Add(1)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 
@@ -429,9 +427,7 @@ func TestSchoolSeatGuard_PG_MultiInstanceConcurrentPreventsOversell(t *testing.T
 	var wg sync.WaitGroup
 
 	// 副本 1：批量学生导入 4 人
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		<-startGate
 		rows := make([]BatchImportStudentRowInput, 4)
 		for i := range 4 {
@@ -442,12 +438,10 @@ func TestSchoolSeatGuard_PG_MultiInstanceConcurrentPreventsOversell(t *testing.T
 		}
 		_, err := classSvc1.BatchImportClassStudentRows(ctx, teacherUser, classID, rows)
 		errCh <- err
-	}()
+	})
 
 	// 副本 2：批量教师 CSV 导入 4 人
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		<-startGate
 		csvText := fmt.Sprintf(
 			"display_name,email,employee_no\n"+
@@ -459,7 +453,7 @@ func TestSchoolSeatGuard_PG_MultiInstanceConcurrentPreventsOversell(t *testing.T
 		)
 		_, err := staffSvc2.BatchImportTeachersCSV(ctx, adminUser, csvText, false, "https://example.test")
 		errCh <- err
-	}()
+	})
 
 	// 副本 3 & 4：单教师开通各 1 人
 	for idx, svc := range []*StaffService{staffSvc3, staffSvc4} {

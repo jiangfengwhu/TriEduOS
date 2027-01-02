@@ -97,6 +97,7 @@ export {
   filterSubjectToolSlashCommands,
   getSubjectTagLabel,
   getSubjectToolPlugin,
+  getSubjectToolShortName,
   listSubjectToolPlugins,
   normalizeSubjectTag,
   partitionSubjectToolPluginsBySubject,

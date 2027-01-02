@@ -39,6 +39,7 @@ import type {
   ParameterSliderItem,
   SubjectToolContextProps,
 } from "../../types";
+import { computeNiceStep } from "../shared/math-expression-core";
 import {
   compileGraphExpression,
   compileRelationExpression,
@@ -92,16 +93,6 @@ function formatCoord(v: number): string {
   const clean = Math.abs(v) < 1e-6 ? 0 : v;
   const rounded = Math.round(clean * 1000) / 1000;
   return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(3).replace(/0+$/, "").replace(/\.$/, "");
-}
-
-function computeNiceStep(span: number): number {
-  const rough = span / 8;
-  const pow = Math.pow(10, Math.floor(Math.log10(Math.max(rough, 1e-6))));
-  const norm = rough / pow;
-  if (norm < 1.5) return pow;
-  if (norm < 3.5) return 2 * pow;
-  if (norm < 7.5) return 5 * pow;
-  return 10 * pow;
 }
 
 const SCI_KEYPAD_ROWS: readonly (readonly { label: string; token: string }[])[] = [

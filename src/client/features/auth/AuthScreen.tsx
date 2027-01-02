@@ -11,7 +11,9 @@ import {
   KeyRound,
   Link2,
   LogIn,
+  Mail,
   Moon,
+  RefreshCw,
   ShieldAlert,
   Sparkles,
   Sun,
@@ -35,6 +37,7 @@ import {
 } from "@/api";
 import {
   clearPendingCodeFromBrowser,
+  readPendingJoinCodeFromStorage,
   readPendingLinkCodeFromStorage,
 } from "@/lib/invite-codes";
 import { useI18nNamespace, useTheme } from "@/core";
@@ -133,6 +136,7 @@ export function AuthScreen({
   const [registerEmail, setRegisterEmail] = useState("");
   const [registerPassword, setRegisterPassword] = useState("");
   const [pendingParentLinkCode, setPendingParentLinkCode] = useState<string | null>(null);
+  const [pendingClassJoinCode, setPendingClassJoinCode] = useState<string | null>(null);
   const [parentLinkRelationship, setParentLinkRelationship] = useState<
     "mother" | "father" | "guardian"
   >("mother");
@@ -140,6 +144,10 @@ export function AuthScreen({
   // Shell UI state
   const [showMobileHighlights, setShowMobileHighlights] = useState(false);
   const [showBootstrapAdminHint, setShowBootstrapAdminHint] = useState(false);
+  const [recheckingOnboarding, setRecheckingOnboarding] = useState(false);
+  const [onboardingRecheckFeedback, setOnboardingRecheckFeedback] = useState<
+    "still-locked" | "error" | null
+  >(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
@@ -200,6 +208,7 @@ export function AuthScreen({
       const entry = resolveAuthEntryDeepLink(
         window.location,
         hashOnly ? null : readPendingLinkCodeFromStorage(),
+        hashOnly ? null : readPendingJoinCodeFromStorage(),
       );
       if (entry.kind === "activate") {
         if (entry.cleanedUrl) {
@@ -229,6 +238,11 @@ export function AuthScreen({
           fromLink: Boolean(entry.joinCode || entry.studentNo),
         });
         setPanelMode("claim");
+        return;
+      }
+      if (entry.kind === "class-join") {
+        setPendingClassJoinCode(entry.joinCode);
+        setRegisterRole("student");
         return;
       }
       if (entry.kind === "parent-link") {
@@ -291,6 +305,37 @@ export function AuthScreen({
       : probedCapabilities.emailResetEnabled;
   const canBootstrapSchool = onboardingStatus?.bootstrapEnabled !== false;
   const isBusy = busyKey !== null;
+
+  async function handleRecheckOnboardingStatus() {
+    if (recheckingOnboarding) return;
+    setRecheckingOnboarding(true);
+    setOnboardingRecheckFeedback(null);
+    try {
+      const [nextOnboarding, nextRecovery] = await Promise.all([
+        getSchoolOnboardingStatus(),
+        demoLoginEnabledProp === undefined ||
+        sandboxTourEnabledProp === undefined ||
+        emailResetEnabledProp === undefined
+          ? getAuthRecoveryStatus().catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      setOnboardingStatus(nextOnboarding);
+      if (nextRecovery) {
+        setProbedCapabilities({
+          demoLoginEnabled: nextRecovery.demoLoginEnabled === true,
+          sandboxTourEnabled: nextRecovery.sandboxTourEnabled === true,
+          emailResetEnabled: nextRecovery.emailResetEnabled === true,
+        });
+      }
+      if (!nextOnboarding.initialized && nextOnboarding.bootstrapEnabled === false) {
+        setOnboardingRecheckFeedback("still-locked");
+      }
+    } catch {
+      setOnboardingRecheckFeedback("error");
+    } finally {
+      setRecheckingOnboarding(false);
+    }
+  }
 
   function returnToLogin(prefillEmail?: string) {
     setPanelMode("standard");
@@ -596,25 +641,53 @@ export function AuthScreen({
           ) : (
             <section
               aria-label={t.staffOnboarding.bootstrapLockedTitle}
-              className="ll-desk-paper-tray flex flex-col gap-2 px-3.5 py-2"
+              className="ll-desk-paper-tray flex flex-col gap-2.5 px-3.5 py-2.5"
               data-testid="auth-school-bootstrap-locked-banner"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2 text-xs text-ink">
-                  <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-full border border-line bg-paper-shade">
+              <div className="flex flex-wrap items-start justify-between gap-2.5">
+                <div className="flex min-w-0 flex-1 items-start gap-2.5 text-xs text-ink">
+                  <span className="mt-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-full border border-line bg-paper-shade">
                     <ShieldAlert className="size-3.5 text-ink-muted" />
                   </span>
-                  <p className="min-w-0">
-                    <strong className="font-semibold text-ink">
-                      {t.staffOnboarding.bootstrapLockedTitle}
-                    </strong>
-                    <span className="text-ink-muted">
-                      {" — "}
-                      {t.staffOnboarding.bootstrapLockedSummary}
-                    </span>
-                  </p>
+                  <div className="flex min-w-0 flex-col gap-1.5">
+                    <p className="min-w-0 leading-relaxed">
+                      <strong className="font-semibold text-ink">
+                        {t.staffOnboarding.bootstrapLockedTitle}
+                      </strong>
+                      <span className="text-ink-muted">
+                        {" — "}
+                        {t.staffOnboarding.bootstrapLockedSummary}
+                      </span>
+                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        data-testid="auth-bootstrap-status-pill"
+                        className="inline-flex items-center gap-1 rounded-full border border-line bg-paper px-2 py-0.5 text-xs font-medium text-ink"
+                      >
+                        <ShieldAlert className="size-3 text-red" />
+                        <span>{t.staffOnboarding.bootstrapLockedStatusBadge}</span>
+                      </span>
+                      <span
+                        data-testid="auth-mail-status-pill"
+                        className="inline-flex items-center gap-1 rounded-full border border-line bg-paper px-2 py-0.5 text-xs font-medium text-ink"
+                      >
+                        <Mail
+                          className={
+                            onboardingStatus.mailConfigured
+                              ? "size-3 text-green"
+                              : "size-3 text-ink-muted"
+                          }
+                        />
+                        <span>
+                          {onboardingStatus.mailConfigured
+                            ? t.staffOnboarding.bootstrapMailReadyBadge
+                            : t.staffOnboarding.bootstrapMailMissingBadge}
+                        </span>
+                      </span>
+                    </div>
+                  </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                   {sandboxTourEnabled ? (
                     <Button
                       type="button"
@@ -629,6 +702,22 @@ export function AuthScreen({
                       <span>{t.staffOnboarding.bootstrapLockedSandboxBtn}</span>
                     </Button>
                   ) : null}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="min-h-9 text-xs sm:min-h-0 sm:h-7"
+                    data-testid="auth-bootstrap-recheck-btn"
+                    disabled={recheckingOnboarding}
+                    onClick={() => void handleRecheckOnboardingStatus()}
+                  >
+                    <RefreshCw className="size-3.5" />
+                    <span>
+                      {recheckingOnboarding
+                        ? t.staffOnboarding.bootstrapRecheckingBtn
+                        : t.staffOnboarding.bootstrapRecheckBtn}
+                    </span>
+                  </Button>
                   <Button
                     type="button"
                     variant="ghost"
@@ -647,13 +736,29 @@ export function AuthScreen({
                   </Button>
                 </div>
               </div>
-              {showBootstrapAdminHint ? (
+              {onboardingRecheckFeedback ? (
                 <p
-                  data-testid="auth-bootstrap-admin-hint-detail"
-                  className="rounded-sm border border-line-soft bg-paper-shade/60 px-3 py-2 text-xs leading-relaxed text-ink-muted"
+                  data-testid="auth-bootstrap-recheck-feedback"
+                  role="status"
+                  className="text-xs text-ink-muted"
                 >
-                  {t.staffOnboarding.bootstrapLockedDesc}
+                  {onboardingRecheckFeedback === "error"
+                    ? t.staffOnboarding.bootstrapRecheckFailedHint
+                    : t.staffOnboarding.bootstrapStillLockedHint}
                 </p>
+              ) : null}
+              {showBootstrapAdminHint ? (
+                <div
+                  data-testid="auth-bootstrap-admin-hint-detail"
+                  className="flex flex-col gap-1.5 rounded-sm border border-line-soft bg-paper-shade/60 px-3 py-2 text-xs leading-relaxed text-ink-muted"
+                >
+                  <p>{t.staffOnboarding.bootstrapLockedDesc}</p>
+                  <p>
+                    {onboardingStatus.mailConfigured
+                      ? t.staffOnboarding.bootstrapMailGuideReady
+                      : t.staffOnboarding.bootstrapMailGuideMissing}
+                  </p>
+                </div>
               ) : null}
             </section>
           )
@@ -760,6 +865,37 @@ export function AuthScreen({
                       <span>{tn("tabRegister", "新用户注册")}</span>
                     </TabsTrigger>
                   </TabsList>
+
+                  {pendingClassJoinCode ? (
+                    <Alert className="mb-3" data-testid="auth-class-join-banner">
+                      <Link2 className="size-4" />
+                      <AlertTitle>
+                        {tn("classJoinLockTitlePrefix", "已识别班级邀请码：")}
+                        {pendingClassJoinCode}
+                      </AlertTitle>
+                      <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                        <span>
+                          {tn(
+                            "classJoinLockDesc",
+                            "请使用学生账号登录或注册，进入工作台后将自动弹出入班确认窗口。",
+                          )}
+                        </span>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          className="min-h-9 sm:min-h-0"
+                          data-testid="auth-clear-class-join-btn"
+                          onClick={() => {
+                            clearPendingCodeFromBrowser("join");
+                            setPendingClassJoinCode(null);
+                          }}
+                        >
+                          {tn("clearJoinCodeBtn", "清除邀请码")}
+                        </Button>
+                      </AlertDescription>
+                    </Alert>
+                  ) : null}
 
                   <TabsContent value="login">
                     <form className="flex flex-col gap-3" onSubmit={(e) => void handleLoginSubmit(e)}>

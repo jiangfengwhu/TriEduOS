@@ -909,7 +909,7 @@ func TestImportFromSubmission_BatchDedupeUnnestAndRollback_PG16(t *testing.T) {
 	buildObjectiveQuestions := func(n int, prefix string, allCorrect bool) ([]AssignmentQuestion, []map[string]any) {
 		qs := make([]AssignmentQuestion, n)
 		ans := make([]map[string]any, n)
-		for i := 0; i < n; i++ {
+		for i := range n {
 			qid := fmt.Sprintf("q_%02d", i+1)
 			qs[i] = AssignmentQuestion{
 				ID:        qid,
@@ -1192,7 +1192,7 @@ func BenchmarkImportFromSubmission_PG16(b *testing.B) {
 		subID := fmt.Sprintf("sub_bench_imp_%d", size)
 		qs := make([]AssignmentQuestion, size)
 		ans := make([]map[string]any, size)
-		for i := 0; i < size; i++ {
+		for i := range size {
 			qid := fmt.Sprintf("bq_%02d", i+1)
 			qs[i] = AssignmentQuestion{
 				ID:        qid,

@@ -14,9 +14,15 @@ import type {
   AgentRunDetailResponse,
   AgentRunItem,
   AgentRunsListResponse,
+  AgentRunSteeredEvent,
   AgentRunStepItem,
   AgentSessionDetailResponse,
   AgentSessionItem,
+  AgentSessionQueueItem,
+  AgentSessionQueueResponse,
+  AgentSteerRunRequest,
+  AgentSteerRunResponse,
+  EnqueueAgentSessionMessageRequest,
   AgentWorkflowItem,
   AgentWorkflowRunItem,
   AgentWorkflowTemplateInfo,
@@ -40,8 +46,12 @@ import type {
   SwapTimetableSlotsRequest,
   SwapTimetableSlotsResponse,
   AssignmentItem,
+  AssignmentExtensionsResponse,
   AssignmentQuestion,
   AssignmentQuestionAnalyticsResponse,
+  RevokeAssignmentExtensionsResponse,
+  UpsertAssignmentExtensionsPayload,
+  UpsertAssignmentExtensionsResponse,
   AvailableTeachersResponse,
   ClassMistakesAnalyticsResponse,
   TimetableHandoverPackResponse,
@@ -146,6 +156,8 @@ import type {
   NotificationItem,
   NotificationListResponse,
   NotificationPreferences,
+  ParentWeeklyEmailSummaryPreviewResponse,
+  SendTestParentWeeklyEmailSummaryResponse,
   ParentChildHubResponse,
   ReviewLeaveRequestInput,
   ReviewLeaveRequestResponse,
@@ -2044,10 +2056,25 @@ export function cloneAssignment(
 
 export function remindMissingSubmissions(
   assignmentId: string,
+  options?: { studentIds?: string[] },
 ): Promise<RemindMissingSubmissionsResponse> {
+  const normalizedStudentIds = Array.from(
+    new Set(
+      (options?.studentIds ?? [])
+        .map((id) => id.trim())
+        .filter((id) => id.length > 0),
+    ),
+  );
+  const init: RequestInit =
+    normalizedStudentIds.length > 0
+      ? {
+          method: "POST",
+          body: JSON.stringify({ studentIds: normalizedStudentIds }),
+        }
+      : { method: "POST" };
   return requestJson<RemindMissingSubmissionsResponse>(
     `/assignments/${encodeURIComponent(assignmentId)}/remind-missing`,
-    { method: "POST" },
+    init,
   );
 }
 
@@ -2142,6 +2169,46 @@ export function listAssignmentSubmissions(
 ): Promise<{ assignment: AssignmentItem; submissions: SubmissionItem[] }> {
   return requestJson<{ assignment: AssignmentItem; submissions: SubmissionItem[] }>(
     `/assignments/${encodeURIComponent(assignmentId)}/submissions`,
+  );
+}
+
+export function fetchAssignmentExtensionsApi(
+  assignmentId: string,
+): Promise<AssignmentExtensionsResponse> {
+  return requestJson<AssignmentExtensionsResponse>(
+    `/assignments/${encodeURIComponent(assignmentId)}/extensions`,
+  );
+}
+
+export function upsertAssignmentExtensionsApi(
+  assignmentId: string,
+  payload: UpsertAssignmentExtensionsPayload,
+): Promise<UpsertAssignmentExtensionsResponse> {
+  return requestJson<UpsertAssignmentExtensionsResponse>(
+    `/assignments/${encodeURIComponent(assignmentId)}/extensions`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function revokeAssignmentExtensionApi(
+  assignmentId: string,
+  studentIds: string[],
+): Promise<RevokeAssignmentExtensionsResponse> {
+  if (studentIds.length === 1) {
+    return requestJson<RevokeAssignmentExtensionsResponse>(
+      `/assignments/${encodeURIComponent(assignmentId)}/extensions/${encodeURIComponent(studentIds[0])}`,
+      { method: "DELETE" },
+    );
+  }
+  return requestJson<RevokeAssignmentExtensionsResponse>(
+    `/assignments/${encodeURIComponent(assignmentId)}/extensions`,
+    {
+      method: "DELETE",
+      body: JSON.stringify({ studentIds }),
+    },
   );
 }
 
@@ -3521,6 +3588,25 @@ export function updateNotificationPreferencesApi(
   });
 }
 
+export function fetchParentWeeklyEmailSummaryPreviewApi(
+  studentId: string,
+  signal?: AbortSignal,
+): Promise<ParentWeeklyEmailSummaryPreviewResponse> {
+  return requestJson<ParentWeeklyEmailSummaryPreviewResponse>(
+    `/parent/children/${encodeURIComponent(studentId)}/weekly-email-summary/preview`,
+    { signal },
+  );
+}
+
+export function sendTestParentWeeklyEmailSummaryApi(
+  studentId: string,
+): Promise<SendTestParentWeeklyEmailSummaryResponse> {
+  return requestJson<SendTestParentWeeklyEmailSummaryResponse>(
+    `/parent/children/${encodeURIComponent(studentId)}/weekly-email-summary/test`,
+    { method: "POST" },
+  );
+}
+
 // -------------------- Loop 10: BYOD Textbook Documents, Courseware Parsing & Annotations --------------------
 
 export function registerAndParseDocumentApi(
@@ -3732,6 +3818,12 @@ export interface AgentRunEventStreamHandlers {
     toolCallId?: string;
     toolName?: string;
     citations: AgentCitationItem[];
+  }) => void;
+  onRunSteered?: (event: {
+    runId: string;
+    seq?: number;
+    eventId?: string;
+    runSteered: AgentRunSteeredEvent;
   }) => void;
   onStep?: (step: AgentRunStepItem) => void;
   onSync?: (sync: {
@@ -3954,6 +4046,35 @@ export async function streamAgentRunEventsApi(
               citations: rawCitations,
             });
           }
+        } else if (eventName === "run.steered") {
+          const seq = typeof parsed.seq === "number" ? parsed.seq : undefined;
+          if (!trimmedEventId && typeof seq === "number" && seq > 0) {
+            currentLastEventId = `ephemeral:${seq}`;
+          }
+          const rawSteered =
+            parsed.runSteered && typeof parsed.runSteered === "object"
+              ? (parsed.runSteered as AgentRunSteeredEvent)
+              : typeof parsed.steerId === "string" && typeof parsed.message === "string"
+                ? ({
+                    steerId: parsed.steerId,
+                    runId: typeof parsed.runId === "string" ? parsed.runId : runId,
+                    message: parsed.message,
+                    step: typeof parsed.step === "number" ? parsed.step : undefined,
+                    injectedAt:
+                      typeof parsed.injectedAt === "string"
+                        ? parsed.injectedAt
+                        : new Date().toISOString(),
+                  } satisfies AgentRunSteeredEvent)
+                : undefined;
+          if (rawSteered) {
+            handlers.onRunSteered?.({
+              runId: typeof parsed.runId === "string" ? parsed.runId : runId,
+              seq,
+              eventId:
+                trimmedEventId || (typeof seq === "number" && seq > 0 ? `ephemeral:${seq}` : undefined),
+              runSteered: rawSteered,
+            });
+          }
         } else if (eventName === "step") {
           const step = parsed as unknown as AgentRunStepItem;
           if (typeof step.seq === "number") {
@@ -4053,6 +4174,78 @@ export function cancelAgentRunApi(runId: string): Promise<{ run: AgentRunItem }>
   return requestJson<{ run: AgentRunItem }>(
     `/agent/runs/${encodeURIComponent(runId)}/cancel`,
     { method: "POST" },
+  );
+}
+
+export function steerAgentRunApi(
+  runId: string,
+  payload: AgentSteerRunRequest,
+): Promise<AgentSteerRunResponse> {
+  return requestJson<AgentSteerRunResponse>(
+    `/agent/runs/${encodeURIComponent(runId)}/steer`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function listAgentSessionQueueApi(
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<AgentSessionQueueResponse> {
+  return requestJson<AgentSessionQueueResponse>(
+    `/agent/sessions/${encodeURIComponent(sessionId)}/queue`,
+    { signal },
+  );
+}
+
+export function enqueueAgentSessionMessageApi(
+  sessionId: string,
+  payload: EnqueueAgentSessionMessageRequest,
+): Promise<AgentSessionQueueResponse & { item: AgentSessionQueueItem }> {
+  const headers: Record<string, string> = {};
+  if (payload.apiKey && payload.apiKey.trim()) {
+    headers["X-AI-BYOK"] = "1";
+  }
+  return requestJson<AgentSessionQueueResponse & { item: AgentSessionQueueItem }>(
+    `/agent/sessions/${encodeURIComponent(sessionId)}/queue`,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function updateAgentSessionQueueItemApi(
+  sessionId: string,
+  itemId: string,
+  payload: { message: string },
+): Promise<AgentSessionQueueResponse & { item: AgentSessionQueueItem }> {
+  return requestJson<AgentSessionQueueResponse & { item: AgentSessionQueueItem }>(
+    `/agent/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteAgentSessionQueueItemApi(
+  sessionId: string,
+  itemId: string,
+): Promise<AgentSessionQueueResponse> {
+  return requestJson<AgentSessionQueueResponse>(
+    `/agent/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function clearAgentSessionQueueApi(sessionId: string): Promise<AgentSessionQueueResponse> {
+  return requestJson<AgentSessionQueueResponse>(
+    `/agent/sessions/${encodeURIComponent(sessionId)}/queue`,
+    { method: "DELETE" },
   );
 }
 

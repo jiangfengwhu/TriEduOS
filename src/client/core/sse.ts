@@ -48,11 +48,6 @@ export class StreamAIChatError extends Error {
 export interface StreamAIChatOptions {
   messages: Array<{ role: "user" | "assistant" | "system"; content: string }>;
   agentContext?: AgentContextPayload;
-  /**
-   * Legacy fallback context object; automatically normalized into `agentContext` in the outgoing
-   * request payload so existing callers never emit an invalid `context` JSON key.
-   */
-  context?: Record<string, unknown>;
   role?: WorkspaceRole | string;
   locale?: Locale | string;
   studentId?: string;
@@ -65,51 +60,6 @@ export interface StreamAIChatOptions {
   onEvent?: (frame: SSEEventFrame) => void;
   onDone?: (fullText: string) => void;
   onError?: (error: Error) => void;
-}
-
-function normalizeLegacyContext(
-  legacyContext?: Record<string, unknown>,
-  fallbackRole?: WorkspaceRole | string,
-): AgentContextPayload | undefined {
-  if (!legacyContext) return undefined;
-  const rawRole = typeof legacyContext.role === "string" ? legacyContext.role : fallbackRole;
-  const role: WorkspaceRole =
-    rawRole === "teacher" || rawRole === "student" || rawRole === "parent" ? rawRole : "student";
-  const activeTab =
-    typeof legacyContext.activeTab === "string" && legacyContext.activeTab.trim()
-      ? legacyContext.activeTab.trim()
-      : typeof legacyContext.section === "string" && legacyContext.section.trim()
-        ? legacyContext.section.trim()
-        : "overview";
-  const tabLabel =
-    typeof legacyContext.tabLabel === "string" && legacyContext.tabLabel.trim()
-      ? legacyContext.tabLabel.trim()
-      : typeof legacyContext.section === "string" && legacyContext.section.trim()
-        ? legacyContext.section.trim()
-        : undefined;
-  const summary = typeof legacyContext.summary === "string" ? legacyContext.summary : undefined;
-  const classId = typeof legacyContext.classId === "string" ? legacyContext.classId : undefined;
-  const className =
-    typeof legacyContext.className === "string" ? legacyContext.className : undefined;
-  const studentId =
-    typeof legacyContext.studentId === "string" ? legacyContext.studentId : undefined;
-  const studentName =
-    typeof legacyContext.studentName === "string" ? legacyContext.studentName : undefined;
-  const entities = Array.isArray(legacyContext.entities)
-    ? (legacyContext.entities as AgentContextPayload["entities"])
-    : undefined;
-
-  return {
-    role,
-    activeTab,
-    ...(tabLabel ? { tabLabel } : {}),
-    ...(classId ? { classId } : {}),
-    ...(className ? { className } : {}),
-    ...(studentId ? { studentId } : {}),
-    ...(studentName ? { studentName } : {}),
-    ...(entities && entities.length > 0 ? { entities } : {}),
-    ...(summary ? { summary } : {}),
-  };
 }
 
 function defaultErrorCodeForStatus(status: number): string {
@@ -283,7 +233,6 @@ export async function streamContextualAIChat(options: StreamAIChatOptions): Prom
   const {
     messages,
     agentContext,
-    context,
     role,
     locale,
     studentId,
@@ -301,14 +250,13 @@ export async function streamContextualAIChat(options: StreamAIChatOptions): Prom
   const startedAt = Date.now();
   let errorReported = false;
 
-  const resolvedAgentContext = agentContext ?? normalizeLegacyContext(context, role);
-  const resolvedRole = role ?? resolvedAgentContext?.role;
+  const resolvedRole = role ?? agentContext?.role;
   const trimmedApiKey = apiKey?.trim() || "";
   const trimmedBaseUrl = baseUrl?.trim() || "";
   const trimmedProvider = provider?.trim() || "";
   const trimmedModel = model?.trim() || "";
   const trimmedLocale = locale?.trim() || "";
-  const trimmedStudentId = studentId?.trim() || resolvedAgentContext?.studentId?.trim() || "";
+  const trimmedStudentId = studentId?.trim() || agentContext?.studentId?.trim() || "";
 
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -332,7 +280,7 @@ export async function streamContextualAIChat(options: StreamAIChatOptions): Prom
         ...(resolvedRole ? { role: resolvedRole } : {}),
         ...(trimmedLocale ? { locale: trimmedLocale } : {}),
         ...(trimmedStudentId ? { studentId: trimmedStudentId } : {}),
-        ...(resolvedAgentContext ? { agentContext: resolvedAgentContext } : {}),
+        ...(agentContext ? { agentContext } : {}),
         ...(trimmedProvider ? { provider: trimmedProvider } : {}),
         ...(trimmedModel ? { model: trimmedModel } : {}),
         ...(trimmedApiKey ? { apiKey: trimmedApiKey } : {}),

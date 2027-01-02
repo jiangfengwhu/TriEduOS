@@ -2889,7 +2889,7 @@ export function TeacherAttendanceTimetableView({
                       onClick={() => setMobileSelectedDay(d.key)}
                       className={`min-h-9 rounded-sm text-xs transition-colors ${
                         isActiveDay
-                          ? "border border-ink/40 bg-marker/90 font-bold text-ink shadow-xs"
+                          ? "border border-marker bg-marker font-bold text-primary-foreground shadow-xs"
                           : "font-medium text-ink-muted hover:bg-paper/70 hover:text-ink"
                       }`}
                     >
@@ -2977,8 +2977,8 @@ export function TeacherAttendanceTimetableView({
                                   title={ovSummary.tooltip}
                                   className={`h-5 w-fit max-w-full px-1.5 font-sans text-xs font-semibold leading-none ${
                                     ovSummary.isCancelled
-                                      ? "border-check-no/45 bg-red/10 text-check-no dark:border-red/55 dark:bg-red/15 dark:text-red"
-                                      : "border-orange-text/45 bg-orange-text/10 text-orange-text dark:border-orange-text/55 dark:bg-orange-text/15 dark:text-orange-text"
+                                      ? "border-check-no/60 bg-slip text-check-no dark:border-red/60 dark:bg-slip dark:text-red"
+                                      : "border-orange-text/60 bg-slip text-orange-text dark:border-orange-text/60 dark:bg-slip dark:text-orange-text"
                                   }`}
                                 >
                                   <span className="truncate">{ovSummary.label}</span>
@@ -3125,8 +3125,8 @@ export function TeacherAttendanceTimetableView({
                                   data-testid={`timetable-slot-override-badge-${slot.id}`}
                                   className={`h-5 w-fit max-w-full px-1.5 font-sans text-xs font-semibold leading-none ${
                                     ovSummary.isCancelled
-                                      ? "border-check-no/45 bg-red/10 text-check-no dark:border-red/55 dark:bg-red/15 dark:text-red"
-                                      : "border-orange-text/45 bg-orange-text/10 text-orange-text dark:border-orange-text/55 dark:bg-orange-text/15 dark:text-orange-text"
+                                      ? "border-check-no/60 bg-slip text-check-no dark:border-red/60 dark:bg-slip dark:text-red"
+                                      : "border-orange-text/60 bg-slip text-orange-text dark:border-orange-text/60 dark:bg-slip dark:text-orange-text"
                                   }`}
                                 >
                                   <span className="truncate">{ovSummary.label}</span>

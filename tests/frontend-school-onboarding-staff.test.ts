@@ -111,6 +111,13 @@ describe("首次建校初始化向导与教职工开通/激活/离职交接闭�
       expect(src).toContain("inspectTeacherActivationToken");
       expect(src).toContain("completeTeacherActivation");
       expect(src).toContain('data-testid="auth-school-bootstrap-banner"');
+      expect(src).toContain('data-testid="auth-school-bootstrap-locked-banner"');
+      expect(src).toContain('data-testid="auth-bootstrap-status-pill"');
+      expect(src).toContain('data-testid="auth-mail-status-pill"');
+      expect(src).toContain('data-testid="auth-bootstrap-recheck-btn"');
+      expect(src).toContain('data-testid="auth-bootstrap-recheck-feedback"');
+      expect(src).toContain('data-testid="auth-bootstrap-admin-hint-detail"');
+      expect(src).toContain("handleRecheckOnboardingStatus");
       expect(src).toContain('data-testid="auth-school-bootstrap-form"');
       expect(src).toContain('data-testid="auth-teacher-activate-panel"');
       expect(src).toContain('data-testid="teacher-admin-provision-notice"');

@@ -1,49 +1,17 @@
 import type { AgentFocusedEntity } from "@shared/types";
 import type { AssistantContextPatch } from "@/features/agent/GlobalAssistantContext";
-import { MAX_MANUAL_ATTACHED_ENTITIES } from "@/lib/composer-commands";
+import {
+  dedupeAndCapFocusedEntities,
+  sanitizeViewAssistantContextText,
+  VIEW_CONTEXT_MAX_ENTITIES,
+  VIEW_CONTEXT_MAX_SUMMARY_LENGTH,
+} from "@/features/agent/viewAssistantContextUtils";
 
-export const STUDENT_VIEW_CONTEXT_MAX_SUMMARY_LENGTH = 160;
-export const STUDENT_VIEW_CONTEXT_MAX_ENTITIES = MAX_MANUAL_ATTACHED_ENTITIES; // 8
-
-const SENSITIVE_TEXT_PATTERNS: readonly RegExp[] = [
-  /(?:密码|口令|认领码|重置码|临时密码|token|password|claim[_\s-]?code|reset[_\s-]?token)\s*[:：=]?\s*[A-Za-z0-9._-]{4,}/gi,
-  /\b1[3-9]\d{9}\b/g,
-];
+export const STUDENT_VIEW_CONTEXT_MAX_SUMMARY_LENGTH = VIEW_CONTEXT_MAX_SUMMARY_LENGTH;
+export const STUDENT_VIEW_CONTEXT_MAX_ENTITIES = VIEW_CONTEXT_MAX_ENTITIES; // 8
 
 export function sanitizeStudentContextText(raw: string | null | undefined, maxLength = 48): string {
-  if (!raw) return "";
-  let cleaned = raw.replace(/\s+/g, " ").trim();
-  if (!cleaned) return "";
-  for (const pattern of SENSITIVE_TEXT_PATTERNS) {
-    cleaned = cleaned.replace(pattern, "[已脱敏]");
-  }
-  if (cleaned.length <= maxLength) return cleaned;
-  return `${cleaned.slice(0, Math.max(1, maxLength - 1)).trimEnd()}…`;
-}
-
-function dedupeAndCapEntities(
-  items: readonly AgentFocusedEntity[],
-  maxCount = STUDENT_VIEW_CONTEXT_MAX_ENTITIES,
-): AgentFocusedEntity[] {
-  const seen = new Set<string>();
-  const result: AgentFocusedEntity[] = [];
-  for (const item of items) {
-    const id = item.id?.trim();
-    const label = sanitizeStudentContextText(item.label, 48);
-    if (!id || !label) continue;
-    const key = `${item.type}:${id}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const sublabel = sanitizeStudentContextText(item.sublabel, 48);
-    result.push({
-      type: item.type,
-      id,
-      label,
-      ...(sublabel ? { sublabel } : {}),
-    });
-    if (result.length >= maxCount) break;
-  }
-  return result;
+  return sanitizeViewAssistantContextText(raw, maxLength);
 }
 
 export interface StudentKnowledgeGraphFocusContext {
@@ -134,7 +102,7 @@ export function buildStudentMistakesAssistantContextPatch(
       sectionLabel: kf?.selectedNode
         ? `知识图谱 · ${sanitizeStudentContextText(kf.selectedNode.label, 24)}`
         : "知识图谱",
-      entities: dedupeAndCapEntities(entitiesRaw),
+      entities: dedupeAndCapFocusedEntities(entitiesRaw),
       contextSummary: sanitizeStudentContextText(
         parts.join(" · "),
         STUDENT_VIEW_CONTEXT_MAX_SUMMARY_LENGTH,
@@ -171,7 +139,7 @@ export function buildStudentMistakesAssistantContextPatch(
     }
     return {
       sectionLabel: "巩固练习 · 间隔复习",
-      entities: dedupeAndCapEntities(entitiesRaw),
+      entities: dedupeAndCapFocusedEntities(entitiesRaw),
       contextSummary: sanitizeStudentContextText(
         parts.join(" · "),
         STUDENT_VIEW_CONTEXT_MAX_SUMMARY_LENGTH,
@@ -235,7 +203,7 @@ export function buildStudentMistakesAssistantContextPatch(
 
   return {
     sectionLabel: input.activePractice ? "错题本 · 巩固练习" : "错题本",
-    entities: dedupeAndCapEntities(entitiesRaw),
+    entities: dedupeAndCapFocusedEntities(entitiesRaw),
     contextSummary: sanitizeStudentContextText(
       parts.join(" · "),
       STUDENT_VIEW_CONTEXT_MAX_SUMMARY_LENGTH,
@@ -320,7 +288,7 @@ export function buildStudentScheduleNoticesAssistantContextPatch(
 
   const patch: AssistantContextPatch = {
     sectionLabel: "课表与班级通知",
-    entities: dedupeAndCapEntities(entitiesRaw),
+    entities: dedupeAndCapFocusedEntities(entitiesRaw),
     contextSummary: sanitizeStudentContextText(
       parts.join(" · "),
       STUDENT_VIEW_CONTEXT_MAX_SUMMARY_LENGTH,

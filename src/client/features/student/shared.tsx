@@ -442,12 +442,29 @@ export interface JoinClassDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onJoined?: () => void;
+  initialCode?: string | null;
 }
 
-export function JoinClassDialog({ open, onOpenChange, onJoined }: JoinClassDialogProps) {
+export function JoinClassDialog({
+  open,
+  onOpenChange,
+  onJoined,
+  initialCode,
+}: JoinClassDialogProps) {
   const { isSandbox, guardWrite } = useRoleSandboxWriteGuard("学生");
-  const [inviteCode, setInviteCode] = useState("");
+  const [inviteCode, setInviteCode] = useState(() => (initialCode ?? "").trim().toUpperCase());
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      const normalized = (initialCode ?? "").trim().toUpperCase();
+      if (normalized) {
+        setInviteCode(normalized);
+      }
+    } else {
+      setInviteCode("");
+    }
+  }, [open, initialCode]);
 
   const handleSubmit = async (e: React.SyntheticEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -474,7 +491,7 @@ export function JoinClassDialog({ open, onOpenChange, onJoined }: JoinClassDialo
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-md" data-testid="student-join-class-dialog">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 font-hand text-xl">
             <School className="size-5 text-ink-you" />

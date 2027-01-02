@@ -1,16 +1,6 @@
 import type { NamespaceDictionary } from "../../types";
 
 export const teacherZhCN: NamespaceDictionary = {
-  "workbench.role": "教师端",
-  "workbench.nav.overview": "教学书桌",
-  "workbench.nav.classes": "班级花名册",
-  "workbench.nav.lessonPrep": "活页备课",
-  "workbench.nav.assignments": "作业与成绩",
-  "workbench.nav.gradebook": "成绩册与分析",
-  "workbench.nav.timetable": "课表与考勤",
-  "workbench.nav.messages": "家校书信",
-  "workbench.nav.system": "校级运维与AI治理",
-
   // TeacherRecycleBinPanel
   "recycle.type.lesson_plan": "活页教案",
   "recycle.type.assignment": "作业",
@@ -276,10 +266,6 @@ export const teacherZhCN: NamespaceDictionary = {
   "conf.detailLoadFailed": "加载活动详情失败",
 
   // SchoolPlanAndQuotaPanel
-  "plan.status.trialing": "试用中",
-  "plan.status.expired": "已过期",
-  "plan.status.suspended": "已暂停",
-  "plan.status.active": "生效中",
   "plan.activeSeatsLabel": "活跃师生席位（硬上限保护）",
   "plan.todayAiQuota": "今日平台 AI 额度",
   "plan.costAndPending": "周期估算成本 & 待审批扩容",
@@ -314,7 +300,6 @@ export const teacherZhCN: NamespaceDictionary = {
   "rubric.itemsSummary": "{count} 项 · 合计 {points} 分",
   "rubric.titleLabel": "模板标题 *",
   "rubric.titlePlaceholder": "例如：议论文写作四档评分量规",
-  "rubric.pointsSuffix": "{points} 分",
 
   // TeacherMessagesView
   "msg.tabLetters": "家校书信 ({count})",
@@ -344,8 +329,10 @@ export const teacherZhCN: NamespaceDictionary = {
   "msg.backToList": "返回列表",
   "msg.letterTo": "致 {parent}（{student}家长）",
   "msg.paperLetterBadge": "纸质信笺",
+  "msg.autoTranslate": "自动翻译",
+  "msg.autoTranslateOnHint": "已开启：自动翻译对方发来的异语消息",
+  "msg.autoTranslateOffHint": "开启后自动翻译对方发来的异语消息",
   "msg.recalledText": "（已撤回一条消息）",
-  "msg.loadingThread": "正在加载家校书信记录...",
   "msg.emptyThread": "暂无书信往来，写下第一句温暖问候吧。",
   "msg.composePlaceholder": "写一封温暖简洁的家校信笺（Enter 发送）...",
   "msg.footerHint": "家校加密书信 · 支持消息撤回",
@@ -357,8 +344,6 @@ export const teacherZhCN: NamespaceDictionary = {
   "redpen.suggestedScore": "建议得分（满分 {max}）",
   "redpen.visionPages": "视觉识图 {count} 页",
   "redpen.strengthsLabel": "答卷亮点：",
-  "redpen.publicQaTitle": "作业公开答疑",
-  "redpen.publicQaSubtitle": "全班学生均可查看的题干答疑区，可随时开关评论、置顶精华解答或软删除不当留言。",
   "redpen.noteTitle": "红笔批改便签",
   "redpen.ungraded": "未打分",
   "redpen.totalScoreLabel": "红笔总分（满分 {max}）",
@@ -386,19 +371,8 @@ export const teacherZhCN: NamespaceDictionary = {
   "asgEditor.aiDraftDesc": "逐题微调题型、分值、题干与参考答案，确认后一键写入作业表单",
   "asgEditor.aiDraftConfirm": "确认写入作业",
   "asgEditor.aiDraftLoading": "正在将试卷/题干拆解为结构化题目草稿...",
-  "asgEditor.addQuestion": "新增一题",
 
   // TeacherAttendanceTimetableView
-  "timetable.guardSaveSlot": "保存课表排课",
-  "timetable.saveSlotFailed": "保存课表失败",
-  "timetable.slotSaved": "已排入 {day} {period}《{subject}》",
-  "timetable.weekday.Mon": "周一",
-  "timetable.weekday.Tue": "周二",
-  "timetable.weekday.Wed": "周三",
-  "timetable.weekday.Thu": "周四",
-  "timetable.weekday.Fri": "周五",
-  "timetable.weekday.Sat": "周六",
-  "timetable.weekday.Sun": "周日",
   "timetable.tabGrid": "五日周课表",
   "timetable.tabAttendance": "进班点名考勤",
   "timetable.tabLeaves": "请假审批 ({count})",
@@ -412,12 +386,6 @@ export const teacherZhCN: NamespaceDictionary = {
   "timetable.exportCsv": "导出 CSV",
 
   // TeacherGradebookView
-  "gradebook.cat.homework": "平时作业",
-  "gradebook.cat.quiz": "随堂测验",
-  "gradebook.cat.midterm": "期中考试",
-  "gradebook.cat.final": "期末考试",
-  "gradebook.cat.participation": "课堂参与",
-  "gradebook.title": "成绩册与学情分析",
   "gradebook.weightsBtn": "权重配置",
   "gradebook.weightsEnabled": "权重配置（已启用）",
   "gradebook.heatmapClose": "关闭热力图",
@@ -437,11 +405,6 @@ export const teacherZhCN: NamespaceDictionary = {
   "workflows.allClasses": "全部授课班级",
   "workflows.newCustomBtn": "新建自定义计划",
   "workflows.refreshBtn": "刷新",
-  "workflows.saveAndEnable": "保存并启用",
-  "workflows.guardrail": "定时工作流仅负责自动汇总与起草建议；若连续异常将自动熔断保护，绝不未经确认向家长或学生外发消息。",
-  "workflows.emptyTitle": "暂无可用定时工作流模板",
-  "workflows.emptyDesc": "当前角色暂未配置可启用的教学自动化模板。",
-  "workflows.scopedClassFallback": "指定授课班级",
 };
 
 export default teacherZhCN;

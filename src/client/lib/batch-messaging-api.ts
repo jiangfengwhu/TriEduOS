@@ -1,4 +1,5 @@
-import { requestJson } from "./api";
+import { ApiError, requestJson } from "./api";
+import type { HomeSchoolThreadMessage } from "@shared/types";
 
 export interface BatchMessageRecipientInput {
   studentId: string;
@@ -135,4 +136,68 @@ export function mergeBatchResultsWithResponse(
       idempotentReplay: response.idempotentReplay,
     },
   };
+}
+
+export interface SendDirectMessageRequest {
+  recipientId: string;
+  studentId?: string;
+  subject: string;
+  body: string;
+}
+
+export interface SendDirectMessageResponse {
+  message: HomeSchoolThreadMessage;
+}
+
+export function sendDirectMessageApi(
+  payload: SendDirectMessageRequest,
+  options?: { idempotencyKey?: string },
+): Promise<SendDirectMessageResponse> {
+  const headers: Record<string, string> = {};
+  if (options?.idempotencyKey) {
+    headers["Idempotency-Key"] = options.idempotencyKey;
+  }
+  return requestJson<SendDirectMessageResponse>("/messages", {
+    method: "POST",
+    headers: Object.keys(headers).length > 0 ? headers : undefined,
+    body: JSON.stringify(payload),
+  });
+}
+
+export function isBatchRateLimitError(err: unknown): boolean {
+  if (err instanceof ApiError) {
+    if (err.status === 429) return true;
+    const code = (err.code ?? "").toUpperCase();
+    if (code === "RATE_LIMITED" || code === "TOO_MANY_REQUESTS" || code === "RATE_LIMIT_EXCEEDED") {
+      return true;
+    }
+  }
+  if (err && typeof err === "object") {
+    const status = (err as { status?: unknown }).status;
+    if (status === 429) return true;
+  }
+  return false;
+}
+
+export function formatBatchRateLimitMessage(
+  err: unknown,
+  locale: "zh-CN" | "en" = "zh-CN",
+): string {
+  let retrySeconds: number | null = null;
+  if (err instanceof ApiError && err.details && typeof err.details === "object") {
+    const raw =
+      (err.details as Record<string, unknown>).retryAfterSeconds ??
+      (err.details as Record<string, unknown>).retryAfter;
+    if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+      retrySeconds = Math.ceil(raw);
+    }
+  }
+  if (locale === "en") {
+    return retrySeconds
+      ? `Batch sending is temporarily rate-limited. Please wait about ${retrySeconds} seconds before retrying.`
+      : "Batch sending is temporarily rate-limited (HTTP 429). Please wait a moment before retrying.";
+  }
+  return retrySeconds
+    ? `批量发送请求过于频繁（已触发限流保护），请等待约 ${retrySeconds} 秒后再重试。`
+    : "批量发送请求过于频繁（已触发限流保护），请稍等片刻后再重试。";
 }

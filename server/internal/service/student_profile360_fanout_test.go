@@ -190,8 +190,11 @@ func (s *stubProfile360DataSource) GetHomeSchoolLoopback(
 	return emptyStudentHomeSchoolLoopback(hasLinkedParent)
 }
 
-func float64Ptr(v float64) *float64 { return &v }
-func stringPtr(v string) *string    { return &v }
+//go:fix inline
+func float64Ptr(v float64) *float64 { return new(v) }
+
+//go:fix inline
+func stringPtr(v string) *string { return new(v) }
 
 func TestStudentProfile360RecentScoresQuery_CTESetAggregationContract(t *testing.T) {
 	q := studentProfile360RecentScoresQuery
@@ -352,9 +355,9 @@ func TestStudentProfile360_FullResponseSchemaAndTransformations(t *testing.T) {
 				AssignmentType: "homework",
 				MaxScore:       120,
 				DueAt:          due1,
-				StudentScore:   float64Ptr(95),
-				Status:         stringPtr("graded"),
-				ClassAvg:       float64Ptr(88.5),
+				StudentScore:   new(float64(95)),
+				Status:         new("graded"),
+				ClassAvg:       new(88.5),
 			},
 			{
 				AssignmentID:   "asg_2",
@@ -618,7 +621,7 @@ func TestStudentProfile360_ConcurrentRaceStress(t *testing.T) {
 		studentInfo: &studentProfile360BasicInfo{DisplayName: "竞态测试生", Email: "race@edu"},
 		classInfo:   &studentProfile360ClassInfo{ClassName: "竞态班"},
 		recentScores: []studentProfile360RecentScoreRow{
-			{AssignmentID: "a1", TitleZh: "作业1", MaxScore: 100, DueAt: time.Now().UTC(), StudentScore: float64Ptr(90), ClassAvg: float64Ptr(85)},
+			{AssignmentID: "a1", TitleZh: "作业1", MaxScore: 100, DueAt: time.Now().UTC(), StudentScore: new(float64(90)), ClassAvg: new(float64(85))},
 		},
 		attendance: []studentProfile360AttendanceRow{
 			{RecordDate: "2026-12-20", Status: "present"},
@@ -637,9 +640,7 @@ func TestStudentProfile360_ConcurrentRaceStress(t *testing.T) {
 	var wg sync.WaitGroup
 	errCh := make(chan error, 16)
 	for range 16 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			res, err := svc.GetStudentProfile360(context.Background(), teacher, "cls_1", "stu_1")
 			if err != nil {
 				errCh <- err
@@ -648,7 +649,7 @@ func TestStudentProfile360_ConcurrentRaceStress(t *testing.T) {
 			if res["hasLinkedParent"] != true || res["className"] != "竞态班" {
 				errCh <- fmt.Errorf("unexpected result under concurrent calls: %+v", res)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	close(errCh)

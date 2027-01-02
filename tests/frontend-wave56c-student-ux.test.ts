@@ -198,6 +198,23 @@ vi.mock("@/core", () => ({
   streamContextualAIChat: vi.fn(),
 }));
 
+vi.mock("@/features/shared/InAppPdfViewer", () => ({
+  default: ({ url, page }: { url?: string; page?: number }) =>
+    createElement("div", {
+      "data-testid": "mock-in-app-pdf-viewer",
+      "data-url": url ?? "",
+      "data-page": String(page ?? 1),
+    }),
+}));
+
+vi.mock("pdfjs-dist", () => ({
+  GlobalWorkerOptions: { workerSrc: "" },
+  getDocument: vi.fn(() => ({
+    promise: new Promise(() => {}),
+    destroy: vi.fn().mockResolvedValue(undefined),
+  })),
+}));
+
 vi.mock("@/components/ui/sonner", () => ({
   toast: {
     success: (...args: unknown[]) => mockToastSuccess(...args),

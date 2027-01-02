@@ -502,7 +502,7 @@ type FamilyAIPack struct {
 	PaymentProvider string  `json:"paymentProvider"`
 	ProviderTradeNo string  `json:"providerTradeNo,omitempty"`
 	CheckoutURL     string  `json:"checkoutUrl,omitempty"`
-	Status               string  `json:"status"` // "pending" | "active" | "exhausted" | "expired" | "refund_pending" | "refunded"
+	Status               string  `json:"status"` // "pending" | "active" | "exhausted" | "expired" | "refund_pending" | "refunded" | "cancelled"
 	PaidAt               *string `json:"paidAt,omitempty"`
 	RefundedAt           *string `json:"refundedAt,omitempty"`
 	RefundReason         string  `json:"refundReason,omitempty"`
@@ -568,6 +568,7 @@ type BillingStore interface {
 	GetFamilyAIPackByID(ctx context.Context, schoolID, parentUserID, packID string) (*FamilyAIPack, error)
 	GetFamilyAIPackByNo(ctx context.Context, orderNo string) (*FamilyAIPack, error)
 	ActivateFamilyAIPack(ctx context.Context, in ActivateFamilyAIPackInput) (*FamilyAIPack, error)
+	CancelFamilyAIPack(ctx context.Context, schoolID, parentUserID, packID string) (*FamilyAIPack, error)
 	BeginFamilyAIPackRefund(ctx context.Context, in BeginFamilyAIPackRefundInput) (*FamilyAIPack, error)
 	CompleteFamilyAIPackRefund(ctx context.Context, in RefundFamilyAIPackInput) (*FamilyAIPack, error)
 	RollbackFamilyAIPackRefundPending(ctx context.Context, schoolID, parentUserID, packID string) (*FamilyAIPack, error)
@@ -2272,6 +2273,47 @@ func (r *BillingRepository) ActivateFamilyAIPack(ctx context.Context, in Activat
 	}
 	if err != nil {
 		return nil, apierror.Internal("激活家庭 AI 加量包失败")
+	}
+	return p, nil
+}
+
+// CancelFamilyAIPack 仅允许家长对归属当前学校与自身的 pending 家庭 AI 加量包执行条件原子取消，
+// 防止与异步支付成功 Webhook 产生竞态覆写。
+func (r *BillingRepository) CancelFamilyAIPack(ctx context.Context, schoolID, parentUserID, packID string) (*FamilyAIPack, error) {
+	if r == nil || r.pool == nil {
+		return nil, apierror.Internal("数据库未就绪，无法取消家庭 AI 加量包订单")
+	}
+	sid := strings.TrimSpace(schoolID)
+	parentID := strings.TrimSpace(parentUserID)
+	pid := strings.TrimSpace(packID)
+
+	p, err := scanFamilyAIPack(r.pool.QueryRow(ctx,
+		`UPDATE family_ai_packs
+		 SET status = 'cancelled',
+		     updated_at = NOW()
+		 WHERE id = $1 AND school_id = $2 AND parent_user_id = $3 AND status = 'pending'
+		 RETURNING `+familyAIPackSelectColumns,
+		pid, sid, parentID,
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		existing, gErr := r.GetFamilyAIPackByID(ctx, sid, parentID, pid)
+		if gErr != nil {
+			return nil, gErr
+		}
+		if existing == nil {
+			return nil, apierror.NotFound("ORDER_NOT_FOUND", "家庭 AI 加量包订单不存在")
+		}
+		switch existing.Status {
+		case "active":
+			return nil, apierror.Conflict("ORDER_CANCEL_NOT_ALLOWED", "该家庭 AI 加量包订单已支付生效，无法取消")
+		case "cancelled":
+			return nil, apierror.Conflict("ORDER_CANCEL_NOT_ALLOWED", "该家庭 AI 加量包订单已取消")
+		default:
+			return nil, apierror.Conflict("ORDER_CANCEL_NOT_ALLOWED", "仅待支付状态的家庭 AI 加量包订单允许取消")
+		}
+	}
+	if err != nil {
+		return nil, apierror.Internal("取消家庭 AI 加量包订单失败")
 	}
 	return p, nil
 }

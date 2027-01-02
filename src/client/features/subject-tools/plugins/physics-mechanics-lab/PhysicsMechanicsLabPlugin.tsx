@@ -239,6 +239,10 @@ export function PhysicsMechanicsLabPlugin({
         x: cx - tx * inclineResult.frictionForceN * scale,
         y: cy - ty * inclineResult.frictionForceN * scale,
       },
+      fLabelPos: {
+        x: cx - tx * Math.max(inclineResult.frictionForceN * scale + 14, 34) + nx * 18,
+        y: cy - ty * Math.max(inclineResult.frictionForceN * scale + 14, 34) + ny * 18,
+      },
     };
   }, [state.incline.angleDeg, inclineResult]);
 
@@ -537,10 +541,10 @@ export function PhysicsMechanicsLabPlugin({
                   />
                 </g>
 
-                {/* 滑块质量标注（置于滑块右上方空白处，与中心受力箭头彻底分离） */}
+                {/* 滑块质量标注（置于滑块右上方充足空白处，与滑块边框和中心受力箭头彻底分离） */}
                 <text
-                  x={inclineGeom.cx + inclineGeom.tx * 24 + inclineGeom.nx * 24}
-                  y={inclineGeom.cy + inclineGeom.ty * 24 + inclineGeom.ny * 24}
+                  x={inclineGeom.cx + inclineGeom.tx * 30 + inclineGeom.nx * 30}
+                  y={inclineGeom.cy + inclineGeom.ty * 30 + inclineGeom.ny * 30}
                   textAnchor="start"
                   fontSize="11"
                   fontFamily="var(--font-mono)"
@@ -676,12 +680,13 @@ export function PhysicsMechanicsLabPlugin({
                       markerEnd="url(#arr-marker)"
                     />
                     <text
-                      x={inclineGeom.fEnd.x - inclineGeom.tx * 12 + inclineGeom.nx * 10}
-                      y={inclineGeom.fEnd.y - inclineGeom.ty * 12 + inclineGeom.ny * 10}
+                      x={inclineGeom.fLabelPos.x}
+                      y={inclineGeom.fLabelPos.y}
                       textAnchor="end"
                       fontSize="11"
                       fontWeight="700"
                       fill="var(--ll-marker, #d96b38)"
+                      data-testid="mechanics-incline-friction-label"
                       style={{ paintOrder: "stroke", stroke: "var(--ll-paper, #f8f7f4)", strokeWidth: 3.5, strokeLinejoin: "round" }}
                     >
                       f

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"strings"
 	"sync"
@@ -1090,9 +1091,7 @@ func (s *preInviteMaterializeClassStore) MarkClassPreInvitesRedeemed(_ context.C
 	if s.redeemedByEmail == nil {
 		s.redeemedByEmail = make(map[string]string)
 	}
-	for k, v := range studentByEmail {
-		s.redeemedByEmail[k] = v
-	}
+	maps.Copy(s.redeemedByEmail, studentByEmail)
 	return nil
 }
 
@@ -1143,8 +1142,8 @@ func TestAuthService_BatchGenerateClassParentLinks_MaterializesLegacyPreInvites(
 
 type emailAutoClaimAuthStore struct {
 	fakeAuthStore
-	unclaimedByEmail map[string]*auth.AuthUser
-	activeEmails     map[string]bool
+	unclaimedByEmail  map[string]*auth.AuthUser
+	activeEmails      map[string]bool
 	sessionCreatedFor string
 }
 

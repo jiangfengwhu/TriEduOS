@@ -8,8 +8,9 @@ import (
 	"time"
 )
 
+//go:fix inline
 func strPtr(v string) *string {
-	return &v
+	return new(v)
 }
 
 func TestDedupeUpsertTermReportCardDrafts(t *testing.T) {
@@ -36,7 +37,7 @@ func TestDedupeUpsertTermReportCardDrafts(t *testing.T) {
 			},
 			{
 				ClassID: "cls_1", StudentUserID: "stu_1", TermName: "2026秋",
-				TermType: "final", PeriodStart: strPtr("2026-09-01"), SnapshotJSON: []byte(`{"v":2}`),
+				TermType: "final", PeriodStart: new("2026-09-01"), SnapshotJSON: []byte(`{"v":2}`),
 			},
 			{
 				// Same student, different term name -> must NOT collide
@@ -84,14 +85,14 @@ func TestTermReportCardRepository_UpsertDraftBatch_UnnestPostgresIntegration(t *
 		var pStart, pEnd *string
 		switch i % 3 {
 		case 0:
-			pStart = strPtr("2026-09-01")
-			pEnd = strPtr("2027-01-20")
+			pStart = new("2026-09-01")
+			pEnd = new("2027-01-20")
 		case 1:
 			pStart = nil
 			pEnd = nil
 		case 2:
-			pStart = strPtr("   ")
-			pEnd = strPtr("\t")
+			pStart = new("   ")
+			pEnd = new("\t")
 		}
 		initialDrafts = append(initialDrafts, UpsertTermReportCardDraft{
 			SchoolID:        schoolID,
@@ -101,7 +102,7 @@ func TestTermReportCardRepository_UpsertDraftBatch_UnnestPostgresIntegration(t *
 			TermType:        "midterm",
 			PeriodStart:     pStart,
 			PeriodEnd:       pEnd,
-			SnapshotJSON:    []byte(fmt.Sprintf(`{"version":1,"idx":%d}`, i)),
+			SnapshotJSON:    fmt.Appendf(nil, `{"version":1,"idx":%d}`, i),
 			CreatedByUserID: teacherID,
 		})
 	}
@@ -171,9 +172,9 @@ func TestTermReportCardRepository_UpsertDraftBatch_UnnestPostgresIntegration(t *
 			StudentUserID:   sid,
 			TermName:        termName,
 			TermType:        "final",
-			PeriodStart:     strPtr("2026-09-02"),
-			PeriodEnd:       strPtr("2027-01-25"),
-			SnapshotJSON:    []byte(fmt.Sprintf(`{"version":2,"idx":%d}`, i)),
+			PeriodStart:     new("2026-09-02"),
+			PeriodEnd:       new("2027-01-25"),
+			SnapshotJSON:    fmt.Appendf(nil, `{"version":2,"idx":%d}`, i),
 			CreatedByUserID: secondTeacherID,
 		})
 	}
@@ -196,8 +197,8 @@ func TestTermReportCardRepository_UpsertDraftBatch_UnnestPostgresIntegration(t *
 		StudentUserID:   studentIDs[0],
 		TermName:        termName,
 		TermType:        "custom",
-		PeriodStart:     strPtr("2026-10-01"),
-		PeriodEnd:       strPtr("2026-12-31"),
+		PeriodStart:     new("2026-10-01"),
+		PeriodEnd:       new("2026-12-31"),
 		SnapshotJSON:    []byte(`{"version":999,"tampered":true}`),
 		CreatedByUserID: secondTeacherID,
 	})

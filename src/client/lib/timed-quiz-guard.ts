@@ -1,11 +1,5 @@
 import type { StudentAssignmentDetail } from "../../shared/types";
-import {
-  computeClockOffsetMs,
-  computeDeadlineMs,
-  computeRemainingSeconds,
-} from "./assignment-draft-timer";
 
-export type TimedQuizAutoSubmitPhase = "idle" | "submitting" | "failed" | "submitted";
 export type TimedQuizAlertLevel = "normal" | "warn5m" | "warn1m" | "expired";
 
 export interface ActiveTimedQuizEntry {
@@ -17,16 +11,41 @@ export interface ActiveTimedQuizEntry {
   alertLevel: TimedQuizAlertLevel;
 }
 
-export interface LiveDraftSnapshot {
-  answerText: string;
-  quizAnswers: Record<string, string>;
-  flaggedIds: Record<string, boolean>;
-  attachmentKey: string | null;
-  attachmentTouched: boolean;
+function computeClockOffsetMs(
+  serverNow?: string | null,
+  localNowMs: number = Date.now(),
+): number | null {
+  if (!serverNow) return null;
+  const parsed = Date.parse(serverNow);
+  if (!Number.isFinite(parsed)) return null;
+  return parsed - localNowMs;
 }
 
-export function timedQuizDraftStorageKey(userId: string, assignmentId: string): string {
-  return `triedu:draft:${userId}:${assignmentId}`;
+function computeDeadlineMs(
+  startedAt: string,
+  timeLimitMinutes: number,
+  explicitDeadlineAt?: string | null,
+): number | null {
+  if (explicitDeadlineAt) {
+    const parsedDeadline = Date.parse(explicitDeadlineAt);
+    if (Number.isFinite(parsedDeadline)) {
+      return parsedDeadline;
+    }
+  }
+  const parsedStart = Date.parse(startedAt);
+  if (!Number.isFinite(parsedStart) || timeLimitMinutes <= 0) {
+    return null;
+  }
+  return parsedStart + timeLimitMinutes * 60 * 1000;
+}
+
+function computeRemainingSeconds(
+  deadlineMs: number,
+  clockOffsetMs: number,
+  localNowMs: number = Date.now(),
+): number {
+  const calibratedNowMs = localNowMs + clockOffsetMs;
+  return Math.max(0, Math.ceil((deadlineMs - calibratedNowMs) / 1000));
 }
 
 /**
@@ -104,20 +123,4 @@ export function deriveClockOffsetFromAssignments(
     }
   }
   return null;
-}
-
-/**
- * Shared per-assignment re-entrancy lock preventing concurrent submissions from
- * StudentWorkspace's global timer and StudentAssignmentsPanel's manual submit button.
- */
-export class TimedQuizSubmissionLock {
-  private readonly inFlight = new Set<string>();
-
-  release(assignmentId: string): void {
-    this.inFlight.delete(assignmentId);
-  }
-
-  isLocked(assignmentId: string): boolean {
-    return this.inFlight.has(assignmentId);
-  }
 }

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -794,6 +795,9 @@ func (m *memBillingStore) ActivateFamilyAIPack(_ context.Context, in repository.
 				cp := m.familyPacks[i]
 				return &cp, nil
 			}
+			if m.familyPacks[i].Status != "pending" {
+				return nil, apierror.Conflict("FAMILY_PACK_STATE_INVALID", "家庭 AI 加量包状态不允许激活")
+			}
 			paidAt := in.PaidAt.UTC().Format(time.RFC3339)
 			m.familyPacks[i].Status = "active"
 			m.familyPacks[i].ProviderTradeNo = in.ProviderTradeNo
@@ -804,6 +808,27 @@ func (m *memBillingStore) ActivateFamilyAIPack(_ context.Context, in repository.
 		}
 	}
 	return nil, apierror.NotFound("ORDER_NOT_FOUND", "家庭加量包不存在")
+}
+
+func (m *memBillingStore) CancelFamilyAIPack(_ context.Context, schoolID, parentUserID, packID string) (*repository.FamilyAIPack, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.familyPacks {
+		p := &m.familyPacks[i]
+		if p.ID == packID && p.SchoolID == schoolID && p.ParentUserID == parentUserID {
+			if p.Status != "pending" {
+				if p.Status == "active" {
+					return nil, apierror.Conflict("ORDER_CANCEL_NOT_ALLOWED", "该家庭 AI 加量包订单已支付生效，无法取消")
+				}
+				return nil, apierror.Conflict("ORDER_CANCEL_NOT_ALLOWED", "仅待支付状态的家庭 AI 加量包订单允许取消")
+			}
+			p.Status = "cancelled"
+			p.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+			cp := *p
+			return &cp, nil
+		}
+	}
+	return nil, apierror.NotFound("ORDER_NOT_FOUND", "家庭 AI 加量包订单不存在")
 }
 
 func (m *memBillingStore) BeginFamilyAIPackRefund(_ context.Context, in repository.BeginFamilyAIPackRefundInput) (*repository.FamilyAIPack, error) {
@@ -974,11 +999,8 @@ func (m *memBillingStore) DeductFamilyAIPackTokens(_ context.Context, in reposit
 			if p.StudentUserID != nil && *p.StudentUserID == in.UserID {
 				matched = true
 			} else if p.StudentUserID == nil {
-				for _, pid := range m.parentLinks[in.UserID] {
-					if pid == p.ParentUserID {
-						matched = true
-						break
-					}
+				if slices.Contains(m.parentLinks[in.UserID], p.ParentUserID) {
+					matched = true
 				}
 			}
 		}
@@ -1032,11 +1054,8 @@ func (m *memBillingStore) GetUserActiveFamilyPackSummary(_ context.Context, scho
 			if p.StudentUserID != nil && *p.StudentUserID == userID {
 				matched = true
 			} else if p.StudentUserID == nil {
-				for _, pid := range m.parentLinks[userID] {
-					if pid == p.ParentUserID {
-						matched = true
-						break
-					}
+				if slices.Contains(m.parentLinks[userID], p.ParentUserID) {
+					matched = true
 				}
 			}
 		}
@@ -1051,10 +1070,8 @@ func (m *memBillingStore) GetUserActiveFamilyPackSummary(_ context.Context, scho
 func (m *memBillingStore) IsParentLinkedToStudentInSchool(_ context.Context, _, parentUserID, studentUserID string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, pid := range m.parentLinks[studentUserID] {
-		if pid == parentUserID {
-			return true, nil
-		}
+	if slices.Contains(m.parentLinks[studentUserID], parentUserID) {
+		return true, nil
 	}
 	return false, nil
 }
@@ -1507,7 +1524,7 @@ func TestPaymentWebhookRateLimitingByIPAndProvider(t *testing.T) {
 	adminHandler.RegisterRoutes(r.Group("/api"))
 
 	body := []byte(`{"orderNo":"ORD-RL-1","providerTradeNo":"trd_rl_1","amountCents":100,"signature":"bad"}`)
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		req := httptest.NewRequest(http.MethodPost, "/api/billing/webhook/mock_gateway", bytes.NewReader(body))
 		req.RemoteAddr = "203.0.113.10:12345"
 		req.Header.Set("Content-Type", "application/json")
@@ -1553,7 +1570,7 @@ func TestPaymentWebhookRateLimitingByIPAndProvider(t *testing.T) {
 	r2 := gin.New()
 	adminHandler2.RegisterRoutes(r2.Group("/api"))
 
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		req := httptest.NewRequest(http.MethodPost, "/api/billing/webhook/stripe", bytes.NewReader(body))
 		req.RemoteAddr = fmt.Sprintf("198.51.100.%d:12345", i+1)
 		req.Header.Set("Content-Type", "application/json")
@@ -1683,3 +1700,97 @@ func TestStripeWebhookRouteRejectsExpiredAndStaticSignaturesAndAcceptsValidTimes
 	}
 }
 
+func TestCancelFamilyAIPackRouteAuthAndConflict(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	planStore := newMemSchoolPlanQuotaStore()
+	billingStore := newMemBillingStore(planStore)
+	gateway := service.NewMockSignedPaymentGateway("family-cancel-secret")
+	billingSvc := service.NewBillingService(billingStore, gateway)
+
+	meteringStore := newQuotaMeStubStore()
+	meteringSvc := service.NewAIMeteringService(meteringStore)
+	defer func() { _ = meteringSvc.Shutdown(context.Background()) }()
+
+	authenticator := auth.NewAuthenticator(auth.DefaultSessionCookieName, &multiSchoolStubSessionStore{})
+
+	aiHandler := NewAIHandler(nil, authenticator, false)
+	aiHandler.SetBillingService(billingSvc)
+
+	r := gin.New()
+	aiHandler.RegisterRoutes(r.Group("/api"))
+
+	parentToken := "ms:par_a1:sch_a:parent"
+	studentToken := "ms:stu_a1:sch_a:student"
+	teacherToken := "ms:tch_a1:sch_a:teacher"
+	adminToken := "ms:adm_a1:sch_a:admin"
+
+	// 家长创建两笔待支付加量包订单
+	createPending := func(code string) repository.FamilyAIPack {
+		req := httptest.NewRequest(http.MethodPost, "/api/ai/family-packs/purchase", bytes.NewBufferString(`{"packCode":"`+code+`"}`))
+		req.Header.Set("Authorization", "Bearer "+parentToken)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("purchase family pack failed: status=%d body=%s", w.Code, w.Body.String())
+		}
+		var resp service.FamilyAIPackCheckoutResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.Pack == nil {
+			t.Fatalf("decode purchase response failed: err=%v body=%s", err, w.Body.String())
+		}
+		return *resp.Pack
+	}
+
+	packToCancel := createPending("family_boost_200k")
+	packToActivate := createPending("family_boost_600k")
+
+	// 1. 未登录返回 401 UNAUTHORIZED
+	reqNoAuth := httptest.NewRequest(http.MethodPost, "/api/ai/family-packs/"+packToCancel.ID+"/cancel", bytes.NewBufferString(`{}`))
+	wNoAuth := httptest.NewRecorder()
+	r.ServeHTTP(wNoAuth, reqNoAuth)
+	if wNoAuth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated cancel, got %d body=%s", wNoAuth.Code, wNoAuth.Body.String())
+	}
+
+	// 2. 非家长角色（student/teacher/admin）必须返回 403 MINOR_PAYMENT_FORBIDDEN
+	for _, tok := range []string{studentToken, teacherToken, adminToken} {
+		req := httptest.NewRequest(http.MethodPost, "/api/ai/family-packs/"+packToCancel.ID+"/cancel", bytes.NewBufferString(`{}`))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden || !bytes.Contains(w.Body.Bytes(), []byte("MINOR_PAYMENT_FORBIDDEN")) {
+			t.Fatalf("expected 403 MINOR_PAYMENT_FORBIDDEN for token %s, got %d body=%s", tok, w.Code, w.Body.String())
+		}
+	}
+
+	// 3. 家长取消待支付订单成功 -> 200 OK 且状态为 cancelled
+	reqCancel := httptest.NewRequest(http.MethodPost, "/api/ai/family-packs/"+packToCancel.ID+"/cancel", bytes.NewBufferString(`{}`))
+	reqCancel.Header.Set("Authorization", "Bearer "+parentToken)
+	reqCancel.Header.Set("Content-Type", "application/json")
+	wCancel := httptest.NewRecorder()
+	r.ServeHTTP(wCancel, reqCancel)
+	if wCancel.Code != http.StatusOK || !bytes.Contains(wCancel.Body.Bytes(), []byte(`"status":"cancelled"`)) {
+		t.Fatalf("expected 200 with status=cancelled, got %d body=%s", wCancel.Code, wCancel.Body.String())
+	}
+
+	// 4. 已激活订单拒绝取消 -> 409 ORDER_CANCEL_NOT_ALLOWED
+	reqConfirm := httptest.NewRequest(http.MethodPost, "/api/ai/family-packs/"+packToActivate.ID+"/confirm-sandbox", bytes.NewBufferString(`{}`))
+	reqConfirm.Header.Set("Authorization", "Bearer "+parentToken)
+	reqConfirm.Header.Set("Content-Type", "application/json")
+	wConfirm := httptest.NewRecorder()
+	r.ServeHTTP(wConfirm, reqConfirm)
+	if wConfirm.Code != http.StatusOK {
+		t.Fatalf("confirm-sandbox failed: %d body=%s", wConfirm.Code, wConfirm.Body.String())
+	}
+
+	reqCancelActive := httptest.NewRequest(http.MethodPost, "/api/ai/family-packs/"+packToActivate.ID+"/cancel", bytes.NewBufferString(`{}`))
+	reqCancelActive.Header.Set("Authorization", "Bearer "+parentToken)
+	reqCancelActive.Header.Set("Content-Type", "application/json")
+	wCancelActive := httptest.NewRecorder()
+	r.ServeHTTP(wCancelActive, reqCancelActive)
+	if wCancelActive.Code != http.StatusConflict || !bytes.Contains(wCancelActive.Body.Bytes(), []byte("ORDER_CANCEL_NOT_ALLOWED")) {
+		t.Fatalf("expected 409 ORDER_CANCEL_NOT_ALLOWED for active pack, got %d body=%s", wCancelActive.Code, wCancelActive.Body.String())
+	}
+}

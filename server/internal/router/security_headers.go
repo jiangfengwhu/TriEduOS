@@ -13,13 +13,6 @@ const (
 	DefaultHSTSValue         = "max-age=31536000; includeSubDomains"
 )
 
-// DefaultContentSecurityPolicy enforces strict same-origin script execution (no 'unsafe-inline')
-// while remaining compatible with KaTeX, JSXGraph, Mafs, Matter.js, ECharts, PDF.js blob: previews,
-// MathLive self-hosted fonts, Google Fonts, data: SVG icons/images, TinyASR WASM + HuggingFace models,
-// browser-local Piper TTS (ONNX Runtime Web WASM + rhasspy/piper-voices from HuggingFace / hf-mirror),
-// and allowlisted HTTPS iframe previews for in-app parent-teacher conferences and payment checkouts.
-var DefaultContentSecurityPolicy = BuildContentSecurityPolicy(nil)
-
 // BuildContentSecurityPolicy constructs the CSP header with frame-src and child-src tightened
 // to 'self', blob:, and the configured trusted HTTPS domain allowlist (replacing unrestricted https:).
 func BuildContentSecurityPolicy(frameAllowedDomains []string) string {

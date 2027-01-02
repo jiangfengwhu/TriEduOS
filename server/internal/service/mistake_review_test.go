@@ -299,16 +299,14 @@ func TestReviewMistake_ConcurrentRowLock_Postgres(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make(chan error, workers)
 	start := make(chan struct{})
-	for i := 0; i < workers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range workers {
+		wg.Go(func() {
 			<-start
 			_, revErr := svc.ReviewMistake(ctx, student, mistakeID, FSRSRatingGood, nil, "flashcard")
 			if revErr != nil {
 				errs <- revErr
 			}
-		}()
+		})
 	}
 	close(start)
 	wg.Wait()
@@ -344,8 +342,8 @@ func TestReviewMistake_ConcurrentRowLock_Postgres(t *testing.T) {
 	var obsCount int
 	if err := pool.QueryRow(
 		ctx,
-		`SELECT COUNT(*) FROM student_knowledge_observations WHERE student_user_id = $1 AND idempotency_key = $2`,
-		testStuID, idemKey,
+		`SELECT COUNT(*) FROM bkt_observation_idempotency WHERE student_user_id = $1 AND idempotency_key LIKE $2`,
+		testStuID, idemKey+":%",
 	).Scan(&obsCount); err != nil {
 		t.Fatalf("count bkt observations: %v", err)
 	}

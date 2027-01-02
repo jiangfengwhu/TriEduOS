@@ -1355,8 +1355,9 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
   const calendarItems = useMemo<CalendarAssignmentItem[]>(
     () =>
       assignments
-        .filter((a) => Boolean(a.dueAt))
+        .filter((a) => Boolean(a.effectiveDueAt || a.dueAt))
         .map((a) => {
+          const effectiveDue = a.effectiveDueAt || a.dueAt;
           const isCompleted = a.submissionStatus === "submitted" || a.submissionStatus === "graded";
           const statusLabelMap: Record<string, { zh: string; en: string }> = {
             pending: { zh: "待完成", en: "Pending" },
@@ -1372,7 +1373,7 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
             subject: a.className || "学科",
             classId: a.classId,
             className: a.className,
-            dueAt: a.dueAt,
+            dueAt: effectiveDue,
             status: a.submissionStatus,
             statusLabelZh: labels.zh,
             statusLabelEn: labels.en,
@@ -2711,8 +2712,8 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
       return [...list].sort((a, b) => {
         const overdueDiff = Number(Boolean(b.isOverdue)) - Number(Boolean(a.isOverdue));
         if (overdueDiff !== 0) return overdueDiff;
-        const aTime = a.dueAt ? Date.parse(a.dueAt) : Number.MAX_SAFE_INTEGER;
-        const bTime = b.dueAt ? Date.parse(b.dueAt) : Number.MAX_SAFE_INTEGER;
+        const aTime = (a.effectiveDueAt || a.dueAt) ? Date.parse(a.effectiveDueAt || a.dueAt) : Number.MAX_SAFE_INTEGER;
+        const bTime = (b.effectiveDueAt || b.dueAt) ? Date.parse(b.effectiveDueAt || b.dueAt) : Number.MAX_SAFE_INTEGER;
         return aTime - bTime;
       });
     }
@@ -3081,10 +3082,25 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
                 </Badge>
                 <span className="tabular-nums">满分 {activeAssignment.maxScore} 分</span>
                 <span>·</span>
-                <span className="flex items-center gap-1">
+                <span className="flex items-center gap-1 tabular-nums">
                   <Clock className="size-3.5" />
-                  截止 {formatShortMonthDayTime(activeAssignment.dueAt, "灵活安排")}
+                  截止 {formatShortMonthDayTime(activeAssignment.effectiveDueAt || activeAssignment.dueAt, "灵活安排")}
                 </span>
+                {activeAssignment.isExtended ? (
+                  <Badge
+                    variant="outline"
+                    disableInk
+                    data-testid={`student-assignment-extended-badge-${activeAssignment.id}`}
+                    className="border-ink-you/50 bg-ink-you/10 px-1.5 py-0 text-xs text-ink-you"
+                    title={
+                      activeAssignment.originalDueAt
+                        ? `原全班截止：${formatShortMonthDayTime(activeAssignment.originalDueAt)}${activeAssignment.extensionReason ? ` · 原因：${activeAssignment.extensionReason}` : ""}`
+                        : activeAssignment.extensionReason || "老师已为您延长截止时间"
+                    }
+                  >
+                    老师已延期
+                  </Badge>
+                ) : null}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="font-hand text-2xl font-bold text-ink">
@@ -4261,7 +4277,24 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
                       "请按要求完成本题单并在截止时间前提交。"}
                   </p>
                   <div className="flex flex-wrap items-center gap-3 text-xs text-ink-muted">
-                    <span className="tabular-nums">截止：{formatShortMonthDayTime(asg.dueAt, "灵活安排")}</span>
+                    <span className="flex items-center gap-1.5 tabular-nums">
+                      <span>截止：{formatShortMonthDayTime(asg.effectiveDueAt || asg.dueAt, "灵活安排")}</span>
+                      {asg.isExtended ? (
+                        <Badge
+                          variant="outline"
+                          disableInk
+                          data-testid={`student-assignment-list-extended-badge-${asg.id}`}
+                          className="border-ink-you/50 bg-ink-you/10 px-1.5 py-0 text-xs text-ink-you"
+                          title={
+                            asg.originalDueAt
+                              ? `原截止：${formatShortMonthDayTime(asg.originalDueAt)}${asg.extensionReason ? ` · ${asg.extensionReason}` : ""}`
+                              : asg.extensionReason || "老师已延期"
+                          }
+                        >
+                          已延期
+                        </Badge>
+                      ) : null}
+                    </span>
                     <span className="tabular-nums">满分：{asg.maxScore} 分</span>
                     <span className="tabular-nums">{formatAssignmentQuestionCountLabel(asg)}</span>
                   </div>

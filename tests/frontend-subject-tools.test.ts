@@ -33,7 +33,10 @@ import {
 } from "@/features/subject-tools";
 import { PERIODIC_ELEMENTS } from "@/features/subject-tools/plugins/periodic-table/elements-data";
 import PeriodicTablePlugin from "@/features/subject-tools/plugins/periodic-table/PeriodicTablePlugin";
-import { compileSafeMathExpression } from "@/features/subject-tools/plugins/geometry-function-board/safe-math-eval";
+import {
+  compileGraphExpression,
+  computeNiceStep,
+} from "@/features/subject-tools/plugins/shared/math-expression-core";
 import { GEOMETRY_BOARD_PRESETS } from "@/features/subject-tools/plugins/geometry-function-board/presets";
 import GeometryFunctionBoardPlugin from "@/features/subject-tools/plugins/geometry-function-board/GeometryFunctionBoardPlugin";
 import { solveCircuitState } from "@/features/subject-tools/plugins/circuit-lab/circuit-engine";
@@ -248,29 +251,56 @@ describe("可扩展学科互动教具插件系统（第一阶段）", () => {
     });
 
     it("几何与函数动态画板：安全表达式求值器、K12 预设、状态容错反序列化与 SVG 渲染", () => {
-      const quad = compileSafeMathExpression("a*x^2 + b*x + c");
+      const quad = compileGraphExpression("a*x^2 + b*x + c");
       expect(quad.ok).toBe(true);
       if (quad.ok) {
         expect(quad.evaluate({ x: 2, a: 1, b: -2, c: -1 })).toBe(-1);
         expect(quad.evaluate({ x: 3, a: 1, b: -2, c: -1 })).toBe(2);
       }
 
-      const trig = compileSafeMathExpression("2sin(x) + cos(0)");
+      const trig = compileGraphExpression("2sin(x) + cos(0)");
       expect(trig.ok).toBe(true);
       if (trig.ok) {
         expect(trig.evaluate({ x: Math.PI / 2 })).toBeCloseTo(3, 5);
       }
 
+      // 共享内核统一能力：Unicode 符号规范化（π / √ / ²）、tan 极点防护与拼写纠错
+      const unicodeExpr = compileGraphExpression("√x + sin(π/2) + x²");
+      expect(unicodeExpr.ok).toBe(true);
+      if (unicodeExpr.ok) {
+        expect(unicodeExpr.evaluate({ x: 4 })).toBeCloseTo(2 + 1 + 16, 5);
+      }
+
+      const tanExpr = compileGraphExpression("tan(x)");
+      expect(tanExpr.ok).toBe(true);
+      if (tanExpr.ok) {
+        expect(Number.isNaN(tanExpr.evaluate({ x: Math.PI / 2 }))).toBe(true);
+      }
+
+      const typoExpr = compileGraphExpression("sinn(x)");
+      expect(typoExpr.ok).toBe(false);
+      if (!typoExpr.ok) {
+        expect(typoExpr.error).toContain("sin");
+      }
+
       // 除零返回 NaN 而不抛错
-      const divZero = compileSafeMathExpression("1 / x");
+      const divZero = compileGraphExpression("1 / x");
       expect(divZero.ok).toBe(true);
       if (divZero.ok) {
         expect(Number.isNaN(divZero.evaluate({ x: 0 }))).toBe(true);
       }
 
       // 恶意注入或非法字符被拒绝
-      const malicious = compileSafeMathExpression("alert(1); window.location");
+      const malicious = compileGraphExpression("alert(1); window.location");
       expect(malicious.ok).toBe(false);
+
+      // 坐标轴刻度步长计算（1 / 2 / 5 × 10^k）
+      expect(computeNiceStep(10)).toBe(1);
+      expect(computeNiceStep(20)).toBe(2);
+      expect(computeNiceStep(40)).toBe(5);
+      expect(computeNiceStep(80)).toBe(10);
+      expect(computeNiceStep(0.08)).toBeCloseTo(0.01, 10);
+      expect(computeNiceStep(0)).toBe(1e-6);
 
       expect(GEOMETRY_BOARD_PRESETS.map((p) => p.id)).toEqual([
         "circumcircle",

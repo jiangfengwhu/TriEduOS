@@ -56,6 +56,9 @@ jobs:
       - name: Verify Initial Bundle Guard (No Heavy Lazy Chunks)
         run: npm run check:initial-bundle
 
+      - name: Verify No Dead Frontend Exports
+        run: npm run check:dead-exports
+
   backend-verify:
     name: Go Vet, Race Tests & Contract Checks (PostgreSQL 16)
     runs-on: ubuntu-latest
@@ -85,13 +88,20 @@ jobs:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
 
-      - name: Run Go vet & tests against PostgreSQL 16
+      - name: Run Go vet, go fix gate & tests against PostgreSQL 16
         env:
           TEST_DATABASE_URL: postgres://trieduos:trieduos_ci_password@127.0.0.1:5432/trieduos_test?sslmode=disable
         run: |
           set -euo pipefail
           cd server
           go vet ./...
+          fix_diff="$(go fix -diff ./...)"
+          if [ -n "${fix_diff}" ]; then
+            echo "=== Go 1.26 go fix -diff ./... detected outdated patterns ==="
+            echo "${fix_diff}"
+            echo "::error::go fix -diff ./... is non-empty. Please run 'cd server && go fix ./...' locally and commit the changes."
+            exit 1
+          fi
           set +e
           go test -v -race ./... 2>&1 | tee /tmp/go-test-pg16.log
           test_exit=${PIPESTATUS[0]}

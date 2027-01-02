@@ -13,6 +13,7 @@
     "build": "npm run build:client",
     "check:i18n-budget": "node scripts/check-i18n-budget.mjs",
     "check:initial-bundle": "node scripts/check-initial-bundle-guard.mjs",
+    "check:dead-exports": "node scripts/check-dead-exports.mjs",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.client.json && tsc --noEmit -p tsconfig.test.json",
     "lint": "eslint src tests",

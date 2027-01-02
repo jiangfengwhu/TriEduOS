@@ -26,7 +26,6 @@ import (
 )
 
 const (
-	VoiceTranscriptStatusNone      = "none"
 	VoiceTranscriptStatusPending   = "pending"
 	VoiceTranscriptStatusCompleted = "completed"
 	VoiceTranscriptStatusFailed    = "failed"

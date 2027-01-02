@@ -21,12 +21,16 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Compass,
   Copy,
   Download,
+  FileSpreadsheet,
+  FileText,
   History,
   ImagePlus,
   KeyRound,
   Lightbulb,
+  ListPlus,
   Loader2,
   Lock,
   Mic,
@@ -42,6 +46,7 @@ import {
   ShoppingBag,
   SlidersHorizontal,
   Sparkles,
+  Square,
   Trash2,
   X,
   ZoomIn,
@@ -55,6 +60,7 @@ import type {
   AgentResultCardAction,
   AgentRunDetailResponse,
   AgentRunItem,
+  AgentRunSteeredEvent,
   AgentRunStepItem,
   AgentSessionItem,
   ChatImageAttachmentPayload,
@@ -71,12 +77,16 @@ import { RichMarkdownMath } from "@/components/ui/rich-markdown-math";
 import {
   archiveAgentSessionApi,
   cancelAgentRunApi,
+  clearAgentSessionQueueApi,
   createAgentRunApi,
   createAgentSessionApi,
+  deleteAgentSessionQueueItemApi,
+  enqueueAgentSessionMessageApi,
   fetchAgentRunDetailApi,
   fetchAgentSessionDetailApi,
   getActiveProviderRequestConfig,
   invokeAgentCardToolApi,
+  listAgentSessionQueueApi,
   listAgentSessionsApi,
   loadClientAISettings,
   notifyParentForFamilyPack,
@@ -84,8 +94,10 @@ import {
   recordAIPromptTemplateUse,
   renameAgentSessionApi,
   retryAgentRunApi,
+  steerAgentRunApi,
   streamAgentRunEventsApi,
   submitQuotaExpansionRequest,
+  updateAgentSessionQueueItemApi,
   type AIPromptTemplateItem,
 } from "@/api";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
@@ -168,15 +180,28 @@ import { useSpeechRecognition } from "@/hooks/useSpeechRecognition";
 import {
   appendTranscriptText,
   buildMultimodalRequestFields,
+  buildPromptWithDocumentAttachments,
+  CHAT_ATTACHMENT_ACCEPT_ATTR,
   CHAT_IMAGE_ACCEPT_ATTR,
+  classifyChatAttachmentFile,
+  DEFAULT_MAX_CHAT_DOCUMENT_COUNT,
   DEFAULT_MAX_CHAT_IMAGE_COUNT,
+  DEFAULT_MAX_CHAT_TOTAL_IMAGE_DATA_URL_BYTES,
   extractImageFilesFromDataTransfer,
   formatAttachmentSize,
+  formatDocumentKindLabel,
+  getDefaultDocumentPrompt,
   getDefaultImagePrompt,
   isVisionModelUnsupportedError,
+  mergeChatDocumentAttachments,
+  mergeChatImageAttachments,
+  parsePromptWithDocumentBlocks,
+  prepareChatDocumentAttachment,
   prepareChatImageAttachment,
   requestStopReadAloud,
   toAttachmentPayloads,
+  type ChatDocumentAttachment,
+  type ChatDocumentKind,
   type ChatImageAttachment,
 } from "@/lib/chat-attachments";
 import { AgentExecutionTrace } from "./AgentExecutionTrace";
@@ -278,11 +303,24 @@ export interface GlobalPersonalAssistantProps {
   onActionUpdated?: (action: AgentPendingActionItem) => void;
 }
 
+export interface AssistantDocumentPreviewItem {
+  name: string;
+  kind: ChatDocumentKind;
+  sizeLabel?: string;
+  charCount: number;
+  originalCharCount?: number;
+  truncated?: boolean;
+  pageCount?: number;
+  encoding?: "utf-8" | "gb18030";
+  extractedText: string;
+}
+
 export interface ChatTurn {
   id: string;
   role: "user" | "assistant";
   content: string;
   attachments?: ChatImageAttachmentPayload[];
+  documents?: ChatDocumentAttachment[];
   runId?: string;
   runStatus?: AgentRunItem["status"];
   inputMessage?: string;
@@ -701,6 +739,17 @@ function extractInlineAIErrorState(err: unknown): InlineAIErrorState {
 
 export const ROLE_QUICK_PROMPTS: Record<WorkspaceRole, string[]> = BUILT_IN_ROLE_QUICK_PROMPTS;
 
+export const MAX_ASSISTANT_QUEUE_ITEMS = 5;
+
+export interface AssistantQueuedFollowUp {
+  id: string;
+  backendItemId?: string;
+  message: string;
+  images: ChatImageAttachment[];
+  documents: ChatDocumentAttachment[];
+  createdAt: string;
+}
+
 export interface AssistantComposerHandle {
   setDraft: (nextDraft: string) => void;
   setAttachments?: (nextAttachments: ChatImageAttachment[]) => void;
@@ -724,8 +773,25 @@ export interface AssistantComposerProps {
   onAttachEntity?: (entity: AgentFocusedEntity) => void;
   onRemoveEntity?: (entityKey: string) => void;
   onPreviewImage?: (img: { dataUrl: string; name?: string }) => void;
-  onSubmitPrompt: (rawText: string, attachments?: ChatImageAttachment[]) => void;
+  onPreviewDocument?: (doc: AssistantDocumentPreviewItem) => void;
+  onSubmitPrompt: (
+    rawText: string,
+    attachments?: ChatImageAttachment[],
+    documents?: ChatDocumentAttachment[],
+  ) => void;
   onStop: () => void;
+  onSteerActiveRun?: (rawText: string) => void | Promise<void>;
+  isSteering?: boolean;
+  queuedFollowUps?: readonly AssistantQueuedFollowUp[];
+  onEnqueueFollowUp?: (
+    rawText: string,
+    attachments?: ChatImageAttachment[],
+    documents?: ChatDocumentAttachment[],
+  ) => void | Promise<void>;
+  onEditQueuedFollowUp?: (itemId: string, nextMessage: string) => void | Promise<void>;
+  onRemoveQueuedFollowUp?: (itemId: string) => void | Promise<void>;
+  onClearQueuedFollowUps?: () => void | Promise<void>;
+  onSendQueuedFollowUpNow?: (itemId: string) => void | Promise<void>;
   onOpenInstructionsManager?: () => void;
   socraticMode?: boolean;
   onRequestSocraticHint?: (draftText: string, attachments: ChatImageAttachment[]) => void;
@@ -747,17 +813,36 @@ export const AssistantComposer = memo(function AssistantComposer({
   onAttachEntity,
   onRemoveEntity,
   onPreviewImage,
+  onPreviewDocument,
   onSubmitPrompt,
   onStop,
+  onSteerActiveRun,
+  isSteering = false,
+  queuedFollowUps = [],
+  onEnqueueFollowUp,
+  onEditQueuedFollowUp,
+  onRemoveQueuedFollowUp,
+  onClearQueuedFollowUps,
+  onSendQueuedFollowUpNow,
   onOpenInstructionsManager,
   socraticMode = false,
   onRequestSocraticHint,
   ref,
 }: AssistantComposerProps) {
     const [draft, setDraft] = useState("");
-    const [attachments, setAttachments] = useState<ChatImageAttachment[]>([]);
-    const attachmentsRef = useRef<ChatImageAttachment[]>(attachments);
-    attachmentsRef.current = attachments;
+    const [editingQueueItemId, setEditingQueueItemId] = useState<string | null>(null);
+    const [editingQueueDraft, setEditingQueueDraft] = useState("");
+    const [imageAttachments, setImageAttachments] = useState<ChatImageAttachment[]>([]);
+    const imageAttachmentsRef = useRef<ChatImageAttachment[]>(imageAttachments);
+    imageAttachmentsRef.current = imageAttachments;
+    const [documentAttachments, setDocumentAttachments] = useState<ChatDocumentAttachment[]>([]);
+    const documentAttachmentsRef = useRef<ChatDocumentAttachment[]>(documentAttachments);
+    documentAttachmentsRef.current = documentAttachments;
+    const [isParsingAttachments, setIsParsingAttachments] = useState(false);
+    const attachments = useMemo(
+      () => [...imageAttachments, ...documentAttachments],
+      [documentAttachments, imageAttachments],
+    );
     const [isDraggingImage, setIsDraggingImage] = useState(false);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
     const cameraInputRef = useRef<HTMLInputElement | null>(null);
@@ -774,7 +859,7 @@ export const AssistantComposer = memo(function AssistantComposer({
 
     const speech = useSpeechRecognition({
       locale,
-      disabled: isExamLocked || status === "streaming",
+      disabled: isExamLocked,
       onStart: () => {
         requestStopReadAloud();
       },
@@ -783,48 +868,147 @@ export const AssistantComposer = memo(function AssistantComposer({
       },
     });
 
-    const handleIncomingImageFiles = useCallback(
+    const handleIncomingFiles = useCallback(
       async (files: File[]) => {
         if (isExamLocked) {
           toast.warning(
             locale === "en"
-              ? "Image upload is disabled while a timed exam is in progress."
-              : "限时测验进行中，暂不可上传图片。",
+              ? "Uploading images or documents is disabled while a timed exam is in progress."
+              : "限时测验进行中，暂不可上传图片或文档。",
           );
           return;
         }
         if (!files || files.length === 0) return;
-        if (files.length > DEFAULT_MAX_CHAT_IMAGE_COUNT) {
-          toast.info(
-            locale === "en"
-              ? "Only 1 image can be attached per message. Kept the first image."
-              : "单轮提问最多附带 1 张图片，已为你保留第 1 张。",
-          );
+
+        const incomingImages: File[] = [];
+        const incomingDocs: File[] = [];
+        const unsupportedFiles: File[] = [];
+
+        for (const file of files) {
+          const category = classifyChatAttachmentFile(file);
+          if (category === "image") {
+            incomingImages.push(file);
+          } else if (category === "document") {
+            incomingDocs.push(file);
+          } else {
+            unsupportedFiles.push(file);
+          }
         }
-        const prepared = await prepareChatImageAttachment(files[0], { locale });
-        if (!prepared.ok || !prepared.attachment) {
+
+        if (unsupportedFiles.length > 0) {
+          const names = unsupportedFiles
+            .slice(0, 2)
+            .map((f) => f.name || "未知文件")
+            .join("、");
           toast.error(
-            prepared.errorMessage ||
-              (locale === "en"
-                ? "Unsupported image format or size."
-                : "图片格式或体积不符合要求，请重新选择。"),
-          );
-          return;
-        }
-        setAttachments([prepared.attachment]);
-        if (prepared.compressed) {
-          toast.info(
             locale === "en"
-              ? "High-resolution photo was automatically compressed for faster upload."
-              : "已自动压缩高清照片，方便快速识别。",
+              ? `Unsupported file format (${names}). Supported: PNG, JPEG, WebP, PDF, DOCX, TXT, MD, CSV.`
+              : `不支持的文件格式（${names}），仅支持 PNG/JPEG/WebP 图片及 PDF/DOCX/TXT/MD/CSV 文档。`,
           );
+        }
+
+        if (incomingImages.length === 0 && incomingDocs.length === 0) return;
+
+        setIsParsingAttachments(true);
+        try {
+          if (incomingImages.length > 0) {
+            const preparedImages: ChatImageAttachment[] = [];
+            let compressedCount = 0;
+            for (const imgFile of incomingImages) {
+              const prepared = await prepareChatImageAttachment(imgFile, { locale });
+              if (!prepared.ok || !prepared.attachment) {
+                toast.error(
+                  prepared.errorMessage ||
+                    (locale === "en"
+                      ? "Unsupported image format or size."
+                      : "图片格式或体积不符合要求，请重新选择。"),
+                );
+                continue;
+              }
+              if (prepared.compressed) compressedCount += 1;
+              preparedImages.push(prepared.attachment);
+            }
+
+            if (preparedImages.length > 0) {
+              const merged = mergeChatImageAttachments(
+                imageAttachmentsRef.current,
+                preparedImages,
+                {
+                  maxCount: DEFAULT_MAX_CHAT_IMAGE_COUNT,
+                  maxTotalDataUrlBytes: DEFAULT_MAX_CHAT_TOTAL_IMAGE_DATA_URL_BYTES,
+                  locale,
+                },
+              );
+              imageAttachmentsRef.current = merged.attachments;
+              setImageAttachments(merged.attachments);
+
+              if (merged.warningMessage) {
+                toast.warning(merged.warningMessage);
+              }
+              if (compressedCount > 0 && merged.addedCount > 0) {
+                toast.info(
+                  locale === "en"
+                    ? "High-resolution photo was automatically compressed for faster upload."
+                    : "已自动压缩高清照片，方便快速识别。",
+                );
+              }
+            }
+          }
+
+          if (incomingDocs.length > 0) {
+            const preparedDocs: ChatDocumentAttachment[] = [];
+            let singleTruncatedCount = 0;
+            for (const docFile of incomingDocs) {
+              const prepared = await prepareChatDocumentAttachment(docFile, { locale });
+              if (!prepared.ok || !prepared.attachment) {
+                toast.error(
+                  prepared.errorMessage ||
+                    (locale === "en"
+                      ? `Failed to parse "${docFile.name}".`
+                      : `解析文档「${docFile.name}」失败，请检查文件后重试。`),
+                );
+                continue;
+              }
+              if (prepared.attachment.truncated) singleTruncatedCount += 1;
+              preparedDocs.push(prepared.attachment);
+            }
+
+            if (preparedDocs.length > 0) {
+              const merged = mergeChatDocumentAttachments(
+                documentAttachmentsRef.current,
+                preparedDocs,
+                {
+                  maxCount: DEFAULT_MAX_CHAT_DOCUMENT_COUNT,
+                  locale,
+                },
+              );
+              documentAttachmentsRef.current = merged.documents;
+              setDocumentAttachments(merged.documents);
+
+              if (merged.warningMessage) {
+                toast.warning(merged.warningMessage);
+              } else if (singleTruncatedCount > 0) {
+                toast.info(
+                  locale === "en"
+                    ? "Long document text was trimmed to 12,000 characters to fit context."
+                    : "较长文档已按单文档 12,000 字符上限自动裁剪摘要。",
+                );
+              }
+            }
+          }
+        } finally {
+          setIsParsingAttachments(false);
         }
       },
       [isExamLocked, locale],
     );
 
-    const handleRemoveAttachment = useCallback((id: string) => {
-      setAttachments((prev) => prev.filter((item) => item.id !== id));
+    const handleRemoveImageAttachment = useCallback((id: string) => {
+      setImageAttachments((prev) => prev.filter((item) => item.id !== id));
+    }, []);
+
+    const handleRemoveDocumentAttachment = useCallback((id: string) => {
+      setDocumentAttachments((prev) => prev.filter((item) => item.id !== id));
     }, []);
 
     const abortMentionSearch = useCallback(() => {
@@ -884,10 +1068,14 @@ export const AssistantComposer = memo(function AssistantComposer({
           }
         },
         setAttachments: (nextAttachments: ChatImageAttachment[]) => {
-          setAttachments(nextAttachments);
+          imageAttachmentsRef.current = nextAttachments;
+          setImageAttachments(nextAttachments);
         },
         clearAttachments: () => {
-          setAttachments([]);
+          imageAttachmentsRef.current = [];
+          documentAttachmentsRef.current = [];
+          setImageAttachments([]);
+          setDocumentAttachments([]);
         },
         focus: (moveCaretToEnd = false) => {
           const applyFocus = () => {
@@ -1091,6 +1279,167 @@ export const AssistantComposer = memo(function AssistantComposer({
 
     return (
       <div className="border-t border-line-soft bg-paper px-3.5 py-3">
+        {!socraticMode && queuedFollowUps.length > 0 ? (
+          <div
+            data-testid="assistant-queue-bar"
+            className="mb-2.5 rounded-xl border border-line-soft bg-paper-shade/40 px-3 py-2 dark:bg-card"
+            aria-label={locale === "en" ? "Queued follow-up messages" : "待发追问队列"}
+          >
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-ink">
+                <ListPlus className="size-3.5 text-ink-you" />
+                <span>
+                  {locale === "en"
+                    ? `Follow-up Queue (${queuedFollowUps.length}/${MAX_ASSISTANT_QUEUE_ITEMS})`
+                    : `待发追问队列（${queuedFollowUps.length}/${MAX_ASSISTANT_QUEUE_ITEMS}）`}
+                </span>
+                {status === "streaming" ? (
+                  <span className="text-ink-muted">
+                    {locale === "en" ? "· Auto-runs after current reply" : "· 当前回复结束后自动衔接"}
+                  </span>
+                ) : null}
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-6 px-2 text-xs text-ink-muted hover:text-red"
+                data-testid="assistant-queue-clear-btn"
+                onClick={() => {
+                  setEditingQueueItemId(null);
+                  void onClearQueuedFollowUps?.();
+                }}
+              >
+                <Trash2 className="mr-1 size-3" />
+                {locale === "en" ? "Clear" : "清空队列"}
+              </Button>
+            </div>
+            <div className="max-h-36 space-y-1.5 overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              {queuedFollowUps.map((item, idx) => {
+                const isEditing = editingQueueItemId === item.id;
+                const attachCount = item.images.length + item.documents.length;
+                return (
+                  <div
+                    key={item.id}
+                    data-testid="assistant-queue-item"
+                    className="flex items-center gap-2 rounded-lg border border-line-soft/80 bg-paper px-2.5 py-1.5 text-xs text-ink dark:bg-paper-shade/25"
+                  >
+                    <span className="shrink-0 rounded bg-paper-shade px-1.5 py-0.5 font-mono text-xs font-semibold tabular-nums text-ink-you">
+                      #{idx + 1}
+                    </span>
+                    {isEditing ? (
+                      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={editingQueueDraft}
+                          onChange={(e) => setEditingQueueDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && editingQueueDraft.trim()) {
+                              e.preventDefault();
+                              void onEditQueuedFollowUp?.(item.id, editingQueueDraft.trim());
+                              setEditingQueueItemId(null);
+                            } else if (e.key === "Escape") {
+                              setEditingQueueItemId(null);
+                            }
+                          }}
+                          data-testid="assistant-queue-edit-input"
+                          aria-label={locale === "en" ? "Edit queued prompt" : "编辑排队追问"}
+                          className="h-7 min-w-0 flex-1 rounded-sm border border-line-soft bg-paper px-2 text-xs text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark"
+                        />
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          className="h-7 px-2 text-xs"
+                          data-testid="assistant-queue-save-edit-btn"
+                          disabled={!editingQueueDraft.trim()}
+                          onClick={() => {
+                            if (!editingQueueDraft.trim()) return;
+                            void onEditQueuedFollowUp?.(item.id, editingQueueDraft.trim());
+                            setEditingQueueItemId(null);
+                          }}
+                        >
+                          <Check className="size-3" />
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-7 px-1.5 text-xs text-ink-muted"
+                          onClick={() => setEditingQueueItemId(null)}
+                        >
+                          <X className="size-3" />
+                        </Button>
+                      </div>
+                    ) : (
+                      <>
+                        <p className="min-w-0 flex-1 truncate text-ink" title={item.message}>
+                          {item.message}
+                        </p>
+                        {attachCount > 0 ? (
+                          <span className="shrink-0 rounded bg-paper-shade px-1.5 py-0.5 text-xs text-ink-muted">
+                            {locale === "en" ? `${attachCount} att.` : `${attachCount} 个附件`}
+                          </span>
+                        ) : null}
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          {onSendQueuedFollowUpNow ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="h-6 px-1.5 text-xs text-ink-you hover:bg-paper-shade"
+                              data-testid="assistant-queue-send-now-btn"
+                              disabled={isExamLocked || isSandbox}
+                              title={
+                                status === "streaming"
+                                  ? locale === "en"
+                                    ? "Stop current reply and send now"
+                                    : "停止当前生成并立即发送"
+                                  : locale === "en"
+                                    ? "Send now"
+                                    : "立即发送"
+                              }
+                              onClick={() => void onSendQueuedFollowUpNow(item.id)}
+                            >
+                              <Send className="mr-0.5 size-3" />
+                              <span>{status === "streaming" ? (locale === "en" ? "Interrupt" : "停并发送") : (locale === "en" ? "Send" : "发送")}</span>
+                            </Button>
+                          ) : null}
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="size-6 text-ink-muted hover:text-ink"
+                            data-testid="assistant-queue-edit-btn"
+                            aria-label={locale === "en" ? "Edit queued item" : "编辑排队追问"}
+                            onClick={() => {
+                              setEditingQueueItemId(item.id);
+                              setEditingQueueDraft(item.message);
+                            }}
+                          >
+                            <Pencil className="size-3" />
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="size-6 text-ink-muted hover:text-red"
+                            data-testid="assistant-queue-remove-btn"
+                            aria-label={locale === "en" ? "Remove queued item" : "移除排队追问"}
+                            onClick={() => void onRemoveQueuedFollowUp?.(item.id)}
+                          >
+                            <X className="size-3" />
+                          </Button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+
         {manualEntities.length > 0 ? (
           <div
             data-testid="assistant-manual-entities-bar"
@@ -1137,14 +1486,15 @@ export const AssistantComposer = memo(function AssistantComposer({
         <input
           ref={fileInputRef}
           type="file"
-          accept={CHAT_IMAGE_ACCEPT_ATTR}
+          multiple
+          accept={CHAT_ATTACHMENT_ACCEPT_ATTR}
           className="hidden"
           data-testid="assistant-image-file-input"
           disabled={isExamLocked}
           onChange={(e) => {
             const picked = e.target.files ? Array.from(e.target.files) : [];
             e.target.value = "";
-            void handleIncomingImageFiles(picked);
+            void handleIncomingFiles(picked);
           }}
         />
         <input
@@ -1158,7 +1508,7 @@ export const AssistantComposer = memo(function AssistantComposer({
           onChange={(e) => {
             const picked = e.target.files ? Array.from(e.target.files) : [];
             e.target.value = "";
-            void handleIncomingImageFiles(picked);
+            void handleIncomingFiles(picked);
           }}
         />
 
@@ -1182,15 +1532,15 @@ export const AssistantComposer = memo(function AssistantComposer({
               e.preventDefault();
               toast.warning(
                 locale === "en"
-                  ? "Image drag-and-drop is disabled during a timed exam."
-                  : "限时测验进行中，暂不可拖入图片。",
+                  ? "File drag-and-drop is disabled during a timed exam."
+                  : "限时测验进行中，暂不可拖入图片或文档。",
               );
               return;
             }
             const dropped = extractImageFilesFromDataTransfer(e.dataTransfer);
             if (dropped.length > 0) {
               e.preventDefault();
-              void handleIncomingImageFiles(dropped);
+              void handleIncomingFiles(dropped);
             }
           }}
         >
@@ -1201,9 +1551,22 @@ export const AssistantComposer = memo(function AssistantComposer({
           allowEmpty={attachments.length > 0}
           onStop={onStop}
           onSubmit={(val) => {
+            if (isParsingAttachments) {
+              toast.info(
+                locale === "en"
+                  ? "Extracting document text, please wait a moment..."
+                  : "正在解析文档文本，请稍候片刻再发送...",
+              );
+              return;
+            }
             speech.stop();
-            const currentAtts = attachmentsRef.current;
-            onSubmitPrompt(val, currentAtts.length > 0 ? currentAtts : undefined);
+            const currentImages = imageAttachmentsRef.current;
+            const currentDocs = documentAttachmentsRef.current;
+            onSubmitPrompt(
+              val,
+              currentImages.length > 0 ? currentImages : undefined,
+              currentDocs.length > 0 ? currentDocs : undefined,
+            );
           }}
           triggers={["/", "@"]}
           onTriggerChange={handleTriggerChange}
@@ -1483,10 +1846,10 @@ export const AssistantComposer = memo(function AssistantComposer({
             </div>
           </PromptInputSuggestions>
 
-          {attachments.length > 0
+          {attachments.length > 0 || isParsingAttachments
             ? (() => {
                 const AttachmentsSlot = PromptInputPrimitive.PromptInputAttachments;
-                const attachmentNodes = attachments.map((att) => (
+                const imageNodes = imageAttachments.map((att) => (
                   <div
                     key={att.id}
                     data-testid="assistant-pending-attachment"
@@ -1513,12 +1876,98 @@ export const AssistantComposer = memo(function AssistantComposer({
                       className="size-9 shrink-0 text-ink-muted hover:text-red sm:size-6"
                       data-testid="assistant-remove-attachment-btn"
                       aria-label={locale === "en" ? `Remove ${att.name}` : `移除图片 ${att.name}`}
-                      onClick={() => handleRemoveAttachment(att.id)}
+                      onClick={() => handleRemoveImageAttachment(att.id)}
                     >
                       <X className="size-3.5" />
                     </Button>
                   </div>
                 ));
+                const documentNodes = documentAttachments.map((doc) => {
+                  const DocIcon = doc.kind === "csv" ? FileSpreadsheet : FileText;
+                  const kindLabel = formatDocumentKindLabel(doc.kind);
+                  return (
+                    <div
+                      key={doc.id}
+                      data-testid="assistant-pending-doc-attachment"
+                      className="inline-flex max-w-full items-center gap-2 rounded-sm border border-line-soft bg-paper-shade/50 px-2.5 py-1.5 text-xs text-ink"
+                    >
+                      <button
+                        type="button"
+                        data-testid="assistant-pending-doc-preview-btn"
+                        onClick={() =>
+                          onPreviewDocument?.({
+                            name: doc.name,
+                            kind: doc.kind,
+                            sizeLabel: formatAttachmentSize(doc.sizeBytes),
+                            charCount: doc.charCount,
+                            originalCharCount: doc.originalCharCount,
+                            truncated: doc.truncated,
+                            pageCount: doc.pageCount,
+                            encoding: doc.encoding,
+                            extractedText: doc.extractedText,
+                          })
+                        }
+                        aria-label={
+                          locale === "en"
+                            ? `Preview extracted text of ${doc.name}`
+                            : `查看文档提取摘要：${doc.name}`
+                        }
+                        className="flex min-w-0 items-center gap-2 text-left transition-colors hover:text-ink-you focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
+                      >
+                        <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-sm border border-line-soft bg-paper text-ink-you">
+                          <DocIcon className="size-4" />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="max-w-[150px] truncate font-medium text-ink">
+                              {doc.name}
+                            </span>
+                            <Badge variant="outline" className="h-5 px-1.5 text-xs font-medium">
+                              {kindLabel}
+                            </Badge>
+                          </div>
+                          <p className="text-xs tabular-nums text-ink-muted">
+                            {formatAttachmentSize(doc.sizeBytes)} ·{" "}
+                            {locale === "en"
+                              ? `${doc.charCount.toLocaleString()} chars`
+                              : `${doc.charCount.toLocaleString()} 字`}
+                            {doc.truncated
+                              ? locale === "en"
+                                ? " · trimmed"
+                                : " · 已裁剪"
+                              : ""}
+                          </p>
+                        </div>
+                      </button>
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        className="size-9 shrink-0 text-ink-muted hover:text-red sm:size-6"
+                        data-testid="assistant-remove-doc-attachment-btn"
+                        aria-label={
+                          locale === "en" ? `Remove ${doc.name}` : `移除文档 ${doc.name}`
+                        }
+                        onClick={() => handleRemoveDocumentAttachment(doc.id)}
+                      >
+                        <X className="size-3.5" />
+                      </Button>
+                    </div>
+                  );
+                });
+                const parsingNode = isParsingAttachments ? (
+                  <div
+                    key="parsing-indicator"
+                    data-testid="assistant-parsing-attachments-indicator"
+                    role="status"
+                    aria-live="polite"
+                    className="inline-flex items-center gap-1.5 rounded-sm border border-dashed border-line-soft bg-paper-shade/40 px-2.5 py-1.5 text-xs text-ink-muted"
+                  >
+                    <Loader2 className="size-3.5 animate-spin text-ink-you motion-reduce:animate-none" />
+                    <span>{locale === "en" ? "Parsing files..." : "正在解析附件..."}</span>
+                  </div>
+                ) : null;
+                const attachmentNodes = [...imageNodes, ...documentNodes, parsingNode];
                 return AttachmentsSlot ? (
                   <AttachmentsSlot className="pt-1">{attachmentNodes}</AttachmentsSlot>
                 ) : (
@@ -1566,30 +2015,30 @@ export const AssistantComposer = memo(function AssistantComposer({
                     : "限时测验进行中，交卷后恢复提问..."
                   : attachments.length > 0
                     ? locale === "en"
-                      ? "Add a question or send the image directly..."
+                      ? "Add a question or send attached images/documents directly..."
                       : socraticMode
-                        ? "补充你想问的地方，或直接点击发送让助教看图引导..."
-                        : "补充你想问的内容，或直接发送让助手看图解答..."
+                        ? "补充你想问的地方，或直接点击发送让助教结合图片/文档引导..."
+                        : "补充你想问的内容，或直接发送让助手结合图片/文档解答..."
                     : socraticMode
-                      ? "写下你的解题思路、粘贴/拖入题目截图，或点击下方语音口述..."
+                      ? "写下你的解题思路、粘贴/拖入题目截图或文档，或点击下方语音口述..."
                       : locale === "en"
                         ? "Ask assistant, type / for templates..."
                         : "向助教提问，输入 / 调用模板..."
               }
               aria-label={socraticMode ? "向苏格拉底助教输入想法" : "向全局个人助手提问"}
               onPaste={(e) => {
-                const pastedImages = extractImageFilesFromDataTransfer(e.clipboardData);
-                if (pastedImages.length === 0) return;
+                const pastedFiles = extractImageFilesFromDataTransfer(e.clipboardData);
+                if (pastedFiles.length === 0) return;
                 e.preventDefault();
                 if (isExamLocked) {
                   toast.warning(
                     locale === "en"
-                      ? "Pasting images is disabled during a timed exam."
-                      : "限时测验进行中，暂不可粘贴图片。",
+                      ? "Pasting images or documents is disabled during a timed exam."
+                      : "限时测验进行中，暂不可粘贴图片或文档。",
                   );
                   return;
                 }
-                void handleIncomingImageFiles(pastedImages);
+                void handleIncomingFiles(pastedFiles);
               }}
             />
           </PromptInputBody>
@@ -1599,19 +2048,24 @@ export const AssistantComposer = memo(function AssistantComposer({
                 type="button"
                 variant="ghost"
                 size="sm"
-                disabled={isExamLocked || status === "streaming"}
+                disabled={isExamLocked}
+                title={
+                  locale === "en"
+                    ? "Attach up to 4 images (PNG/JPEG/WebP) or up to 3 documents (PDF/DOCX/TXT/MD/CSV)"
+                    : "上传图片（最多 4 张）或教学文档（PDF/DOCX/TXT/MD/CSV，最多 3 份）"
+                }
                 className="min-h-9 h-9 gap-1 px-2 text-xs text-ink-muted hover:text-ink"
                 data-testid="assistant-upload-image-btn"
                 onClick={() => fileInputRef.current?.click()}
               >
                 <ImagePlus className="size-3.5 text-ink-you" />
-                <span>{locale === "en" ? "Image" : "传图"}</span>
+                <span>{locale === "en" ? "Attach" : "传图/文档"}</span>
               </Button>
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
-                disabled={isExamLocked || status === "streaming"}
+                disabled={isExamLocked}
                 className="min-h-9 h-9 gap-1 px-2 text-xs text-ink-muted hover:text-ink"
                 data-testid="assistant-camera-image-btn"
                 onClick={() => cameraInputRef.current?.click()}
@@ -1623,7 +2077,7 @@ export const AssistantComposer = memo(function AssistantComposer({
                 type="button"
                 variant={speech.isListening || speech.isLoadingModel ? "secondary" : "ghost"}
                 size="sm"
-                disabled={isExamLocked || status === "streaming" || !speech.isSupported}
+                disabled={isExamLocked || !speech.isSupported}
                 title={
                   speech.unsupportedMessage ??
                   (locale === "en" ? "Voice dictation (TinyASR / Browser)" : "点击语音口述提问（本地 TinyASR / 浏览器语音）")
@@ -1687,7 +2141,7 @@ export const AssistantComposer = memo(function AssistantComposer({
                   className="min-h-9 h-9 gap-1 px-2 text-xs"
                   data-testid="assistant-socratic-hint-btn"
                   onClick={() =>
-                    onRequestSocraticHint?.(draftRef.current, attachmentsRef.current)
+                    onRequestSocraticHint?.(draftRef.current, imageAttachmentsRef.current)
                   }
                 >
                   <Lightbulb className="size-3.5 text-marker" />
@@ -1724,7 +2178,91 @@ export const AssistantComposer = memo(function AssistantComposer({
                 </>
               )}
             </PromptInputTools>
-            <PromptInputSubmit disabled={isExamLocked} className="shrink-0" />
+            {status === "streaming" && !socraticMode ? (
+              <div
+                className="flex shrink-0 flex-wrap items-center justify-end gap-1.5"
+                data-testid="assistant-streaming-actions"
+              >
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  className="min-h-9 h-9 gap-1 px-2.5 text-xs"
+                  data-testid="assistant-steer-btn"
+                  disabled={
+                    isExamLocked ||
+                    isSandbox ||
+                    isSteering ||
+                    !draft.trim()
+                  }
+                  title={
+                    locale === "en"
+                      ? "Inject steering constraint at next reasoning step without stopping"
+                      : "在不中断当前任务的前提下，于下一个推理步骤注入补充纠偏"
+                  }
+                  onClick={() => {
+                    const trimmed = draftRef.current.trim();
+                    if (!trimmed) return;
+                    speech.stop();
+                    void onSteerActiveRun?.(trimmed);
+                  }}
+                >
+                  {isSteering ? (
+                    <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" />
+                  ) : (
+                    <Compass className="size-3.5 text-ink-you" />
+                  )}
+                  <span>{locale === "en" ? "Steer" : "补充纠偏"}</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-9 h-9 gap-1 px-2.5 text-xs"
+                  data-testid="assistant-enqueue-btn"
+                  disabled={
+                    isExamLocked ||
+                    isSandbox ||
+                    isParsingAttachments ||
+                    queuedFollowUps.length >= MAX_ASSISTANT_QUEUE_ITEMS ||
+                    (!draft.trim() && attachments.length === 0)
+                  }
+                  title={
+                    locale === "en"
+                      ? "Queue follow-up to run automatically after current reply finishes"
+                      : "加入会话追问队列，待当前回复结束后自动衔接执行"
+                  }
+                  onClick={() => {
+                    if (isParsingAttachments) return;
+                    speech.stop();
+                    const currentImages = imageAttachmentsRef.current;
+                    const currentDocs = documentAttachmentsRef.current;
+                    void onEnqueueFollowUp?.(
+                      draftRef.current,
+                      currentImages.length > 0 ? currentImages : undefined,
+                      currentDocs.length > 0 ? currentDocs : undefined,
+                    );
+                  }}
+                >
+                  <ListPlus className="size-3.5 text-ink-you" />
+                  <span>{locale === "en" ? "Queue" : "加入队列"}</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-9 h-9 gap-1 border-red/35 px-2.5 text-xs text-red hover:bg-red/10 hover:text-red"
+                  data-testid="assistant-stop-streaming-btn"
+                  aria-label={locale === "en" ? "Stop generating" : "停止生成"}
+                  onClick={onStop}
+                >
+                  <Square className="size-3 fill-current" />
+                  <span>{locale === "en" ? "Stop" : "停止生成"}</span>
+                </Button>
+              </div>
+            ) : (
+              <PromptInputSubmit disabled={isExamLocked} className="shrink-0" />
+            )}
           </PromptInputFooter>
         </PromptInput>
         <p
@@ -1771,6 +2309,7 @@ export interface AssistantTurnItemProps {
   ) => void;
   onSaveAsTemplate?: (content: string) => void;
   onPreviewImage?: (img: { dataUrl: string; name?: string }) => void;
+  onPreviewDocument?: (doc: AssistantDocumentPreviewItem) => void;
   onFollowUp?: (prompt: string) => void;
   onCardAction?: (
     card: AgentResultCard,
@@ -1802,9 +2341,43 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
   onRegenerate,
   onSaveAsTemplate,
   onPreviewImage,
+  onPreviewDocument,
   onFollowUp,
   onCardAction,
 }: AssistantTurnItemProps) {
+  const parsedUserPrompt = useMemo(
+    () =>
+      turn.role === "user"
+        ? parsePromptWithDocumentBlocks(turn.content)
+        : { displayContent: turn.content, documents: [] },
+    [turn.content, turn.role],
+  );
+  const turnDocuments = useMemo<AssistantDocumentPreviewItem[]>(() => {
+    if (turn.role !== "user") return [];
+    if (turn.documents && turn.documents.length > 0) {
+      return turn.documents.map((doc) => ({
+        name: doc.name,
+        kind: doc.kind,
+        sizeLabel: formatAttachmentSize(doc.sizeBytes),
+        charCount: doc.charCount,
+        originalCharCount: doc.originalCharCount,
+        truncated: doc.truncated,
+        pageCount: doc.pageCount,
+        encoding: doc.encoding,
+        extractedText: doc.extractedText,
+      }));
+    }
+    return parsedUserPrompt.documents.map((doc) => ({
+      name: doc.name,
+      kind: doc.kind,
+      sizeLabel: doc.sizeLabel,
+      charCount: doc.charCount,
+      truncated: doc.truncated,
+      extractedText: doc.extractedText,
+    }));
+  }, [parsedUserPrompt.documents, turn.documents, turn.role]);
+  const renderedUserContent =
+    turn.role === "user" ? parsedUserPrompt.displayContent : turn.content;
   const hasReplyContent = Boolean(turn.content.trim());
   const isRetryableTurn =
     turn.role === "assistant" &&
@@ -1919,11 +2492,59 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
                 ))}
               </div>
             ) : null}
+            {turn.role === "user" && turnDocuments.length > 0 ? (
+              <div
+                className="mb-2 flex flex-wrap gap-2"
+                data-testid={`assistant-turn-documents-${turn.id}`}
+              >
+                {turnDocuments.map((doc, docIdx) => {
+                  const DocIcon = doc.kind === "csv" ? FileSpreadsheet : FileText;
+                  const kindLabel = formatDocumentKindLabel(doc.kind);
+                  return (
+                    <button
+                      key={`${turn.id}-doc-${docIdx}`}
+                      type="button"
+                      data-testid="assistant-message-doc-card"
+                      aria-label={
+                        locale === "en"
+                          ? `View extracted text of ${doc.name}`
+                          : `查看文档摘要：${doc.name}`
+                      }
+                      onClick={() => onPreviewDocument?.(doc)}
+                      className="inline-flex max-w-full items-center gap-2 rounded-sm border border-line-soft bg-paper px-2.5 py-1.5 text-left text-xs text-ink transition-[border-color,transform] hover:border-ink-you active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
+                    >
+                      <DocIcon className="size-4 shrink-0 text-ink-you" />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="max-w-[160px] truncate font-medium text-ink">
+                            {doc.name}
+                          </span>
+                          <Badge variant="outline" className="h-5 px-1.5 text-xs font-medium">
+                            {kindLabel}
+                          </Badge>
+                        </div>
+                        <p className="text-xs tabular-nums text-ink-muted">
+                          {doc.sizeLabel ? `${doc.sizeLabel} · ` : ""}
+                          {locale === "en"
+                            ? `${doc.charCount.toLocaleString()} chars`
+                            : `${doc.charCount.toLocaleString()} 字`}
+                          {doc.truncated
+                            ? locale === "en"
+                              ? " · trimmed"
+                              : " · 已裁剪"
+                            : ""}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
             {turn.role === "assistant" && turn.content.trim().length > 0 ? (
               <RichMarkdownMath content={turn.content} isStreaming={isStreaming} />
             ) : (
               <div className="whitespace-pre-wrap">
-                {turn.content || "正在结合当前活页上下文思考..."}
+                {renderedUserContent || "正在结合当前活页上下文思考..."}
               </div>
             )}
             {turn.role === "assistant" && turnSources.length > 0 ? (
@@ -2327,7 +2948,17 @@ export function GlobalPersonalAssistant({
     }
   }, [previewImage]);
   const activePreviewImage = previewImage ?? lastPreviewImage;
+  const [previewDocument, setPreviewDocument] = useState<AssistantDocumentPreviewItem | null>(null);
+  const [lastPreviewDocument, setLastPreviewDocument] =
+    useState<AssistantDocumentPreviewItem | null>(null);
+  useEffect(() => {
+    if (previewDocument) {
+      setLastPreviewDocument(previewDocument);
+    }
+  }, [previewDocument]);
+  const activePreviewDocument = previewDocument ?? lastPreviewDocument;
   const lastAttachmentsRef = useRef<ChatImageAttachment[]>([]);
+  const lastDocumentsRef = useRef<ChatDocumentAttachment[]>([]);
   const manualEntitiesRef = useRef<AgentFocusedEntity[]>(manualEntities);
   manualEntitiesRef.current = manualEntities;
 
@@ -2433,6 +3064,20 @@ export function GlobalPersonalAssistant({
   const activeLastSeqRef = useRef<number>(0);
   const activeAssistantIdRef = useRef<string | null>(null);
   const activeSessionIdRef = useRef<string | undefined>(sessionId);
+  const statusRef = useRef(status);
+  statusRef.current = status;
+  const [queuedFollowUps, setQueuedFollowUps] = useState<AssistantQueuedFollowUp[]>([]);
+  const queuedFollowUpsRef = useRef<AssistantQueuedFollowUp[]>(queuedFollowUps);
+  queuedFollowUpsRef.current = queuedFollowUps;
+  const [isSteering, setIsSteering] = useState(false);
+  const handleSendRef = useRef<
+    (
+      rawText: string,
+      attachedImages?: ChatImageAttachment[],
+      attachedDocuments?: ChatDocumentAttachment[],
+      options?: { forceInterrupt?: boolean; attachRun?: AgentRunItem },
+    ) => Promise<void>
+  >(async () => {});
   const sessionGenerationRef = useRef<number>(0);
   const sessionLoadSeqRef = useRef<number>(0);
   const sessionLoadAbortRef = useRef<AbortController | null>(null);
@@ -2519,6 +3164,9 @@ export function GlobalPersonalAssistant({
     setPendingActions([]);
     setErrorState(null);
     setManualEntities([]);
+    setQueuedFollowUps([]);
+    queuedFollowUpsRef.current = [];
+    setIsSteering(false);
     lastAttachmentsRef.current = [];
     composerRef.current?.clearAttachments?.();
     composerRef.current?.resetMentionState?.();
@@ -2727,13 +3375,326 @@ export function GlobalPersonalAssistant({
     studentName,
   ]);
 
-  const handleSend = useCallback(
-    async (rawText: string, attachedImages?: ChatImageAttachment[]) => {
-      const activeAttachments = attachedImages ?? [];
-      const rawTrimmed = rawText.trim();
-      if (!rawTrimmed && activeAttachments.length === 0) return;
+  const upsertSteeredTraceStep = useCallback(
+    (assistantId: string, runId: string, runSteered: AgentRunSteeredEvent) => {
+      const steerStep: AgentRunStepItem = {
+        id: `steer_${runSteered.steerId}`,
+        runId: runSteered.runId || runId,
+        seq: 0,
+        stepType: "status_change",
+        title:
+          locale === "en"
+            ? "Mid-run steering injected"
+            : "已注入中途纠偏",
+        payload: {
+          kind: "run.steered",
+          steerId: runSteered.steerId,
+          message: runSteered.message,
+          step: runSteered.step,
+          injectedAt: runSteered.injectedAt,
+        },
+        createdAt: runSteered.injectedAt || new Date().toISOString(),
+      };
+      const mergeStep = (list: AgentRunStepItem[]): AgentRunStepItem[] => {
+        if (
+          list.some(
+            (s) =>
+              s.id === steerStep.id ||
+              (s.payload?.kind === "run.steered" &&
+                s.payload?.steerId === runSteered.steerId),
+          )
+        ) {
+          return list;
+        }
+        return [...list, steerStep];
+      };
+      setTraceSteps((prev) => mergeStep(prev));
+      setTurns((prev) =>
+        prev.map((item) =>
+          item.id === assistantId
+            ? { ...item, executionSteps: mergeStep(item.executionSteps ?? []) }
+            : item,
+        ),
+      );
+    },
+    [locale],
+  );
 
-      const prompt = rawTrimmed || getDefaultImagePrompt("agent", locale);
+  const handleEnqueueFollowUp = useCallback(
+    async (
+      rawText: string,
+      attachedImages?: ChatImageAttachment[],
+      attachedDocuments?: ChatDocumentAttachment[],
+    ) => {
+      const activeAttachments = attachedImages ?? [];
+      const activeDocuments = attachedDocuments ?? [];
+      const rawTrimmed = rawText.trim();
+      if (!rawTrimmed && activeAttachments.length === 0 && activeDocuments.length === 0) return;
+
+      if (isExamLocked) {
+        toast.warning(
+          locale === "en"
+            ? "AI Assistant is locked during a timed exam."
+            : EXAM_LOCK_ERROR_MESSAGES["zh-CN"],
+        );
+        return;
+      }
+      if (isSandbox) {
+        toast.info(
+          locale === "en"
+            ? "Follow-up queue is unavailable in read-only sandbox mode."
+            : "只读体验模式下暂不支持追问排队。",
+        );
+        return;
+      }
+      if (queuedFollowUpsRef.current.length >= MAX_ASSISTANT_QUEUE_ITEMS) {
+        toast.warning(
+          locale === "en"
+            ? `Queue limit reached (${MAX_ASSISTANT_QUEUE_ITEMS} items).`
+            : `当前会话待发追问队列已达上限（最多 ${MAX_ASSISTANT_QUEUE_ITEMS} 条）。`,
+        );
+        return;
+      }
+
+      const prompt =
+        rawTrimmed ||
+        (activeAttachments.length > 0
+          ? getDefaultImagePrompt("agent", locale)
+          : getDefaultDocumentPrompt("agent", locale));
+      const requestMessage = buildPromptWithDocumentAttachments(prompt, activeDocuments);
+      const localId = `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const queuedItem: AssistantQueuedFollowUp = {
+        id: localId,
+        message: prompt,
+        images: activeAttachments,
+        documents: activeDocuments,
+        createdAt: new Date().toISOString(),
+      };
+
+      setQueuedFollowUps((prev) => {
+        if (prev.length >= MAX_ASSISTANT_QUEUE_ITEMS) return prev;
+        return [...prev, queuedItem];
+      });
+      composerRef.current?.setDraft("");
+      composerRef.current?.clearAttachments?.();
+
+      const currentSessionId = activeSessionIdRef.current;
+      if (usePersistentAgent && currentSessionId) {
+        try {
+          const multimodalFields = buildMultimodalRequestFields(activeAttachments);
+          const agentContext = buildAgentContextPayload();
+          const savedAISettings = loadClientAISettings(userId);
+          const providerConfig = getActiveProviderRequestConfig(savedAISettings);
+          const byokKey = providerConfig.apiKey?.trim() || "";
+          const byokPayload = byokKey
+            ? {
+                provider: providerConfig.provider,
+                model: providerConfig.model,
+                apiKey: byokKey,
+                baseUrl: providerConfig.baseUrl,
+              }
+            : {};
+          const res = await enqueueAgentSessionMessageApi(currentSessionId, {
+            studentId,
+            message: requestMessage,
+            locale,
+            allowFallback: true,
+            agentContext,
+            ...byokPayload,
+            ...multimodalFields,
+          });
+          setQueuedFollowUps((prev) =>
+            prev.map((item) =>
+              item.id === localId ? { ...item, backendItemId: res.item.id } : item,
+            ),
+          );
+        } catch (err) {
+          const extracted = extractInlineAIErrorState(err);
+          const kind = classifyInlineAIError(extracted);
+          if (kind === "exam-locked" || extracted.code === "SESSION_QUEUE_FULL") {
+            setQueuedFollowUps((prev) => prev.filter((item) => item.id !== localId));
+            toast.warning(extracted.message || "加入追问队列失败，请稍后重试。");
+          }
+        }
+      }
+    },
+    [
+      buildAgentContextPayload,
+      isExamLocked,
+      isSandbox,
+      locale,
+      studentId,
+      usePersistentAgent,
+      userId,
+    ],
+  );
+
+  const handleEditQueuedFollowUp = useCallback(
+    async (itemId: string, nextMessage: string) => {
+      const trimmed = nextMessage.trim();
+      if (!trimmed) return;
+      const target = queuedFollowUpsRef.current.find((item) => item.id === itemId);
+      setQueuedFollowUps((prev) =>
+        prev.map((item) => (item.id === itemId ? { ...item, message: trimmed } : item)),
+      );
+      const currentSessionId = activeSessionIdRef.current;
+      if (usePersistentAgent && currentSessionId && target?.backendItemId) {
+        const requestMessage = buildPromptWithDocumentAttachments(trimmed, target.documents);
+        await updateAgentSessionQueueItemApi(currentSessionId, target.backendItemId, {
+          message: requestMessage,
+        }).catch(() => {});
+      }
+    },
+    [usePersistentAgent],
+  );
+
+  const handleRemoveQueuedFollowUp = useCallback(
+    async (itemId: string) => {
+      const target = queuedFollowUpsRef.current.find((item) => item.id === itemId);
+      setQueuedFollowUps((prev) => prev.filter((item) => item.id !== itemId));
+      const currentSessionId = activeSessionIdRef.current;
+      if (usePersistentAgent && currentSessionId && target?.backendItemId) {
+        await deleteAgentSessionQueueItemApi(currentSessionId, target.backendItemId).catch(() => {});
+      }
+    },
+    [usePersistentAgent],
+  );
+
+  const handleClearQueuedFollowUps = useCallback(async () => {
+    setQueuedFollowUps([]);
+    const currentSessionId = activeSessionIdRef.current;
+    if (usePersistentAgent && currentSessionId) {
+      await clearAgentSessionQueueApi(currentSessionId).catch(() => {});
+    }
+  }, [usePersistentAgent]);
+
+  const handleSendQueuedFollowUpNow = useCallback(
+    async (itemId: string) => {
+      const target = queuedFollowUpsRef.current.find((item) => item.id === itemId);
+      if (!target) return;
+      setQueuedFollowUps((prev) => prev.filter((item) => item.id !== itemId));
+      const currentSessionId = activeSessionIdRef.current;
+      if (usePersistentAgent && currentSessionId && target.backendItemId) {
+        await deleteAgentSessionQueueItemApi(currentSessionId, target.backendItemId).catch(() => {});
+      }
+      await handleSendRef.current(target.message, target.images, target.documents, {
+        forceInterrupt: statusRef.current === "streaming",
+      });
+    },
+    [usePersistentAgent],
+  );
+
+  const handleSteerActiveRun = useCallback(
+    async (rawText: string) => {
+      const trimmed = rawText.trim();
+      if (!trimmed) return;
+      if (isExamLocked) {
+        toast.warning(
+          locale === "en"
+            ? "AI Assistant is locked during a timed exam."
+            : EXAM_LOCK_ERROR_MESSAGES["zh-CN"],
+        );
+        return;
+      }
+      if (isSandbox) {
+        toast.info(
+          locale === "en"
+            ? "Mid-run steering is unavailable in read-only sandbox mode."
+            : "只读体验模式下暂不支持运行中纠偏。",
+        );
+        return;
+      }
+      const runId = activeRunIdRef.current;
+      if (!usePersistentAgent || !runId) {
+        await handleEnqueueFollowUp(trimmed);
+        return;
+      }
+      setIsSteering(true);
+      try {
+        const res = await steerAgentRunApi(runId, { message: trimmed });
+        if (res.status === "terminal") {
+          composerRef.current?.setDraft("");
+          toast.info(
+            locale === "en"
+              ? "Previous run already finished; starting a new follow-up."
+              : "当前任务已结束，已自动转为新一轮追问。",
+          );
+          await handleSendRef.current(trimmed, undefined, undefined, { forceInterrupt: false });
+          return;
+        }
+        composerRef.current?.setDraft("");
+        toast.success(
+          locale === "en"
+            ? "Steering constraint queued for next reasoning step."
+            : "已发送中途纠偏，将在下一个推理步骤自动生效。",
+        );
+      } catch (err) {
+        const extracted = extractInlineAIErrorState(err);
+        toast.warning(
+          extracted.message ||
+            (locale === "en" ? "Failed to steer active run." : "中途纠偏发送失败，请稍后重试。"),
+        );
+      } finally {
+        setIsSteering(false);
+      }
+    },
+    [handleEnqueueFollowUp, isExamLocked, isSandbox, locale, usePersistentAgent],
+  );
+
+  const drainNextQueuedFollowUp = useCallback(
+    async (expectedSessionGeneration: number) => {
+      if (sessionGenerationRef.current !== expectedSessionGeneration) return;
+      const head = queuedFollowUpsRef.current[0];
+      if (!head) return;
+      setQueuedFollowUps((prev) => prev.filter((item) => item.id !== head.id));
+
+      const currentSessionId = activeSessionIdRef.current;
+      if (usePersistentAgent && currentSessionId && head.backendItemId) {
+        try {
+          const queueState = await listAgentSessionQueueApi(currentSessionId);
+          if (sessionGenerationRef.current !== expectedSessionGeneration) return;
+          if (
+            queueState.dispatchedRun &&
+            queueState.dispatchedRun.itemId === head.backendItemId &&
+            queueState.dispatchedRun.run?.id
+          ) {
+            await handleSendRef.current(head.message, head.images, head.documents, {
+              forceInterrupt: false,
+              attachRun: queueState.dispatchedRun.run,
+            });
+            return;
+          }
+          await deleteAgentSessionQueueItemApi(currentSessionId, head.backendItemId).catch(() => {});
+        } catch {
+          // 队列查询失败时平滑回退为前端直接发起下一条追问
+        }
+      }
+      if (sessionGenerationRef.current !== expectedSessionGeneration) return;
+      await handleSendRef.current(head.message, head.images, head.documents, {
+        forceInterrupt: false,
+      });
+    },
+    [usePersistentAgent],
+  );
+
+  const handleSend = useCallback(
+    async (
+      rawText: string,
+      attachedImages?: ChatImageAttachment[],
+      attachedDocuments?: ChatDocumentAttachment[],
+      options?: { forceInterrupt?: boolean; attachRun?: AgentRunItem },
+    ) => {
+      const activeAttachments = attachedImages ?? [];
+      const activeDocuments = attachedDocuments ?? [];
+      const rawTrimmed = rawText.trim();
+      if (!rawTrimmed && activeAttachments.length === 0 && activeDocuments.length === 0) return;
+
+      const prompt =
+        rawTrimmed ||
+        (activeAttachments.length > 0
+          ? getDefaultImagePrompt("agent", locale)
+          : getDefaultDocumentPrompt("agent", locale));
+      const requestMessage = buildPromptWithDocumentAttachments(prompt, activeDocuments);
 
       if (isExamLocked) {
         setErrorState({
@@ -2755,12 +3716,21 @@ export function GlobalPersonalAssistant({
         return;
       }
 
+      const forceInterrupt = options?.forceInterrupt === true;
+      if (statusRef.current === "streaming" && !forceInterrupt && !options?.attachRun) {
+        await handleEnqueueFollowUp(rawText, attachedImages, attachedDocuments);
+        return;
+      }
+
       requestStopReadAloud();
-      deltaBatcherRef.current?.cancel();
-      abortRef.current?.abort();
-      cancelActiveBackendRun();
+      if (forceInterrupt) {
+        deltaBatcherRef.current?.cancel();
+        abortRef.current?.abort();
+        cancelActiveBackendRun();
+      }
       const controller = new AbortController();
       abortRef.current = controller;
+      const sendSessionGeneration = sessionGenerationRef.current;
 
       const multimodalFields = buildMultimodalRequestFields(activeAttachments);
       const optimisticAttachments =
@@ -2772,6 +3742,7 @@ export function GlobalPersonalAssistant({
         role: "user",
         content: prompt,
         attachments: optimisticAttachments,
+        documents: activeDocuments.length > 0 ? activeDocuments : undefined,
         createdAt: nowIso,
       };
       const assistantId = `a-${Date.now() + 1}`;
@@ -2782,11 +3753,12 @@ export function GlobalPersonalAssistant({
 
       const historyForApi = [
         ...turnsRef.current.slice(-6).map((t) => ({ role: t.role, content: t.content })),
-        { role: "user" as const, content: prompt },
+        { role: "user" as const, content: requestMessage },
       ];
 
       setLastPrompt(prompt);
       lastAttachmentsRef.current = activeAttachments;
+      lastDocumentsRef.current = activeDocuments;
       setRetryableRunId(null);
       setTraceSteps([]);
       setResultCards([]);
@@ -2918,38 +3890,59 @@ export function GlobalPersonalAssistant({
         if (usePersistentAgent) {
           let hasPartialOutput = false;
           let terminalErrorStatus = false;
+          let finishedNormally = false;
           try {
-            const created = await createAgentRunApi({
-              sessionId,
-              studentId,
-              message: prompt,
-              locale,
-              allowFallback: true,
-              agentContext,
-              ...byokPayload,
-              ...multimodalFields,
-            });
-            updateActiveSessionId(created.session.id);
-            if (created.session.title) {
-              setSessionTitle(created.session.title);
+            const attachedRun = options?.attachRun;
+            let resolvedCreated: {
+              session: { id: string; title: string };
+              run: { id: string; lastSeq?: number };
+              lastSeq?: number;
+            };
+            if (attachedRun) {
+              resolvedCreated = {
+                session: {
+                  id: attachedRun.sessionId || activeSessionIdRef.current || sessionId || "",
+                  title: attachedRun.sessionTitle || sessionTitle || "",
+                },
+                run: attachedRun,
+                lastSeq: 0,
+              };
+            } else {
+              const created = await createAgentRunApi({
+                agentContext,
+                ...byokPayload,
+                sessionId: activeSessionIdRef.current ?? sessionId,
+                studentId,
+                message: requestMessage,
+                locale,
+                allowFallback: true,
+                ...multimodalFields,
+              });
+              resolvedCreated = created;
             }
-            activeRunIdRef.current = created.run.id;
-            activeLastSeqRef.current = created.lastSeq ?? created.run.lastSeq ?? 0;
+            if (resolvedCreated.session.id) {
+              updateActiveSessionId(resolvedCreated.session.id);
+            }
+            if (resolvedCreated.session.title) {
+              setSessionTitle(resolvedCreated.session.title);
+            }
+            activeRunIdRef.current = resolvedCreated.run.id;
+            activeLastSeqRef.current = resolvedCreated.lastSeq ?? resolvedCreated.run.lastSeq ?? 0;
             setTurns((prev) =>
               prev.map((item) =>
                 item.id === assistantId
-                  ? { ...item, runId: created.run.id, inputMessage: prompt }
+                  ? { ...item, runId: resolvedCreated.run.id, inputMessage: prompt }
                   : item,
               ),
             );
             reportLocalRunState({
               runningCount: 1,
-              activeRunId: created.run.id,
-              activeSessionId: created.session.id,
+              activeRunId: resolvedCreated.run.id,
+              activeSessionId: resolvedCreated.session.id || activeSessionIdRef.current,
             });
 
             const batcher = getDeltaBatcher();
-            await streamAgentRunEventsApi(created.run.id, activeLastSeqRef.current, {
+            await streamAgentRunEventsApi(resolvedCreated.run.id, activeLastSeqRef.current, {
               signal: controller.signal,
               onSnapshot: ({ run, pendingActions: snapPending, lastSeq }) => {
                 batcher.flush(assistantId);
@@ -2995,20 +3988,40 @@ export function GlobalPersonalAssistant({
                   ),
                 );
               },
+              onRunSteered: ({ runSteered }) => {
+                hasPartialOutput = true;
+                upsertSteeredTraceStep(assistantId, resolvedCreated.run.id, runSteered);
+              },
               onStep: (step) => {
                 hasPartialOutput = true;
                 if (typeof step.seq === "number") {
                   activeLastSeqRef.current = Math.max(activeLastSeqRef.current, step.seq);
                 }
-                setTraceSteps((prev) =>
-                  prev.some((s) => s.id === step.id) ? prev : [...prev, step],
-                );
+                const mergePersistedStep = (prev: AgentRunStepItem[]): AgentRunStepItem[] => {
+                  if (prev.some((s) => s.id === step.id)) return prev;
+                  const stepSteerId =
+                    step.payload?.kind === "run.steered" && typeof step.payload?.steerId === "string"
+                      ? step.payload.steerId
+                      : null;
+                  if (stepSteerId) {
+                    const idx = prev.findIndex(
+                      (s) =>
+                        s.id === `steer_${stepSteerId}` ||
+                        (s.payload?.kind === "run.steered" && s.payload?.steerId === stepSteerId),
+                    );
+                    if (idx >= 0) {
+                      const next = [...prev];
+                      next[idx] = step;
+                      return next;
+                    }
+                  }
+                  return [...prev, step];
+                };
+                setTraceSteps((prev) => mergePersistedStep(prev));
                 setTurns((prev) =>
                   prev.map((item) => {
                     if (item.id !== assistantId) return item;
-                    const existing = item.executionSteps ?? [];
-                    if (existing.some((s) => s.id === step.id)) return item;
-                    return { ...item, executionSteps: [...existing, step] };
+                    return { ...item, executionSteps: mergePersistedStep(item.executionSteps ?? []) };
                   }),
                 );
                 const stepCitations = extractCitationsFromSteps([step]);
@@ -3047,15 +4060,18 @@ export function GlobalPersonalAssistant({
                   ),
                 );
                 if (doneStatus === "failed" || doneStatus === "timed_out") {
-                  setRetryableRunId(doneRunId || created.run.id);
+                  setRetryableRunId(doneRunId || resolvedCreated.run.id);
                   terminalErrorStatus = true;
                   setStatus("error");
                 } else if (doneStatus === "cancelled") {
-                  setRetryableRunId(doneRunId || created.run.id);
+                  setRetryableRunId(doneRunId || resolvedCreated.run.id);
                   if (!terminalErrorStatus) {
                     setStatus("ready");
                   }
                 } else if (!terminalErrorStatus) {
+                  if (doneStatus === "completed") {
+                    finishedNormally = true;
+                  }
                   setRetryableRunId(null);
                   setStatus("ready");
                 }
@@ -3065,6 +4081,10 @@ export function GlobalPersonalAssistant({
             activeRunIdRef.current = null;
             if (!terminalErrorStatus) {
               setStatus("ready");
+              statusRef.current = "ready";
+            }
+            if (finishedNormally && queuedFollowUpsRef.current.length > 0) {
+              void drainNextQueuedFollowUp(sendSessionGeneration);
             }
             return;
           } catch (agentErr) {
@@ -3135,6 +4155,10 @@ export function GlobalPersonalAssistant({
               );
             }
             setStatus("ready");
+            statusRef.current = "ready";
+            if (queuedFollowUpsRef.current.length > 0) {
+              void drainNextQueuedFollowUp(sendSessionGeneration);
+            }
           },
         });
         fallbackBatcher.flush(assistantId);
@@ -3156,19 +4180,24 @@ export function GlobalPersonalAssistant({
     [
       buildAgentContextPayload,
       cancelActiveBackendRun,
+      drainNextQueuedFollowUp,
       getDeltaBatcher,
+      handleEnqueueFollowUp,
       isExamLocked,
       isSandbox,
       locale,
       reportLocalRunState,
       role,
       sessionId,
+      sessionTitle,
       studentId,
       updateActiveSessionId,
+      upsertSteeredTraceStep,
       usePersistentAgent,
       userId,
     ],
   );
+  handleSendRef.current = handleSend;
 
   // 响应来自 ⌘K 命令中心或外部事件注入的提示词
   useEffect(() => {
@@ -3783,7 +4812,7 @@ export function GlobalPersonalAssistant({
           keyCode: legacyKeyCode,
           isComposing: event.isComposing,
           defaultPrevented: event.defaultPrevented,
-          previewImageOpen: previewImage !== null,
+          previewImageOpen: previewImage !== null || previewDocument !== null,
           hasOpenPopup,
           targetInsideAside,
           targetIsBody,
@@ -3796,7 +4825,7 @@ export function GlobalPersonalAssistant({
 
     window.addEventListener("keydown", handleDesktopEscape);
     return () => window.removeEventListener("keydown", handleDesktopEscape);
-  }, [isMobileViewport, onClose, open, previewImage]);
+  }, [isMobileViewport, onClose, open, previewDocument, previewImage]);
 
   // 桌面宽屏专注工作区焦点陷阱与关闭时焦点归还（Tab / Shift+Tab 限制在工作区容器内）
   useEffect(() => {
@@ -3814,7 +4843,7 @@ export function GlobalPersonalAssistant({
 
       const handleWorkspaceFocusTrap = (event: KeyboardEvent) => {
         if (event.key !== "Tab" || event.defaultPrevented) return;
-        if (previewImage !== null) return;
+        if (previewImage !== null || previewDocument !== null) return;
         const container = desktopAsideRef.current;
         const hasOpenPopup = hasOpenAssistantNestedPopup(document, container);
         if (hasOpenPopup) return;
@@ -3846,7 +4875,7 @@ export function GlobalPersonalAssistant({
       restoreTarget?.focus?.();
       workspaceTriggerFocusRef.current = null;
     }
-  }, [isMobileViewport, open, previewImage]);
+  }, [isMobileViewport, open, previewDocument, previewImage]);
 
   // 响应后台完成/审批提醒 Toast 点击：一键定位至目标会话、运行记录或 HITL 审批卡片
   useEffect(() => {
@@ -4705,14 +5734,26 @@ export function GlobalPersonalAssistant({
   );
 
   const handleComposerSubmit = useCallback(
-    (val: string, attachedImages?: ChatImageAttachment[]) => {
+    (
+      val: string,
+      attachedImages?: ChatImageAttachment[],
+      attachedDocuments?: ChatDocumentAttachment[],
+    ) => {
       if (isSocraticMode) {
-        void handleSocraticSend(val, false, attachedImages ?? []);
+        const docs = attachedDocuments ?? [];
+        const basePrompt =
+          val.trim() ||
+          (docs.length > 0 && (!attachedImages || attachedImages.length === 0)
+            ? getDefaultDocumentPrompt("tutor", locale)
+            : val);
+        const socraticMessage =
+          docs.length > 0 ? buildPromptWithDocumentAttachments(basePrompt, docs) : basePrompt;
+        void handleSocraticSend(socraticMessage, false, attachedImages ?? []);
         return;
       }
-      void handleSend(val, attachedImages);
+      void handleSend(val, attachedImages, attachedDocuments);
     },
-    [handleSend, handleSocraticSend, isSocraticMode],
+    [handleSend, handleSocraticSend, isSocraticMode, locale],
   );
 
   const handleRequestSocraticHint = useCallback(
@@ -5670,6 +6711,7 @@ export function GlobalPersonalAssistant({
                     onRegenerate={handleRegenerateTurn}
                     onSaveAsTemplate={canUseStaffHub ? handleSaveMessageAsTemplate : undefined}
                     onPreviewImage={setPreviewImage}
+                    onPreviewDocument={setPreviewDocument}
                     onFollowUp={handleFollowUp}
                     onCardAction={handleGenUICardAction}
                   />
@@ -5920,7 +6962,7 @@ export function GlobalPersonalAssistant({
                             data-testid="assistant-remove-image-retry-btn"
                             onClick={() => {
                               lastAttachmentsRef.current = [];
-                              void handleSend(lastPrompt, []);
+                              void handleSend(lastPrompt, [], lastDocumentsRef.current);
                             }}
                           >
                             <X className="size-3.5" />
@@ -5946,7 +6988,11 @@ export function GlobalPersonalAssistant({
                                   lastAttachmentsRef.current,
                                 );
                               } else if (lastPrompt) {
-                                void handleSend(lastPrompt, lastAttachmentsRef.current);
+                                void handleSend(
+                                  lastPrompt,
+                                  lastAttachmentsRef.current,
+                                  lastDocumentsRef.current,
+                                );
                               }
                             }}
                           >
@@ -5999,8 +7045,17 @@ export function GlobalPersonalAssistant({
         onAttachEntity={handleAttachManualEntity}
         onRemoveEntity={handleRemoveManualEntity}
         onPreviewImage={setPreviewImage}
+        onPreviewDocument={setPreviewDocument}
         onSubmitPrompt={handleComposerSubmit}
         onStop={isSocraticMode ? handleSocraticStop : handleStop}
+        onSteerActiveRun={handleSteerActiveRun}
+        isSteering={isSteering}
+        queuedFollowUps={queuedFollowUps}
+        onEnqueueFollowUp={handleEnqueueFollowUp}
+        onEditQueuedFollowUp={handleEditQueuedFollowUp}
+        onRemoveQueuedFollowUp={handleRemoveQueuedFollowUp}
+        onClearQueuedFollowUps={handleClearQueuedFollowUps}
+        onSendQueuedFollowUpNow={handleSendQueuedFollowUpNow}
         onOpenInstructionsManager={canUseStaffHub ? openInstructionsManager : undefined}
         socraticMode={isSocraticMode}
         onRequestSocraticHint={handleRequestSocraticHint}
@@ -6035,6 +7090,71 @@ export function GlobalPersonalAssistant({
                 }
                 className="max-h-[75vh] max-w-full rounded-sm object-contain"
               />
+            </div>
+          ) : null}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(previewDocument)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setPreviewDocument(null);
+        }}
+      >
+        <DialogContent
+          data-testid="assistant-document-preview-dialog"
+          className="max-w-3xl p-4 sm:p-5"
+        >
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 pr-6 font-hand text-base text-ink">
+              <span className="truncate">
+                {activePreviewDocument?.name ||
+                  (locale === "en" ? "Document preview" : "教学文档提取摘要")}
+              </span>
+              {activePreviewDocument ? (
+                <Badge variant="outline" className="shrink-0 text-xs font-medium">
+                  {formatDocumentKindLabel(activePreviewDocument.kind)}
+                </Badge>
+              ) : null}
+            </DialogTitle>
+            <DialogDescription className="text-xs text-ink-muted">
+              {activePreviewDocument ? (
+                <>
+                  {activePreviewDocument.sizeLabel ? `${activePreviewDocument.sizeLabel} · ` : ""}
+                  {locale === "en"
+                    ? `${activePreviewDocument.charCount.toLocaleString()} extracted characters`
+                    : `已提取 ${activePreviewDocument.charCount.toLocaleString()} 字符`}
+                  {activePreviewDocument.pageCount
+                    ? locale === "en"
+                      ? ` · ${activePreviewDocument.pageCount} page(s)`
+                      : ` · 共 ${activePreviewDocument.pageCount} 页`
+                    : ""}
+                  {activePreviewDocument.encoding === "gb18030"
+                    ? locale === "en"
+                      ? " · GB18030 decoded"
+                      : " · GB18030 自动解码"
+                    : ""}
+                  {activePreviewDocument.truncated
+                    ? locale === "en"
+                      ? " · Trimmed to fit chat context budget"
+                      : " · 已按对话上下文预算自动裁剪"
+                    : ""}
+                </>
+              ) : locale === "en" ? (
+                "Extracted text summary from attached document"
+              ) : (
+                "查看从教学文档中提取的文本摘要"
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          {activePreviewDocument ? (
+            <div className="mt-2 max-h-[65vh] overflow-y-auto rounded-sm border border-line-soft bg-paper-shade/40 p-3.5">
+              <pre
+                data-testid="assistant-document-preview-text"
+                className="whitespace-pre-wrap break-words font-sans text-xs leading-6 text-ink sm:text-sm"
+              >
+                {activePreviewDocument.extractedText}
+              </pre>
             </div>
           ) : null}
         </DialogContent>

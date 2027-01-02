@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"html"
 	"io"
 	"net"
 	"net/http"
@@ -254,3 +255,80 @@ func TestSMTPMailerSend(t *testing.T) {
 		t.Fatalf("expected plaintext token in SMTP body")
 	}
 }
+
+func TestParentWeeklySummaryEmailTemplateAndHelpers(t *testing.T) {
+	if !IsDeliverableParentEmail("parent@example.edu.cn") {
+		t.Fatalf("expected valid email to pass")
+	}
+	for _, bad := range []string{"", "not-an-email", "a@localhost", "bad email@example.com", "Name <a@example.com>"} {
+		if IsDeliverableParentEmail(bad) {
+			t.Fatalf("expected %q to be rejected", bad)
+		}
+	}
+
+	link := BuildParentWeeklyReportURL("https://portal.school.edu/", "stu_01", "pwr_99")
+	if link != "https://portal.school.edu/#/parent/weekly-report?reportId=pwr_99&studentId=stu_01" {
+		t.Fatalf("unexpected weekly report URL: %q", link)
+	}
+	if strings.Contains(link, "token") || strings.Contains(link, "password") {
+		t.Fatalf("deep link must never contain auth tokens: %q", link)
+	}
+
+	att := 96
+	done := 4
+	total := 5
+	zhMsg := BuildParentWeeklySummaryMessage(ParentWeeklySummaryEmailParams{
+		To:                   "parent@school.edu",
+		ParentName:           "张女士",
+		ChildName:            "张宇涵",
+		SchoolName:           "星火实验中学",
+		WeekStart:            "2026-12-21",
+		WeekEnd:              "2026-12-27",
+		Locale:               "zh-CN",
+		Summary:              "本周整体节奏稳健，数学作业表现亮眼。",
+		Highlights:           []string{"数学单元练习获 95 分", "全周按时出勤"},
+		AttentionItems:       []string{"英语写作待提交"},
+		ParentTips:           []string{"周末花 15 分钟听孩子讲一道错题"},
+		AttendanceRate:       &att,
+		CompletedAssignments: &done,
+		TotalAssignments:     &total,
+		ReportURL:            link,
+	})
+	if !strings.Contains(zhMsg.Subject, "张宇涵") || !strings.Contains(zhMsg.Subject, "2026-12-21 ~ 2026-12-27") {
+		t.Fatalf("unexpected zh subject: %q", zhMsg.Subject)
+	}
+	if !strings.Contains(zhMsg.TextBody, "出勤率 96%") || !strings.Contains(zhMsg.TextBody, "作业完成 4/5 项") || !strings.Contains(zhMsg.TextBody, "英语写作待提交") {
+		t.Fatalf("unexpected zh text body: %s", zhMsg.TextBody)
+	}
+	if !strings.Contains(zhMsg.TextBody, link) || !strings.Contains(zhMsg.HTMLBody, html.EscapeString(link)) {
+		t.Fatalf("expected deep link in zh TextBody and escaped link in HTMLBody")
+	}
+
+	enMsg := BuildParentWeeklySummaryMessage(ParentWeeklySummaryEmailParams{
+		To:                   "parent@school.edu",
+		ParentName:           "<Grace>",
+		ChildName:            "Leo <script>",
+		SchoolName:           "Starlight Academy",
+		WeekStart:            "2026-12-21",
+		WeekEnd:              "2026-12-27",
+		Locale:               "en",
+		Summary:              "Steady progress this week.",
+		Highlights:           []string{"Completed 4 of 5 assignments on time"},
+		AttentionItems:       []string{"Finish English essay draft"},
+		AttendanceRate:       &att,
+		CompletedAssignments: &done,
+		TotalAssignments:     &total,
+		ReportURL:            link,
+		IsTest:               true,
+	})
+	if !strings.HasPrefix(enMsg.Subject, "[Test Preview]") || !strings.Contains(enMsg.Subject, "Weekly Learning Summary") {
+		t.Fatalf("unexpected en test subject: %q", enMsg.Subject)
+	}
+	if strings.Contains(enMsg.HTMLBody, "<script>") || !strings.Contains(enMsg.HTMLBody, "&lt;script&gt;") {
+		t.Fatalf("expected HTML escaping in en HTML body")
+	}
+	if !strings.Contains(enMsg.TextBody, "Attendance: 96%") || !strings.Contains(enMsg.TextBody, "Finish English essay draft") {
+		t.Fatalf("unexpected en text body: %s", enMsg.TextBody)
+	}
+}
+

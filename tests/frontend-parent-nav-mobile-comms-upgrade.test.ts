@@ -424,9 +424,15 @@ describe("家长端导航重构、移动端底部栏与家校沟通升级", () =
       expect(html).toContain('data-testid="parent-msg-quick-templates"');
       expect(html).toContain('data-testid="parent-msg-attach-btn"');
       expect(html).toContain('data-testid="parent-msg-file-input"');
+      expect(html).toContain('data-testid="parent-auto-translate-toggle"');
+      expect(html).toContain("自动翻译");
+
+      const teacherMsgSrc = readClient("features/teacher/TeacherMessagesView.tsx");
+      expect(teacherMsgSrc).toContain('data-testid="teacher-auto-translate-toggle"');
+      expect(teacherMsgSrc).toContain("useAutoTranslateMessages");
     });
 
-    it("MessageTimelineBubbleList 正确渲染图片缩略图附件、非图片文件下载卡片与 AI 译文框", () => {
+    it("MessageTimelineBubbleList 正确渲染图片缩略图附件、非图片文件下载卡片、AI 译文框与已读/未读回执", () => {
       expect(isImageAttachmentMime("image/png", "photo.png")).toBe(true);
       expect(isImageAttachmentMime("application/pdf", "homework.pdf")).toBe(false);
       expect(isImageAttachmentMime(null, "scan.jpg")).toBe(true);
@@ -469,13 +475,30 @@ describe("家长端导航重构、移动端底部栏与家校沟通升级", () =
           recipientNameEn: "Teacher Lin",
           subject: "",
           body: "附上复诊证明",
-          readAt: null,
+          readAt: "2026-12-23T09:10:00Z",
           createdAt: "2026-12-23T09:05:00Z",
           isRecalled: false,
           attachmentKey: "messages/p_1/proof.pdf",
           attachmentName: "复诊证明.pdf",
           attachmentMime: "application/pdf",
           attachmentSize: 128000,
+        },
+        {
+          id: "m_unread",
+          classId: "cls_1",
+          studentUserId: "stu_1",
+          senderId: "parent_1",
+          senderName: "小满妈妈",
+          senderNameEn: "Mom",
+          senderRole: "parent",
+          recipientId: "t_1",
+          recipientName: "林梅老师",
+          recipientNameEn: "Teacher Lin",
+          subject: "",
+          body: "明天放学我亲自来接",
+          readAt: null,
+          createdAt: "2026-12-23T09:12:00Z",
+          isRecalled: false,
         },
       ];
 
@@ -484,7 +507,7 @@ describe("家长端导航重构、移动端底部栏与家校沟通升级", () =
           messages,
           isMine: (m) => m.senderId === "parent_1",
           voiceTestIdPrefix: "parent-msg-voice",
-          formatDate: () => "12-23 09:00",
+          formatDate: (val) => (val === "2026-12-23T09:10:00Z" ? "12-23 09:10" : "12-23 09:00"),
           onRecall: () => {},
           onTranslateMessage: () => {},
           translationsByMessageId: {
@@ -514,6 +537,10 @@ describe("家长端导航重构、移动端底部栏与家校沟通升级", () =
       expect(html).toContain('data-testid="message-translate-btn-m_img"');
       expect(html).toContain('data-testid="message-translation-box-m_img"');
       expect(html).toContain("今天的阅读表现很棒！");
+      expect(html).toContain('data-testid="message-read-receipt-m_pdf"');
+      expect(html).toContain('title="已读于 12-23 09:10"');
+      expect(html).toContain('data-testid="message-read-receipt-m_unread"');
+      expect(html).not.toContain('data-testid="message-read-receipt-m_img"');
     });
   });
 

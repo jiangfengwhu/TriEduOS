@@ -62,6 +62,10 @@ func (h *AssignmentHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/assignments/:assignmentId/release-grades", teacherOrAdmin, h.releaseGrades)
 	api.POST("/assignments/:assignmentId/regrade/preview", teacherOrAdmin, h.previewRegrade)
 	api.POST("/assignments/:assignmentId/regrade", teacherOrAdmin, h.executeRegrade)
+	api.GET("/assignments/:assignmentId/extensions", teacherOrAdmin, h.listAssignmentExtensions)
+	api.PUT("/assignments/:assignmentId/extensions", teacherOrAdmin, h.upsertAssignmentExtensions)
+	api.DELETE("/assignments/:assignmentId/extensions", teacherOrAdmin, h.revokeAssignmentExtensions)
+	api.DELETE("/assignments/:assignmentId/extensions/:studentId", teacherOrAdmin, h.revokeAssignmentExtensionByStudent)
 	api.PUT("/assignments/:assignmentId", teacherOrAdmin, h.updateAssignment)
 	api.DELETE("/assignments/:assignmentId", teacherOrAdmin, h.deleteAssignment)
 
@@ -223,6 +227,49 @@ func (h *AssignmentHandler) previewRegrade(c *gin.Context) {
 func (h *AssignmentHandler) executeRegrade(c *gin.Context) {
 	user := h.currentUser(c)
 	res, err := h.svc.ExecuteRegradeAssignment(c.Request.Context(), user, c.Param("assignmentId"))
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AssignmentHandler) listAssignmentExtensions(c *gin.Context) {
+	user := h.currentUser(c)
+	res, err := h.svc.ListAssignmentExtensions(c.Request.Context(), user, c.Param("assignmentId"))
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AssignmentHandler) upsertAssignmentExtensions(c *gin.Context) {
+	user := h.currentUser(c)
+	var in service.UpsertAssignmentExtensionsInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	res, err := h.svc.UpsertAssignmentExtensions(c.Request.Context(), user, c.Param("assignmentId"), in)
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AssignmentHandler) revokeAssignmentExtensions(c *gin.Context) {
+	user := h.currentUser(c)
+	var in service.RevokeAssignmentExtensionsInput
+	if !h.bindJSON(c, &in, true) {
+		return
+	}
+	studentIDs := in.StudentIDs
+	if len(studentIDs) == 0 {
+		if qID := strings.TrimSpace(c.Query("studentId")); qID != "" {
+			studentIDs = []string{qID}
+		}
+	}
+	res, err := h.svc.RevokeAssignmentExtensions(c.Request.Context(), user, c.Param("assignmentId"), studentIDs)
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AssignmentHandler) revokeAssignmentExtensionByStudent(c *gin.Context) {
+	user := h.currentUser(c)
+	res, err := h.svc.RevokeAssignmentExtensions(
+		c.Request.Context(),
+		user,
+		c.Param("assignmentId"),
+		[]string{c.Param("studentId")},
+	)
 	h.writeJSON(c, http.StatusOK, res, err)
 }
 

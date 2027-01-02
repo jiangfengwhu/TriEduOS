@@ -267,7 +267,7 @@ func TestFeedbackHandler_PayloadLimitAndRateLimit(t *testing.T) {
 	}
 
 	// Rate limit check (2 allowed, 3rd rejected with 429)
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/feedback", strings.NewReader(`{"category":"suggestion","description":"体验建议"}`))
 		req.Header.Set("Authorization", "Bearer tok_parent_a")
 		req.Header.Set("Content-Type", "application/json")
@@ -407,7 +407,7 @@ func TestFeedbackHandler_AttachmentsValidationAssociationAndRBAC(t *testing.T) {
 	// 3. Upload 4 valid PNGs for Teacher A
 	pngBytes := makeValidPNGBytes(t)
 	attIDs := make([]string, 0, 4)
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		req := uploadFeedbackFileRequest(t, "tok_teacher_a", "screen.png", "image/png", pngBytes)
 		w := httptest.NewRecorder()
 		engine.ServeHTTP(w, req)

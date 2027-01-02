@@ -143,16 +143,6 @@ export function setTrustedPreviewDomains(policy: {
   }
 }
 
-export function getTrustedPreviewDomains(): {
-  trustedConferenceDomains: readonly string[];
-  trustedCheckoutDomains: readonly string[];
-} {
-  return {
-    trustedConferenceDomains: runtimeTrustedConferenceDomains,
-    trustedCheckoutDomains: runtimeTrustedCheckoutDomains,
-  };
-}
-
 export function resetTrustedPreviewDomains(): void {
   runtimeTrustedConferenceDomains = [...DEFAULT_TRUSTED_CONFERENCE_DOMAINS];
   runtimeTrustedCheckoutDomains = [...DEFAULT_TRUSTED_CHECKOUT_DOMAINS];
