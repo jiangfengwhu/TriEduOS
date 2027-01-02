@@ -34,6 +34,18 @@ type timetableOverrideRepo interface {
 	ValidateSchoolLessonPlan(ctx context.Context, in repository.LessonPlanOverrideValidationInput) (bool, error)
 	CreateDateOverride(ctx context.Context, in repository.TimetableDateOverrideInsert, now time.Time) (*repository.TimetableDateOverride, error)
 	DeleteDateOverride(ctx context.Context, overrideID string) error
+	RespondDateOverrideHandover(ctx context.Context, schoolID, overrideID, status string, now time.Time) (*repository.TimetableDateOverride, error)
+	SubmitDateOverrideFeedback(ctx context.Context, schoolID, overrideID, progress, homework, notes string, now time.Time) (*repository.TimetableDateOverride, error)
+	ListSchoolAdminUserIDs(ctx context.Context, schoolID string) ([]string, error)
+	SwapDateOverridesTx(
+		ctx context.Context,
+		schoolID, dateA, dateB, dayOfWeekA, dayOfWeekB string,
+		now time.Time,
+		buildFn func(
+			baseA, baseB []repository.TimetableSlot,
+			overridesA, overridesB []repository.TimetableDateOverride,
+		) (repository.TimetableDateOverrideInsert, repository.TimetableDateOverrideInsert, []string, error),
+	) (*repository.TimetableDateOverride, *repository.TimetableDateOverride, error)
 	ListSchoolTeachers(ctx context.Context, schoolID string) ([]repository.SchoolTeacherOption, error)
 	ListSchoolTeacherSubjects(ctx context.Context, schoolID string) (map[string][]string, error)
 	FindDateOverrideByID(ctx context.Context, overrideID string) (*repository.TimetableDateOverride, error)
@@ -1201,6 +1213,446 @@ func (s *TimetableService) CreateTimetableDateOverride(
 	}
 	s.dispatchTimetableOverrideNotifications(ctx, user.SchoolID, user.ID, baseTeacherID, created, false)
 	return created, nil
+}
+
+// SwapDateOverrideSide identifies one course slot participating in a single-day or cross-day atomic override swap.
+type SwapDateOverrideSide struct {
+	ClassID      string `json:"classId"`
+	OverrideDate string `json:"overrideDate"`
+	BaseSlotID   string `json:"baseSlotId"`
+	OverrideID   string `json:"overrideId,omitempty"`
+}
+
+// SwapTimetableDateOverridesInput defines the payload for POST /api/timetable/overrides/swap.
+type SwapTimetableDateOverridesInput struct {
+	SlotA  SwapDateOverrideSide `json:"slotA"`
+	SlotB  SwapDateOverrideSide `json:"slotB"`
+	Reason string               `json:"reason"`
+}
+
+// SwapTimetableDateOverridesResponse returns the paired reschedule override records committed atomically.
+type SwapTimetableDateOverridesResponse struct {
+	OverrideA *repository.TimetableDateOverride `json:"overrideA"`
+	OverrideB *repository.TimetableDateOverride `json:"overrideB"`
+	Swapped   bool                              `json:"swapped"`
+}
+
+type resolvedSwapParticipant struct {
+	ClassID       string
+	BaseSlotID    *string
+	OverrideID    string
+	OverrideDate  string
+	DayOfWeek     string
+	TeacherUserID string
+	TeacherName   string
+	ClassName     string
+	PeriodLabel   string
+	StartTime     string
+	EndTime       string
+	Subject       string
+	Room          string
+}
+
+func resolveSwapParticipant(
+	side SwapDateOverrideSide,
+	dayOfWeek string,
+	baseSlots []repository.TimetableSlot,
+	overrides []repository.TimetableDateOverride,
+) (*resolvedSwapParticipant, error) {
+	baseID := strings.TrimSpace(side.BaseSlotID)
+	overrideID := strings.TrimSpace(side.OverrideID)
+
+	var matchedOverride *repository.TimetableDateOverride
+	for i := range overrides {
+		ov := &overrides[i]
+		if ov.OverrideType == "cancelled" {
+			continue
+		}
+		if overrideID != "" && ov.ID == overrideID {
+			matchedOverride = ov
+			break
+		}
+		if baseID != "" && ov.BaseSlotID != nil && strings.TrimSpace(*ov.BaseSlotID) == baseID {
+			matchedOverride = ov
+			break
+		}
+	}
+
+	var matchedBase *repository.TimetableSlot
+	if baseID != "" {
+		for i := range baseSlots {
+			if baseSlots[i].ID == baseID {
+				matchedBase = &baseSlots[i]
+				break
+			}
+		}
+	}
+
+	if matchedOverride != nil {
+		if side.ClassID != "" && matchedOverride.ClassID != side.ClassID {
+			return nil, apierror.BadRequest("VALIDATION_ERROR", "Override does not belong to the specified class")
+		}
+		var basePtr *string
+		if matchedOverride.BaseSlotID != nil && strings.TrimSpace(*matchedOverride.BaseSlotID) != "" {
+			v := strings.TrimSpace(*matchedOverride.BaseSlotID)
+			basePtr = &v
+		} else if baseID != "" {
+			v := baseID
+			basePtr = &v
+		}
+		return &resolvedSwapParticipant{
+			ClassID:       matchedOverride.ClassID,
+			BaseSlotID:    basePtr,
+			OverrideID:    matchedOverride.ID,
+			OverrideDate:  side.OverrideDate,
+			DayOfWeek:     dayOfWeek,
+			TeacherUserID: strings.TrimSpace(matchedOverride.TeacherUserID),
+			TeacherName:   matchedOverride.TeacherName,
+			ClassName:     matchedOverride.ClassName,
+			PeriodLabel:   matchedOverride.PeriodLabel,
+			StartTime:     matchedOverride.StartTime,
+			EndTime:       matchedOverride.EndTime,
+			Subject:       matchedOverride.Subject,
+			Room:          matchedOverride.Room,
+		}, nil
+	}
+
+	if matchedBase == nil {
+		return nil, apierror.NotFound("NOT_FOUND", "Target timetable slot was not found for the selected date")
+	}
+	if side.ClassID != "" && matchedBase.ClassID != side.ClassID {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "Base timetable slot does not belong to the specified class")
+	}
+	baseCopy := matchedBase.ID
+	return &resolvedSwapParticipant{
+		ClassID:       matchedBase.ClassID,
+		BaseSlotID:    &baseCopy,
+		OverrideDate:  side.OverrideDate,
+		DayOfWeek:     dayOfWeek,
+		TeacherUserID: strings.TrimSpace(matchedBase.TeacherUserID),
+		TeacherName:   matchedBase.TeacherName,
+		ClassName:     matchedBase.ClassName,
+		PeriodLabel:   matchedBase.PeriodLabel,
+		StartTime:     matchedBase.StartTime,
+		EndTime:       matchedBase.EndTime,
+		Subject:       matchedBase.Subject,
+		Room:          matchedBase.Room,
+	}, nil
+}
+
+func buildUntouchedDaySchedule(
+	dayOfWeek string,
+	baseSlots []repository.TimetableSlot,
+	overrides []repository.TimetableDateOverride,
+	excludedBaseIDs map[string]struct{},
+	excludedOverrideIDs map[string]struct{},
+) []TimetableSlotLike {
+	overriddenBaseIDs := make(map[string]struct{}, len(overrides)+len(excludedBaseIDs))
+	for id := range excludedBaseIDs {
+		overriddenBaseIDs[id] = struct{}{}
+	}
+	for _, ov := range overrides {
+		if ov.BaseSlotID != nil && strings.TrimSpace(*ov.BaseSlotID) != "" {
+			overriddenBaseIDs[strings.TrimSpace(*ov.BaseSlotID)] = struct{}{}
+		}
+	}
+
+	effective := make([]TimetableSlotLike, 0, len(baseSlots)+len(overrides))
+	for _, bs := range baseSlots {
+		if _, skip := overriddenBaseIDs[bs.ID]; skip {
+			continue
+		}
+		effective = append(effective, toSlotLike(bs))
+	}
+	for _, ov := range overrides {
+		if ov.OverrideType == "cancelled" {
+			continue
+		}
+		if _, skip := excludedOverrideIDs[ov.ID]; skip {
+			continue
+		}
+		if ov.BaseSlotID != nil {
+			if _, skip := excludedBaseIDs[strings.TrimSpace(*ov.BaseSlotID)]; skip {
+				continue
+			}
+		}
+		effective = append(effective, TimetableSlotLike{
+			ID:            ov.ID,
+			ClassID:       ov.ClassID,
+			ClassName:     ov.ClassName,
+			TeacherUserID: ov.TeacherUserID,
+			TeacherName:   ov.TeacherName,
+			DayOfWeek:     dayOfWeek,
+			StartTime:     ov.StartTime,
+			EndTime:       ov.EndTime,
+			Subject:       ov.Subject,
+			Room:          ov.Room,
+		})
+	}
+	return effective
+}
+
+// SwapTimetableDateOverrides atomically swaps two scheduled lessons (same-day or cross-day)
+// inside a single database transaction by excluding both original slots from the effective
+// school schedule, verifying zero 3D teacher/class/room conflicts, and writing paired
+// reschedule date overrides without mutating the weekly base timetable.
+func (s *TimetableService) SwapTimetableDateOverrides(
+	ctx context.Context,
+	user *auth.AuthUser,
+	input SwapTimetableDateOverridesInput,
+) (*SwapTimetableDateOverridesResponse, error) {
+	if user == nil || (user.Role != "teacher" && user.Role != "admin") || strings.TrimSpace(user.SchoolID) == "" {
+		return nil, apierror.Forbidden("FORBIDDEN", "Only teachers and admins can swap timetable overrides")
+	}
+
+	dateA := strings.TrimSpace(input.SlotA.OverrideDate)
+	dateB := strings.TrimSpace(input.SlotB.OverrideDate)
+	dayOfWeekA, okA := isoDateToDayOfWeek(dateA)
+	dayOfWeekB, okB := isoDateToDayOfWeek(dateB)
+	if !okA || !okB {
+		return nil, apierror.BadRequest("INVALID_DATE", "slotA.overrideDate and slotB.overrideDate must use YYYY-MM-DD format")
+	}
+
+	input.SlotA.ClassID = strings.TrimSpace(input.SlotA.ClassID)
+	input.SlotB.ClassID = strings.TrimSpace(input.SlotB.ClassID)
+	input.SlotA.BaseSlotID = strings.TrimSpace(input.SlotA.BaseSlotID)
+	input.SlotB.BaseSlotID = strings.TrimSpace(input.SlotB.BaseSlotID)
+	input.SlotA.OverrideID = strings.TrimSpace(input.SlotA.OverrideID)
+	input.SlotB.OverrideID = strings.TrimSpace(input.SlotB.OverrideID)
+
+	if (input.SlotA.BaseSlotID == "" && input.SlotA.OverrideID == "") ||
+		(input.SlotB.BaseSlotID == "" && input.SlotB.OverrideID == "") {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "Both slotA and slotB must specify baseSlotId or overrideId")
+	}
+	if dateA == dateB &&
+		((input.SlotA.BaseSlotID != "" && input.SlotA.BaseSlotID == input.SlotB.BaseSlotID) ||
+			(input.SlotA.OverrideID != "" && input.SlotA.OverrideID == input.SlotB.OverrideID)) {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "Cannot swap a timetable slot with itself")
+	}
+
+	ovRepo := s.getOverrideRepo()
+	classIDsToCheck := make([]string, 0, 2)
+	if input.SlotA.ClassID != "" {
+		classIDsToCheck = append(classIDsToCheck, input.SlotA.ClassID)
+	}
+	if input.SlotB.ClassID != "" && input.SlotB.ClassID != input.SlotA.ClassID {
+		classIDsToCheck = append(classIDsToCheck, input.SlotB.ClassID)
+	}
+	if len(classIDsToCheck) > 0 {
+		if err := s.ensureTeacherOwnsClasses(ctx, user, classIDsToCheck); err != nil {
+			return nil, err
+		}
+	}
+
+	reason := strings.TrimSpace(input.Reason)
+	if reason == "" {
+		reason = "双师互换调课"
+	}
+
+	var resolvedA, resolvedB *resolvedSwapParticipant
+	outA, outB, err := ovRepo.SwapDateOverridesTx(
+		ctx,
+		user.SchoolID,
+		dateA,
+		dateB,
+		dayOfWeekA,
+		dayOfWeekB,
+		s.now(),
+		func(
+			baseA, baseB []repository.TimetableSlot,
+			overridesA, overridesB []repository.TimetableDateOverride,
+		) (repository.TimetableDateOverrideInsert, repository.TimetableDateOverrideInsert, []string, error) {
+			var resErr error
+			resolvedA, resErr = resolveSwapParticipant(input.SlotA, dayOfWeekA, baseA, overridesA)
+			if resErr != nil {
+				return repository.TimetableDateOverrideInsert{}, repository.TimetableDateOverrideInsert{}, nil, resErr
+			}
+			resolvedB, resErr = resolveSwapParticipant(input.SlotB, dayOfWeekB, baseB, overridesB)
+			if resErr != nil {
+				return repository.TimetableDateOverrideInsert{}, repository.TimetableDateOverrideInsert{}, nil, resErr
+			}
+
+			// Guard ownership if classIds were not explicitly provided in request body.
+			if input.SlotA.ClassID == "" || input.SlotB.ClassID == "" {
+				checkIDs := []string{resolvedA.ClassID}
+				if resolvedB.ClassID != resolvedA.ClassID {
+					checkIDs = append(checkIDs, resolvedB.ClassID)
+				}
+				if ownErr := s.ensureTeacherOwnsClasses(ctx, user, checkIDs); ownErr != nil {
+					return repository.TimetableDateOverrideInsert{}, repository.TimetableDateOverrideInsert{}, nil, ownErr
+				}
+			}
+
+			// Target schedule positions after atomic swap:
+			// A's course (class/subject/teacher/room) moves to B's date & time slot.
+			// B's course (class/subject/teacher/room) moves to A's date & time slot.
+			swappedA := TimetableSlotLike{
+				ID:            "swap_a",
+				ClassID:       resolvedA.ClassID,
+				ClassName:     resolvedA.ClassName,
+				TeacherUserID: resolvedA.TeacherUserID,
+				TeacherName:   resolvedA.TeacherName,
+				DayOfWeek:     dayOfWeekB,
+				StartTime:     resolvedB.StartTime,
+				EndTime:       resolvedB.EndTime,
+				Subject:       resolvedA.Subject,
+				Room:          resolvedA.Room,
+			}
+			swappedB := TimetableSlotLike{
+				ID:            "swap_b",
+				ClassID:       resolvedB.ClassID,
+				ClassName:     resolvedB.ClassName,
+				TeacherUserID: resolvedB.TeacherUserID,
+				TeacherName:   resolvedB.TeacherName,
+				DayOfWeek:     dayOfWeekA,
+				StartTime:     resolvedA.StartTime,
+				EndTime:       resolvedA.EndTime,
+				Subject:       resolvedB.Subject,
+				Room:          resolvedB.Room,
+			}
+
+			replaceIDs := make([]string, 0, 2)
+			if resolvedA.OverrideID != "" {
+				replaceIDs = append(replaceIDs, resolvedA.OverrideID)
+			}
+			if resolvedB.OverrideID != "" && resolvedB.OverrideID != resolvedA.OverrideID {
+				replaceIDs = append(replaceIDs, resolvedB.OverrideID)
+			}
+
+			var conflicts []TimetableConflict
+			if dateA == dateB {
+				exBase := make(map[string]struct{}, 2)
+				if resolvedA.BaseSlotID != nil {
+					exBase[*resolvedA.BaseSlotID] = struct{}{}
+				}
+				if resolvedB.BaseSlotID != nil {
+					exBase[*resolvedB.BaseSlotID] = struct{}{}
+				}
+				exOv := make(map[string]struct{}, 2)
+				for _, rid := range replaceIDs {
+					exOv[rid] = struct{}{}
+				}
+				untouched := buildUntouchedDaySchedule(dayOfWeekA, baseA, overridesA, exBase, exOv)
+				conflicts = DetectBatchTimetableConflicts([]TimetableSlotLike{swappedA, swappedB}, untouched)
+			} else {
+				exBaseA := make(map[string]struct{}, 1)
+				if resolvedA.BaseSlotID != nil {
+					exBaseA[*resolvedA.BaseSlotID] = struct{}{}
+				}
+				exOvA := make(map[string]struct{}, 1)
+				if resolvedA.OverrideID != "" {
+					exOvA[resolvedA.OverrideID] = struct{}{}
+				}
+				untouchedA := buildUntouchedDaySchedule(dayOfWeekA, baseA, overridesA, exBaseA, exOvA)
+				conflictsA := DetectTimetableSlotConflicts(swappedB, untouchedA, "")
+
+				exBaseB := make(map[string]struct{}, 1)
+				if resolvedB.BaseSlotID != nil {
+					exBaseB[*resolvedB.BaseSlotID] = struct{}{}
+				}
+				exOvB := make(map[string]struct{}, 1)
+				if resolvedB.OverrideID != "" {
+					exOvB[resolvedB.OverrideID] = struct{}{}
+				}
+				untouchedB := buildUntouchedDaySchedule(dayOfWeekB, baseB, overridesB, exBaseB, exOvB)
+				conflictsB := DetectTimetableSlotConflicts(swappedA, untouchedB, "")
+
+				conflicts = append(conflictsA, conflictsB...)
+			}
+
+			if len(conflicts) > 0 {
+				return repository.TimetableDateOverrideInsert{}, repository.TimetableDateOverrideInsert{}, nil, apierror.WithDetails(
+					409,
+					"TIMETABLE_CONFLICT",
+					conflicts[0].Message,
+					map[string]any{"conflicts": conflicts},
+				)
+			}
+
+			var teacherAPtr, teacherBPtr *string
+			if resolvedA.TeacherUserID != "" {
+				t := resolvedA.TeacherUserID
+				teacherAPtr = &t
+			}
+			if resolvedB.TeacherUserID != "" {
+				t := resolvedB.TeacherUserID
+				teacherBPtr = &t
+			}
+
+			// When swapping two courses on the same day/class, baseSlotId anchors the slot being replaced on that date.
+			insertA := repository.TimetableDateOverrideInsert{
+				ID:            auth.NewID("tov", 10),
+				SchoolID:      user.SchoolID,
+				ClassID:       resolvedA.ClassID,
+				BaseSlotID:    resolvedB.BaseSlotID,
+				OverrideDate:  dateB,
+				OverrideType:  "reschedule",
+				TeacherUserID: teacherAPtr,
+				PeriodLabel:   resolvedB.PeriodLabel,
+				StartTime:     resolvedB.StartTime,
+				EndTime:       resolvedB.EndTime,
+				Subject:       resolvedA.Subject,
+				Room:          resolvedA.Room,
+				Reason:        reason,
+				CreatedBy:     user.ID,
+			}
+			insertB := repository.TimetableDateOverrideInsert{
+				ID:            auth.NewID("tov", 10),
+				SchoolID:      user.SchoolID,
+				ClassID:       resolvedB.ClassID,
+				BaseSlotID:    resolvedA.BaseSlotID,
+				OverrideDate:  dateA,
+				OverrideType:  "reschedule",
+				TeacherUserID: teacherBPtr,
+				PeriodLabel:   resolvedA.PeriodLabel,
+				StartTime:     resolvedA.StartTime,
+				EndTime:       resolvedA.EndTime,
+				Subject:       resolvedB.Subject,
+				Room:          resolvedB.Room,
+				Reason:        reason,
+				CreatedBy:     user.ID,
+			}
+			return insertA, insertB, replaceIDs, nil
+		},
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	if s.auditSvc != nil && outA != nil && outB != nil {
+		_ = s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     user.SchoolID,
+			ActorID:      user.ID,
+			ActorRole:    user.Role,
+			Action:       "timetable.override.swap",
+			ResourceType: "timetable_date_override",
+			ResourceID:   outA.ID,
+			AfterSnapshot: map[string]any{
+				"overrideAId": outA.ID,
+				"overrideBId": outB.ID,
+				"dateA":       dateA,
+				"dateB":       dateB,
+				"reason":      reason,
+			},
+		})
+	}
+
+	baseTeacherA := ""
+	baseTeacherB := ""
+	if resolvedA != nil {
+		baseTeacherA = resolvedA.TeacherUserID
+	}
+	if resolvedB != nil {
+		baseTeacherB = resolvedB.TeacherUserID
+	}
+	s.dispatchTimetableOverrideNotifications(ctx, user.SchoolID, user.ID, baseTeacherB, outA, false)
+	s.dispatchTimetableOverrideNotifications(ctx, user.SchoolID, user.ID, baseTeacherA, outB, false)
+
+	return &SwapTimetableDateOverridesResponse{
+		OverrideA: outA,
+		OverrideB: outB,
+		Swapped:   true,
+	}, nil
 }
 
 func (s *TimetableService) DeleteTimetableDateOverride(ctx context.Context, user *auth.AuthUser, overrideID string) error {

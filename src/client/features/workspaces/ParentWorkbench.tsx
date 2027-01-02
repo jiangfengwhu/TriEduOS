@@ -1781,6 +1781,10 @@ export function ParentWorkbench({
             onSelectStudentId={(nextId) => {
               setSelectedChildId(nextId);
             }}
+            onOpenDirectMessages={() => {
+              setTutorReviewOpen(false);
+              onSelectTab("messages");
+            }}
           />
         </Suspense>
       </WorkspacePageView>

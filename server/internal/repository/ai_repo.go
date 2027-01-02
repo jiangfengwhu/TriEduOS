@@ -2333,6 +2333,7 @@ type AIGuardrailEventItem struct {
 	SchoolID           string  `json:"schoolId"`
 	StudentUserID      string  `json:"studentUserId"`
 	SessionID          *string `json:"sessionId,omitempty"`
+	AgentSessionID     *string `json:"agentSessionId,omitempty"`
 	Category           string  `json:"category"`
 	RuleHit            string  `json:"ruleHit"`
 	Action             string  `json:"action"`
@@ -2349,6 +2350,7 @@ type CreateAIGuardrailEventInput struct {
 	SchoolID        string
 	StudentUserID   string
 	SessionID       *string
+	AgentSessionID  *string
 	Category        string
 	RuleHit         string
 	Action          string
@@ -2570,7 +2572,7 @@ func (r *AIRepository) GetTutorSessionDetailForReview(ctx context.Context, schoo
 	}
 
 	events, err := r.listGuardrailEventsByQuery(ctx,
-		`SELECT e.id, e.school_id, e.student_user_id, e.session_id, e.category, e.rule_hit, e.action,
+		`SELECT e.id, e.school_id, e.student_user_id, e.session_id, e.agent_session_id, e.category, e.rule_hit, e.action,
 		        e.redacted_summary, e.status, e.acknowledged_by, u.display_name, e.acknowledged_at, e.created_at
 		 FROM ai_guardrail_events e
 		 LEFT JOIN users u ON u.id = e.acknowledged_by
@@ -2586,6 +2588,124 @@ func (r *AIRepository) GetTutorSessionDetailForReview(ctx context.Context, schoo
 	return &TutorSessionDetail{Session: *sess, Messages: msgs}, events, nil
 }
 
+// GetAgentSessionDetailForReview loads a read-only student general AI assistant session (agent_sessions)
+// along with its persisted conversation turns from agent_runs and associated guardrail events,
+// strictly scoped by schoolID and studentID.
+func (r *AIRepository) GetAgentSessionDetailForReview(ctx context.Context, schoolID, studentID, agentSessionID string) (*TutorSessionDetail, []AIGuardrailEventItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, nil, err
+	}
+	var (
+		sess      TutorSessionItem
+		createdAt time.Time
+		updatedAt time.Time
+	)
+	err := r.pool.QueryRow(ctx,
+		`SELECT s.id, s.user_id, COALESCE(NULLIF(TRIM(s.title), ''), '学生通用 AI 助手会话'), s.created_at, s.updated_at
+		 FROM agent_sessions s
+		 WHERE s.id = $1 AND s.school_id = $2 AND s.user_id = $3 AND s.role = 'student'
+		 LIMIT 1`,
+		strings.TrimSpace(agentSessionID), strings.TrimSpace(schoolID), strings.TrimSpace(studentID),
+	).Scan(&sess.ID, &sess.StudentUserID, &sess.Title, &createdAt, &updatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, apierror.NotFound("NOT_FOUND", "Agent session not found")
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	sess.Subject = "通用 AI 助手"
+	sess.Locale = "zh-CN"
+	sess.CreatedAt = FormatISO(createdAt)
+	sess.UpdatedAt = FormatISO(updatedAt)
+
+	runRows, err := r.pool.Query(ctx,
+		`SELECT id, input_message, final_output, provider, model, locale, created_at, COALESCE(completed_at, updated_at)
+		 FROM agent_runs
+		 WHERE session_id = $1 AND school_id = $2 AND user_id = $3 AND role = 'student'
+		 ORDER BY created_at ASC, id ASC
+		 LIMIT 100`,
+		sess.ID, strings.TrimSpace(schoolID), strings.TrimSpace(studentID),
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer runRows.Close()
+
+	msgs := make([]TutorMessageItem, 0)
+	for runRows.Next() {
+		var (
+			runID       string
+			inputMsg    string
+			finalOutput string
+			provider    *string
+			model       *string
+			runLocale   string
+			runCreated  time.Time
+			runDone     time.Time
+		)
+		if scanErr := runRows.Scan(&runID, &inputMsg, &finalOutput, &provider, &model, &runLocale, &runCreated, &runDone); scanErr != nil {
+			return nil, nil, scanErr
+		}
+		if strings.TrimSpace(runLocale) != "" {
+			sess.Locale = strings.TrimSpace(runLocale)
+		}
+		if provider != nil && strings.TrimSpace(*provider) != "" {
+			sess.AIProvider = provider
+		}
+		if model != nil && strings.TrimSpace(*model) != "" {
+			sess.AIModel = model
+		}
+		if strings.TrimSpace(inputMsg) != "" {
+			msgs = append(msgs, TutorMessageItem{
+				ID:        runID + "_user",
+				SessionID: sess.ID,
+				Role:      "user",
+				Content:   inputMsg,
+				CreatedAt: FormatISO(runCreated),
+			})
+		}
+		if strings.TrimSpace(finalOutput) != "" {
+			msgs = append(msgs, TutorMessageItem{
+				ID:         runID + "_assistant",
+				SessionID:  sess.ID,
+				Role:       "assistant",
+				Content:    finalOutput,
+				AIProvider: provider,
+				AIModel:    model,
+				CreatedAt:  FormatISO(runDone),
+			})
+		}
+	}
+	if err := runRows.Err(); err != nil {
+		return nil, nil, err
+	}
+	sess.MessageCount = len(msgs)
+	if len(msgs) > 0 {
+		runes := []rune(msgs[len(msgs)-1].Content)
+		if len(runes) > 120 {
+			sess.LastMessagePreview = string(runes[:120])
+		} else {
+			sess.LastMessagePreview = msgs[len(msgs)-1].Content
+		}
+	}
+
+	events, err := r.listGuardrailEventsByQuery(ctx,
+		`SELECT e.id, e.school_id, e.student_user_id, e.session_id, e.agent_session_id, e.category, e.rule_hit, e.action,
+		        e.redacted_summary, e.status, e.acknowledged_by, u.display_name, e.acknowledged_at, e.created_at
+		 FROM ai_guardrail_events e
+		 LEFT JOIN users u ON u.id = e.acknowledged_by
+		 WHERE e.agent_session_id = $1 AND e.student_user_id = $2 AND e.school_id = $3
+		 ORDER BY e.created_at DESC
+		 LIMIT 50`,
+		sess.ID, studentID, schoolID,
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return &TutorSessionDetail{Session: sess, Messages: msgs}, events, nil
+}
+
 func (r *AIRepository) listGuardrailEventsByQuery(ctx context.Context, query string, args ...any) ([]AIGuardrailEventItem, error) {
 	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
@@ -2599,7 +2719,7 @@ func (r *AIRepository) listGuardrailEventsByQuery(ctx context.Context, query str
 		var ackAt *time.Time
 		var createdAt time.Time
 		if err := rows.Scan(
-			&item.ID, &item.SchoolID, &item.StudentUserID, &item.SessionID,
+			&item.ID, &item.SchoolID, &item.StudentUserID, &item.SessionID, &item.AgentSessionID,
 			&item.Category, &item.RuleHit, &item.Action, &item.RedactedSummary,
 			&item.Status, &item.AcknowledgedBy, &item.AcknowledgedByName, &ackAt, &createdAt,
 		); err != nil {
@@ -2627,12 +2747,17 @@ func (r *AIRepository) CreateGuardrailEvent(ctx context.Context, in CreateAIGuar
 		trimmed := strings.TrimSpace(*in.SessionID)
 		sessID = &trimmed
 	}
+	var agentSessID *string
+	if in.AgentSessionID != nil && strings.TrimSpace(*in.AgentSessionID) != "" {
+		trimmed := strings.TrimSpace(*in.AgentSessionID)
+		agentSessID = &trimmed
+	}
 	_, err := r.pool.Exec(ctx,
 		`INSERT INTO ai_guardrail_events (
-		   id, school_id, student_user_id, session_id, category, rule_hit, action,
+		   id, school_id, student_user_id, session_id, agent_session_id, category, rule_hit, action,
 		   redacted_summary, status, created_at
-		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'open', $9)`,
-		id, strings.TrimSpace(in.SchoolID), strings.TrimSpace(in.StudentUserID), sessID,
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'open', $10)`,
+		id, strings.TrimSpace(in.SchoolID), strings.TrimSpace(in.StudentUserID), sessID, agentSessID,
 		strings.TrimSpace(in.Category), strings.TrimSpace(in.RuleHit), strings.TrimSpace(in.Action),
 		strings.TrimSpace(in.RedactedSummary), now,
 	)
@@ -2644,6 +2769,7 @@ func (r *AIRepository) CreateGuardrailEvent(ctx context.Context, in CreateAIGuar
 		SchoolID:        strings.TrimSpace(in.SchoolID),
 		StudentUserID:   strings.TrimSpace(in.StudentUserID),
 		SessionID:       sessID,
+		AgentSessionID:  agentSessID,
 		Category:        strings.TrimSpace(in.Category),
 		RuleHit:         strings.TrimSpace(in.RuleHit),
 		Action:          strings.TrimSpace(in.Action),
@@ -2664,7 +2790,7 @@ func (r *AIRepository) ListGuardrailEventsForStudent(ctx context.Context, school
 	st := strings.TrimSpace(strings.ToLower(statusFilter))
 	if st == "open" || st == "acknowledged" {
 		return r.listGuardrailEventsByQuery(ctx,
-			`SELECT e.id, e.school_id, e.student_user_id, e.session_id, e.category, e.rule_hit, e.action,
+			`SELECT e.id, e.school_id, e.student_user_id, e.session_id, e.agent_session_id, e.category, e.rule_hit, e.action,
 			        e.redacted_summary, e.status, e.acknowledged_by, u.display_name, e.acknowledged_at, e.created_at
 			 FROM ai_guardrail_events e
 			 LEFT JOIN users u ON u.id = e.acknowledged_by
@@ -2675,7 +2801,7 @@ func (r *AIRepository) ListGuardrailEventsForStudent(ctx context.Context, school
 		)
 	}
 	return r.listGuardrailEventsByQuery(ctx,
-		`SELECT e.id, e.school_id, e.student_user_id, e.session_id, e.category, e.rule_hit, e.action,
+		`SELECT e.id, e.school_id, e.student_user_id, e.session_id, e.agent_session_id, e.category, e.rule_hit, e.action,
 		        e.redacted_summary, e.status, e.acknowledged_by, u.display_name, e.acknowledged_at, e.created_at
 		 FROM ai_guardrail_events e
 		 LEFT JOIN users u ON u.id = e.acknowledged_by
@@ -2695,7 +2821,7 @@ func (r *AIRepository) GetGuardrailEventByID(ctx context.Context, eventID string
 	var ackAt *time.Time
 	var createdAt time.Time
 	err := r.pool.QueryRow(ctx,
-		`SELECT e.id, e.school_id, e.student_user_id, e.session_id, e.category, e.rule_hit, e.action,
+		`SELECT e.id, e.school_id, e.student_user_id, e.session_id, e.agent_session_id, e.category, e.rule_hit, e.action,
 		        e.redacted_summary, e.status, e.acknowledged_by, u.display_name, e.acknowledged_at, e.created_at
 		 FROM ai_guardrail_events e
 		 LEFT JOIN users u ON u.id = e.acknowledged_by
@@ -2703,7 +2829,7 @@ func (r *AIRepository) GetGuardrailEventByID(ctx context.Context, eventID string
 		 LIMIT 1`,
 		strings.TrimSpace(eventID),
 	).Scan(
-		&item.ID, &item.SchoolID, &item.StudentUserID, &item.SessionID,
+		&item.ID, &item.SchoolID, &item.StudentUserID, &item.SessionID, &item.AgentSessionID,
 		&item.Category, &item.RuleHit, &item.Action, &item.RedactedSummary,
 		&item.Status, &item.AcknowledgedBy, &item.AcknowledgedByName, &ackAt, &createdAt,
 	)

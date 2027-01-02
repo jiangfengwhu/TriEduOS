@@ -165,6 +165,8 @@ func TestScanTimetableDateOverride_FieldsAndISOFormatting(t *testing.T) {
 	baseSlotID := "slot_01"
 	lessonPlanID := "lp_01"
 
+	respondedAt := time.Date(2026, 4, 10, 18, 0, 0, 0, loc)
+	feedbackAt := time.Date(2026, 4, 11, 9, 0, 0, 0, loc)
 	row := fakeTimetableOverrideRow{
 		values: []any{
 			"tov_01", "sch_01", "cls_01",
@@ -173,6 +175,9 @@ func TestScanTimetableDateOverride_FieldsAndISOFormatting(t *testing.T) {
 			"usr_t2", "王老师", "Ms. Wang",
 			"第1节", "08:00", "08:45", "数学", "302", "教研代课",
 			&lessonPlanID, "重点讲解例题 2",
+			"accepted", &respondedAt,
+			"已完成例题 2 讲解", "练习册 P18", "课堂纪律良好",
+			&feedbackAt,
 			"usr_admin", createdAt, updatedAt,
 		},
 	}
@@ -180,6 +185,12 @@ func TestScanTimetableDateOverride_FieldsAndISOFormatting(t *testing.T) {
 	got, err := scanTimetableDateOverride(row)
 	if err != nil {
 		t.Fatalf("scanTimetableDateOverride failed: %v", err)
+	}
+	if got.HandoverStatus != "accepted" || got.PostClassProgress != "已完成例题 2 讲解" || got.PostClassHomework != "练习册 P18" || got.PostClassNotes != "课堂纪律良好" {
+		t.Fatalf("unexpected handover closure fields: %+v", got)
+	}
+	if got.HandoverRespondedAt == nil || got.FeedbackSubmittedAt == nil {
+		t.Fatalf("expected handoverRespondedAt and feedbackSubmittedAt to be populated, got %+v", got)
 	}
 	if got.ID != "tov_01" || got.SchoolID != "sch_01" || got.ClassID != "cls_01" {
 		t.Fatalf("unexpected identity fields: %+v", got)

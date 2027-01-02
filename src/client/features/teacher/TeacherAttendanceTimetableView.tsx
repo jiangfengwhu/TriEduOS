@@ -57,6 +57,7 @@ import {
   listSchoolTeachers,
   listSchoolTimetable,
   reviewClassLeaveRequestApi,
+  swapTimetableDateOverrides,
   swapTimetableSlots,
   updateTimetableSlot,
 } from "@/api";
@@ -1531,6 +1532,17 @@ export function TeacherAttendanceTimetableView({
   const [activePopover, setActivePopover] = useState<ActiveTimetablePopover | null>(null);
   const [overrideDialogTarget, setOverrideDialogTarget] = useState<SlotPopoverTarget | null>(null);
   const [editSlotDialogTarget, setEditSlotDialogTarget] = useState<SlotPopoverTarget | null>(null);
+
+  // Single-Day Dual-Teacher Atomic Override Swap Dialog state
+  const [dateSwapDialogOpen, setDateSwapDialogOpen] = useState(false);
+  const [swapDateA, setSwapDateA] = useState(() => formatDateOnly());
+  const [swapSlotIdA, setSwapSlotIdA] = useState("");
+  const [swapDateB, setSwapDateB] = useState(() => formatDateOnly());
+  const [swapSlotIdB, setSwapSlotIdB] = useState("");
+  const [swapReason, setSwapReason] = useState("双师临时互换调课");
+  const [swapHandoverNote, setSwapHandoverNote] = useState("");
+  const [swappingDateOverrides, setSwappingDateOverrides] = useState(false);
+  const [swapDateError, setSwapDateError] = useState<string | null>(null);
   const popoverAnchorRef = useRef<HTMLButtonElement | null>(null);
   const urlSubView = useWorkspaceUrlSubView();
 
@@ -2756,6 +2768,26 @@ export function TeacherAttendanceTimetableView({
                           : tn("timetable.swapSlots", "互换节次")}
                       </span>
                     </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="timetable-date-swap-btn"
+                      disabled={!activeClass?.id || slots.length < 2}
+                      onClick={() => {
+                        setSwapDateError(null);
+                        setSwapDateA(attendanceDate || formatDateOnly());
+                        setSwapDateB(attendanceDate || formatDateOnly());
+                        setSwapSlotIdA(slots[0]?.id ?? "");
+                        setSwapSlotIdB(slots[1]?.id ?? "");
+                        setSwapReason("双师临时互换调课");
+                        setSwapHandoverNote("");
+                        setDateSwapDialogOpen(true);
+                      }}
+                    >
+                      <Repeat2 className="size-4" />
+                      <span>双师互换调课</span>
+                    </Button>
                   </>
                 ) : null}
                 <Button
@@ -3237,6 +3269,232 @@ export function TeacherAttendanceTimetableView({
               onClose={() => setOverrideDialogTarget(null)}
               onCreateOverride={handleCreateOverride}
             />
+
+            {/* 宽幅居中弹窗：单日/跨日双师原子互换调课 */}
+            <Dialog open={dateSwapDialogOpen} onOpenChange={setDateSwapDialogOpen}>
+              <DialogContent className="max-w-3xl" data-testid="timetable-date-swap-dialog">
+                <DialogHeader>
+                  <DialogTitle className="flex items-center gap-2">
+                    <Repeat2 className="size-4 text-blue" />
+                    <span>双师原子互换调课</span>
+                  </DialogTitle>
+                  <DialogDescription>
+                    在单事务内原子互换两节课程的时间与节次，自动排除互换双方原占位并执行全校三维（教师 / 班级 / 教室）防冲突校验。
+                  </DialogDescription>
+                </DialogHeader>
+
+                {(() => {
+                  const slotAObj = slots.find((s) => s.id === swapSlotIdA) ?? null;
+                  const slotBObj = slots.find((s) => s.id === swapSlotIdB) ?? null;
+                  return (
+                    <div className="space-y-4 py-2">
+                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                        {/* 课程 A */}
+                        <div className="space-y-2.5 rounded-md border border-line bg-paper-dim/40 p-3">
+                          <p className="font-hand text-sm font-bold text-ink">课程 A</p>
+                          <div className="space-y-1">
+                            <Label htmlFor="swap-date-a" className="text-xs">
+                              调课日期 A
+                            </Label>
+                            <Input
+                              id="swap-date-a"
+                              type="date"
+                              data-testid="timetable-date-swap-date-a"
+                              value={swapDateA}
+                              onChange={(e) => setSwapDateA(e.target.value)}
+                              className="h-9 text-sm"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <Label className="text-xs">选择节次 A</Label>
+                            <Select value={swapSlotIdA} onValueChange={setSwapSlotIdA}>
+                              <SelectTrigger data-testid="timetable-date-swap-slot-a">
+                                <SelectValue placeholder="请选择课程 A 节次" />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {slots.map((s) => (
+                                  <SelectItem key={s.id} value={s.id}>
+                                    {WEEKDAY_LABEL_MAP[s.dayOfWeek]} {s.periodLabel}（{s.startTime}-
+                                    {s.endTime}）· {s.subject}
+                                    {s.teacherName ? ` · ${s.teacherName}` : ""}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        </div>
+
+                        {/* 课程 B */}
+                        <div className="space-y-2.5 rounded-md border border-line bg-paper-dim/40 p-3">
+                          <p className="font-hand text-sm font-bold text-ink">课程 B</p>
+                          <div className="space-y-1">
+                            <Label htmlFor="swap-date-b" className="text-xs">
+                              调课日期 B
+                            </Label>
+                            <Input
+                              id="swap-date-b"
+                              type="date"
+                              data-testid="timetable-date-swap-date-b"
+                              value={swapDateB}
+                              onChange={(e) => setSwapDateB(e.target.value)}
+                              className="h-9 text-sm"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <Label className="text-xs">选择节次 B</Label>
+                            <Select value={swapSlotIdB} onValueChange={setSwapSlotIdB}>
+                              <SelectTrigger data-testid="timetable-date-swap-slot-b">
+                                <SelectValue placeholder="请选择课程 B 节次" />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {slots.map((s) => (
+                                  <SelectItem key={s.id} value={s.id}>
+                                    {WEEKDAY_LABEL_MAP[s.dayOfWeek]} {s.periodLabel}（{s.startTime}-
+                                    {s.endTime}）· {s.subject}
+                                    {s.teacherName ? ` · ${s.teacherName}` : ""}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* 互换前后对比预览 */}
+                      {slotAObj && slotBObj ? (
+                        <div
+                          className="rounded-md border border-blue/30 bg-blue/5 p-3 text-xs"
+                          data-testid="timetable-date-swap-preview"
+                        >
+                          <p className="mb-2 font-bold text-ink">互换前后预览</p>
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            <div className="rounded border border-line-soft bg-paper p-2.5">
+                              <p className="font-medium text-ink-muted">互换前</p>
+                              <p className="mt-1 text-ink">
+                                • {swapDateA} {slotAObj.periodLabel}（{slotAObj.startTime}-
+                                {slotAObj.endTime}）：<strong>{slotAObj.subject}</strong>
+                                {slotAObj.teacherName ? `（${slotAObj.teacherName}）` : ""}
+                              </p>
+                              <p className="mt-1 text-ink">
+                                • {swapDateB} {slotBObj.periodLabel}（{slotBObj.startTime}-
+                                {slotBObj.endTime}）：<strong>{slotBObj.subject}</strong>
+                                {slotBObj.teacherName ? `（${slotBObj.teacherName}）` : ""}
+                              </p>
+                            </div>
+                            <div className="rounded border border-green/40 bg-paper p-2.5">
+                              <p className="font-medium text-green">互换后（原子写入两条调课记录）</p>
+                              <p className="mt-1 text-ink">
+                                • {swapDateA} {slotAObj.periodLabel}（{slotAObj.startTime}-
+                                {slotAObj.endTime}）：<strong>{slotBObj.subject}</strong>
+                                {slotBObj.teacherName ? `（${slotBObj.teacherName}）` : ""}
+                              </p>
+                              <p className="mt-1 text-ink">
+                                • {swapDateB} {slotBObj.periodLabel}（{slotBObj.startTime}-
+                                {slotBObj.endTime}）：<strong>{slotAObj.subject}</strong>
+                                {slotAObj.teacherName ? `（${slotAObj.teacherName}）` : ""}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                      ) : null}
+
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div className="space-y-1">
+                          <Label htmlFor="swap-reason-input" className="text-xs">
+                            调课原因
+                          </Label>
+                          <Input
+                            id="swap-reason-input"
+                            data-testid="timetable-date-swap-reason"
+                            value={swapReason}
+                            onChange={(e) => setSwapReason(e.target.value)}
+                            placeholder="例如：外出教研、公开课调换"
+                            className="h-9 text-sm"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label htmlFor="swap-note-input" className="text-xs">
+                            补充交接备注（可选）
+                          </Label>
+                          <Input
+                            id="swap-note-input"
+                            value={swapHandoverNote}
+                            onChange={(e) => setSwapHandoverNote(e.target.value)}
+                            placeholder="例如：教室设备已提前调试"
+                            className="h-9 text-sm"
+                          />
+                        </div>
+                      </div>
+
+                      {swapDateError ? (
+                        <div
+                          className="flex items-start gap-2 rounded-md border border-red/40 bg-red/10 p-3 text-xs text-red"
+                          data-testid="timetable-date-swap-conflict-error"
+                        >
+                          <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                          <span>{swapDateError}</span>
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })()}
+
+                <DialogFooter>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setDateSwapDialogOpen(false)}
+                    disabled={swappingDateOverrides}
+                  >
+                    取消
+                  </Button>
+                  <Button
+                    type="button"
+                    data-testid="timetable-date-swap-submit-btn"
+                    disabled={
+                      swappingDateOverrides ||
+                      !activeClass?.id ||
+                      !swapSlotIdA ||
+                      !swapSlotIdB ||
+                      (swapDateA === swapDateB && swapSlotIdA === swapSlotIdB)
+                    }
+                    onClick={async () => {
+                      if (!activeClass?.id || !guardWrite("双师原子互换调课")) return;
+                      setSwappingDateOverrides(true);
+                      setSwapDateError(null);
+                      try {
+                        await swapTimetableDateOverrides({
+                          slotA: {
+                            classId: activeClass.id,
+                            baseSlotId: swapSlotIdA,
+                            overrideDate: swapDateA,
+                          },
+                          slotB: {
+                            classId: activeClass.id,
+                            baseSlotId: swapSlotIdB,
+                            overrideDate: swapDateB,
+                          },
+                          reason: swapReason.trim() || "双师临时互换调课",
+                          handoverNote: swapHandoverNote.trim() || undefined,
+                        });
+                        toast.success("双师原子互换调课成功，已同步通知相关师生与家长");
+                        setDateSwapDialogOpen(false);
+                        await loadAll(activeClass.id, attendanceDate);
+                      } catch (err) {
+                        const msg = err instanceof Error ? err.message : "双师互换调课失败";
+                        setSwapDateError(msg);
+                        toast.error(msg);
+                      } finally {
+                        setSwappingDateOverrides(false);
+                      }
+                    }}
+                  >
+                    <Repeat2 className="size-4" />
+                    <span>{swappingDateOverrides ? "原子互换中..." : "确认双师原子互换"}</span>
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
 
             {overrides.length > 0 ? (
               <div className="mt-4 space-y-2 border-t border-line-soft pt-3">

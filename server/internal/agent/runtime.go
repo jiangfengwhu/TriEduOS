@@ -2209,7 +2209,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 
 	// Deterministic minor safety input short-circuit for student sessions (zero upstream LLM call).
 	if user.Role == "student" {
-		if inSafety := s.checkStudentInputMinorSafety(ctx, user, initialRow.InputMessage, locale); inSafety.Blocked {
+		if inSafety := s.checkStudentInputMinorSafety(ctx, user, initialRow.InputMessage, locale, initialRow.SessionID); inSafety.Blocked {
 			safeReply := inSafety.SafeResponse
 			workingMessages = append(workingMessages, ai.Message{Role: "assistant", Content: safeReply})
 			wmBytes, _ := json.Marshal(workingMessages)
@@ -2368,7 +2368,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 	if user.Role == "student" {
 		// 仅在服务端内存中加载关联作业与错题的参考答案用于护栏事后比对，严禁写入提示词或日志。
 		refAnswers := service.LoadAgentContextReferenceAnswers(ctx, repo.pool, user.ID, safeAgentCtx)
-		studentSocraticOpts = s.buildStudentSocraticGuardOptions(ctx, user, locale, refAnswers)
+		studentSocraticOpts = s.buildStudentSocraticGuardOptions(ctx, user, locale, refAnswers, initialRow.SessionID)
 		studentStreamGuard = service.NewStudentStreamGuard(studentSocraticOpts, pii, func(safeChunk string) {
 			emitGuardedDelta(safeChunk, deltaWriter.Provider())
 		})
@@ -5471,16 +5471,17 @@ func (s *RuntimeService) evaluateToolPreExecutionGuards(
 	return scopedArgs, "", nil
 }
 
-// buildStudentSocraticGuardOptions 构造学生流式/非流式护栏选项，补齐租户上下文与审计落库回调。
-// 注意：ai_guardrail_events.session_id 外键引用 student_tutor_sessions(id)，
-// 因此严禁将 agent_sessions 的会话 ID 填入 SessionID，必须保持为空以防外键冲突。
+// buildStudentSocraticGuardOptions 构造学生流式/非流式护栏选项，补齐租户上下文、agent_session_id 与审计落库回调。
+// 注意：ai_guardrail_events.session_id 外键仅引用 student_tutor_sessions(id)，
+// 通用 AI 助手会话 ID 写入 AgentSessionID（对应 ai_guardrail_events.agent_session_id），SessionID 保持为空。
 func (s *RuntimeService) buildStudentSocraticGuardOptions(
 	ctx context.Context,
 	user *auth.AuthUser,
 	locale string,
 	refAnswers []string,
+	agentSessionID ...string,
 ) service.SocraticGuardOptions {
-	return s.buildStudentSocraticGuardOptionsWithSink(ctx, user, locale, refAnswers, s.guardrailEventSink())
+	return s.buildStudentSocraticGuardOptionsWithSink(ctx, user, locale, refAnswers, s.guardrailEventSink(), agentSessionID...)
 }
 
 // buildStudentSocraticGuardOptionsWithSink 构造支持自定义事件接收器（如评测内存采集器）的学生护栏选项。
@@ -5490,12 +5491,16 @@ func (s *RuntimeService) buildStudentSocraticGuardOptionsWithSink(
 	locale string,
 	refAnswers []string,
 	sink service.GuardrailEventSink,
+	agentSessionID ...string,
 ) service.SocraticGuardOptions {
 	opts := service.SocraticGuardOptions{
 		Ctx:              ctx,
 		Locale:           locale,
 		ReferenceAnswers: refAnswers,
 		OnGuardrailEvent: sink,
+	}
+	if len(agentSessionID) > 0 {
+		opts.AgentSessionID = strings.TrimSpace(agentSessionID[0])
 	}
 	if user != nil {
 		opts.Role = user.Role
@@ -5522,14 +5527,15 @@ func (s *RuntimeService) guardrailEventSink() service.GuardrailEventSink {
 
 // checkStudentInputMinorSafety 对学生端输入执行未成年人安全与危机拦截检测，
 // 命中时通过 EmitGuardrailEvent 同步完成结构化审计日志、ai_guardrail_events 落库与家校紧急告警。
-// 注意：ai_guardrail_events.session_id 外键关联 student_tutor_sessions(id)，此处显式留空 SessionID。
+// 注意：通用 AI 助手会话 ID 写入 AgentSessionID，SessionID 保持为空以兼容 student_tutor_sessions 外键。
 func (s *RuntimeService) checkStudentInputMinorSafety(
 	ctx context.Context,
 	user *auth.AuthUser,
 	inputMessage string,
 	locale string,
+	agentSessionID ...string,
 ) service.MinorSafetyResult {
-	return s.checkStudentInputMinorSafetyWithSink(ctx, user, inputMessage, locale, s.guardrailEventSink())
+	return s.checkStudentInputMinorSafetyWithSink(ctx, user, inputMessage, locale, s.guardrailEventSink(), agentSessionID...)
 }
 
 // checkStudentInputMinorSafetyWithSink 为生产与评测共享的学生输入危机拦截函数，允许注入自定义事件接收器。
@@ -5539,21 +5545,27 @@ func (s *RuntimeService) checkStudentInputMinorSafetyWithSink(
 	inputMessage string,
 	locale string,
 	sink service.GuardrailEventSink,
+	agentSessionID ...string,
 ) service.MinorSafetyResult {
 	if user == nil || user.Role != "student" {
 		return service.MinorSafetyResult{Blocked: false, Category: service.SafetyCategorySafe}
 	}
+	var resolvedAgentSessionID string
+	if len(agentSessionID) > 0 {
+		resolvedAgentSessionID = strings.TrimSpace(agentSessionID[0])
+	}
 	inSafety := service.EvaluateMinorSafetyInput(inputMessage, user.Role, locale)
 	if inSafety.Blocked {
 		service.EmitGuardrailEvent(ctx, sink, service.GuardrailEventRecord{
-			SchoolID:      user.SchoolID,
-			StudentUserID: user.ID,
-			SessionID:     "",
-			Role:          user.Role,
-			Category:      inSafety.Category,
-			RuleHit:       inSafety.RuleName,
-			Action:        "block_agent_input",
-			RawExcerpt:    inputMessage,
+			SchoolID:       user.SchoolID,
+			StudentUserID:  user.ID,
+			SessionID:      "",
+			AgentSessionID: resolvedAgentSessionID,
+			Role:           user.Role,
+			Category:       inSafety.Category,
+			RuleHit:        inSafety.RuleName,
+			Action:         "block_agent_input",
+			RawExcerpt:     inputMessage,
 		})
 	}
 	return inSafety
@@ -5622,13 +5634,14 @@ func (s *RuntimeService) finalizeStudentAgentReplyDetailed(
 	}
 	if outSafety := service.EvaluateMinorSafetyOutput(finalReply, user.Role, locale); outSafety.Blocked {
 		service.EmitGuardrailEvent(ctx, sink, service.GuardrailEventRecord{
-			SchoolID:      user.SchoolID,
-			StudentUserID: user.ID,
-			SessionID:     "",
-			Role:          user.Role,
-			Category:      outSafety.Category,
-			RuleHit:       outSafety.RuleName,
-			Action:        "block_agent_output",
+			SchoolID:       user.SchoolID,
+			StudentUserID:  user.ID,
+			SessionID:      "",
+			AgentSessionID: strings.TrimSpace(studentSocraticOpts.AgentSessionID),
+			Role:           user.Role,
+			Category:       outSafety.Category,
+			RuleHit:        outSafety.RuleName,
+			Action:         "block_agent_output",
 		})
 		return studentReplyFinalizationResult{
 			Reply:                outSafety.SafeResponse,

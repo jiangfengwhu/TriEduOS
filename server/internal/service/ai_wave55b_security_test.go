@@ -65,6 +65,9 @@ func (m *wave55bGuardrailStore) ListTutorSessionsForReview(context.Context, stri
 func (m *wave55bGuardrailStore) GetTutorSessionDetailForReview(context.Context, string, string, string) (*repository.TutorSessionDetail, []repository.AIGuardrailEventItem, error) {
 	return nil, nil, nil
 }
+func (m *wave55bGuardrailStore) GetAgentSessionDetailForReview(context.Context, string, string, string) (*repository.TutorSessionDetail, []repository.AIGuardrailEventItem, error) {
+	return nil, nil, nil
+}
 func (m *wave55bGuardrailStore) CreateGuardrailEvent(_ context.Context, in repository.CreateAIGuardrailEventInput) (*repository.AIGuardrailEventItem, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
