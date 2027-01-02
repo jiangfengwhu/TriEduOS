@@ -189,11 +189,12 @@ export function shouldShowTopbarStaffControls(
 export function shouldEnableShellCommandPalette(
   role: WorkspaceRole,
   options?: {
+    userRole?: AuthUser["role"] | string | null;
     isFocusModeActive?: boolean;
     isExamLocked?: boolean;
   },
 ): boolean {
-  if (role !== "teacher" && role !== "parent" && role !== "student") {
+  if (!shouldShowTopbarStaffControls(role, options?.userRole)) {
     return false;
   }
   if (options?.isFocusModeActive || options?.isExamLocked) {
@@ -697,6 +698,7 @@ function AppShellInner({
   const lastMeasuredHeaderHeightRef = useRef<number>(53);
   const showTopbarStaffControls = shouldShowTopbarStaffControls(role, user.role);
   const canOpenCommandPalette = shouldEnableShellCommandPalette(role, {
+    userRole: user.role,
     isFocusModeActive,
     isExamLocked,
   });
@@ -1382,7 +1384,7 @@ function AppShellInner({
                 {/* ⌘J Global Personal Assistant Trigger (Hidden in Student Focus Mode) */}
                 {!isFocusModeActive ? <AppShellAssistantTrigger /> : null}
 
-                {/* ⌘K Global Search & Command Trigger (All Roles; Hidden in Focus Mode / Exam Lock) */}
+                {/* ⌘K Global Search & Command Trigger (Teacher / Admin Only; Hidden in Focus Mode / Exam Lock) */}
                 {canOpenCommandPalette ? (
                   <Button
                     type="button"
@@ -1513,7 +1515,7 @@ function AppShellInner({
                       <span>
                         您正在安全浏览真实演示数据结构，写操作与正式 AI 配额已锁定。
                       </span>
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="grid w-full grid-cols-2 gap-2.5 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-2">
                         {onSwitchSandboxRole ? (
                           <>
                             <Button

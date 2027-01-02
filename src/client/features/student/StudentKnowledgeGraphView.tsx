@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowRight,
   BookMarked,
+  BookOpen,
   ChevronDown,
   ChevronUp,
   Compass,
@@ -61,6 +62,7 @@ import {
   masteryBandLabel,
   type MistakeNavigationFilter,
   type StudentTabId,
+  type TextbookFocusTarget,
   type TutorLaunchContext,
 } from "./shared";
 import type { StudentKnowledgeGraphFocusContext } from "./studentViewAssistantContext";
@@ -76,6 +78,7 @@ export interface StudentKnowledgeGraphViewProps {
   onNavigateMistakes?: (filter?: MistakeNavigationFilter) => void;
   onLaunchTutor?: (ctx: TutorLaunchContext) => void;
   onNavigateTab?: (tab: StudentTabId) => void;
+  onOpenTextbook?: (target: TextbookFocusTarget) => void;
   onRefreshHub?: () => void;
   onFocusContextChange?: (focus: StudentKnowledgeGraphFocusContext) => void;
 }
@@ -147,6 +150,7 @@ export function StudentKnowledgeGraphView({
   isExamLocked = false,
   onNavigateMistakes,
   onLaunchTutor,
+  onOpenTextbook,
   onFocusContextChange,
 }: StudentKnowledgeGraphViewProps) {
   const { locale, tn } = useI18nNamespace("student");
@@ -786,6 +790,25 @@ export function StudentKnowledgeGraphView({
                         <span>{tn("kg.socraticTutorBtn", "苏格拉底启发辅导")}</span>
                       </Button>
                     ) : null}
+                    {onOpenTextbook && (selectedNode.textbookId || selectedNode.chapterId) ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        data-testid="kg-sheet-open-textbook-btn"
+                        onClick={() => {
+                          onOpenTextbook({
+                            textbookId: selectedNode.textbookId ?? undefined,
+                            chapterId: selectedNode.chapterId ?? undefined,
+                            entityLabel: selectedNode.nameZh,
+                          });
+                          setSelectedNode(null);
+                        }}
+                      >
+                        <BookOpen className="size-4" />
+                        <span>{tn("kg.openTextbookBtn", "翻回教材章节")}</span>
+                      </Button>
+                    ) : null}
                     {onNavigateMistakes ? (
                       <Button
                         type="button"
@@ -797,6 +820,9 @@ export function StudentKnowledgeGraphView({
                             subject: selectedNode.subjectZh,
                             knowledgePoint: selectedNode.nameZh,
                             nodeId: selectedNode.id,
+                            textbookId: selectedNode.textbookId ?? undefined,
+                            chapterId: selectedNode.chapterId ?? undefined,
+                            chapterTitle: selectedNode.chapterId ? selectedNode.nameZh : undefined,
                           });
                           setSelectedNode(null);
                         }}

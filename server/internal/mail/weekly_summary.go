@@ -62,7 +62,7 @@ func BuildParentWeeklyReportURL(baseURL, studentID, reportID string) string {
 	}
 	query := url.Values{}
 	if sid := strings.TrimSpace(studentID); sid != "" {
-		query.Set("studentId", sid)
+		query.Set("childId", sid)
 	}
 	if rid := strings.TrimSpace(reportID); rid != "" {
 		query.Set("reportId", rid)

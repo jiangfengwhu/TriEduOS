@@ -262,18 +262,21 @@ describe("家长端导航重构、移动端底部栏与家校沟通升级", () =
       expect(studentHtml).toBe("");
     });
 
-    it("AppShell 将家庭 AI 额度事件路由至统一设置中心，ParentOverviewView 保留触发入口且 GlobalPersonalAssistant 复用 FamilyAIPackDialog", () => {
+    it("AppShell 将家庭 AI 额度事件路由至统一设置中心，ParentOverviewView 清理 Hero 商业徽章且保留按需配额耗尽引导与偏好设置入口", () => {
       const shellSrc = readClient("features/shell/AppShell.tsx");
       const prefsSrc = readClient("features/shell/UnifiedPreferencesDrawer.tsx");
       const assistantSrc = readClient("features/agent/GlobalPersonalAssistant.tsx");
+      const inlineAssistSrc = readClient("features/agent/InlineTextAssistTrigger.tsx");
       const overviewSrc = readClient("features/parent/ParentOverviewView.tsx");
 
       expect(shellSrc).toContain("OPEN_FAMILY_AI_PACK_EVENT");
       expect(shellSrc).toContain('openPreferencesCenter("family-ai"');
       expect(prefsSrc).toContain("FamilyAIPackPanel");
       expect(assistantSrc).toContain("FamilyAIPackDialog");
-      expect(overviewSrc).toContain('data-testid="parent-overview-ai-quota-badge"');
-      expect(overviewSrc).toContain("requestOpenFamilyAIPackDialog");
+      expect(inlineAssistSrc).toContain("requestOpenFamilyAIPackDialog");
+      expect(overviewSrc).not.toContain('data-testid="parent-overview-ai-quota-badge"');
+      expect(overviewSrc).not.toContain('data-testid="parent-overview-subject-tools-btn"');
+      expect(overviewSrc).not.toContain("fetchMyFamilyAIPacks");
     });
   });
 

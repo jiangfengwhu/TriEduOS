@@ -34,6 +34,7 @@ export interface AIGuardrailEventItem {
   schoolId: string;
   studentUserId: string;
   sessionId?: string | null;
+  agentSessionId?: string | null;
   category: GuardrailEventCategory;
   ruleHit: string;
   action: string;
@@ -90,6 +91,7 @@ export interface TutorReviewSessionsResponse {
  * 与 server/internal/service/ai_service.go `TutorReviewSessionDetailResponse` 严格对齐。
  */
 export interface TutorReviewSessionDetailResponse {
+  source?: "tutor" | "agent" | string;
   session: TutorSessionItem;
   messages: TutorMessageItem[];
   scaffoldStage?: TutorScaffoldStage | string;
@@ -97,6 +99,22 @@ export interface TutorReviewSessionDetailResponse {
   maxHintLevel: number;
   guardrailEvents: AIGuardrailEventItem[];
   readOnly: boolean;
+}
+
+export interface PushTutorReviewMistakeReinforcementRequest {
+  subject: string;
+  knowledgePoint: string;
+  questionSummary: string;
+  errorReason?: string;
+}
+
+export interface PushTutorReviewMistakeReinforcementResponse {
+  mistakeId: string;
+  studentId: string;
+  subject: string;
+  knowledgePoint: string;
+  questionSummary: string;
+  notified: boolean;
 }
 
 /**
@@ -252,6 +270,7 @@ export function normalizeGuardrailEvent(raw: AIGuardrailEventItem): AIGuardrailE
     schoolId: raw.schoolId ?? "",
     studentUserId: raw.studentUserId ?? "",
     sessionId: raw.sessionId ?? null,
+    agentSessionId: raw.agentSessionId ?? null,
     category: raw.category ?? "safe",
     ruleHit: raw.ruleHit ?? "",
     action: raw.action ?? "",
@@ -315,6 +334,7 @@ export function normalizeTutorReviewSessionDetailResponse(
   raw: TutorReviewSessionDetailResponse,
 ): TutorReviewSessionDetailResponse {
   return {
+    source: raw.source === "agent" ? "agent" : "tutor",
     session: raw.session,
     messages: Array.isArray(raw.messages) ? raw.messages : [],
     scaffoldStage: raw.scaffoldStage,
@@ -437,6 +457,45 @@ export async function fetchTutorReviewGuardrailEvents(
     signal: options?.signal,
   });
   return normalizeTutorReviewGuardrailEventsResponse(res);
+}
+
+/**
+ * GET /api/tutor/review/students/:studentId/agent-sessions/:agentSessionId
+ */
+export async function fetchTutorReviewAgentSessionDetail(
+  studentId: string,
+  agentSessionId: string,
+  options?: { signal?: AbortSignal },
+): Promise<TutorReviewSessionDetailResponse> {
+  const trimmedStudentId = studentId.trim();
+  const trimmedSessionId = agentSessionId.trim();
+  const res = await requestJson<TutorReviewSessionDetailResponse>(
+    `/tutor/review/students/${encodeURIComponent(trimmedStudentId)}/agent-sessions/${encodeURIComponent(trimmedSessionId)}`,
+    { signal: options?.signal },
+  );
+  return normalizeTutorReviewSessionDetailResponse({
+    ...res,
+    source: res.source ?? "agent",
+  });
+}
+
+/**
+ * POST /api/tutor/review/students/:studentId/mistake-reinforcement
+ */
+export async function pushTutorReviewMistakeReinforcement(
+  studentId: string,
+  payload: PushTutorReviewMistakeReinforcementRequest,
+  options?: { signal?: AbortSignal },
+): Promise<PushTutorReviewMistakeReinforcementResponse> {
+  const trimmedStudentId = studentId.trim();
+  return requestJson<PushTutorReviewMistakeReinforcementResponse>(
+    `/tutor/review/students/${encodeURIComponent(trimmedStudentId)}/mistake-reinforcement`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+      signal: options?.signal,
+    },
+  );
 }
 
 /**

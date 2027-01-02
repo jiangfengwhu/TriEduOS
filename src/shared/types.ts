@@ -1107,6 +1107,7 @@ export interface RemindMissingSubmissionsResponse {
   notifiedParents: number;
   skippedWithoutParent: number;
   alreadyRemindedCount: number;
+  skippedExtendedCount?: number;
   remindedCount?: number;
   remindedStudentIds?: string[];
 }
@@ -1882,9 +1883,45 @@ export interface TimetableDateOverride {
   reason: string;
   lessonPlanId?: string | null;
   handoverNote?: string;
+  handoverStatus?: "pending" | "accepted" | "declined" | string;
+  handoverRespondedAt?: string | null;
+  postClassProgress?: string;
+  postClassHomework?: string;
+  postClassNotes?: string;
+  feedbackSubmittedAt?: string | null;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface SwapTimetableDateOverrideLeg {
+  classId?: string;
+  baseSlotId?: string;
+  overrideId?: string;
+  overrideDate: string;
+}
+
+export interface SwapTimetableDateOverridesRequest {
+  slotA: SwapTimetableDateOverrideLeg;
+  slotB: SwapTimetableDateOverrideLeg;
+  reason?: string;
+  handoverNote?: string;
+}
+
+export interface SwapTimetableDateOverridesResponse {
+  overrides: TimetableDateOverride[];
+  swapped: boolean;
+}
+
+export interface RespondTimetableHandoverRequest {
+  status: "accepted" | "declined";
+  declineReason?: string;
+}
+
+export interface SubmitTimetableHandoverFeedbackRequest {
+  postClassProgress: string;
+  postClassHomework?: string;
+  postClassNotes?: string;
 }
 
 export interface CreateTimetableOverrideRequest {
@@ -2028,6 +2065,7 @@ export interface TimetableHandoverPackResponse {
   recentAssignments: HandoverAssignmentItem[];
   mistakesSummary: HandoverMistakesSummary;
   canAccessClassroomToday: boolean;
+  isAssignedSubstitute?: boolean;
   generatedAt: string;
 }
 
@@ -2452,6 +2490,7 @@ export interface CreateMistakeRequest {
 export interface UpdateMistakeRequest {
   textbookId?: string | null;
   chapterId?: string | null;
+  sourcePage?: number | null;
   imageKey?: string | null;
   subject?: string;
   knowledgePoint?: string;
@@ -3559,6 +3598,7 @@ export interface NotificationPreferences {
 }
 
 export interface UpdateNotificationPreferencesRequest {
+  studentId?: string;
   enableGradeAlerts?: boolean;
   gradeThreshold?: number;
   enableAssignmentAlerts?: boolean;

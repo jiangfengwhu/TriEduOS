@@ -5,6 +5,13 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ParentWeeklyEmailSummaryPreviewResponse } from "@shared/types";
 import { ParentCompanionAutomationPanel } from "@/features/parent/ParentCompanionAutomationPanel";
+import { resolveFocusedWeeklyReportId } from "@/features/parent/ParentWeeklyReportView";
+import {
+  filterFamilyPacksByScope,
+  resolveFamilyPackChildLabel,
+} from "@/features/agent/FamilyAIPackDialog";
+import { parseWorkspaceUrl } from "@/lib/url-routing";
+import type { FamilyAIPackRecord } from "@/lib/ai-governance-api";
 import parentZhCN from "@/i18n/namespaces/parent/zh-CN";
 import parentEn from "@/i18n/namespaces/parent/en";
 
@@ -123,5 +130,180 @@ describe("家长每周邮件摘要订阅与预览（ParentCompanionAutomationPan
 
     expect(zhEmailKeys.length).toBeGreaterThanOrEqual(25);
     expect(enEmailKeys).toEqual(zhEmailKeys);
+  });
+
+  it("按孩隔离每周邮件订阅：展示仅作用于当前孩子提示，且切换孩子提交独立 studentId", () => {
+    const child1Html = renderToStaticMarkup(
+      React.createElement(ParentCompanionAutomationPanel, {
+        studentId: "stu-01",
+        studentName: "张宇涵",
+        initialAutoWorkflow: null,
+        initialCustomWorkflows: [],
+        initialEmailSummary: makeEmailSummary({ subscriptionEnabled: true, frequency: "weekly" }),
+      }),
+    );
+    const child2Html = renderToStaticMarkup(
+      React.createElement(ParentCompanionAutomationPanel, {
+        studentId: "stu-02",
+        studentName: "张宇轩",
+        initialAutoWorkflow: null,
+        initialCustomWorkflows: [],
+        initialEmailSummary: makeEmailSummary({ subscriptionEnabled: false, frequency: "off" }),
+      }),
+    );
+
+    expect(child1Html).toContain('data-testid="parent-weekly-email-child-scope-badge"');
+    expect(child1Html).toContain("仅作用于当前孩子");
+    expect(child1Html).toContain("仅作用于「张宇涵」");
+    expect(child1Html).toContain("已开启 · 每周推送");
+
+    expect(child2Html).toContain("仅作用于「张宇轩」");
+    expect(child2Html).toContain("未开启");
+
+    const src = readFileSync(
+      resolve(ROOT, "src/client/features/parent/ParentCompanionAutomationPanel.tsx"),
+      "utf8",
+    );
+    expect(src).toMatch(/updateNotificationPreferencesApi\(\{\s*studentId,/);
+  });
+});
+
+describe("多孩深链切孩与周报定位（url-routing / App / ParentWorkbench / ParentWeeklyReportView）", () => {
+  it("同时兼容旧邮件 studentId 与规范 childId，并解析 reportId 回填 entityId", () => {
+    const legacy = parseWorkspaceUrl("/", "", "#/parent/weekly-report?studentId=child2&reportId=rep2");
+    expect(legacy.roleHint).toBe("parent");
+    expect(legacy.tab).toBe("weekly-report");
+    expect(legacy.childId).toBe("child2");
+    expect(legacy.reportId).toBe("rep2");
+    expect(legacy.entityId).toBe("rep2");
+
+    const canonical = parseWorkspaceUrl("/", "", "#/parent/weekly-report?childId=child2&reportId=rep2");
+    expect(canonical.roleHint).toBe("parent");
+    expect(canonical.tab).toBe("weekly-report");
+    expect(canonical.childId).toBe("child2");
+    expect(canonical.reportId).toBe("rep2");
+    expect(canonical.entityId).toBe("rep2");
+  });
+
+  it("resolveFocusedWeeklyReportId 仅在当前孩子匹配且列表存在目标周报时自动选中", () => {
+    const reports = [{ id: "rep1" }, { id: "rep2" }];
+    const focus = {
+      targetEntityId: "rep2",
+      category: "weekly-report",
+      childStudentId: "child2",
+      nonce: 1001,
+    };
+
+    expect(resolveFocusedWeeklyReportId(reports, "child2", focus)).toBe("rep2");
+    expect(resolveFocusedWeeklyReportId(reports, "child1", focus)).toBeNull();
+    expect(resolveFocusedWeeklyReportId([{ id: "rep1" }], "child2", focus)).toBeNull();
+  });
+
+  it("App.tsx 与 ParentWorkbench.tsx 全链路透传多孩 childId 与 reportId 聚焦状态", () => {
+    const appSrc = readFileSync(resolve(ROOT, "src/client/App.tsx"), "utf8");
+    const workbenchSrc = readFileSync(
+      resolve(ROOT, "src/client/features/workspaces/ParentWorkbench.tsx"),
+      "utf8",
+    );
+
+    expect(appSrc).toContain("parsed.reportId ?? parsed.entityId ?? null");
+    expect(appSrc).toContain("childStudentId: parsed.childId ?? null");
+    expect(workbenchSrc).toMatch(
+      /<ParentWeeklyReportView[\s\S]*notificationFocus=\{notificationFocus\}[\s\S]*onClearNotificationFocus=\{onClearNotificationFocus\}/,
+    );
+  });
+});
+
+describe("家庭 AI 加量包多孩归属标识与筛选（FamilyAIPackDialog）", () => {
+  const samplePacks: FamilyAIPackRecord[] = [
+    {
+      id: "fpk-1",
+      schoolId: "sch-1",
+      parentUserId: "par-1",
+      studentUserId: "stu-01",
+      studentName: "张宇涵",
+      orderNo: "FAM-001",
+      packCode: "family_500k",
+      packName: "家庭伴学 50 万包",
+      totalTokens: 500000,
+      usedTokens: 100000,
+      remainingTokens: 400000,
+      priceCents: 1990,
+      currency: "CNY",
+      paymentProvider: "wechat",
+      status: "active",
+      expiresAt: "2027-06-01T00:00:00Z",
+      createdAt: "2027-01-01T00:00:00Z",
+      updatedAt: "2027-01-01T00:00:00Z",
+    },
+    {
+      id: "fpk-2",
+      schoolId: "sch-1",
+      parentUserId: "par-1",
+      studentUserId: "stu-02",
+      studentName: "张宇轩",
+      orderNo: "FAM-002",
+      packCode: "family_500k",
+      packName: "家庭伴学 50 万包",
+      totalTokens: 500000,
+      usedTokens: 0,
+      remainingTokens: 500000,
+      priceCents: 1990,
+      currency: "CNY",
+      paymentProvider: "wechat",
+      status: "active",
+      expiresAt: "2027-06-01T00:00:00Z",
+      createdAt: "2027-01-02T00:00:00Z",
+      updatedAt: "2027-01-02T00:00:00Z",
+    },
+    {
+      id: "fpk-3",
+      schoolId: "sch-1",
+      parentUserId: "par-1",
+      studentUserId: null,
+      studentName: null,
+      orderNo: "FAM-003",
+      packCode: "family_1m",
+      packName: "家庭共享 100 万包",
+      totalTokens: 1000000,
+      usedTokens: 0,
+      remainingTokens: 1000000,
+      priceCents: 3690,
+      currency: "CNY",
+      paymentProvider: "alipay",
+      status: "active",
+      expiresAt: "2027-06-01T00:00:00Z",
+      createdAt: "2027-01-03T00:00:00Z",
+      updatedAt: "2027-01-03T00:00:00Z",
+    },
+  ];
+
+  it("正确生成归属孩子标签（孩子姓名 / 全家庭共享）并准确执行当前孩子与全部订单筛选", () => {
+    expect(resolveFamilyPackChildLabel(samplePacks[0])).toBe("张宇涵");
+    expect(resolveFamilyPackChildLabel(samplePacks[1])).toBe("张宇轩");
+    expect(resolveFamilyPackChildLabel(samplePacks[2])).toBe("全家庭共享");
+
+    const all = filterFamilyPacksByScope(samplePacks, "all", "stu-01");
+    expect(all.map((p) => p.id)).toEqual(["fpk-1", "fpk-2", "fpk-3"]);
+
+    const child1Only = filterFamilyPacksByScope(samplePacks, "current", "stu-01");
+    expect(child1Only.map((p) => p.id)).toEqual(["fpk-1"]);
+
+    const child2Only = filterFamilyPacksByScope(samplePacks, "current", "stu-02");
+    expect(child2Only.map((p) => p.id)).toEqual(["fpk-2"]);
+  });
+
+  it("FamilyAIPackDialog 渲染每笔订单归属徽章及「当前孩子 / 全部订单」筛选控件", () => {
+    const src = readFileSync(
+      resolve(ROOT, "src/client/features/agent/FamilyAIPackDialog.tsx"),
+      "utf8",
+    );
+    expect(src).toContain('data-testid="family-packs-scope-filter"');
+    expect(src).toContain('data-testid="family-packs-filter-current"');
+    expect(src).toContain('data-testid="family-packs-filter-all"');
+    expect(src).toContain("data-testid={`family-pack-child-badge-${pack.id}`}");
+    expect(src).toContain("当前孩子");
+    expect(src).toContain("全部订单");
+    expect(src).toContain("全家庭共享");
   });
 });

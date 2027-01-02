@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"math"
 	"strings"
 	"time"
@@ -486,7 +487,7 @@ func (s *AssignmentService) UpsertAssignmentExtensions(
 		return nil, err
 	}
 
-	// Dispatch in-app notifications to extended students.
+	// Dispatch in-app notifications to extended students and their linked parents (best-effort after commit).
 	displayTitleEn := strings.TrimSpace(rec.TitleEn)
 	if displayTitleEn == "" {
 		displayTitleEn = rec.TitleZh
@@ -499,7 +500,7 @@ func (s *AssignmentService) UpsertAssignmentExtensions(
 		reasonSuffixZh = fmt.Sprintf("（原因：%s）", reason)
 		reasonSuffixEn = fmt.Sprintf(" (Reason: %s)", reason)
 	}
-	notifs := make([]repository.NotificationInput, 0, len(studentIDs))
+	notifs := make([]repository.NotificationInput, 0, len(studentIDs)*2)
 	for _, sid := range studentIDs {
 		notifs = append(notifs, repository.NotificationInput{
 			SchoolID:       user.SchoolID,
@@ -514,6 +515,49 @@ func (s *AssignmentService) UpsertAssignmentExtensions(
 			TargetView:     "assignments",
 			TargetEntityID: &aid,
 		})
+	}
+	if len(studentIDs) > 0 && s.repo != nil && s.repo.Pool() != nil {
+		parentsByStudent, lookupErr := repository.ListLinkedParentIDsByStudents(ctx, s.repo.Pool(), studentIDs)
+		if lookupErr != nil {
+			slog.WarnContext(
+				ctx,
+				"best-effort assignment extension parent link batch lookup failed",
+				"assignmentId", assignmentID,
+				"studentCount", len(studentIDs),
+				"error", lookupErr,
+			)
+		} else if len(parentsByStudent) > 0 {
+			parentCopy := BuildParentLowAnxietyExtensionNotification(ParentExtensionNotificationInput{
+				TitleZh:          rec.TitleZh,
+				TitleEn:          displayTitleEn,
+				ExtendedDueAt:    extendedDueAt,
+				WaiveLatePenalty: waiveLatePenalty,
+				Reason:           reason,
+			})
+			for _, sid := range studentIDs {
+				linkedParents := parentsByStudent[sid]
+				if len(linkedParents) == 0 {
+					continue
+				}
+				sidCopy := sid
+				for _, pid := range linkedParents {
+					notifs = append(notifs, repository.NotificationInput{
+						SchoolID:       user.SchoolID,
+						UserID:         pid,
+						Role:           "parent",
+						Category:       "assignment",
+						Severity:       "info",
+						Title:          parentCopy.TitleZh,
+						TitleEn:        parentCopy.TitleEn,
+						Body:           parentCopy.BodyZh,
+						BodyEn:         parentCopy.BodyEn,
+						TargetView:     "overview",
+						TargetEntityID: &aid,
+						ChildStudentID: &sidCopy,
+					})
+				}
+			}
+		}
 	}
 	repository.DispatchNotifications(ctx, s.repo.Pool(), notifs)
 

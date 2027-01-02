@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
@@ -360,6 +361,7 @@ type TimetableHandoverPackResponse struct {
 	RecentAssignments       []repository.HandoverAssignmentRow `json:"recentAssignments"`
 	MistakesSummary         HandoverMistakesSummary            `json:"mistakesSummary"`
 	CanAccessClassroomToday bool                               `json:"canAccessClassroomToday"`
+	IsAssignedSubstitute    bool                               `json:"isAssignedSubstitute"`
 	GeneratedAt             string                             `json:"generatedAt"`
 }
 
@@ -475,14 +477,311 @@ func (s *TimetableService) GetTimetableOverrideHandoverPack(
 	mistakesSummary := s.loadHandoverMistakesSummary(ctx, ov.SchoolID, ov.ClassID, ov.Subject, len(students))
 
 	return &TimetableHandoverPackResponse{
-		Override:          *ov,
-		LessonPlan:        lessonPlanSummary,
-		Roster:            HandoverRosterSummary{TotalStudents: len(students), OnLeaveCount: onLeaveCount, Students: rosterItems},
-		RecentAssignments: recentAssignments,
-		MistakesSummary:   mistakesSummary,
+		Override:                *ov,
+		LessonPlan:              lessonPlanSummary,
+		Roster:                  HandoverRosterSummary{TotalStudents: len(students), OnLeaveCount: onLeaveCount, Students: rosterItems},
+		RecentAssignments:       recentAssignments,
+		MistakesSummary:         mistakesSummary,
 		CanAccessClassroomToday: canAccessToday,
-		GeneratedAt:       repository.FormatISO(s.now()),
+		IsAssignedSubstitute:    isAssignedSubstitute,
+		GeneratedAt:             repository.FormatISO(s.now()),
 	}, nil
+}
+
+// RespondHandoverInput defines the payload for POST /api/timetable/overrides/:overrideId/handover-response.
+type RespondHandoverInput struct {
+	Status        string `json:"status"` // accepted | declined
+	DeclineReason string `json:"declineReason,omitempty"`
+}
+
+// SubmitHandoverFeedbackInput defines the payload for POST /api/timetable/overrides/:overrideId/handover-feedback.
+type SubmitHandoverFeedbackInput struct {
+	PostClassProgress string `json:"postClassProgress"`
+	PostClassHomework string `json:"postClassHomework"`
+	PostClassNotes    string `json:"postClassNotes"`
+}
+
+// RespondTimetableOverrideHandover allows the assigned substitute teacher to accept or decline
+// a substitute assignment within the valid time window, notifying the original teacher (and admins on decline).
+func (s *TimetableService) RespondTimetableOverrideHandover(
+	ctx context.Context,
+	user *auth.AuthUser,
+	overrideID string,
+	input RespondHandoverInput,
+) (*repository.TimetableDateOverride, error) {
+	if user == nil || (user.Role != "teacher" && user.Role != "admin") || strings.TrimSpace(user.SchoolID) == "" {
+		return nil, apierror.Forbidden("FORBIDDEN", "Only teachers and admins can respond to substitute handovers")
+	}
+
+	status := strings.ToLower(strings.TrimSpace(input.Status))
+	if status != "accepted" && status != "declined" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "status must be 'accepted' or 'declined'")
+	}
+
+	ovRepo := s.getOverrideRepo()
+	clsAccess := s.getClassAccess()
+	ov, err := ovRepo.FindDateOverrideByID(ctx, strings.TrimSpace(overrideID))
+	if err != nil {
+		return nil, err
+	}
+	if ov == nil {
+		return nil, apierror.NotFound("NOT_FOUND", "Timetable override not found")
+	}
+	if ov.SchoolID != user.SchoolID {
+		return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to respond to this handover")
+	}
+	if ov.OverrideType != "substitute" || strings.TrimSpace(ov.TeacherUserID) != user.ID {
+		return nil, apierror.Forbidden("FORBIDDEN", "Only the assigned substitute teacher can accept or decline this handover")
+	}
+
+	today, err := clsAccess.GetSchoolTodayDate(ctx, user.SchoolID)
+	if err != nil {
+		return nil, err
+	}
+	if ov.OverrideDate < today {
+		return nil, apierror.Forbidden("FORBIDDEN", "Substitute handover response window has expired")
+	}
+
+	updated, err := ovRepo.RespondDateOverrideHandover(ctx, user.SchoolID, ov.ID, status, s.now())
+	if err != nil {
+		return nil, err
+	}
+	if updated == nil {
+		return nil, apierror.NotFound("NOT_FOUND", "Timetable override not found")
+	}
+
+	declineReason := strings.TrimSpace(input.DeclineReason)
+	if len([]rune(declineReason)) > 300 {
+		declineReason = string([]rune(declineReason)[:300])
+	}
+
+	if s.auditSvc != nil {
+		_ = s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     user.SchoolID,
+			ActorID:      user.ID,
+			ActorRole:    user.Role,
+			Action:       "timetable.handover.respond",
+			ResourceType: "timetable_date_override",
+			ResourceID:   updated.ID,
+			AfterSnapshot: map[string]any{
+				"overrideId":     updated.ID,
+				"handoverStatus": status,
+				"declineReason":  declineReason,
+			},
+		})
+	}
+
+	// Notify original teacher / creator (and school admins when declined for urgent reassignment).
+	s.dispatchHandoverClosureNotifications(ctx, user, updated, status, declineReason)
+	return updated, nil
+}
+
+// SubmitTimetableOverrideFeedback allows the assigned substitute teacher to submit post-class
+// teaching progress, homework assigned, and classroom notes, notifying the original teacher.
+func (s *TimetableService) SubmitTimetableOverrideFeedback(
+	ctx context.Context,
+	user *auth.AuthUser,
+	overrideID string,
+	input SubmitHandoverFeedbackInput,
+) (*repository.TimetableDateOverride, error) {
+	if user == nil || (user.Role != "teacher" && user.Role != "admin") || strings.TrimSpace(user.SchoolID) == "" {
+		return nil, apierror.Forbidden("FORBIDDEN", "Only teachers and admins can submit handover feedback")
+	}
+
+	progress := strings.TrimSpace(input.PostClassProgress)
+	homework := strings.TrimSpace(input.PostClassHomework)
+	notes := strings.TrimSpace(input.PostClassNotes)
+	if progress == "" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "postClassProgress is required")
+	}
+	if len([]rune(progress)) > 1000 {
+		progress = string([]rune(progress)[:1000])
+	}
+	if len([]rune(homework)) > 1000 {
+		homework = string([]rune(homework)[:1000])
+	}
+	if len([]rune(notes)) > 1000 {
+		notes = string([]rune(notes)[:1000])
+	}
+
+	ovRepo := s.getOverrideRepo()
+	clsAccess := s.getClassAccess()
+	ov, err := ovRepo.FindDateOverrideByID(ctx, strings.TrimSpace(overrideID))
+	if err != nil {
+		return nil, err
+	}
+	if ov == nil {
+		return nil, apierror.NotFound("NOT_FOUND", "Timetable override not found")
+	}
+	if ov.SchoolID != user.SchoolID {
+		return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to submit feedback for this handover")
+	}
+	if ov.OverrideType != "substitute" || strings.TrimSpace(ov.TeacherUserID) != user.ID {
+		return nil, apierror.Forbidden("FORBIDDEN", "Only the assigned substitute teacher can submit post-class feedback")
+	}
+	if ov.HandoverStatus == "declined" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "Cannot submit post-class feedback for a declined substitute assignment")
+	}
+
+	today, err := clsAccess.GetSchoolTodayDate(ctx, user.SchoolID)
+	if err != nil {
+		return nil, err
+	}
+	if ovDate, pErr := time.Parse("2006-01-02", ov.OverrideDate); pErr == nil {
+		if todayDate, tErr := time.Parse("2006-01-02", today); tErr == nil {
+			// Allow submitting feedback up to 7 days after the substitute date (reject stale records).
+			if todayDate.After(ovDate.AddDate(0, 0, 7)) {
+				return nil, apierror.Forbidden("FORBIDDEN", "Substitute post-class feedback window has expired")
+			}
+		}
+	}
+
+	updated, err := ovRepo.SubmitDateOverrideFeedback(ctx, user.SchoolID, ov.ID, progress, homework, notes, s.now())
+	if err != nil {
+		return nil, err
+	}
+	if updated == nil {
+		return nil, apierror.NotFound("NOT_FOUND", "Timetable override not found")
+	}
+
+	if s.auditSvc != nil {
+		_ = s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     user.SchoolID,
+			ActorID:      user.ID,
+			ActorRole:    user.Role,
+			Action:       "timetable.handover.feedback",
+			ResourceType: "timetable_date_override",
+			ResourceID:   updated.ID,
+			AfterSnapshot: map[string]any{
+				"overrideId":        updated.ID,
+				"postClassProgress": progress,
+				"postClassHomework": homework,
+			},
+		})
+	}
+
+	s.dispatchHandoverClosureNotifications(ctx, user, updated, "feedback", "")
+	return updated, nil
+}
+
+func (s *TimetableService) dispatchHandoverClosureNotifications(
+	ctx context.Context,
+	actor *auth.AuthUser,
+	ov *repository.TimetableDateOverride,
+	eventKind string, // accepted | declined | feedback
+	declineReason string,
+) {
+	if s == nil || ov == nil || actor == nil {
+		return
+	}
+	ovRepo := s.getOverrideRepo()
+	baseTeacherID := ""
+	if ov.BaseSlotID != nil && strings.TrimSpace(*ov.BaseSlotID) != "" {
+		if bs, err := ovRepo.FindSlotByID(ctx, strings.TrimSpace(*ov.BaseSlotID)); err == nil && bs != nil {
+			baseTeacherID = strings.TrimSpace(bs.TeacherUserID)
+		}
+	}
+
+	seen := map[string]struct{}{actor.ID: {}}
+	recipients := make([]struct {
+		UserID string
+		Role   string
+	}, 0, 4)
+	addRecipient := func(uid, role string) {
+		uid = strings.TrimSpace(uid)
+		if uid == "" {
+			return
+		}
+		if _, exists := seen[uid]; exists {
+			return
+		}
+		seen[uid] = struct{}{}
+		recipients = append(recipients, struct {
+			UserID string
+			Role   string
+		}{UserID: uid, Role: role})
+	}
+
+	addRecipient(baseTeacherID, "teacher")
+	addRecipient(ov.CreatedBy, "teacher")
+
+	if eventKind == "declined" {
+		if adminIDs, err := ovRepo.ListSchoolAdminUserIDs(ctx, ov.SchoolID); err == nil {
+			for _, aid := range adminIDs {
+				addRecipient(aid, "admin")
+			}
+		}
+	}
+
+	if len(recipients) == 0 {
+		return
+	}
+
+	classLabel := strings.TrimSpace(ov.ClassName)
+	if classLabel == "" {
+		classLabel = "目标班级"
+	}
+	subName := strings.TrimSpace(actor.DisplayName)
+	if subName == "" {
+		subName = "代课教师"
+	}
+	periodDesc := fmt.Sprintf("%s %s %s", ov.OverrideDate, ov.PeriodLabel, ov.Subject)
+	targetEntity := "handover:" + ov.ID
+
+	var titleZh, titleEn, bodyZh, bodyEn, severity string
+	switch eventKind {
+	case "declined":
+		severity = "urgent"
+		titleZh = fmt.Sprintf("代课拒单提醒：%s（需重新派单）", classLabel)
+		titleEn = fmt.Sprintf("Substitute Declined: %s (Reassignment Needed)", classLabel)
+		reasonSuffix := ""
+		if declineReason != "" {
+			reasonSuffix = fmt.Sprintf("，原因：%s", declineReason)
+		}
+		bodyZh = fmt.Sprintf("%s 暂无法承接 %s 的 %s 代课安排%s，请及时重新指派代课教师。", subName, classLabel, periodDesc, reasonSuffix)
+		bodyEn = fmt.Sprintf("%s declined the substitute assignment for %s (%s). Please reassign promptly.", subName, classLabel, periodDesc)
+	case "accepted":
+		severity = "info"
+		titleZh = fmt.Sprintf("代课已确认接单：%s", classLabel)
+		titleEn = fmt.Sprintf("Substitute Accepted: %s", classLabel)
+		bodyZh = fmt.Sprintf("%s 已确认接单 %s 的 %s 代课任务，并已查阅教学交接包。", subName, classLabel, periodDesc)
+		bodyEn = fmt.Sprintf("%s accepted the substitute assignment for %s (%s).", subName, classLabel, periodDesc)
+	default:
+		severity = "info"
+		titleZh = fmt.Sprintf("代课课后交接回执：%s", classLabel)
+		titleEn = fmt.Sprintf("Post-Class Handover Receipt: %s", classLabel)
+		bodyZh = fmt.Sprintf("%s 已提交 %s（%s）课后进度回执：%s", subName, classLabel, periodDesc, ov.PostClassProgress)
+		bodyEn = fmt.Sprintf("%s submitted post-class handover feedback for %s (%s): %s", subName, classLabel, periodDesc, ov.PostClassProgress)
+	}
+
+	items := make([]repository.NotificationInput, 0, len(recipients))
+	for _, rec := range recipients {
+		items = append(items, repository.NotificationInput{
+			SchoolID:       ov.SchoolID,
+			UserID:         rec.UserID,
+			Role:           rec.Role,
+			Category:       "attendance",
+			Severity:       severity,
+			Title:          titleZh,
+			TitleEn:        titleEn,
+			Body:           bodyZh,
+			BodyEn:         bodyEn,
+			TargetView:     "timetable",
+			TargetEntityID: &targetEntity,
+		})
+	}
+
+	if s.notifyDispatcher != nil {
+		var pool *pgxpool.Pool
+		if s.ttRepo != nil {
+			pool = s.ttRepo.Pool()
+		}
+		_ = s.notifyDispatcher(ctx, pool, items)
+		return
+	}
+	if s.ttRepo != nil && s.ttRepo.Pool() != nil {
+		repository.DispatchNotifications(ctx, s.ttRepo.Pool(), items)
+	}
 }
 
 func (s *TimetableService) loadHandoverMistakesSummary(

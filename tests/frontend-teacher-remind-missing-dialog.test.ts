@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
+  AssignmentExtensionItem,
   ClassStudentSummary,
   RemindMissingSubmissionsResponse,
   SubmissionItem,
@@ -171,6 +172,48 @@ describe("教师端定向催交：API 透传、分组过滤与完整回执测试
       expect(grouped.unsubmitted).toHaveLength(0);
       expect(grouped.returned).toHaveLength(0);
       expect(grouped.all).toHaveLength(0);
+      expect(grouped.excludedExtendedCount).toBe(0);
+    });
+
+    it("自动排除处于有效延期窗口（extendedDueAt > now）的未交与待订正学生，同时保留延期已过期的学生", () => {
+      const nowMs = Date.parse("2027-03-10T12:00:00.000Z");
+      const makeExtension = (
+        studentId: string,
+        extendedDueAt: string,
+      ): AssignmentExtensionItem => ({
+        id: `ext_${studentId}`,
+        assignmentId: "asg_1",
+        studentId,
+        displayName: `学生${studentId}`,
+        displayNameEn: `Student ${studentId}`,
+        extendedDueAt,
+        waiveLatePenalty: true,
+        reason: "病假延期",
+        grantedBy: "tch_1",
+        submissionStatus: "pending",
+        isLate: false,
+        latePenaltyApplied: 0,
+        score: null,
+        createdAt: "2027-03-09T08:00:00.000Z",
+        updatedAt: "2027-03-09T08:00:00.000Z",
+      });
+
+      const extensions: AssignmentExtensionItem[] = [
+        // 有效延期（未提交学生）-> 排除并计入 excludedExtendedCount
+        makeExtension("stu_no_sub", "2027-03-12T12:00:00.000Z"),
+        // 有效延期（待订正学生）-> 排除并计入 excludedExtendedCount
+        makeExtension("stu_returned", "2027-03-11T12:00:00.000Z"),
+        // 已过期延期（pending 学生）-> 仍应保留在催交名单中
+        makeExtension("stu_pending", "2027-03-10T11:59:59.000Z"),
+        // 已提交学生的有效延期 -> 不属于催交候选，不计入 excludedExtendedCount
+        makeExtension("stu_submitted", "2027-03-12T12:00:00.000Z"),
+      ];
+
+      const grouped = groupRemindMissingCandidates(roster, submissions, null, extensions, nowMs);
+      expect(grouped.excludedExtendedCount).toBe(2);
+      expect(grouped.unsubmitted.map((s) => s.studentId)).toEqual(["stu_pending"]);
+      expect(grouped.returned).toHaveLength(0);
+      expect(grouped.all.map((s) => s.studentId)).toEqual(["stu_pending"]);
     });
   });
 
@@ -234,6 +277,49 @@ describe("教师端定向催交：API 透传、分组过滤与完整回执测试
       expect(receipt.tone).toBe("info");
       expect(receipt.message).toContain("无需提醒");
     });
+
+    it("存在 skippedExtendedCount 时在成功回执与零发送回执中清晰展示有效延期跳过人数", () => {
+      const partial = formatRemindMissingReceipt({
+        assignmentId: "asg_1",
+        remindedStudents: 2,
+        remindedParents: 2,
+        notifiedParents: 2,
+        alreadyRemindedCount: 1,
+        skippedWithoutParent: 0,
+        skippedExtendedCount: 3,
+      });
+      expect(partial.tone).toBe("success");
+      expect(partial.skippedExtendedCount).toBe(3);
+      expect(partial.message).toBe(
+        "已提醒 2 位学生，同步通知 2 位家长，12 小时内已提醒跳过 1 人，有效延期跳过 3 人",
+      );
+
+      const allExtended = formatRemindMissingReceipt({
+        assignmentId: "asg_1",
+        remindedStudents: 0,
+        remindedParents: 0,
+        notifiedParents: 0,
+        alreadyRemindedCount: 0,
+        skippedWithoutParent: 0,
+        skippedExtendedCount: 2,
+      });
+      expect(allExtended.tone).toBe("info");
+      expect(allExtended.skippedExtendedCount).toBe(2);
+      expect(allExtended.message).toContain("2 位学生处于有效延期窗口内");
+
+      const mixedZero = formatRemindMissingReceipt({
+        assignmentId: "asg_1",
+        remindedStudents: 0,
+        remindedParents: 0,
+        notifiedParents: 0,
+        alreadyRemindedCount: 1,
+        skippedWithoutParent: 0,
+        skippedExtendedCount: 2,
+      });
+      expect(mixedZero.tone).toBe("info");
+      expect(mixedZero.message).toContain("12 小时内已提醒 1 人");
+      expect(mixedZero.message).toContain("有效延期 2 人");
+    });
   });
 
   describe("4. 宽居中确认弹窗规范与视图集成回归校验", () => {
@@ -260,6 +346,9 @@ describe("教师端定向催交：API 透传、分组过滤与完整回执测试
       expect(dialogSrc).not.toContain("SheetContent");
       expect(dialogSrc).not.toMatch(/text-\[(10|11)px\]/);
       expect(dialogSrc).not.toContain("bg-white");
+      expect(dialogSrc).toContain("fetchAssignmentExtensionsApi(assignment.id).catch(() => null)");
+      expect(dialogSrc).toContain('data-testid="remind-missing-excluded-extended"');
+      expect(dialogSrc).toContain("已自动排除");
     });
   });
 });

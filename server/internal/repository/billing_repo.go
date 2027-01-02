@@ -491,6 +491,7 @@ type FamilyAIPack struct {
 	SchoolID        string  `json:"schoolId"`
 	ParentUserID    string  `json:"parentUserId"`
 	StudentUserID   *string `json:"studentUserId,omitempty"`
+	StudentName     *string `json:"studentName,omitempty"`
 	OrderNo         string  `json:"orderNo"`
 	PackCode        string  `json:"packCode"`
 	PackName        string  `json:"packName"`
@@ -2943,10 +2944,20 @@ func (r *BillingRepository) ListParentFamilyAIPacks(ctx context.Context, schoolI
 		limit = 30
 	}
 	rows, err := r.pool.Query(ctx,
-		`SELECT `+familyAIPackSelectColumns+`
-		 FROM family_ai_packs
-		 WHERE school_id = $1 AND parent_user_id = $2
-		 ORDER BY created_at DESC
+		`SELECT fap.id, fap.school_id, fap.parent_user_id, fap.student_user_id,
+		        NULLIF(BTRIM(COALESCE(stu.display_name, '')), '') AS student_name,
+		        fap.order_no, fap.pack_code, fap.pack_name,
+		        fap.total_tokens, fap.used_tokens, fap.price_cents, fap.currency,
+		        fap.payment_provider, fap.provider_trade_no, fap.checkout_url, fap.status,
+		        fap.paid_at, fap.refunded_at, fap.refund_reason, fap.gateway_refund_id,
+		        fap.refund_idempotency_key, fap.refund_requested_at,
+		        fap.expires_at, fap.created_at, fap.updated_at
+		 FROM family_ai_packs fap
+		 LEFT JOIN users stu
+		   ON stu.id = fap.student_user_id
+		  AND stu.school_id = fap.school_id
+		 WHERE fap.school_id = $1 AND fap.parent_user_id = $2
+		 ORDER BY fap.created_at DESC
 		 LIMIT $3`,
 		strings.TrimSpace(schoolID), strings.TrimSpace(parentUserID), limit,
 	)
@@ -2957,11 +2968,29 @@ func (r *BillingRepository) ListParentFamilyAIPacks(ctx context.Context, schoolI
 
 	res := make([]FamilyAIPack, 0)
 	for rows.Next() {
-		p, err := scanFamilyAIPack(rows)
+		var p FamilyAIPack
+		var paidAt, refundedAt, refundRequestedAt *time.Time
+		var expiresAt, createdAt, updatedAt time.Time
+		err := rows.Scan(
+			&p.ID, &p.SchoolID, &p.ParentUserID, &p.StudentUserID, &p.StudentName,
+			&p.OrderNo, &p.PackCode, &p.PackName,
+			&p.TotalTokens, &p.UsedTokens, &p.PriceCents, &p.Currency,
+			&p.PaymentProvider, &p.ProviderTradeNo, &p.CheckoutURL, &p.Status,
+			&paidAt, &refundedAt, &p.RefundReason, &p.GatewayRefundID,
+			&p.RefundIdempotencyKey, &refundRequestedAt,
+			&expiresAt, &createdAt, &updatedAt,
+		)
 		if err != nil {
 			return nil, apierror.Internal("解析家庭 AI 加量包记录失败")
 		}
-		res = append(res, *p)
+		p.RemainingTokens = max(p.TotalTokens-p.UsedTokens, 0)
+		p.PaidAt = formatOptionalRFC3339(paidAt)
+		p.RefundedAt = formatOptionalRFC3339(refundedAt)
+		p.RefundRequestedAt = formatOptionalRFC3339(refundRequestedAt)
+		p.ExpiresAt = formatRFC3339(expiresAt)
+		p.CreatedAt = formatRFC3339(createdAt)
+		p.UpdatedAt = formatRFC3339(updatedAt)
+		res = append(res, p)
 	}
 	return res, nil
 }

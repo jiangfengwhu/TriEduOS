@@ -524,6 +524,134 @@ func (r *CommunicationRepository) UpsertNotificationPreferences(ctx context.Cont
 	return pref, nil
 }
 
+// GetParentChildWeeklyEmailSubscription loads the per-child weekly email summary subscription.
+// If no per-child override row exists yet, it falls back to the parent's account-level notification_preferences.
+func (r *CommunicationRepository) GetParentChildWeeklyEmailSubscription(
+	ctx context.Context,
+	parentID, studentID string,
+) (bool, string, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return false, "off", nil
+	}
+	pid := strings.TrimSpace(parentID)
+	sid := strings.TrimSpace(studentID)
+	if pid == "" || sid == "" {
+		return false, "off", nil
+	}
+	var (
+		enabledInt int
+		freq       string
+	)
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT enable_weekly_email_summary, COALESCE(weekly_email_frequency, 'off')
+		 FROM parent_child_weekly_email_subscriptions
+		 WHERE parent_user_id = $1 AND student_user_id = $2
+		 LIMIT 1`,
+		pid, sid,
+	).Scan(&enabledInt, &freq)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			prefs, pErr := r.GetNotificationPreferences(ctx, pid)
+			if pErr != nil {
+				return false, "off", pErr
+			}
+			enabled := prefs.EnableWeeklyEmailSummary && prefs.WeeklyEmailFrequency == "weekly"
+			if enabled {
+				return true, "weekly", nil
+			}
+			return false, "off", nil
+		}
+		return false, "off", apierror.Internal("Failed to load child weekly email subscription")
+	}
+	freq = strings.ToLower(strings.TrimSpace(freq))
+	if enabledInt == 1 && freq == "weekly" {
+		return true, "weekly", nil
+	}
+	return false, "off", nil
+}
+
+// UpsertParentChildWeeklyEmailSubscription persists a per-child weekly email summary preference.
+func (r *CommunicationRepository) UpsertParentChildWeeklyEmailSubscription(
+	ctx context.Context,
+	parentID, studentID string,
+	enabled bool,
+	frequency string,
+) (bool, string, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return false, "off", err
+	}
+	pid := strings.TrimSpace(parentID)
+	sid := strings.TrimSpace(studentID)
+	freq := strings.ToLower(strings.TrimSpace(frequency))
+	enabledInt := 0
+	if enabled && freq == "weekly" {
+		enabledInt = 1
+		freq = "weekly"
+	} else {
+		enabled = false
+		freq = "off"
+	}
+	_, err := r.pool.Exec(
+		ctx,
+		`INSERT INTO parent_child_weekly_email_subscriptions (
+		   parent_user_id, student_user_id, enable_weekly_email_summary, weekly_email_frequency, updated_at
+		 ) VALUES ($1, $2, $3, $4, NOW())
+		 ON CONFLICT (parent_user_id, student_user_id) DO UPDATE SET
+		   enable_weekly_email_summary = EXCLUDED.enable_weekly_email_summary,
+		   weekly_email_frequency = EXCLUDED.weekly_email_frequency,
+		   updated_at = EXCLUDED.updated_at`,
+		pid, sid, enabledInt, freq,
+	)
+	if err != nil {
+		return false, "off", apierror.Internal("Failed to save child weekly email subscription")
+	}
+	return enabled, freq, nil
+}
+
+// SyncParentChildWeeklyEmailSubscriptions synchronizes all linked children for a parent when
+// an account-level weekly email summary preference update is submitted without studentId.
+func (r *CommunicationRepository) SyncParentChildWeeklyEmailSubscriptions(
+	ctx context.Context,
+	parentID string,
+	enabled bool,
+	frequency string,
+) error {
+	if err := RequirePool(r.pool); err != nil {
+		return nil
+	}
+	pid := strings.TrimSpace(parentID)
+	if pid == "" {
+		return nil
+	}
+	freq := strings.ToLower(strings.TrimSpace(frequency))
+	enabledInt := 0
+	if enabled && freq == "weekly" {
+		enabledInt = 1
+		freq = "weekly"
+	} else {
+		freq = "off"
+	}
+	_, err := r.pool.Exec(
+		ctx,
+		`INSERT INTO parent_child_weekly_email_subscriptions (
+		   parent_user_id, student_user_id, enable_weekly_email_summary, weekly_email_frequency, updated_at
+		 )
+		 SELECT psl.parent_user_id, psl.student_user_id, $2, $3, NOW()
+		 FROM parent_student_links psl
+		 WHERE psl.parent_user_id = $1
+		 ON CONFLICT (parent_user_id, student_user_id) DO UPDATE SET
+		   enable_weekly_email_summary = EXCLUDED.enable_weekly_email_summary,
+		   weekly_email_frequency = EXCLUDED.weekly_email_frequency,
+		   updated_at = EXCLUDED.updated_at`,
+		pid, enabledInt, freq,
+	)
+	if err != nil {
+		return apierror.Internal("Failed to sync child weekly email subscriptions")
+	}
+	return nil
+}
+
 // ==================== Announcements & Receipts ====================
 
 type AnnouncementItem struct {
@@ -2615,6 +2743,28 @@ func (r *CommunicationRepository) GetWeeklyReport(ctx context.Context, parentID,
 			return nil, apierror.NotFound("NOT_FOUND", "Weekly report not found")
 		}
 		return nil, apierror.Internal("Failed to load weekly report")
+	}
+	return rep, nil
+}
+
+// LoadParentWeeklyReportByID loads a weekly report by ID for background scheduler reuse.
+func LoadParentWeeklyReportByID(ctx context.Context, pool *pgxpool.Pool, reportID string) (*ParentWeeklyReportItem, error) {
+	if err := RequirePool(pool); err != nil {
+		return nil, err
+	}
+	rep, err := scanWeeklyReport(pool.QueryRow(
+		ctx,
+		`SELECT id, student_user_id, parent_user_id, locale, week_start, week_end,
+		        title, summary, highlights_json, weak_points_json, study_habits_json,
+		        parent_tips_json, COALESCE(checklist_state_json, '[]'), metrics_snapshot_json,
+		        ai_provider, ai_model, used_fallback, created_at
+		 FROM parent_weekly_reports
+		 WHERE id = $1
+		 LIMIT 1`,
+		strings.TrimSpace(reportID),
+	))
+	if err != nil {
+		return nil, err
 	}
 	return rep, nil
 }

@@ -140,6 +140,8 @@ export const parentEn: NamespaceDictionary = {
 
   // Weekly Email Summary Card & Preview Dialog
   "automation.emailTitle": "Weekly Email Summary",
+  "automation.emailChildScopeBadge": "Current child only",
+  "automation.emailChildScopeHint": "Applies only to {child}. Multi-child families can toggle each child independently; defaults to Friday 19:00 when no custom schedule is set.",
   "automation.emailDesc": "Receive a calm, structured weekly email with your child's attendance highlights, homework progress, and upcoming tasks right after the weekly growth report is generated.",
   "automation.emailStatusOn": "Subscribed · Weekly",
   "automation.emailStatusOff": "Off",

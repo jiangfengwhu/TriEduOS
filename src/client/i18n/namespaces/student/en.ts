@@ -81,6 +81,7 @@ export const studentEn: NamespaceDictionary = {
   "kg.correctAttempts": "{count} correct",
   "kg.socraticTutorBtn": "Socratic Guided Practice",
   "kg.goMistakesBtn": "Review Mistakes",
+  "kg.openTextbookBtn": "Open Textbook Chapter",
   "kg.nodeDescriptionTitle": "Concept Overview",
   "kg.prerequisitesTitle": "Prerequisite Concepts",
   "kg.noPrerequisites": "This is a foundational starting concept—you can dive right in.",

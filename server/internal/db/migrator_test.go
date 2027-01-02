@@ -16,8 +16,8 @@ import (
 )
 
 const (
-	expectedMigrationCount = 99
-	latestMigrationFile    = "0099_assignment_due_overrides.sql"
+	expectedMigrationCount = 101
+	latestMigrationFile    = "0101_guardrail_agent_session_and_handover_closure.sql"
 )
 
 var forbiddenSQLitePatterns = []struct {

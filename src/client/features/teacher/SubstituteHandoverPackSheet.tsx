@@ -8,22 +8,39 @@ import {
   ClipboardList,
   Eye,
   FileText,
+  Send,
   Sparkles,
   UserCheck,
   Users,
+  XCircle,
 } from "lucide-react";
 import type {
   AvailableTeacherItem,
   SchoolTeacherOption,
   TimetableHandoverPackResponse,
 } from "@shared/types";
-import { buildStorageDownloadUrl, fetchTimetableHandoverPack } from "@/api";
+import {
+  buildStorageDownloadUrl,
+  fetchTimetableHandoverPack,
+  respondTimetableHandover,
+  submitTimetableHandoverFeedback,
+} from "@/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
+import { toast } from "@/components/ui/sonner";
+import { Textarea } from "@/components/ui/textarea";
 import { WorkspacePageView } from "@/features/shell/WorkspaceRouteContext";
 import { InAppDocumentPreviewDialog } from "@/features/shared/InAppDocumentPreviewDialog";
 import {
@@ -239,6 +256,13 @@ export function SubstituteHandoverPackSheet({
     key: string;
     title: string;
   } | null>(null);
+  const [respondingStatus, setRespondingStatus] = useState<"accepted" | "declined" | null>(null);
+  const [declineDialogOpen, setDeclineDialogOpen] = useState(false);
+  const [declineReason, setDeclineReason] = useState("");
+  const [postClassProgress, setPostClassProgress] = useState("");
+  const [postClassHomework, setPostClassHomework] = useState("");
+  const [postClassNotes, setPostClassNotes] = useState("");
+  const [submittingFeedback, setSubmittingFeedback] = useState(false);
 
   useEffect(() => {
     if (!open || !overrideId) return;
@@ -247,7 +271,12 @@ export function SubstituteHandoverPackSheet({
     setError(null);
     void fetchTimetableHandoverPack(overrideId)
       .then((res) => {
-        if (!cancelled) setPack(res);
+        if (!cancelled) {
+          setPack(res);
+          setPostClassProgress(res.override.postClassProgress ?? "");
+          setPostClassHomework(res.override.postClassHomework ?? "");
+          setPostClassNotes(res.override.postClassNotes ?? "");
+        }
       })
       .catch((err) => {
         if (!cancelled) {
@@ -262,6 +291,53 @@ export function SubstituteHandoverPackSheet({
       cancelled = true;
     };
   }, [open, overrideId]);
+
+  const handleRespondHandover = async (status: "accepted" | "declined", reason?: string) => {
+    if (!pack) return;
+    setRespondingStatus(status);
+    try {
+      const res = await respondTimetableHandover(pack.override.id, {
+        status,
+        declineReason: reason?.trim() || undefined,
+      });
+      setPack((prev) => (prev ? { ...prev, override: res.override } : prev));
+      if (status === "accepted") {
+        toast.success("已确认接单，已通知原任教师");
+      } else {
+        toast.success("已提交无法代课反馈，已通知原任教师与学校管理员");
+        setDeclineDialogOpen(false);
+        setDeclineReason("");
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "更新代课接单状态失败");
+    } finally {
+      setRespondingStatus(null);
+    }
+  };
+
+  const handleSubmitFeedback = async () => {
+    if (!pack) return;
+    if (!postClassProgress.trim()) {
+      toast.error("请填写本节课授课进度");
+      return;
+    }
+    setSubmittingFeedback(true);
+    try {
+      const res = await submitTimetableHandoverFeedback(pack.override.id, {
+        postClassProgress: postClassProgress.trim(),
+        postClassHomework: postClassHomework.trim() || undefined,
+        postClassNotes: postClassNotes.trim() || undefined,
+      });
+      setPack((prev) => (prev ? { ...prev, override: res.override } : prev));
+      toast.success("课后交接回执已提交，已通知原任教师查阅");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "提交课后交接回执失败");
+    } finally {
+      setSubmittingFeedback(false);
+    }
+  };
+
+  const handoverStatus = pack?.override.handoverStatus || "pending";
 
   return (
     <WorkspacePageView
@@ -332,10 +408,68 @@ export function SubstituteHandoverPackSheet({
                         {pack.override.room || "本班教室"}
                       </p>
                     </div>
-                    <Badge variant={pack.canAccessClassroomToday ? "default" : "secondary"}>
-                      {pack.canAccessClassroomToday ? "当日临时授信已生效" : "预备交接模式"}
-                    </Badge>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge
+                        variant="outline"
+                        data-testid="handover-status-badge"
+                        className={
+                          handoverStatus === "accepted"
+                            ? "border-green/40 bg-green/10 text-xs text-green"
+                            : handoverStatus === "declined"
+                              ? "border-red/40 bg-red/10 text-xs text-red"
+                              : "border-amber-500/40 bg-amber-500/10 text-xs text-amber-700 dark:text-amber-300"
+                        }
+                      >
+                        {handoverStatus === "accepted"
+                          ? "已接单"
+                          : handoverStatus === "declined"
+                            ? "已拒单"
+                            : "待确认接单"}
+                      </Badge>
+                      <Badge variant={pack.canAccessClassroomToday ? "default" : "secondary"}>
+                        {pack.canAccessClassroomToday ? "当日临时授信已生效" : "预备交接模式"}
+                      </Badge>
+                    </div>
                   </div>
+
+                  {pack.isAssignedSubstitute && pack.override.overrideType === "substitute" ? (
+                    <div
+                      className="flex flex-wrap items-center gap-2 rounded-sm border border-line-soft bg-paper/75 px-3 py-2"
+                      data-testid="handover-response-actions"
+                    >
+                      <span className="text-xs font-medium text-ink">代课接单确认：</span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={handoverStatus === "accepted" ? "secondary" : "default"}
+                        className="h-7 px-2.5 text-xs"
+                        data-testid="handover-accept-btn"
+                        disabled={respondingStatus !== null || handoverStatus === "accepted"}
+                        onClick={() => void handleRespondHandover("accepted")}
+                      >
+                        <CheckCircle2 className="size-3.5" />
+                        <span>
+                          {respondingStatus === "accepted"
+                            ? "确认中..."
+                            : handoverStatus === "accepted"
+                              ? "已确认接单"
+                              : "确认接单"}
+                        </span>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 border-red/40 px-2.5 text-xs text-red"
+                        data-testid="handover-decline-btn"
+                        disabled={respondingStatus !== null || handoverStatus === "declined"}
+                        onClick={() => setDeclineDialogOpen(true)}
+                      >
+                        <XCircle className="size-3.5" />
+                        <span>{handoverStatus === "declined" ? "已反馈无法代课" : "无法代课"}</span>
+                      </Button>
+                    </div>
+                  ) : null}
 
                   {pack.override.reason ? (
                     <p className="text-xs text-ink-soft">调代课原因：{pack.override.reason}</p>
@@ -600,6 +734,127 @@ export function SubstituteHandoverPackSheet({
                   ) : null}
                 </Paper>
               </div>
+
+              {/* 全宽底部卡片：课后交接回执（代课教师可编辑，原任/管理员只读查看） */}
+              <div className="min-w-0 lg:col-span-12">
+                <Paper
+                  stock="paper"
+                  seed={`handover-feedback-${pack.override.id}`}
+                  data-testid="handover-feedback-card"
+                  className="space-y-3 p-4"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="flex items-center gap-1.5 font-hand text-sm font-bold text-ink">
+                      <Send className="size-4 text-blue" />
+                      <span>课后交接回执</span>
+                    </p>
+                    {pack.override.feedbackSubmittedAt ? (
+                      <Badge
+                        variant="outline"
+                        className="border-green/40 bg-green/10 text-xs text-green"
+                        data-testid="handover-feedback-submitted-badge"
+                      >
+                        已回执 · {pack.override.feedbackSubmittedAt.slice(0, 16).replace("T", " ")}
+                      </Badge>
+                    ) : (
+                      <Badge variant="outline" className="text-xs text-ink-muted">
+                        待提交回执
+                      </Badge>
+                    )}
+                  </div>
+
+                  {pack.isAssignedSubstitute ? (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                        <div className="space-y-1.5">
+                          <Label htmlFor="handover-post-progress" className="text-xs">
+                            本节授课进度 *
+                          </Label>
+                          <Textarea
+                            id="handover-post-progress"
+                            data-testid="handover-post-progress-input"
+                            rows={3}
+                            value={postClassProgress}
+                            onChange={(e) => setPostClassProgress(e.target.value)}
+                            placeholder="例如：已完成第三章例 1-例 3 讲解，例 4 留作下节引入。"
+                            className="text-sm"
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label htmlFor="handover-post-homework" className="text-xs">
+                            课后作业布置
+                          </Label>
+                          <Textarea
+                            id="handover-post-homework"
+                            data-testid="handover-post-homework-input"
+                            rows={3}
+                            value={postClassHomework}
+                            onChange={(e) => setPostClassHomework(e.target.value)}
+                            placeholder="例如：练习册 P42 第 1-5 题，明早课代表收齐。"
+                            className="text-sm"
+                          />
+                        </div>
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="handover-post-notes" className="text-xs">
+                          课堂观察与交接备注（可选）
+                        </Label>
+                        <Textarea
+                          id="handover-post-notes"
+                          data-testid="handover-post-notes-input"
+                          rows={2}
+                          value={postClassNotes}
+                          onChange={(e) => setPostClassNotes(e.target.value)}
+                          placeholder="例如：整体纪律良好，少数同学对判别式分类讨论仍需巩固。"
+                          className="text-sm"
+                        />
+                      </div>
+                      <div className="flex justify-end">
+                        <Button
+                          type="button"
+                          size="sm"
+                          data-testid="handover-feedback-submit-btn"
+                          disabled={submittingFeedback}
+                          onClick={() => void handleSubmitFeedback()}
+                        >
+                          <Send className="size-3.5" />
+                          <span>{submittingFeedback ? "提交中..." : "提交课后交接回执"}</span>
+                        </Button>
+                      </div>
+                    </div>
+                  ) : pack.override.postClassProgress ||
+                    pack.override.postClassHomework ||
+                    pack.override.postClassNotes ? (
+                    <div
+                      className="grid grid-cols-1 gap-3 text-xs md:grid-cols-3"
+                      data-testid="handover-feedback-readonly"
+                    >
+                      <div className="rounded-sm border border-line-soft bg-paper-shade/30 p-3">
+                        <p className="font-bold text-ink">授课进度</p>
+                        <p className="mt-1 whitespace-pre-wrap text-ink-soft">
+                          {pack.override.postClassProgress || "未填写"}
+                        </p>
+                      </div>
+                      <div className="rounded-sm border border-line-soft bg-paper-shade/30 p-3">
+                        <p className="font-bold text-ink">课后作业</p>
+                        <p className="mt-1 whitespace-pre-wrap text-ink-soft">
+                          {pack.override.postClassHomework || "未填写"}
+                        </p>
+                      </div>
+                      <div className="rounded-sm border border-line-soft bg-paper-shade/30 p-3">
+                        <p className="font-bold text-ink">课堂备注</p>
+                        <p className="mt-1 whitespace-pre-wrap text-ink-soft">
+                          {pack.override.postClassNotes || "无"}
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-ink-muted" data-testid="handover-feedback-empty">
+                      代课教师尚未提交课后交接回执，提交后将自动站内通知原任教师查阅。
+                    </p>
+                  )}
+                </Paper>
+              </div>
             </Reveal>
           )}
         </ScrollCueContainer>
@@ -618,6 +873,51 @@ export function SubstituteHandoverPackSheet({
         filename={previewAttachment?.key.split("/").pop() || previewAttachment?.title}
         testId="handover-attachment-preview-dialog"
       />
+
+      {/* 宽幅居中弹窗：无法代课原因说明 */}
+      <Dialog open={declineDialogOpen} onOpenChange={setDeclineDialogOpen}>
+        <DialogContent className="max-w-xl" data-testid="handover-decline-dialog">
+          <DialogHeader>
+            <DialogTitle>确认无法代课</DialogTitle>
+            <DialogDescription>
+              提交后将立即把状态更新为「已拒单」，并同步站内通知原任教师与学校管理员尽快重新协调。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 py-2">
+            <Label htmlFor="handover-decline-reason" className="text-xs">
+              原因说明（可选）
+            </Label>
+            <Textarea
+              id="handover-decline-reason"
+              data-testid="handover-decline-reason-input"
+              rows={3}
+              value={declineReason}
+              onChange={(e) => setDeclineReason(e.target.value)}
+              placeholder="例如：该时段需外出教研或临时有冲突..."
+              className="text-sm"
+            />
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setDeclineDialogOpen(false)}
+              disabled={respondingStatus !== null}
+            >
+              取消
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              data-testid="handover-decline-confirm-btn"
+              disabled={respondingStatus !== null}
+              onClick={() => void handleRespondHandover("declined", declineReason)}
+            >
+              {respondingStatus === "declined" ? "提交中..." : "确认无法代课"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </WorkspacePageView>
   );
 }

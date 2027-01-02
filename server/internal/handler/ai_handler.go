@@ -435,8 +435,10 @@ func (h *AIHandler) RegisterRoutes(api *gin.RouterGroup) {
 	// Home-School Read-Only AI Tutor Review & Guardrail Alert Acknowledgment (parent / teacher / admin)
 	api.GET("/tutor/review/students/:studentId/sessions", msgRoles, h.listReviewTutorSessions)
 	api.GET("/tutor/review/students/:studentId/sessions/:sessionId", msgRoles, h.getReviewTutorSessionDetail)
+	api.GET("/tutor/review/students/:studentId/agent-sessions/:agentSessionId", msgRoles, h.getReviewAgentSessionDetail)
 	api.GET("/tutor/review/students/:studentId/guardrail-events", msgRoles, h.listReviewGuardrailEvents)
 	api.POST("/tutor/review/guardrail-events/:eventId/ack", msgRoles, h.acknowledgeReviewGuardrailEvent)
+	api.POST("/tutor/review/students/:studentId/mistake-reinforcement", teacherOrAdmin, h.pushReviewMistakeReinforcement)
 
 	// Parent Weekly Report AI Generation & Home-School Message AI Translation
 	api.POST("/parent/children/:studentId/reports/generate", parentOnly, h.governMiddleware("parent.weekly_report"), h.generateParentWeeklyReport)
@@ -1492,6 +1494,22 @@ func (h *AIHandler) getReviewTutorSessionDetail(c *gin.Context) {
 	user := h.currentUser(c)
 	res, err := h.svc.GetStudentTutorSessionDetailForReview(c.Request.Context(), user, c.Param("studentId"), c.Param("sessionId"))
 	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AIHandler) getReviewAgentSessionDetail(c *gin.Context) {
+	user := h.currentUser(c)
+	res, err := h.svc.GetStudentAgentSessionDetailForReview(c.Request.Context(), user, c.Param("studentId"), c.Param("agentSessionId"))
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AIHandler) pushReviewMistakeReinforcement(c *gin.Context) {
+	user := h.currentUser(c)
+	var in service.PushMistakeReinforcementInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	res, err := h.svc.PushStudentMistakeReinforcement(c.Request.Context(), user, c.Param("studentId"), in)
+	h.writeJSON(c, http.StatusCreated, res, err)
 }
 
 func (h *AIHandler) listReviewGuardrailEvents(c *gin.Context) {

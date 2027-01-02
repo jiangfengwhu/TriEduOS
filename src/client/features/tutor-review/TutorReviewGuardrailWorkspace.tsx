@@ -3,13 +3,16 @@ import {
   AlertTriangle,
   BookOpen,
   CheckCircle2,
+  ClipboardPlus,
   Eye,
+  FileEdit,
   Image as ImageIcon,
   Layers,
   Lock,
   MessageSquareText,
   RefreshCw,
   Search,
+  Send,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -25,6 +28,7 @@ import { formatShortMonthDayTime } from "@/lib/datetime";
 import {
   acknowledgeTutorGuardrailEvent,
   applyAcknowledgedGuardrailEvent,
+  fetchTutorReviewAgentSessionDetail,
   fetchTutorReviewGuardrailEvents,
   fetchTutorReviewSessionDetail,
   fetchTutorReviewSessions,
@@ -32,6 +36,7 @@ import {
   getGuardrailCategoryMeta,
   getScaffoldStageLabel,
   isTutorReviewForbiddenError,
+  pushTutorReviewMistakeReinforcement,
   type AIGuardrailEventItem,
   type GuardrailEventStatusFilter,
   type TutorReviewSessionDetailResponse,
@@ -46,6 +51,7 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -63,9 +69,11 @@ import {
   IndexCardTitle,
 } from "@/components/ui/index-card";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
 import { Progress } from "@/components/ui/progress";
 import { RichMarkdownMath } from "@/components/ui/rich-markdown-math";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Select,
   SelectContent,
@@ -106,6 +114,19 @@ export interface TutorReviewGuardrailWorkspaceProps {
   guardWrite?: (actionLabel: string) => boolean;
   /** 可选初始高亮告警 ID */
   initialEventId?: string | null;
+  /** 教学干预回流：从高频卡点或审计会话一键转补救教案 */
+  onDraftRemedialLesson?: (ctx: {
+    subject: string;
+    knowledgePoint: string;
+    sourceHint: string;
+    studentName?: string;
+  }) => void;
+  /** 家校协同回流：携带脱敏摘要跳转私信沟通 */
+  onOpenDirectMessages?: (ctx: {
+    studentId: string;
+    studentName?: string;
+    prefillText?: string;
+  }) => void;
 }
 
 const STATUS_FILTER_OPTIONS: ReadonlyArray<{
@@ -226,6 +247,8 @@ export function TutorReviewGuardrailWorkspace({
   allowManualStudentId = false,
   guardWrite,
   initialEventId = null,
+  onDraftRemedialLesson,
+  onOpenDirectMessages,
 }: TutorReviewGuardrailWorkspaceProps) {
   const headerMeta = ROLE_HEADER_META[role];
 
@@ -368,11 +391,25 @@ export function TutorReviewGuardrailWorkspace({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
 
-  // Selected session detail state
-  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+  // Selected session detail state (supports both Socratic tutor sessions and general AI agent sessions)
+  const [selectedSession, setSelectedSession] = useState<{
+    id: string;
+    source: "tutor" | "agent";
+  } | null>(null);
   const [sessionDetail, setSessionDetail] = useState<TutorReviewSessionDetailResponse | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+
+  // Pedagogical intervention dialog states (wide centered dialogs only)
+  const [reinforceDialogOpen, setReinforceDialogOpen] = useState(false);
+  const [reinforceSubject, setReinforceSubject] = useState("");
+  const [reinforceKnowledgePoint, setReinforceKnowledgePoint] = useState("");
+  const [reinforceQuestionSummary, setReinforceQuestionSummary] = useState("");
+  const [reinforceErrorReason, setReinforceErrorReason] = useState("");
+  const [submittingReinforce, setSubmittingReinforce] = useState(false);
+
+  const [messageDialogOpen, setMessageDialogOpen] = useState(false);
+  const [messageDraftText, setMessageDraftText] = useState("");
 
   // Acknowledge mutation state & image lightbox state
   const [ackingEventId, setAckingEventId] = useState<string | null>(null);
@@ -387,7 +424,7 @@ export function TutorReviewGuardrailWorkspace({
     setSessions([]);
     setSummary(null);
     setEvents([]);
-    setSelectedSessionId(null);
+    setSelectedSession(null);
     setSessionDetail(null);
     setForbiddenMessage(null);
     setLoadError(null);
@@ -408,19 +445,20 @@ export function TutorReviewGuardrailWorkspace({
         if (ac.signal.aborted || seq !== studentSeqRef.current) return;
         setSessions(res.sessions);
         setSummary(res.summary);
-        setSelectedSessionId((prev) => {
-          if (prev && res.sessions.some((s) => s.id === prev)) return prev;
+        setSelectedSession((prev) => {
+          if (prev?.source === "agent") return prev;
+          if (prev && res.sessions.some((s) => s.id === prev.id)) return prev;
           const prioritized =
             res.sessions.find((s) => s.hasCrisisAlert || s.guardrailEventsCount > 0) ??
             res.sessions[0];
-          return prioritized?.id ?? null;
+          return prioritized ? { id: prioritized.id, source: "tutor" } : null;
         });
       })
       .catch((err) => {
         if (ac.signal.aborted || seq !== studentSeqRef.current) return;
         setSessions([]);
         setSummary(null);
-        setSelectedSessionId(null);
+        setSelectedSession(null);
         setSessionDetail(null);
         if (isTutorReviewForbiddenError(err)) {
           setForbiddenMessage(err instanceof Error ? err.message : "无权查看该学生记录");
@@ -454,7 +492,9 @@ export function TutorReviewGuardrailWorkspace({
         if (initialEventId) {
           const matched = res.events.find((ev) => ev.id === initialEventId);
           if (matched?.sessionId) {
-            setSelectedSessionId(matched.sessionId);
+            setSelectedSession({ id: matched.sessionId, source: "tutor" });
+          } else if (matched?.agentSessionId) {
+            setSelectedSession({ id: matched.agentSessionId, source: "agent" });
           }
         }
       })
@@ -476,9 +516,9 @@ export function TutorReviewGuardrailWorkspace({
     return () => ac.abort();
   }, [activeStudentId, statusFilter, reloadNonce, initialEventId]);
 
-  // Fetch read-only session detail
+  // Fetch read-only session detail (tutor session or general AI agent session)
   useEffect(() => {
-    if (!activeStudentId || !selectedSessionId || forbiddenMessage) {
+    if (!activeStudentId || !selectedSession || forbiddenMessage) {
       setSessionDetail(null);
       setDetailError(null);
       return;
@@ -488,7 +528,16 @@ export function TutorReviewGuardrailWorkspace({
     setLoadingDetail(true);
     setDetailError(null);
 
-    fetchTutorReviewSessionDetail(activeStudentId, selectedSessionId, { signal: ac.signal })
+    const req =
+      selectedSession.source === "agent"
+        ? fetchTutorReviewAgentSessionDetail(activeStudentId, selectedSession.id, {
+            signal: ac.signal,
+          })
+        : fetchTutorReviewSessionDetail(activeStudentId, selectedSession.id, {
+            signal: ac.signal,
+          });
+
+    req
       .then((detail) => {
         if (ac.signal.aborted || seq !== studentSeqRef.current) return;
         setSessionDetail(detail);
@@ -509,7 +558,7 @@ export function TutorReviewGuardrailWorkspace({
       });
 
     return () => ac.abort();
-  }, [activeStudentId, selectedSessionId, forbiddenMessage, reloadNonce]);
+  }, [activeStudentId, selectedSession, forbiddenMessage, reloadNonce]);
 
   const handleClassChange = useCallback(
     (nextClassId: string) => {
@@ -570,6 +619,93 @@ export function TutorReviewGuardrailWorkspace({
       }
     },
     [guardWrite, events, summary, sessionDetail],
+  );
+
+  const canTriggerTeachingIntervention = role === "teacher" || role === "admin";
+
+  const openReinforceDialog = useCallback(
+    (subject: string, knowledgePoint: string, hintSummary?: string) => {
+      if (guardWrite && !guardWrite("推送错题巩固")) return;
+      setReinforceSubject(subject || "数学");
+      setReinforceKnowledgePoint(knowledgePoint || "重点知识点复盘");
+      setReinforceQuestionSummary(
+        hintSummary ||
+          `针对「${knowledgePoint || "当前卡点"}」完成 2 道基础与变式巩固题，并复述关键推导步骤。`,
+      );
+      setReinforceErrorReason("AI 伴学高频卡点定位");
+      setReinforceDialogOpen(true);
+    },
+    [guardWrite],
+  );
+
+  const handleSubmitReinforce = useCallback(async () => {
+    if (!activeStudentId) return;
+    const kp = reinforceKnowledgePoint.trim();
+    const qs = reinforceQuestionSummary.trim();
+    if (!kp || !qs) {
+      toast.error("请填写卡点知识点与巩固练习要点");
+      return;
+    }
+    setSubmittingReinforce(true);
+    try {
+      await pushTutorReviewMistakeReinforcement(activeStudentId, {
+        subject: reinforceSubject.trim() || "综合",
+        knowledgePoint: kp,
+        questionSummary: qs,
+        errorReason: reinforceErrorReason.trim() || undefined,
+      });
+      toast.success("已推送错题巩固任务", {
+        description: `已为 ${activeStudentLabel || "该学生"} 写入今日待复习错题队列并发送站内提醒。`,
+      });
+      setReinforceDialogOpen(false);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "推送错题巩固失败，请稍后重试");
+    } finally {
+      setSubmittingReinforce(false);
+    }
+  }, [
+    activeStudentId,
+    activeStudentLabel,
+    reinforceSubject,
+    reinforceKnowledgePoint,
+    reinforceQuestionSummary,
+    reinforceErrorReason,
+  ]);
+
+  const openFollowUpMessageDialog = useCallback(
+    (subject: string, knowledgePoint: string, extraContext?: string) => {
+      const studentTitle = activeStudentLabel || "孩子";
+      const lines = [
+        `【AI 伴学复盘与家校跟进】`,
+        `对象：${studentTitle}`,
+        subject || knowledgePoint
+          ? `关注主题：${[subject, knowledgePoint].filter(Boolean).join(" · ")}`
+          : null,
+        extraContext ? `脱敏摘要：${extraContext}` : null,
+        `建议：结合本次学习卡点进行针对性鼓励与分步巩固，避免直接告知最终答案。`,
+      ].filter(Boolean);
+      setMessageDraftText(lines.join("\n"));
+      setMessageDialogOpen(true);
+    },
+    [activeStudentLabel],
+  );
+
+  const handleTriggerRemedialLesson = useCallback(
+    (subject: string, knowledgePoint: string, sourceHint: string) => {
+      if (onDraftRemedialLesson) {
+        onDraftRemedialLesson({
+          subject: subject || "综合",
+          knowledgePoint: knowledgePoint || "高频卡点补救",
+          sourceHint,
+          studentName: activeStudentLabel || undefined,
+        });
+      } else {
+        toast.info("已整理补救教案上下文", {
+          description: `${subject || "综合"} · ${knowledgePoint || "高频卡点"}（请在教师备课工作台继续生成）`,
+        });
+      }
+    },
+    [onDraftRemedialLesson, activeStudentLabel],
   );
 
   const hintProgressPercent = useMemo(() => {
@@ -836,34 +972,93 @@ export function TutorReviewGuardrailWorkspace({
             </IndexCard>
           </div>
 
-          {/* 高频卡点知识点条 */}
+          {/* 高频卡点知识点条 + 教学干预回流入口 */}
           {summary && summary.topStuckKnowledgePoints.length > 0 ? (
             <Paper
               stock="slip"
               edge="cut"
               seed="tutor-review-stuck-kp"
               data-testid="tutor-review-stuck-kps"
-              className="flex flex-wrap items-center gap-2 px-4 py-3"
+              className="space-y-2.5 px-4 py-3"
             >
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-ink">
-                <Layers className="size-3.5 text-blue" />
-                <span>近 {summary.windowDays} 日高频卡点知识点：</span>
-              </div>
-              {summary.topStuckKnowledgePoints.map((kp, idx) => (
-                <Badge
-                  key={`${kp.subject}-${kp.knowledgePoint}-${idx}`}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-ink">
+                  <Layers className="size-3.5 text-blue" />
+                  <span>近 {summary.windowDays} 日高频卡点知识点与干预回流：</span>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
                   variant="outline"
-                  className="gap-1.5 border-line bg-paper text-xs font-normal text-ink"
+                  className="h-7 px-2.5 text-xs"
+                  data-testid="tutor-review-stuck-message-btn"
+                  onClick={() => {
+                    const top = summary.topStuckKnowledgePoints[0];
+                    openFollowUpMessageDialog(
+                      top?.subject ?? "",
+                      top?.knowledgePoint ?? "",
+                      `近 ${summary.windowDays} 日共出现 ${summary.topStuckKnowledgePoints.length} 个高频卡点（提示消耗 ${summary.totalHintsUsed} 次）。`,
+                    );
+                  }}
                 >
-                  {kp.subject ? (
-                    <span className="font-medium text-blue">{kp.subject}</span>
-                  ) : null}
-                  <span>{kp.knowledgePoint}</span>
-                  <span className="font-mono text-xs tabular-nums text-ink-muted">
-                    {kp.sessionCount}次会话 / {kp.hintsUsed}次提示
-                  </span>
-                </Badge>
-              ))}
+                  <Send className="size-3.5" />
+                  <span>私信家校跟进</span>
+                </Button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {summary.topStuckKnowledgePoints.map((kp, idx) => (
+                  <div
+                    key={`${kp.subject}-${kp.knowledgePoint}-${idx}`}
+                    className="flex flex-wrap items-center gap-1.5 rounded-md border border-line bg-paper px-2.5 py-1.5 text-xs"
+                  >
+                    {kp.subject ? (
+                      <span className="font-medium text-blue">{kp.subject}</span>
+                    ) : null}
+                    <span className="font-medium text-ink">{kp.knowledgePoint}</span>
+                    <span className="font-mono text-xs tabular-nums text-ink-muted">
+                      {kp.sessionCount}次会话 / {kp.hintsUsed}次提示
+                    </span>
+                    {canTriggerTeachingIntervention ? (
+                      <div className="ml-1 flex items-center gap-1 border-l border-line-soft pl-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 px-1.5 text-xs text-blue"
+                          data-testid={`tutor-review-kp-remedial-${idx}`}
+                          onClick={() =>
+                            handleTriggerRemedialLesson(
+                              kp.subject,
+                              kp.knowledgePoint,
+                              `${activeStudentLabel || "学生"}近 ${summary.windowDays} 日在「${kp.knowledgePoint}」消耗 ${kp.hintsUsed} 次启发提示`,
+                            )
+                          }
+                        >
+                          <FileEdit className="size-3" />
+                          <span>转补救教案</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 px-1.5 text-xs text-green"
+                          data-testid={`tutor-review-kp-reinforce-${idx}`}
+                          onClick={() =>
+                            openReinforceDialog(
+                              kp.subject,
+                              kp.knowledgePoint,
+                              `针对「${kp.knowledgePoint}」（近 ${summary.windowDays} 日消耗 ${kp.hintsUsed} 次启发提示），请独立完成 2 道核心步骤变式题。`,
+                            )
+                          }
+                        >
+                          <ClipboardPlus className="size-3" />
+                          <span>推送错题巩固</span>
+                        </Button>
+                      </div>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
             </Paper>
           ) : null}
 
@@ -956,9 +1151,20 @@ export function TutorReviewGuardrailWorkspace({
                       events.map((ev) => {
                         const meta = getGuardrailCategoryMeta(ev.category);
                         const isAcked = ev.status === "acknowledged";
+                        const isAgentSource = Boolean(ev.agentSessionId && !ev.sessionId);
+                        const hasLinkedSession = Boolean(ev.sessionId || ev.agentSessionId);
                         const isHighlighted =
                           Boolean(initialEventId && ev.id === initialEventId) ||
-                          Boolean(ev.sessionId && ev.sessionId === selectedSessionId);
+                          Boolean(
+                            ev.sessionId &&
+                              selectedSession?.source === "tutor" &&
+                              ev.sessionId === selectedSession.id,
+                          ) ||
+                          Boolean(
+                            ev.agentSessionId &&
+                              selectedSession?.source === "agent" &&
+                              ev.agentSessionId === selectedSession.id,
+                          );
                         return (
                           <div
                             key={ev.id}
@@ -977,6 +1183,18 @@ export function TutorReviewGuardrailWorkspace({
                                   className={cn("text-xs", getCategoryBadgeClasses(meta.tone))}
                                 >
                                   {meta.label}
+                                </Badge>
+                                <Badge
+                                  variant="outline"
+                                  data-testid={`guardrail-source-badge-${ev.id}`}
+                                  className={cn(
+                                    "text-xs",
+                                    isAgentSource
+                                      ? "border-blue/40 bg-blue/10 text-blue"
+                                      : "border-line bg-paper-dim text-ink-soft",
+                                  )}
+                                >
+                                  {isAgentSource ? "通用 AI 助手" : "伴学会话"}
                                 </Badge>
                                 <Badge
                                   variant="outline"
@@ -1039,14 +1257,20 @@ export function TutorReviewGuardrailWorkspace({
                                   </span>
                                 </Button>
                               ) : null}
-                              {ev.sessionId ? (
+                              {hasLinkedSession ? (
                                 <Button
                                   type="button"
                                   size="sm"
                                   variant="outline"
                                   className="h-7 px-2.5 text-xs"
                                   data-testid={`guardrail-open-session-btn-${ev.id}`}
-                                  onClick={() => setSelectedSessionId(ev.sessionId ?? null)}
+                                  onClick={() => {
+                                    if (ev.sessionId) {
+                                      setSelectedSession({ id: ev.sessionId, source: "tutor" });
+                                    } else if (ev.agentSessionId) {
+                                      setSelectedSession({ id: ev.agentSessionId, source: "agent" });
+                                    }
+                                  }}
                                 >
                                   <Eye className="size-3.5" />
                                   <span>查看关联对话</span>
@@ -1082,13 +1306,14 @@ export function TutorReviewGuardrailWorkspace({
                     </Empty>
                   ) : (
                     sessions.map((sess) => {
-                      const isSelected = sess.id === selectedSessionId;
+                      const isSelected =
+                        selectedSession?.source === "tutor" && sess.id === selectedSession.id;
                       return (
                         <button
                           key={sess.id}
                           type="button"
                           data-testid={`tutor-review-session-item-${sess.id}`}
-                          onClick={() => setSelectedSessionId(sess.id)}
+                          onClick={() => setSelectedSession({ id: sess.id, source: "tutor" })}
                           className={cn(
                             "w-full rounded-md border p-3 text-left transition-colors",
                             isSelected
@@ -1160,7 +1385,7 @@ export function TutorReviewGuardrailWorkspace({
               data-testid="tutor-review-detail-pane"
               className="flex min-w-0 flex-col gap-4 p-4 sm:p-5 lg:col-span-7"
             >
-              {!selectedSessionId ? (
+              {!selectedSession ? (
                 <Empty className="min-h-72 border border-dashed border-line py-10">
                   <EmptyHeader>
                     <EmptyMedia variant="icon">
@@ -1199,12 +1424,27 @@ export function TutorReviewGuardrailWorkspace({
                             <Lock className="size-3" />
                             <span>只读审计模式 · 不可代发消息或删除</span>
                           </Badge>
-                          <Badge variant="outline" className="text-xs">
-                            脚手架阶段：{getScaffoldStageLabel(sessionDetail.scaffoldStage)}
+                          <Badge
+                            variant="outline"
+                            data-testid="tutor-review-detail-source-badge"
+                            className={cn(
+                              "text-xs",
+                              sessionDetail.source === "agent"
+                                ? "border-blue/40 bg-blue/10 text-blue"
+                                : "border-line bg-paper-dim text-ink-soft",
+                            )}
+                          >
+                            {sessionDetail.source === "agent" ? "来源：通用 AI 助手" : "来源：伴学会话"}
                           </Badge>
+                          {sessionDetail.source !== "agent" ? (
+                            <Badge variant="outline" className="text-xs">
+                              脚手架阶段：{getScaffoldStageLabel(sessionDetail.scaffoldStage)}
+                            </Badge>
+                          ) : null}
                         </div>
                         <h3 className="font-hand text-xl font-bold text-ink">
-                          {sessionDetail.session.title || "AI 伴学会话详情"}
+                          {sessionDetail.session.title ||
+                            (sessionDetail.source === "agent" ? "通用 AI 助手会话详情" : "AI 伴学会话详情")}
                         </h3>
                         <p className="text-xs text-ink-muted">
                           {sessionDetail.session.subject || "综合学科"}
@@ -1218,16 +1458,85 @@ export function TutorReviewGuardrailWorkspace({
                       </div>
                     </div>
 
-                    {/* 提示消耗进度条 */}
-                    <div className="rounded-md border border-line bg-paper-dim/60 px-3 py-2.5">
-                      <div className="mb-1.5 flex items-center justify-between text-xs">
-                        <span className="font-medium text-ink">苏格拉底启发提示进度</span>
-                        <span className="font-mono tabular-nums text-ink-muted">
-                          已用 {sessionDetail.hintsUsed} / 上限 {sessionDetail.maxHintLevel || 3} 阶
-                        </span>
-                      </div>
-                      <Progress value={hintProgressPercent} className="h-2" />
+                    {/* 教学干预与家校跟进回流动作栏 */}
+                    <div
+                      className="flex flex-wrap items-center gap-2"
+                      data-testid="tutor-review-intervention-bar"
+                    >
+                      {canTriggerTeachingIntervention ? (
+                        <>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2.5 text-xs"
+                            data-testid="tutor-review-detail-remedial-btn"
+                            onClick={() =>
+                              handleTriggerRemedialLesson(
+                                sessionDetail.session.subject || "综合",
+                                sessionDetail.session.knowledgePoint ||
+                                  sessionDetail.session.title ||
+                                  "AI 伴学卡点补救",
+                                `来自 ${activeStudentLabel || "学生"} 的只读审计会话《${sessionDetail.session.title || "AI 对话"}》`,
+                              )
+                            }
+                          >
+                            <FileEdit className="size-3.5" />
+                            <span>转补救教案</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2.5 text-xs"
+                            data-testid="tutor-review-detail-reinforce-btn"
+                            onClick={() =>
+                              openReinforceDialog(
+                                sessionDetail.session.subject || "综合",
+                                sessionDetail.session.knowledgePoint ||
+                                  sessionDetail.session.title ||
+                                  "重点知识点复盘",
+                                `结合本次会话《${sessionDetail.session.title || "AI 伴学"}》中的疑问，完成 2 道巩固练习并整理错因。`,
+                              )
+                            }
+                          >
+                            <ClipboardPlus className="size-3.5" />
+                            <span>推送错题巩固</span>
+                          </Button>
+                        </>
+                      ) : null}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2.5 text-xs"
+                        data-testid="tutor-review-detail-message-btn"
+                        onClick={() =>
+                          openFollowUpMessageDialog(
+                            sessionDetail.session.subject || "",
+                            sessionDetail.session.knowledgePoint || sessionDetail.session.title || "",
+                            sessionDetail.guardrailEvents[0]?.redactedSummary ||
+                              `会话《${sessionDetail.session.title || "AI 对话"}》共 ${sessionDetail.messages.length} 条记录。`,
+                          )
+                        }
+                      >
+                        <Send className="size-3.5" />
+                        <span>私信家校跟进</span>
+                      </Button>
                     </div>
+
+                    {/* 提示消耗进度条 */}
+                    {sessionDetail.source !== "agent" ? (
+                      <div className="rounded-md border border-line bg-paper-dim/60 px-3 py-2.5">
+                        <div className="mb-1.5 flex items-center justify-between text-xs">
+                          <span className="font-medium text-ink">苏格拉底启发提示进度</span>
+                          <span className="font-mono tabular-nums text-ink-muted">
+                            已用 {sessionDetail.hintsUsed} / 上限 {sessionDetail.maxHintLevel || 3} 阶
+                          </span>
+                        </div>
+                        <Progress value={hintProgressPercent} className="h-2" />
+                      </div>
+                    ) : null}
 
                     {/* 关联安全护栏告警高亮横幅 */}
                     {sessionDetail.guardrailEvents.length > 0 ? (
@@ -1400,6 +1709,149 @@ export function TutorReviewGuardrailWorkspace({
               />
             </div>
           ) : null}
+        </DialogContent>
+      </Dialog>
+
+      {/* 宽幅居中弹窗：推送错题巩固 */}
+      <Dialog open={reinforceDialogOpen} onOpenChange={setReinforceDialogOpen}>
+        <DialogContent className="max-w-2xl" data-testid="tutor-review-reinforce-dialog">
+          <DialogHeader>
+            <DialogTitle>推送错题巩固任务</DialogTitle>
+            <DialogDescription>
+              为 {activeStudentLabel || "当前学生"} 写入一条立即到期的 FSRS 错题巩固任务，并发送站内学习提醒。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-2">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="reinforce-subject" className="text-xs">
+                  学科
+                </Label>
+                <Input
+                  id="reinforce-subject"
+                  value={reinforceSubject}
+                  onChange={(e) => setReinforceSubject(e.target.value)}
+                  placeholder="例如：数学、物理"
+                  className="text-sm"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="reinforce-kp" className="text-xs">
+                  卡点知识点 *
+                </Label>
+                <Input
+                  id="reinforce-kp"
+                  value={reinforceKnowledgePoint}
+                  onChange={(e) => setReinforceKnowledgePoint(e.target.value)}
+                  placeholder="例如：一元二次方程求根公式"
+                  className="text-sm"
+                />
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="reinforce-summary" className="text-xs">
+                巩固练习要点 / 题干描述 *
+              </Label>
+              <Textarea
+                id="reinforce-summary"
+                rows={4}
+                value={reinforceQuestionSummary}
+                onChange={(e) => setReinforceQuestionSummary(e.target.value)}
+                placeholder="填写希望学生优先复习的例题、推导步骤或变式要求..."
+                className="text-sm"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="reinforce-reason" className="text-xs">
+                错因定位（可选）
+              </Label>
+              <Input
+                id="reinforce-reason"
+                value={reinforceErrorReason}
+                onChange={(e) => setReinforceErrorReason(e.target.value)}
+                placeholder="例如：公式符号判断失误"
+                className="text-sm"
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setReinforceDialogOpen(false)}
+              disabled={submittingReinforce}
+            >
+              取消
+            </Button>
+            <Button
+              type="button"
+              data-testid="tutor-review-reinforce-submit-btn"
+              onClick={handleSubmitReinforce}
+              disabled={submittingReinforce}
+            >
+              <ClipboardPlus className="size-4" />
+              <span>{submittingReinforce ? "推送中..." : "确认推送巩固任务"}</span>
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 宽幅居中弹窗：私信家校跟进 */}
+      <Dialog open={messageDialogOpen} onOpenChange={setMessageDialogOpen}>
+        <DialogContent className="max-w-2xl" data-testid="tutor-review-message-dialog">
+          <DialogHeader>
+            <DialogTitle>私信家校跟进</DialogTitle>
+            <DialogDescription>
+              系统已生成脱敏后的学习卡点跟进摘要，您可直接编辑后跳转至家校私信渠道发送。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 py-2">
+            <Label htmlFor="tutor-review-message-draft" className="text-xs">
+              脱敏跟进内容（不含学生原始敏感语句）
+            </Label>
+            <Textarea
+              id="tutor-review-message-draft"
+              rows={5}
+              value={messageDraftText}
+              onChange={(e) => setMessageDraftText(e.target.value)}
+              className="text-sm"
+            />
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                if (typeof navigator !== "undefined" && navigator.clipboard) {
+                  void navigator.clipboard.writeText(messageDraftText);
+                  toast.success("已复制跟进摘要到剪贴板");
+                }
+              }}
+            >
+              复制摘要
+            </Button>
+            <Button
+              type="button"
+              data-testid="tutor-review-message-confirm-btn"
+              onClick={() => {
+                if (onOpenDirectMessages) {
+                  onOpenDirectMessages({
+                    studentId: activeStudentId,
+                    studentName: activeStudentLabel || undefined,
+                    prefillText: messageDraftText,
+                  });
+                } else {
+                  toast.success("已准备好家校跟进摘要", {
+                    description: "请前往家校沟通消息中心发送给对应家长或教师。",
+                  });
+                }
+                setMessageDialogOpen(false);
+              }}
+            >
+              <Send className="size-4" />
+              <span>{onOpenDirectMessages ? "前往家校私信" : "完成"}</span>
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

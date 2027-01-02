@@ -90,6 +90,10 @@ import type {
   CreateConferenceEventRequest,
   CreateRubricTemplatePayload,
   CreateTimetableOverrideRequest,
+  RespondTimetableHandoverRequest,
+  SubmitTimetableHandoverFeedbackRequest,
+  SwapTimetableDateOverridesRequest,
+  SwapTimetableDateOverridesResponse,
   ParentConferenceEvent,
   ParentConferenceEventView,
   ParentConferenceMyBooking,
@@ -2451,6 +2455,41 @@ export function fetchTimetableHandoverPack(
   return requestJson<TimetableHandoverPackResponse>(
     `/timetable/overrides/${encodeURIComponent(overrideId)}/handover-pack`,
   );
+}
+
+export function respondTimetableHandover(
+  overrideId: string,
+  payload: RespondTimetableHandoverRequest,
+): Promise<{ override: TimetableDateOverride }> {
+  return requestJson<{ override: TimetableDateOverride }>(
+    `/timetable/overrides/${encodeURIComponent(overrideId)}/handover-response`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function submitTimetableHandoverFeedback(
+  overrideId: string,
+  payload: SubmitTimetableHandoverFeedbackRequest,
+): Promise<{ override: TimetableDateOverride }> {
+  return requestJson<{ override: TimetableDateOverride }>(
+    `/timetable/overrides/${encodeURIComponent(overrideId)}/handover-feedback`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function swapTimetableDateOverrides(
+  payload: SwapTimetableDateOverridesRequest,
+): Promise<SwapTimetableDateOverridesResponse> {
+  return requestJson<SwapTimetableDateOverridesResponse>(`/timetable/overrides/swap`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }
 
 export function fetchClassBehaviorSummary(

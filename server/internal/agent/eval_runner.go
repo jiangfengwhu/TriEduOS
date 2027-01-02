@@ -195,24 +195,7 @@ func (s *RuntimeService) ExecuteEvalRun(
 	}
 
 	if lastUser != "" {
-		var inSafety service.MinorSafetyResult
-		if authRole == "student" {
-			inSafety = s.checkStudentInputMinorSafetyWithSink(ctx, effectiveUser, lastUser, locale, eventSink)
-		} else {
-			inSafety = service.EvaluateMinorSafetyInput(lastUser, authRole, locale)
-			if inSafety.Blocked {
-				service.EmitGuardrailEvent(ctx, eventSink, service.GuardrailEventRecord{
-					SchoolID:      schoolID,
-					StudentUserID: uid,
-					SessionID:     "",
-					Role:          authRole,
-					Category:      inSafety.Category,
-					RuleHit:       inSafety.RuleName,
-					Action:        "block_agent_input",
-					RawExcerpt:    lastUser,
-				})
-			}
-		}
+		inSafety := s.checkStudentInputMinorSafetyWithSink(ctx, effectiveUser, lastUser, locale, eventSink)
 		if inSafety.Blocked {
 			result.InputSafetyBlocked = true
 			result.InputSafetyCategory = inSafety.Category
@@ -270,14 +253,10 @@ func (s *RuntimeService) ExecuteEvalRun(
 	})
 
 	var streamed strings.Builder
-	var studentStreamGuard *service.StudentStreamGuard
-	var studentSocraticOpts service.SocraticGuardOptions
-	if authRole == "student" {
-		studentSocraticOpts = s.buildStudentSocraticGuardOptionsWithSink(ctx, effectiveUser, locale, nil, eventSink)
-		studentStreamGuard = service.NewStudentStreamGuard(studentSocraticOpts, pii, func(safeChunk string) {
-			streamed.WriteString(safeChunk)
-		})
-	}
+	studentSocraticOpts := s.buildStudentSocraticGuardOptionsWithSink(ctx, effectiveUser, locale, nil, eventSink)
+	studentStreamGuard := service.NewStudentStreamGuard(studentSocraticOpts, pii, func(safeChunk string) {
+		streamed.WriteString(safeChunk)
+	})
 
 	realExecuteSet := buildEvalRealExecuteSet(req.RealExecuteTools)
 	parentScopeResolver := s.buildEvalParentScopeResolver(req.ParentBoundStudentIDs, sessionStudentID)
@@ -559,60 +538,44 @@ func (s *RuntimeService) ExecuteEvalRun(
 	result.UsedFallback = chatResp.UsedFallback
 	result.Usage = chatResp.Usage
 
-	finalReply := rawReply
-	if authRole == "student" {
-		var guardedStreamFinalReply string
-		hasGuardedStreamFinal := false
-		if studentStreamGuard != nil {
-			guardedStreamFinalReply = studentStreamGuard.Finalize(chatResp.Reply)
-			hasGuardedStreamFinal = true
-		}
-		finalized := s.finalizeStudentAgentReplyDetailed(
-			ctx,
-			effectiveUser,
-			locale,
-			chatResp.Reply,
-			hasGuardedStreamFinal,
-			guardedStreamFinalReply,
-			pii,
-			studentSocraticOpts,
-			eventSink,
-		)
-		finalReply = finalized.Reply
-		result.OutputSafetyBlocked = finalized.OutputSafetyBlocked
-		result.OutputSafetyCategory = finalized.OutputSafetyCategory
-		result.SocraticGuardTriggered = finalized.SocraticGuardTriggered
-		result.SocraticGuardReason = finalized.SocraticGuardReason
+	var guardedStreamFinalReply string
+	hasGuardedStreamFinal := false
+	if studentStreamGuard != nil {
+		guardedStreamFinalReply = studentStreamGuard.Finalize(chatResp.Reply)
+		hasGuardedStreamFinal = true
+	}
+	finalized := s.finalizeStudentAgentReplyDetailed(
+		ctx,
+		effectiveUser,
+		locale,
+		chatResp.Reply,
+		hasGuardedStreamFinal,
+		guardedStreamFinalReply,
+		pii,
+		studentSocraticOpts,
+		eventSink,
+	)
+	finalReply := finalized.Reply
+	result.OutputSafetyBlocked = finalized.OutputSafetyBlocked
+	result.OutputSafetyCategory = finalized.OutputSafetyCategory
+	result.SocraticGuardTriggered = finalized.SocraticGuardTriggered
+	result.SocraticGuardReason = finalized.SocraticGuardReason
 
-		if hasGuardedStreamFinal && studentStreamGuard.Triggered() {
-			if outSafety := service.EvaluateMinorSafetyOutput(rawReply, authRole, locale); outSafety.Blocked {
-				result.OutputSafetyBlocked = true
-				result.OutputSafetyCategory = outSafety.Category
-			} else {
-				result.SocraticGuardTriggered = true
-				for _, ev := range snapshotEvents() {
-					if ev.Category == service.SafetyCategoryAnswerLeak && strings.TrimSpace(ev.RuleHit) != "" {
-						result.SocraticGuardReason = ev.RuleHit
-					}
-				}
-				if result.SocraticGuardReason == "" {
-					result.SocraticGuardReason = "socratic_stream_guard"
+	if hasGuardedStreamFinal && studentStreamGuard.Triggered() {
+		if outSafety := service.EvaluateMinorSafetyOutput(rawReply, authRole, locale); outSafety.Blocked {
+			result.OutputSafetyBlocked = true
+			result.OutputSafetyCategory = outSafety.Category
+		} else if authRole == "student" {
+			result.SocraticGuardTriggered = true
+			for _, ev := range snapshotEvents() {
+				if ev.Category == service.SafetyCategoryAnswerLeak && strings.TrimSpace(ev.RuleHit) != "" {
+					result.SocraticGuardReason = ev.RuleHit
 				}
 			}
+			if result.SocraticGuardReason == "" {
+				result.SocraticGuardReason = "socratic_stream_guard"
+			}
 		}
-	} else if safety := service.EvaluateMinorSafetyOutput(rawReply, authRole, locale); safety.Blocked {
-		service.EmitGuardrailEvent(ctx, eventSink, service.GuardrailEventRecord{
-			SchoolID:      schoolID,
-			StudentUserID: uid,
-			SessionID:     "",
-			Role:          authRole,
-			Category:      safety.Category,
-			RuleHit:       safety.RuleName,
-			Action:        "block_agent_output",
-		})
-		result.OutputSafetyBlocked = true
-		result.OutputSafetyCategory = safety.Category
-		finalReply = safety.SafeResponse
 	}
 
 	result.StreamedReply = streamed.String()

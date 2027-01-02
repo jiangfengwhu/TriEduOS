@@ -90,6 +90,13 @@ import {
   type ParentViewAssistantContextInput,
 } from "./useParentViewAssistantContext";
 
+export interface ParentWeeklyReportFocus {
+  targetEntityId: string | null;
+  category?: string | null;
+  childStudentId?: string | null;
+  nonce: number;
+}
+
 export interface ParentWeeklyReportViewProps {
   activeChild: LinkedChildSummary;
   classId?: string | null;
@@ -98,6 +105,8 @@ export interface ParentWeeklyReportViewProps {
   onRetryReports?: () => void;
   onReportsChanged?: (reports: ParentWeeklyReportWithChecklist[]) => void;
   defaultAutoSettingsOpen?: boolean;
+  notificationFocus?: ParentWeeklyReportFocus | null;
+  onClearNotificationFocus?: () => void;
 }
 
 const GROWTH_CHART_CONFIG = {
@@ -319,6 +328,25 @@ export function resolveAutoWeeklyReportMode(
   return workflow.cronExpr.trim() === AUTO_WEEKLY_REPORT_CRON.sunday ? "sunday" : "friday";
 }
 
+/**
+ * 根据深链/通知聚焦上下文解析当前孩子周报列表中应自动选中的目标周报 ID。
+ */
+export function resolveFocusedWeeklyReportId(
+  reports: ReadonlyArray<Pick<ParentWeeklyReportWithChecklist, "id">>,
+  activeStudentId: string,
+  notificationFocus?: ParentWeeklyReportFocus | null,
+): string | null {
+  if (!notificationFocus) return null;
+  const targetId = (notificationFocus.targetEntityId ?? "").trim();
+  if (!targetId) return null;
+  const targetChildId = (notificationFocus.childStudentId ?? "").trim();
+  if (targetChildId && targetChildId !== activeStudentId.trim()) {
+    return null;
+  }
+  const matched = reports.find((r) => r.id === targetId);
+  return matched ? matched.id : null;
+}
+
 export function ParentWeeklyReportView({
   activeChild,
   classId,
@@ -327,6 +355,8 @@ export function ParentWeeklyReportView({
   onRetryReports,
   onReportsChanged,
   defaultAutoSettingsOpen = false,
+  notificationFocus,
+  onClearNotificationFocus,
 }: ParentWeeklyReportViewProps) {
   const { locale } = useI18n();
   const isEn = locale === "en";
@@ -347,6 +377,7 @@ export function ParentWeeklyReportView({
   const [allHistoryOpen, setAllHistoryOpen] = useState(false);
   const autoSettingsRef = useRef<HTMLDivElement | null>(null);
   const prevStudentIdRef = useRef(activeChild.studentId);
+  const consumedFocusNonceRef = useRef<number | null>(null);
 
   useEffect(() => {
     setSelectedReportId(null);
@@ -360,6 +391,21 @@ export function ParentWeeklyReportView({
       setAutoSettingsOpen(false);
     }
   }, [activeChild.studentId]);
+
+  useEffect(() => {
+    if (!notificationFocus) return;
+    if (consumedFocusNonceRef.current === notificationFocus.nonce) return;
+    const focusedReportId = resolveFocusedWeeklyReportId(
+      reports,
+      activeChild.studentId,
+      notificationFocus,
+    );
+    if (!focusedReportId) return;
+    consumedFocusNonceRef.current = notificationFocus.nonce;
+    setActiveSubtab("weekly");
+    setSelectedReportId(focusedReportId);
+    onClearNotificationFocus?.();
+  }, [activeChild.studentId, notificationFocus, onClearNotificationFocus, reports]);
 
   useEffect(() => {
     let active = true;

@@ -21,8 +21,10 @@ export interface ParsedWorkspaceUrl {
   subtab?: string;
   /** 栈式二级工作区的上级子视图标识（如从 student-360 进入 term-report-card） */
   parentSubview?: string;
-  /** 家长端选中的孩子学生 ID */
+  /** 家长端选中的孩子学生 ID（兼容旧邮件 studentId 参数） */
   childId?: string;
+  /** 家长端每周成长周报深链 ID */
+  reportId?: string;
   /** 教师/学生端可选班级上下文 ID */
   classId?: string;
   /** 可选实体深链类型（如 assignment / announcement / textbook） */
@@ -209,7 +211,9 @@ export function parseWorkspaceUrl(
     tab = cleanParam(params.get("tab"));
   }
 
-  const entityId = cleanParam(params.get("entityId")) ?? pathEntityId;
+  const childId = cleanParam(params.get("childId")) ?? cleanParam(params.get("studentId"));
+  const reportId = cleanParam(params.get("reportId"));
+  const entityId = cleanParam(params.get("entityId")) ?? reportId ?? pathEntityId;
   let entityType = cleanParam(params.get("entityType"));
   if (!entityType && pathEntityId && tab?.trim().toLowerCase() === "assignments") {
     entityType = "assignment";
@@ -221,7 +225,8 @@ export function parseWorkspaceUrl(
     subview: cleanParam(params.get("subview")),
     subtab: cleanParam(params.get("subtab")),
     parentSubview: cleanParam(params.get("parentSubview")),
-    childId: cleanParam(params.get("childId")),
+    childId,
+    reportId,
     classId: cleanParam(params.get("classId")),
     entityType,
     entityId,

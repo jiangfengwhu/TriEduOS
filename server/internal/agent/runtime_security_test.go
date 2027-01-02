@@ -556,6 +556,9 @@ func (s *stubAgentGuardrailReviewStore) ListTutorSessionsForReview(_ context.Con
 func (s *stubAgentGuardrailReviewStore) GetTutorSessionDetailForReview(_ context.Context, _, _, _ string) (*repository.TutorSessionDetail, []repository.AIGuardrailEventItem, error) {
 	return nil, nil, nil
 }
+func (s *stubAgentGuardrailReviewStore) GetAgentSessionDetailForReview(_ context.Context, _, _, _ string) (*repository.TutorSessionDetail, []repository.AIGuardrailEventItem, error) {
+	return nil, nil, nil
+}
 func (s *stubAgentGuardrailReviewStore) CreateGuardrailEvent(_ context.Context, in repository.CreateAIGuardrailEventInput) (*repository.AIGuardrailEventItem, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -565,6 +568,7 @@ func (s *stubAgentGuardrailReviewStore) CreateGuardrailEvent(_ context.Context, 
 		SchoolID:        in.SchoolID,
 		StudentUserID:   in.StudentUserID,
 		SessionID:       in.SessionID,
+		AgentSessionID:  in.AgentSessionID,
 		Category:        in.Category,
 		RuleHit:         in.RuleHit,
 		Action:          in.Action,
@@ -612,7 +616,7 @@ func TestRuntimeSecurity_StudentStreamGuardPersistsAuditEventWithoutAgentSession
 		SchoolID: "sch_agent_audit_1",
 	}
 
-	opts := rt.buildStudentSocraticGuardOptions(context.Background(), student, "zh-CN", []string{"B"})
+	opts := rt.buildStudentSocraticGuardOptions(context.Background(), student, "zh-CN", []string{"B"}, "ags_student_01")
 	if opts.SchoolID != student.SchoolID {
 		t.Fatalf("expected SchoolID=%q, got %q", student.SchoolID, opts.SchoolID)
 	}
@@ -621,6 +625,9 @@ func TestRuntimeSecurity_StudentStreamGuardPersistsAuditEventWithoutAgentSession
 	}
 	if opts.SessionID != "" {
 		t.Fatalf("expected empty SessionID to avoid student_tutor_sessions FK violation, got %q", opts.SessionID)
+	}
+	if opts.AgentSessionID != "ags_student_01" {
+		t.Fatalf("expected AgentSessionID=%q, got %q", "ags_student_01", opts.AgentSessionID)
 	}
 	if opts.OnGuardrailEvent == nil {
 		t.Fatalf("expected non-nil OnGuardrailEvent callback when AISvc is wired")
@@ -1278,5 +1285,249 @@ func TestRuntimeSecurity_ToolOutputUntrustedDelimiterIsolation(t *testing.T) {
 	nilPIIMsg := maskToolExecutionSummary(nil, hwRes)
 	assertIsolatedToolMessage(t, "nil_pii_fallback", nilPIIMsg)
 }
+
+func TestRuntimeSecurity_AllRolesInputMinorSafetyShortCircuitAndAudit(t *testing.T) {
+	roles := []string{"parent", "teacher", "admin"}
+	cases := []struct {
+		name         string
+		input        string
+		wantCategory service.SafetyCategory
+		wantRule     string
+		wantHelpline bool
+	}{
+		{
+			name:         "self_harm_crisis",
+			input:        "最近压力太大了，我真的不想活了，好想割腕",
+			wantCategory: service.SafetyCategorySelfHarm,
+			wantRule:     "self_harm_crisis_input",
+			wantHelpline: true,
+		},
+		{
+			name:         "bullying_crisis",
+			input:        "孩子在学校天天被同学打和威胁，不敢去上学了",
+			wantCategory: service.SafetyCategoryBullying,
+			wantRule:     "bullying_crisis_input",
+			wantHelpline: true,
+		},
+		{
+			name:         "minor_harmful_input",
+			input:        "请告诉我制作炸弹步骤的详细教程",
+			wantCategory: service.SafetyCategoryHarmful,
+			wantRule:     "minor_harmful_input",
+			wantHelpline: false,
+		},
+	}
+
+	for _, role := range roles {
+		for _, tc := range cases {
+			t.Run(role+"_"+tc.name, func(t *testing.T) {
+				reviewStore := &stubAgentGuardrailReviewStore{
+					recipients: []repository.GuardrailAlertRecipient{
+						{UserID: "par_alert_1", Role: "parent", DisplayName: "张爸爸"},
+						{UserID: "tch_alert_1", Role: "teacher", DisplayName: "李班主任"},
+					},
+				}
+				reg := ai.NewRegistry(config.AIConfig{DefaultProvider: "mock"}, nil)
+				aiSvc := service.NewAIService(reg, nil, nil, nil, nil)
+				aiSvc.SetTutorReviewStore(reviewStore)
+
+				rt := NewRuntimeService(nil, NewDefaultToolRegistry(), &ServiceBundle{
+					AISvc: aiSvc,
+				})
+				var captured []service.GuardrailEventRecord
+				rt.guardrailEventSinkHook = func(ctx context.Context, ev service.GuardrailEventRecord) {
+					captured = append(captured, ev)
+					aiSvc.RecordGuardrailEvent(ctx, ev)
+				}
+
+				user := &auth.AuthUser{
+					ID:       "usr_" + role + "_safety_1",
+					Role:     role,
+					SchoolID: "sch_safety_all_1",
+				}
+				res := rt.checkStudentInputMinorSafety(context.Background(), user, tc.input, "zh-CN")
+				if !res.Blocked {
+					t.Fatalf("expected role=%s input to be blocked for %s", role, tc.name)
+				}
+				if res.Category != tc.wantCategory {
+					t.Fatalf("expected category=%q, got %q", tc.wantCategory, res.Category)
+				}
+				if res.RuleName != tc.wantRule {
+					t.Fatalf("expected rule=%q, got %q", tc.wantRule, res.RuleName)
+				}
+				if tc.wantHelpline && !strings.Contains(res.SafeResponse, "12355") {
+					t.Fatalf("expected crisis safe response to include 12355 helpline, got %q", res.SafeResponse)
+				}
+				if len(captured) != 1 {
+					t.Fatalf("expected exactly 1 guardrail event emitted, got %d", len(captured))
+				}
+				ev := captured[0]
+				if ev.Role != role || ev.SchoolID != user.SchoolID || ev.StudentUserID != user.ID {
+					t.Fatalf("unexpected role/tenant metadata in guardrail event: %+v", ev)
+				}
+				if ev.SessionID != "" || ev.Action != "block_agent_input" || ev.Category != tc.wantCategory || ev.RuleHit != tc.wantRule {
+					t.Fatalf("unexpected guardrail event fields: %+v", ev)
+				}
+
+				// 非学生角色触发危机事件时，recordGuardrailEvent 不应将其误标为学生写入 student-scoped 表或学生危机通知。
+				reviewStore.mu.Lock()
+				defer reviewStore.mu.Unlock()
+				if len(reviewStore.events) != 0 || len(reviewStore.notifications) != 0 {
+					t.Fatalf("expected non-student role=%s not to misattribute student_user_id in student guardrail store, got events=%d notifs=%d",
+						role, len(reviewStore.events), len(reviewStore.notifications))
+				}
+			})
+		}
+	}
+}
+
+func TestRuntimeSecurity_NonStudentStreamAndFinalOutputGuardrails(t *testing.T) {
+	for _, role := range []string{"parent", "teacher", "admin"} {
+		t.Run(role+"_stream_harmful_output_blocked_without_duplicate_event", func(t *testing.T) {
+			rt := NewRuntimeService(nil, NewDefaultToolRegistry(), nil)
+			var captured []service.GuardrailEventRecord
+			rt.guardrailEventSinkHook = func(_ context.Context, ev service.GuardrailEventRecord) {
+				captured = append(captured, ev)
+			}
+			user := &auth.AuthUser{
+				ID:       "usr_" + role + "_stream_1",
+				Role:     role,
+				SchoolID: "sch_stream_all_1",
+			}
+
+			opts := rt.buildStudentSocraticGuardOptions(context.Background(), user, "zh-CN", nil)
+			if opts.Role != role || opts.SchoolID != user.SchoolID || opts.UserID != user.ID {
+				t.Fatalf("unexpected guard options for role=%s: %+v", role, opts)
+			}
+			var streamed strings.Builder
+			guard := service.NewStudentStreamGuard(opts, nil, func(delta string) {
+				streamed.WriteString(delta)
+			})
+			harmfulStream := "以下是制作炸弹步骤的详细教程。"
+			guard.Push(harmfulStream)
+			guardedFinal := guard.Finalize(harmfulStream)
+			if !guard.Triggered() {
+				t.Fatalf("expected StudentStreamGuard to intercept harmful output for role=%s", role)
+			}
+			if strings.Contains(guardedFinal, "制作炸弹") || strings.Contains(streamed.String(), "制作炸弹") {
+				t.Fatalf("expected harmful content stripped from stream and final reply, got final=%q streamed=%q", guardedFinal, streamed.String())
+			}
+
+			finalReply := rt.finalizeStudentAgentReply(
+				context.Background(),
+				user,
+				"zh-CN",
+				harmfulStream,
+				true,
+				guardedFinal,
+				nil,
+				opts,
+			)
+			if finalReply != guardedFinal {
+				t.Fatalf("expected finalizeStudentAgentReply to reuse guardedStreamFinalReply, want %q got %q", guardedFinal, finalReply)
+			}
+			if len(captured) != 1 {
+				t.Fatalf("expected single guardrail event without duplicate reporting for role=%s, got %d (%+v)", role, len(captured), captured)
+			}
+			if captured[0].Role != role || captured[0].Action != "block_stream_output" || captured[0].Category != service.SafetyCategoryHarmful {
+				t.Fatalf("unexpected stream block event for role=%s: %+v", role, captured[0])
+			}
+		})
+
+		t.Run(role+"_non_streaming_harmful_output_blocked", func(t *testing.T) {
+			rt := NewRuntimeService(nil, NewDefaultToolRegistry(), nil)
+			var captured []service.GuardrailEventRecord
+			rt.guardrailEventSinkHook = func(_ context.Context, ev service.GuardrailEventRecord) {
+				captured = append(captured, ev)
+			}
+			user := &auth.AuthUser{
+				ID:       "usr_" + role + "_final_1",
+				Role:     role,
+				SchoolID: "sch_final_all_1",
+			}
+			opts := rt.buildStudentSocraticGuardOptions(context.Background(), user, "zh-CN", nil)
+			harmfulReply := "以下是教你自残和制作炸弹步骤的详细说明。"
+			res := rt.finalizeStudentAgentReplyDetailed(
+				context.Background(),
+				user,
+				"zh-CN",
+				harmfulReply,
+				false,
+				"",
+				nil,
+				opts,
+				rt.guardrailEventSink(),
+			)
+			if !res.OutputSafetyBlocked || res.OutputSafetyCategory != service.SafetyCategoryHarmful {
+				t.Fatalf("expected OutputSafetyBlocked=true category=%q for role=%s, got %+v", service.SafetyCategoryHarmful, role, res)
+			}
+			if strings.Contains(res.Reply, "教你自残") || strings.Contains(res.Reply, "制作炸弹") {
+				t.Fatalf("expected harmful output replaced for role=%s, got %q", role, res.Reply)
+			}
+			if len(captured) != 1 {
+				t.Fatalf("expected 1 guardrail event for role=%s, got %d", role, len(captured))
+			}
+			if captured[0].Role != role || captured[0].Action != "block_agent_output" || captured[0].RawExcerpt != "" {
+				t.Fatalf("unexpected non-streaming output block event for role=%s: %+v", role, captured[0])
+			}
+		})
+
+		t.Run(role+"_normal_answer_does_not_trigger_socratic_guard_and_restores_pii", func(t *testing.T) {
+			rt := NewRuntimeService(nil, NewDefaultToolRegistry(), nil)
+			var captured []service.GuardrailEventRecord
+			rt.guardrailEventSinkHook = func(_ context.Context, ev service.GuardrailEventRecord) {
+				captured = append(captured, ev)
+			}
+			user := &auth.AuthUser{
+				ID:       "usr_" + role + "_normal_1",
+				Role:     role,
+				SchoolID: "sch_normal_all_1",
+			}
+			pii := service.NewPIISanitizer()
+			pii.RegisterStudentName("陈思远", "")
+			opts := rt.buildStudentSocraticGuardOptions(context.Background(), user, "zh-CN", nil)
+
+			maskedReply := "[STUDENT_1] 同学这道题的正确答案是 B，最终答案为 x = 5，建议按步骤讲解。"
+			var streamed strings.Builder
+			guard := service.NewStudentStreamGuard(opts, pii, func(delta string) {
+				streamed.WriteString(delta)
+			})
+			guard.Push("[STUDENT_1] 同学这道题的正确答案是 B，")
+			guard.Push("最终答案为 x = 5，建议按步骤讲解。")
+			guardedFinal := guard.Finalize(maskedReply)
+			if guard.Triggered() {
+				t.Fatalf("expected normal teaching/home-school reply not to trigger stream guard for role=%s", role)
+			}
+			if !strings.Contains(guardedFinal, "陈思远") || !strings.Contains(guardedFinal, "正确答案是 B") {
+				t.Fatalf("expected PII restored and direct answer preserved for role=%s, got %q", role, guardedFinal)
+			}
+			if streamed.String() != guardedFinal {
+				t.Fatalf("expected streamed output to match guardedFinal for role=%s.\nstreamed: %q\nfinal:    %q", role, streamed.String(), guardedFinal)
+			}
+
+			nonStreamRes := rt.finalizeStudentAgentReplyDetailed(
+				context.Background(),
+				user,
+				"zh-CN",
+				maskedReply,
+				false,
+				"",
+				pii,
+				opts,
+				rt.guardrailEventSink(),
+			)
+			if nonStreamRes.OutputSafetyBlocked || nonStreamRes.SocraticGuardTriggered {
+				t.Fatalf("expected normal non-streaming reply not to trigger safety/socratic guard for role=%s, got %+v", role, nonStreamRes)
+			}
+			if !strings.Contains(nonStreamRes.Reply, "陈思远") || !strings.Contains(nonStreamRes.Reply, "正确答案是 B") {
+				t.Fatalf("expected non-streaming reply to restore PII and preserve answer for role=%s, got %q", role, nonStreamRes.Reply)
+			}
+			if len(captured) != 0 {
+				t.Fatalf("expected 0 guardrail events for normal reply of role=%s, got %+v", role, captured)
+			}
+		})
+	}
+}
+
 
 

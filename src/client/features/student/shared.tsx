@@ -44,6 +44,16 @@ export interface MistakeNavigationFilter {
   subject?: string;
   knowledgePoint?: string;
   nodeId?: string;
+  textbookId?: string;
+  chapterId?: string;
+  chapterTitle?: string;
+}
+
+export interface TextbookFocusTarget {
+  textbookId?: string | null;
+  chapterId?: string | null;
+  pageNumber?: number | null;
+  entityLabel?: string;
 }
 
 const VALID_STUDENT_TABS: ReadonlySet<string> = new Set<StudentTabId>([

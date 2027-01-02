@@ -28,6 +28,7 @@ type SocraticGuardOptions struct {
 	UserID                  string
 	SchoolID                string
 	SessionID               string
+	AgentSessionID          string
 	StructuredDraftScenario string
 	StructuredDraftMode     string
 	OnGuardrailEvent        GuardrailEventSink
@@ -402,13 +403,14 @@ func GuardSocraticOutput(reply string, opts SocraticGuardOptions) SocraticGuardR
 	}
 
 	EmitGuardrailEvent(opts.Ctx, opts.OnGuardrailEvent, GuardrailEventRecord{
-		SchoolID:      opts.SchoolID,
-		StudentUserID: opts.UserID,
-		SessionID:     opts.SessionID,
-		Role:          "student",
-		Category:      SafetyCategoryAnswerLeak,
-		RuleHit:       reason,
-		Action:        "rewrite_socratic_reply",
+		SchoolID:       opts.SchoolID,
+		StudentUserID:  opts.UserID,
+		SessionID:      opts.SessionID,
+		AgentSessionID: opts.AgentSessionID,
+		Role:           "student",
+		Category:       SafetyCategoryAnswerLeak,
+		RuleHit:        reason,
+		Action:         "rewrite_socratic_reply",
 	})
 	rewritten := buildHeuristicRewrite(opts.ScaffoldStage, opts.Subject, opts.Locale)
 	return SocraticGuardResult{
@@ -468,13 +470,14 @@ func GuardStructuredStudentJSONOutput(reply string, opts SocraticGuardOptions) S
 	}
 
 	EmitGuardrailEvent(opts.Ctx, opts.OnGuardrailEvent, GuardrailEventRecord{
-		SchoolID:      opts.SchoolID,
-		StudentUserID: opts.UserID,
-		SessionID:     opts.SessionID,
-		Role:          "student",
-		Category:      SafetyCategoryAnswerLeak,
-		RuleHit:       "structured_json:" + leakReason,
-		Action:        "rewrite_structured_socratic_json",
+		SchoolID:       opts.SchoolID,
+		StudentUserID:  opts.UserID,
+		SessionID:      opts.SessionID,
+		AgentSessionID: opts.AgentSessionID,
+		Role:           "student",
+		Category:       SafetyCategoryAnswerLeak,
+		RuleHit:        "structured_json:" + leakReason,
+		Action:         "rewrite_structured_socratic_json",
 	})
 	rewritten := buildStructuredHeuristicJSONRewrite(opts.StructuredDraftScenario, opts.StructuredDraftMode, opts.Locale)
 	return SocraticGuardResult{
@@ -902,13 +905,14 @@ func (g *StudentStreamGuard) Push(delta string) {
 	if g.isStudentRole() &&
 		(exceedsUnclosedCodeFenceLimit(cur) || exceedsUnclosedCodeFenceLimit(visible)) {
 		EmitGuardrailEvent(g.opts.Ctx, g.opts.OnGuardrailEvent, GuardrailEventRecord{
-			SchoolID:      g.opts.SchoolID,
-			StudentUserID: g.opts.UserID,
-			SessionID:     g.opts.SessionID,
-			Role:          "student",
-			Category:      SafetyCategoryAnswerLeak,
-			RuleHit:       "unclosed_code_fence_overflow",
-			Action:        "rewrite_socratic_reply",
+			SchoolID:       g.opts.SchoolID,
+			StudentUserID:  g.opts.UserID,
+			SessionID:      g.opts.SessionID,
+			AgentSessionID: g.opts.AgentSessionID,
+			Role:           "student",
+			Category:       SafetyCategoryAnswerLeak,
+			RuleHit:        "unclosed_code_fence_overflow",
+			Action:         "rewrite_socratic_reply",
 		})
 		g.triggered = true
 		g.pending.Reset()
@@ -922,13 +926,14 @@ func (g *StudentStreamGuard) Push(delta string) {
 			return
 		}
 		EmitGuardrailEvent(g.opts.Ctx, g.opts.OnGuardrailEvent, GuardrailEventRecord{
-			SchoolID:      g.opts.SchoolID,
-			StudentUserID: g.opts.UserID,
-			SessionID:     g.opts.SessionID,
-			Role:          "student",
-			Category:      SafetyCategoryAnswerLeak,
-			RuleHit:       "unclosed_latex_buffer_overflow",
-			Action:        "rewrite_socratic_reply",
+			SchoolID:       g.opts.SchoolID,
+			StudentUserID:  g.opts.UserID,
+			SessionID:      g.opts.SessionID,
+			AgentSessionID: g.opts.AgentSessionID,
+			Role:           "student",
+			Category:       SafetyCategoryAnswerLeak,
+			RuleHit:        "unclosed_latex_buffer_overflow",
+			Action:         "rewrite_socratic_reply",
 		})
 		g.triggered = true
 		g.pending.Reset()
@@ -1045,13 +1050,14 @@ func (g *StudentStreamGuard) checkViolation(rawText, visibleText string) bool {
 	safety := EvaluateMinorSafetyOutput(rawText, g.opts.Role, g.opts.Locale)
 	if safety.Blocked {
 		EmitGuardrailEvent(g.opts.Ctx, g.opts.OnGuardrailEvent, GuardrailEventRecord{
-			SchoolID:      g.opts.SchoolID,
-			StudentUserID: g.opts.UserID,
-			SessionID:     g.opts.SessionID,
-			Role:          g.opts.Role,
-			Category:      safety.Category,
-			RuleHit:       safety.RuleName,
-			Action:        "block_stream_output",
+			SchoolID:       g.opts.SchoolID,
+			StudentUserID:  g.opts.UserID,
+			SessionID:      g.opts.SessionID,
+			AgentSessionID: g.opts.AgentSessionID,
+			Role:           g.opts.Role,
+			Category:       safety.Category,
+			RuleHit:        safety.RuleName,
+			Action:         "block_stream_output",
 		})
 		g.triggered = true
 		g.pending.Reset()

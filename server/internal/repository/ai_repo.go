@@ -211,7 +211,205 @@ func (r *AIRepository) GetTextbookChapterContext(ctx context.Context, schoolID, 
 		out.LearningObjectives = chRow.LearningObjectives
 		_ = json.Unmarshal([]byte(chRow.KeyPointsJSON), &out.KeyPoints)
 	}
+
+	if needsTextbookChunkFallback(out.LearningObjectives, out.KeyPoints) {
+		excerpts, chunkErr := r.loadTextbookChapterExcerptChunks(ctx, normSchoolID, tbID, out.ChapterID)
+		if chunkErr == nil && len(excerpts) > 0 {
+			out.ContentExcerpts = excerpts
+		}
+	}
 	return &out, nil
+}
+
+const (
+	textbookChapterExcerptMaxChunks     = 6
+	textbookChapterExcerptPerChunkRunes = 420
+	textbookChapterExcerptTotalRunes    = 1600
+)
+
+func needsTextbookChunkFallback(learningObjectives string, keyPoints []string) bool {
+	trimmedObj := strings.TrimSpace(learningObjectives)
+	nonEmptyKP := 0
+	for _, kp := range keyPoints {
+		if strings.TrimSpace(kp) != "" {
+			nonEmptyKP++
+		}
+	}
+	if trimmedObj == "" && nonEmptyKP == 0 {
+		return true
+	}
+	return utf8.RuneCountInString(trimmedObj) < 20 && nonEmptyKP < 2
+}
+
+func formatTextbookChapterExcerpts(chunks []documentExcerptChunk, maxChunks, perChunkRunes, totalRunes int) []string {
+	if len(chunks) == 0 || maxChunks <= 0 || perChunkRunes <= 0 || totalRunes <= 0 {
+		return nil
+	}
+	excerpts := make([]string, 0, min(len(chunks), maxChunks))
+	usedRunes := 0
+	for _, ch := range chunks {
+		if len(excerpts) >= maxChunks || usedRunes >= totalRunes {
+			break
+		}
+		body := strings.Join(strings.Fields(strings.TrimSpace(ch.Content)), " ")
+		heading := strings.Join(strings.Fields(strings.TrimSpace(ch.Heading)), " ")
+		if body == "" && heading == "" {
+			continue
+		}
+		if utf8.RuneCountInString(body) > perChunkRunes {
+			body = textutil.TruncateRunes(body, perChunkRunes)
+		}
+		var piece string
+		switch {
+		case ch.PageNumber > 0 && heading != "" && body != "":
+			piece = fmt.Sprintf("[第%d页 · %s] %s", ch.PageNumber, heading, body)
+		case ch.PageNumber > 0 && body != "":
+			piece = fmt.Sprintf("[第%d页] %s", ch.PageNumber, body)
+		case heading != "" && body != "":
+			piece = fmt.Sprintf("[%s] %s", heading, body)
+		case body != "":
+			piece = body
+		default:
+			piece = heading
+		}
+		remaining := totalRunes - usedRunes
+		if remaining <= 0 {
+			break
+		}
+		if utf8.RuneCountInString(piece) > remaining {
+			if remaining < 24 {
+				break
+			}
+			piece = textutil.TruncateRunes(piece, remaining)
+		}
+		excerpts = append(excerpts, piece)
+		usedRunes += utf8.RuneCountInString(piece)
+	}
+	if len(excerpts) == 0 {
+		return nil
+	}
+	return excerpts
+}
+
+func (r *AIRepository) loadTextbookChapterExcerptChunks(
+	ctx context.Context,
+	schoolID, textbookID, chapterID string,
+) ([]string, error) {
+	if r == nil || r.pool == nil || strings.TrimSpace(textbookID) == "" {
+		return nil, nil
+	}
+	normSchoolID := strings.TrimSpace(schoolID)
+	tbID := strings.TrimSpace(textbookID)
+	chID := strings.TrimSpace(chapterID)
+
+	var (
+		docQuery string
+		docArgs  []any
+	)
+	if normSchoolID != "" {
+		docQuery = `SELECT td.id
+			FROM textbook_documents td
+			JOIN textbooks tb ON tb.id = td.textbook_id
+			WHERE td.textbook_id = $1
+			  AND td.deleted_at IS NULL
+			  AND td.source_type = 'textbook'
+			  AND (
+			      td.school_id = $2
+			      OR (tb.school_id IS NULL AND td.r2_key LIKE 'builtin-textbooks/%')
+			  )
+			ORDER BY CASE WHEN ($3 <> '' AND td.chapter_id = $3) THEN 0 ELSE 1 END,
+			         td.word_count DESC,
+			         td.updated_at DESC
+			LIMIT 3`
+		docArgs = []any{tbID, normSchoolID, chID}
+	} else {
+		docQuery = `SELECT td.id
+			FROM textbook_documents td
+			JOIN textbooks tb ON tb.id = td.textbook_id
+			WHERE td.textbook_id = $1
+			  AND td.deleted_at IS NULL
+			  AND td.source_type = 'textbook'
+			  AND tb.school_id IS NULL
+			  AND td.r2_key LIKE 'builtin-textbooks/%'
+			ORDER BY CASE WHEN ($2 <> '' AND td.chapter_id = $2) THEN 0 ELSE 1 END,
+			         td.word_count DESC,
+			         td.updated_at DESC
+			LIMIT 3`
+		docArgs = []any{tbID, chID}
+	}
+
+	docRows, err := r.pool.Query(ctx, docQuery, docArgs...)
+	if err != nil {
+		return nil, err
+	}
+	docIDs := make([]string, 0, 3)
+	for docRows.Next() {
+		var id string
+		if scanErr := docRows.Scan(&id); scanErr == nil && strings.TrimSpace(id) != "" {
+			docIDs = append(docIDs, id)
+		}
+	}
+	docRows.Close()
+	if len(docIDs) == 0 {
+		return nil, nil
+	}
+
+	queryChunks := func(sqlStr string, args ...any) ([]documentExcerptChunk, error) {
+		rows, qErr := r.pool.Query(ctx, sqlStr, args...)
+		if qErr != nil {
+			return nil, qErr
+		}
+		defer rows.Close()
+		out := make([]documentExcerptChunk, 0, textbookChapterExcerptMaxChunks)
+		for rows.Next() {
+			var docID string
+			var item documentExcerptChunk
+			if scanErr := rows.Scan(&docID, &item.PageNumber, &item.Heading, &item.Content); scanErr == nil {
+				out = append(out, item)
+			}
+		}
+		return out, nil
+	}
+
+	var chunks []documentExcerptChunk
+	if chID != "" {
+		chunks, err = queryChunks(
+			`SELECT document_id, page_number, heading, content
+			FROM (
+				SELECT c.document_id, c.page_number, c.heading, c.content, c.chunk_index,
+				       ROW_NUMBER() OVER (PARTITION BY c.document_id ORDER BY c.chunk_index ASC) AS rn
+				FROM textbook_document_chunks c
+				LEFT JOIN textbook_chapters tc ON tc.id = $2
+				WHERE c.document_id = ANY($1)
+				  AND (
+				    c.chapter_id = $2
+				    OR c.chapter_id IN (SELECT id FROM textbook_chapters WHERE parent_id = $2)
+				    OR (c.chapter_id IS NULL AND tc.start_page IS NOT NULL AND tc.start_page > 0
+				        AND c.page_number >= tc.start_page
+				        AND (tc.end_page IS NULL OR c.page_number <= tc.end_page))
+				  )
+			) ranked
+			WHERE rn <= 6
+			ORDER BY document_id, chunk_index ASC`,
+			docIDs, chID,
+		)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(chunks) == 0 {
+		chunks, err = queryChunks(documentExcerptChunksBatchSQL, docIDs)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return formatTextbookChapterExcerpts(
+		chunks,
+		textbookChapterExcerptMaxChunks,
+		textbookChapterExcerptPerChunkRunes,
+		textbookChapterExcerptTotalRunes,
+	), nil
 }
 
 const (
@@ -2135,6 +2333,7 @@ type AIGuardrailEventItem struct {
 	SchoolID           string  `json:"schoolId"`
 	StudentUserID      string  `json:"studentUserId"`
 	SessionID          *string `json:"sessionId,omitempty"`
+	AgentSessionID     *string `json:"agentSessionId,omitempty"`
 	Category           string  `json:"category"`
 	RuleHit            string  `json:"ruleHit"`
 	Action             string  `json:"action"`
@@ -2151,6 +2350,7 @@ type CreateAIGuardrailEventInput struct {
 	SchoolID        string
 	StudentUserID   string
 	SessionID       *string
+	AgentSessionID  *string
 	Category        string
 	RuleHit         string
 	Action          string
@@ -2372,7 +2572,7 @@ func (r *AIRepository) GetTutorSessionDetailForReview(ctx context.Context, schoo
 	}
 
 	events, err := r.listGuardrailEventsByQuery(ctx,
-		`SELECT e.id, e.school_id, e.student_user_id, e.session_id, e.category, e.rule_hit, e.action,
+		`SELECT e.id, e.school_id, e.student_user_id, e.session_id, e.agent_session_id, e.category, e.rule_hit, e.action,
 		        e.redacted_summary, e.status, e.acknowledged_by, u.display_name, e.acknowledged_at, e.created_at
 		 FROM ai_guardrail_events e
 		 LEFT JOIN users u ON u.id = e.acknowledged_by
@@ -2388,6 +2588,124 @@ func (r *AIRepository) GetTutorSessionDetailForReview(ctx context.Context, schoo
 	return &TutorSessionDetail{Session: *sess, Messages: msgs}, events, nil
 }
 
+// GetAgentSessionDetailForReview loads a read-only student general AI assistant session (agent_sessions)
+// along with its persisted conversation turns from agent_runs and associated guardrail events,
+// strictly scoped by schoolID and studentID.
+func (r *AIRepository) GetAgentSessionDetailForReview(ctx context.Context, schoolID, studentID, agentSessionID string) (*TutorSessionDetail, []AIGuardrailEventItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, nil, err
+	}
+	var (
+		sess      TutorSessionItem
+		createdAt time.Time
+		updatedAt time.Time
+	)
+	err := r.pool.QueryRow(ctx,
+		`SELECT s.id, s.user_id, COALESCE(NULLIF(TRIM(s.title), ''), '学生通用 AI 助手会话'), s.created_at, s.updated_at
+		 FROM agent_sessions s
+		 WHERE s.id = $1 AND s.school_id = $2 AND s.user_id = $3 AND s.role = 'student'
+		 LIMIT 1`,
+		strings.TrimSpace(agentSessionID), strings.TrimSpace(schoolID), strings.TrimSpace(studentID),
+	).Scan(&sess.ID, &sess.StudentUserID, &sess.Title, &createdAt, &updatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, apierror.NotFound("NOT_FOUND", "Agent session not found")
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	sess.Subject = "通用 AI 助手"
+	sess.Locale = "zh-CN"
+	sess.CreatedAt = FormatISO(createdAt)
+	sess.UpdatedAt = FormatISO(updatedAt)
+
+	runRows, err := r.pool.Query(ctx,
+		`SELECT id, input_message, final_output, provider, model, locale, created_at, COALESCE(completed_at, updated_at)
+		 FROM agent_runs
+		 WHERE session_id = $1 AND school_id = $2 AND user_id = $3 AND role = 'student'
+		 ORDER BY created_at ASC, id ASC
+		 LIMIT 100`,
+		sess.ID, strings.TrimSpace(schoolID), strings.TrimSpace(studentID),
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer runRows.Close()
+
+	msgs := make([]TutorMessageItem, 0)
+	for runRows.Next() {
+		var (
+			runID       string
+			inputMsg    string
+			finalOutput string
+			provider    *string
+			model       *string
+			runLocale   string
+			runCreated  time.Time
+			runDone     time.Time
+		)
+		if scanErr := runRows.Scan(&runID, &inputMsg, &finalOutput, &provider, &model, &runLocale, &runCreated, &runDone); scanErr != nil {
+			return nil, nil, scanErr
+		}
+		if strings.TrimSpace(runLocale) != "" {
+			sess.Locale = strings.TrimSpace(runLocale)
+		}
+		if provider != nil && strings.TrimSpace(*provider) != "" {
+			sess.AIProvider = provider
+		}
+		if model != nil && strings.TrimSpace(*model) != "" {
+			sess.AIModel = model
+		}
+		if strings.TrimSpace(inputMsg) != "" {
+			msgs = append(msgs, TutorMessageItem{
+				ID:        runID + "_user",
+				SessionID: sess.ID,
+				Role:      "user",
+				Content:   inputMsg,
+				CreatedAt: FormatISO(runCreated),
+			})
+		}
+		if strings.TrimSpace(finalOutput) != "" {
+			msgs = append(msgs, TutorMessageItem{
+				ID:         runID + "_assistant",
+				SessionID:  sess.ID,
+				Role:       "assistant",
+				Content:    finalOutput,
+				AIProvider: provider,
+				AIModel:    model,
+				CreatedAt:  FormatISO(runDone),
+			})
+		}
+	}
+	if err := runRows.Err(); err != nil {
+		return nil, nil, err
+	}
+	sess.MessageCount = len(msgs)
+	if len(msgs) > 0 {
+		runes := []rune(msgs[len(msgs)-1].Content)
+		if len(runes) > 120 {
+			sess.LastMessagePreview = string(runes[:120])
+		} else {
+			sess.LastMessagePreview = msgs[len(msgs)-1].Content
+		}
+	}
+
+	events, err := r.listGuardrailEventsByQuery(ctx,
+		`SELECT e.id, e.school_id, e.student_user_id, e.session_id, e.agent_session_id, e.category, e.rule_hit, e.action,
+		        e.redacted_summary, e.status, e.acknowledged_by, u.display_name, e.acknowledged_at, e.created_at
+		 FROM ai_guardrail_events e
+		 LEFT JOIN users u ON u.id = e.acknowledged_by
+		 WHERE e.agent_session_id = $1 AND e.student_user_id = $2 AND e.school_id = $3
+		 ORDER BY e.created_at DESC
+		 LIMIT 50`,
+		sess.ID, studentID, schoolID,
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return &TutorSessionDetail{Session: sess, Messages: msgs}, events, nil
+}
+
 func (r *AIRepository) listGuardrailEventsByQuery(ctx context.Context, query string, args ...any) ([]AIGuardrailEventItem, error) {
 	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
@@ -2401,7 +2719,7 @@ func (r *AIRepository) listGuardrailEventsByQuery(ctx context.Context, query str
 		var ackAt *time.Time
 		var createdAt time.Time
 		if err := rows.Scan(
-			&item.ID, &item.SchoolID, &item.StudentUserID, &item.SessionID,
+			&item.ID, &item.SchoolID, &item.StudentUserID, &item.SessionID, &item.AgentSessionID,
 			&item.Category, &item.RuleHit, &item.Action, &item.RedactedSummary,
 			&item.Status, &item.AcknowledgedBy, &item.AcknowledgedByName, &ackAt, &createdAt,
 		); err != nil {
@@ -2429,12 +2747,17 @@ func (r *AIRepository) CreateGuardrailEvent(ctx context.Context, in CreateAIGuar
 		trimmed := strings.TrimSpace(*in.SessionID)
 		sessID = &trimmed
 	}
+	var agentSessID *string
+	if in.AgentSessionID != nil && strings.TrimSpace(*in.AgentSessionID) != "" {
+		trimmed := strings.TrimSpace(*in.AgentSessionID)
+		agentSessID = &trimmed
+	}
 	_, err := r.pool.Exec(ctx,
 		`INSERT INTO ai_guardrail_events (
-		   id, school_id, student_user_id, session_id, category, rule_hit, action,
+		   id, school_id, student_user_id, session_id, agent_session_id, category, rule_hit, action,
 		   redacted_summary, status, created_at
-		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'open', $9)`,
-		id, strings.TrimSpace(in.SchoolID), strings.TrimSpace(in.StudentUserID), sessID,
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'open', $10)`,
+		id, strings.TrimSpace(in.SchoolID), strings.TrimSpace(in.StudentUserID), sessID, agentSessID,
 		strings.TrimSpace(in.Category), strings.TrimSpace(in.RuleHit), strings.TrimSpace(in.Action),
 		strings.TrimSpace(in.RedactedSummary), now,
 	)
@@ -2446,6 +2769,7 @@ func (r *AIRepository) CreateGuardrailEvent(ctx context.Context, in CreateAIGuar
 		SchoolID:        strings.TrimSpace(in.SchoolID),
 		StudentUserID:   strings.TrimSpace(in.StudentUserID),
 		SessionID:       sessID,
+		AgentSessionID:  agentSessID,
 		Category:        strings.TrimSpace(in.Category),
 		RuleHit:         strings.TrimSpace(in.RuleHit),
 		Action:          strings.TrimSpace(in.Action),
@@ -2466,7 +2790,7 @@ func (r *AIRepository) ListGuardrailEventsForStudent(ctx context.Context, school
 	st := strings.TrimSpace(strings.ToLower(statusFilter))
 	if st == "open" || st == "acknowledged" {
 		return r.listGuardrailEventsByQuery(ctx,
-			`SELECT e.id, e.school_id, e.student_user_id, e.session_id, e.category, e.rule_hit, e.action,
+			`SELECT e.id, e.school_id, e.student_user_id, e.session_id, e.agent_session_id, e.category, e.rule_hit, e.action,
 			        e.redacted_summary, e.status, e.acknowledged_by, u.display_name, e.acknowledged_at, e.created_at
 			 FROM ai_guardrail_events e
 			 LEFT JOIN users u ON u.id = e.acknowledged_by
@@ -2477,7 +2801,7 @@ func (r *AIRepository) ListGuardrailEventsForStudent(ctx context.Context, school
 		)
 	}
 	return r.listGuardrailEventsByQuery(ctx,
-		`SELECT e.id, e.school_id, e.student_user_id, e.session_id, e.category, e.rule_hit, e.action,
+		`SELECT e.id, e.school_id, e.student_user_id, e.session_id, e.agent_session_id, e.category, e.rule_hit, e.action,
 		        e.redacted_summary, e.status, e.acknowledged_by, u.display_name, e.acknowledged_at, e.created_at
 		 FROM ai_guardrail_events e
 		 LEFT JOIN users u ON u.id = e.acknowledged_by
@@ -2497,7 +2821,7 @@ func (r *AIRepository) GetGuardrailEventByID(ctx context.Context, eventID string
 	var ackAt *time.Time
 	var createdAt time.Time
 	err := r.pool.QueryRow(ctx,
-		`SELECT e.id, e.school_id, e.student_user_id, e.session_id, e.category, e.rule_hit, e.action,
+		`SELECT e.id, e.school_id, e.student_user_id, e.session_id, e.agent_session_id, e.category, e.rule_hit, e.action,
 		        e.redacted_summary, e.status, e.acknowledged_by, u.display_name, e.acknowledged_at, e.created_at
 		 FROM ai_guardrail_events e
 		 LEFT JOIN users u ON u.id = e.acknowledged_by
@@ -2505,7 +2829,7 @@ func (r *AIRepository) GetGuardrailEventByID(ctx context.Context, eventID string
 		 LIMIT 1`,
 		strings.TrimSpace(eventID),
 	).Scan(
-		&item.ID, &item.SchoolID, &item.StudentUserID, &item.SessionID,
+		&item.ID, &item.SchoolID, &item.StudentUserID, &item.SessionID, &item.AgentSessionID,
 		&item.Category, &item.RuleHit, &item.Action, &item.RedactedSummary,
 		&item.Status, &item.AcknowledgedBy, &item.AcknowledgedByName, &ackAt, &createdAt,
 	)
