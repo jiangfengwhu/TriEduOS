@@ -189,11 +189,12 @@ export function shouldShowTopbarStaffControls(
 export function shouldEnableShellCommandPalette(
   role: WorkspaceRole,
   options?: {
+    userRole?: AuthUser["role"] | string | null;
     isFocusModeActive?: boolean;
     isExamLocked?: boolean;
   },
 ): boolean {
-  if (role !== "teacher" && role !== "parent" && role !== "student") {
+  if (!shouldShowTopbarStaffControls(role, options?.userRole)) {
     return false;
   }
   if (options?.isFocusModeActive || options?.isExamLocked) {
@@ -697,6 +698,7 @@ function AppShellInner({
   const lastMeasuredHeaderHeightRef = useRef<number>(53);
   const showTopbarStaffControls = shouldShowTopbarStaffControls(role, user.role);
   const canOpenCommandPalette = shouldEnableShellCommandPalette(role, {
+    userRole: user.role,
     isFocusModeActive,
     isExamLocked,
   });
@@ -1382,7 +1384,7 @@ function AppShellInner({
                 {/* ⌘J Global Personal Assistant Trigger (Hidden in Student Focus Mode) */}
                 {!isFocusModeActive ? <AppShellAssistantTrigger /> : null}
 
-                {/* ⌘K Global Search & Command Trigger (All Roles; Hidden in Focus Mode / Exam Lock) */}
+                {/* ⌘K Global Search & Command Trigger (Teacher / Admin Only; Hidden in Focus Mode / Exam Lock) */}
                 {canOpenCommandPalette ? (
                   <Button
                     type="button"

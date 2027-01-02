@@ -64,6 +64,7 @@ import {
 } from "@/features/student/shared";
 import { shouldRefreshOnAgentActionUpdate } from "@/features/shared/workbench-primitives";
 import { buildSubjectToolCommands } from "@/features/subject-tools/command-palette";
+import type { BuiltinSubjectToolId } from "@/features/subject-tools/types";
 
 const StudentAssignmentsView = lazy(() =>
   import("@/features/student/StudentAssignmentsView").then((m) => ({
@@ -398,6 +399,10 @@ export function StudentWorkbench({
     readPendingJoinCodeFromStorage(),
   );
   const [activeSubjectToolId, setActiveSubjectToolId] = useState<string | null>(null);
+  const [activeSubjectToolContext, setActiveSubjectToolContext] = useState<{
+    subject?: string;
+    title?: string;
+  } | null>(null);
   const [focusMode, setFocusMode] = useState<boolean>(() => readStudentFocusMode());
 
   const handleSetFocusMode = useCallback((next: boolean) => {
@@ -589,12 +594,25 @@ export function StudentWorkbench({
   const showWorkbenchExamBanner =
     examLocked && !(normalizedTab === "assignments" && viewExamBannerVisible);
 
-  // 限时测验锁定生效时立即关闭互动教具工作区，防止借教具绕过锁定
+  // 限时测验锁定或专注模式生效时立即关闭互动教具工作区，防止借教具绕过锁定或打断专注
   useEffect(() => {
-    if (examLocked) {
+    if (examLocked || focusMode) {
       setActiveSubjectToolId(null);
+      setActiveSubjectToolContext(null);
     }
-  }, [examLocked]);
+  }, [examLocked, focusMode]);
+
+  const handleOpenSubjectTool = useCallback(
+    (
+      toolId: BuiltinSubjectToolId,
+      context?: { subject?: string; title?: string },
+    ) => {
+      if (examLocked || focusMode) return;
+      setActiveSubjectToolContext(context ?? null);
+      setActiveSubjectToolId(toolId);
+    },
+    [examLocked, focusMode],
+  );
 
   // 兼容路由回退：历史状态传入 tutor / ai-tutor 自动落回学习书桌并打开苏格拉底导学工作区
   useEffect(() => {
@@ -1097,6 +1115,7 @@ export function StudentWorkbench({
               onLaunchTutor={handleLaunchTutor}
               onNavigateTab={handleNavigateTab}
               onOpenTextbook={handleOpenTextbookFocus}
+              onOpenSubjectTool={examLocked || focusMode ? undefined : handleOpenSubjectTool}
               onRefreshHub={handleRefreshAll}
             />
           ) : normalizedTab === "textbooks" ? (
@@ -1139,7 +1158,12 @@ export function StudentWorkbench({
                 openAIAutomationHub({ section: "student-rhythm", isExamLocked: examLocked })
               }
               onOpenSubjectTools={
-                examLocked ? undefined : () => setActiveSubjectToolId("math-function-grapher")
+                examLocked || focusMode
+                  ? undefined
+                  : () => {
+                      setActiveSubjectToolContext(null);
+                      setActiveSubjectToolId("math-function-grapher");
+                    }
               }
               onNavigateTab={handleNavigateTab}
               onNavigateScheduleSection={handleNavigateScheduleSection}
@@ -1166,14 +1190,20 @@ export function StudentWorkbench({
         }}
       />
 
-      {/* 全学科互动教具全宽居中工作区（限时测验锁定时禁止挂载） */}
-      {activeSubjectToolId && !examLocked ? (
+      {/* 全学科互动教具全宽居中工作区（限时测验锁定或专注模式时禁止挂载） */}
+      {activeSubjectToolId && !examLocked && !focusMode ? (
         <Suspense fallback={null}>
           <LazySubjectToolWorkspaceModal
             activeToolId={activeSubjectToolId}
-            onSelectToolId={setActiveSubjectToolId}
+            onSelectToolId={(nextToolId) => {
+              setActiveSubjectToolId(nextToolId);
+              if (nextToolId === null) {
+                setActiveSubjectToolContext(null);
+              }
+            }}
             role="student"
-            subject={studentPrimarySubject}
+            subject={activeSubjectToolContext?.subject ?? studentPrimarySubject}
+            title={activeSubjectToolContext?.title}
             testId="student-subject-tool-workspace-modal"
           />
         </Suspense>

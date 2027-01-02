@@ -23,9 +23,7 @@ import {
   Printer,
   RefreshCw,
   RotateCcw,
-  ShoppingBag,
   Sparkles,
-  Wrench,
 } from "lucide-react";
 import type {
   AnnouncementItem,
@@ -38,11 +36,9 @@ import type {
 } from "@shared/types";
 import {
   buildStorageDownloadUrl,
-  fetchMyFamilyAIPacks,
   sendParentEncouragement,
 } from "@/api";
 import { useI18n } from "@/core";
-import { requestOpenFamilyAIPackDialog } from "@/features/agent/FamilyAIPackDialog";
 import { useGlobalAssistantActions } from "@/features/agent/GlobalAssistantContext";
 import { PrintableWorksheetDialog } from "@/features/shared/PrintableWorksheetDialog";
 import {
@@ -121,7 +117,6 @@ export interface ParentOverviewViewProps {
   ) => void;
   onNavigateMessagesSection?: (section: ParentMessagesSection) => void;
   onAskTeacherAboutHomework?: (assignment: ParentChildAssignmentItem) => void;
-  onOpenSubjectTools?: () => void;
   onRefreshChildHub?: () => void;
   sharedAckedNoticeIds?: Record<string, boolean>;
   onMarkAckedNoticeIds?: (ids: string[]) => void;
@@ -152,7 +147,6 @@ export function ParentOverviewView({
   onNavigateTimetableSection,
   onNavigateMessagesSection,
   onAskTeacherAboutHomework,
-  onOpenSubjectTools,
   onRefreshChildHub,
   sharedAckedNoticeIds,
   onMarkAckedNoticeIds,
@@ -176,9 +170,6 @@ export function ParentOverviewView({
   const [showCompletedAssignments, setShowCompletedAssignments] = useState(false);
   const [textbooksDrawerOpen, setTextbooksDrawerOpen] = useState(false);
   const [textbooksSubjectHint, setTextbooksSubjectHint] = useState<string | null>(null);
-  const [familyAIPackRemainingTokens, setFamilyAIPackRemainingTokens] = useState<number | null>(
-    null,
-  );
   const [worksheetDialogOpen, setWorksheetDialogOpen] = useState(false);
   const [loadingChildMistakes, setLoadingChildMistakes] = useState(false);
   const [childMistakeItems, setChildMistakeItems] = useState<PrintWorksheetItemSnapshot[]>([]);
@@ -209,24 +200,6 @@ export function ParentOverviewView({
       setViewContext(null);
     };
   }, [activeChild.studentId, setViewContext]);
-
-  useEffect(() => {
-    let cancelled = false;
-    fetchMyFamilyAIPacks()
-      .then((res) => {
-        if (cancelled) return;
-        const remaining = (res.packs ?? [])
-          .filter((pack) => pack.status === "active")
-          .reduce((sum, pack) => sum + Math.max(0, pack.remainingTokens ?? 0), 0);
-        setFamilyAIPackRemainingTokens(remaining);
-      })
-      .catch(() => {
-        // 离线或未开通时保持轻量默认提示
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeChild.studentId]);
 
   const scopedHub = useMemo(
     () => scopeParentHubForChild(hub, activeChild.studentId),
@@ -621,55 +594,25 @@ export function ParentOverviewView({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            {onOpenSubjectTools ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                data-testid="parent-overview-subject-tools-btn"
-                className="h-8 gap-1.5 rounded-full border-line-soft bg-paper-shade/50 px-3 text-xs text-ink print:hidden"
-                onClick={onOpenSubjectTools}
-              >
-                <Wrench className="size-3.5 text-ink-you" />
-                <span>学科互动教具</span>
-              </Button>
-            ) : null}
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              data-testid="parent-overview-ai-quota-badge"
-              className="h-8 gap-1.5 rounded-full border-line-soft bg-paper-shade/50 px-3 text-xs text-ink print:hidden"
-              onClick={() => requestOpenFamilyAIPackDialog({ studentId: activeChild.studentId })}
-            >
-              <ShoppingBag className="size-3.5 text-ink-you" />
-              <span className="ll-num tabular-nums">
-                {familyAIPackRemainingTokens !== null && familyAIPackRemainingTokens > 0
-                  ? `家庭 AI 余额 ${familyAIPackRemainingTokens.toLocaleString()}`
-                  : "家庭 AI 额度与加量包"}
-              </span>
-            </Button>
-            <div className="hidden items-center gap-2.5 sm:flex">
-              <Seal
-                variant="scallop"
-                text="温暖"
-                tone="green"
-                textColor="paper"
-                size={44}
-                seed="parent-overview-seal"
-                decorative
-              />
-              <Stamp
-                text="温暖陪伴"
-                shape="rect"
-                ink="green"
-                w={88}
-                h={30}
-                tilt={-2}
-                seed="parent-overview-stamp"
-              />
-            </div>
+          <div className="hidden items-center gap-2.5 sm:flex">
+            <Seal
+              variant="scallop"
+              text="温暖"
+              tone="green"
+              textColor="paper"
+              size={44}
+              seed="parent-overview-seal"
+              decorative
+            />
+            <Stamp
+              text="温暖陪伴"
+              shape="rect"
+              ink="green"
+              w={88}
+              h={30}
+              tilt={-2}
+              seed="parent-overview-stamp"
+            />
           </div>
         </div>
       </Paper>

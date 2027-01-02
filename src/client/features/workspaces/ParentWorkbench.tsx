@@ -74,8 +74,6 @@ import type {
   ParentTimetableSectionRequest,
 } from "@/features/parent/ParentTimetableNoticesView";
 import { shouldRefreshOnAgentActionUpdate } from "@/features/shared/workbench-primitives";
-import { buildSubjectToolCommands } from "@/features/subject-tools/command-palette";
-import type { SubjectToolId } from "@/features/subject-tools/types";
 import {
   buildParentDynamicQuickPrompts,
   normalizePercentage0To100,
@@ -95,11 +93,6 @@ const ParentTimetableNoticesView = lazy(() =>
 const ParentWeeklyReportView = lazy(() =>
   import("@/features/parent/ParentWeeklyReportView").then((m) => ({
     default: m.ParentWeeklyReportView,
-  })),
-);
-const LazySubjectToolWorkspaceModal = lazy(() =>
-  import("@/features/subject-tools/SubjectToolWorkspaceModal").then((m) => ({
-    default: m.SubjectToolWorkspaceModal,
   })),
 );
 const TutorReviewGuardrailWorkspace = lazy(() =>
@@ -357,7 +350,6 @@ export function ParentWorkbench({
     useState<ParentMessagesSectionRequest | null>(null);
   const [textbooksDrawerOpen, setTextbooksDrawerOpen] = useState(false);
   const [textbooksSubjectHint, setTextbooksSubjectHint] = useState<string | null>(null);
-  const [activeSubjectToolId, setActiveSubjectToolId] = useState<SubjectToolId | null>(null);
   const [tutorReviewOpen, setTutorReviewOpen] = useState(false);
   const sectionNonceRef = useRef(0);
 
@@ -1144,14 +1136,7 @@ export function ParentWorkbench({
       ],
     };
 
-    const subjectToolsGroup = buildSubjectToolCommands({
-      role: "parent",
-      onOpenSubjectTool: setActiveSubjectToolId,
-      groupId: "parent-subject-tools",
-      heading: "内置学科工具与仿真实验",
-    });
-
-    const groups: ShellCommandGroup[] = [actionsGroup, subjectToolsGroup];
+    const groups: ShellCommandGroup[] = [actionsGroup];
 
     if (childrenList.length > 1) {
       groups.push({
@@ -1743,7 +1728,6 @@ export function ParentWorkbench({
                       onNavigateTimetableSection={handleNavigateTimetableSection}
                       onNavigateMessagesSection={handleNavigateMessagesSection}
                       onAskTeacherAboutHomework={handleAskTeacherAboutHomework}
-                      onOpenSubjectTools={() => setActiveSubjectToolId("math-function-grapher")}
                       onRefreshChildHub={handleRefreshHub}
                       sharedAckedNoticeIds={activeSharedAckedNoticeIds}
                       onMarkAckedNoticeIds={handleMarkAckedNoticeIds}
@@ -1771,18 +1755,6 @@ export function ParentWorkbench({
           pendingEntityFocus={pendingEntityFocus}
           onClearEntityFocus={onClearEntityFocus}
         />
-      ) : null}
-
-      {/* 家长端伴学全学科教具居中工作台弹窗（按需懒加载） */}
-      {activeSubjectToolId !== null ? (
-        <Suspense fallback={null}>
-          <LazySubjectToolWorkspaceModal
-            activeToolId={activeSubjectToolId}
-            onSelectToolId={setActiveSubjectToolId}
-            role="parent"
-            testId="parent-subject-tool-workspace-modal"
-          />
-        </Suspense>
       ) : null}
 
       {/* 家长端 AI 伴学审计与安全护栏主工作区二级视图（复用绑定子女切换器） */}

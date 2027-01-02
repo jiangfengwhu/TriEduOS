@@ -72,15 +72,19 @@ function renderShell(role: WorkspaceRole, userRole: AuthUser["role"]): string {
 
 describe("向学生与家长开放全局命令面板并升级三端直达动作", () => {
   describe("1. 壳层命令面板入口解耦与专注/考试锁定边界", () => {
-    it("shouldEnableShellCommandPalette 覆盖 teacher / parent / student，并在专注或考试锁定时返回 false", () => {
+    it("shouldEnableShellCommandPalette 仅对教师与管理员返回 true，对学生与家长返回 false，并在专注或考试锁定时返回 false", () => {
       expect(shouldEnableShellCommandPalette("teacher")).toBe(true);
-      expect(shouldEnableShellCommandPalette("parent")).toBe(true);
-      expect(shouldEnableShellCommandPalette("student")).toBe(true);
+      expect(shouldEnableShellCommandPalette("teacher", { userRole: "admin" })).toBe(true);
+      expect(shouldEnableShellCommandPalette("student", { userRole: "admin" })).toBe(true);
+      expect(shouldEnableShellCommandPalette("parent")).toBe(false);
+      expect(shouldEnableShellCommandPalette("student")).toBe(false);
 
+      expect(shouldEnableShellCommandPalette("teacher", { isFocusModeActive: true })).toBe(false);
+      expect(shouldEnableShellCommandPalette("teacher", { isExamLocked: true })).toBe(false);
       expect(shouldEnableShellCommandPalette("student", { isFocusModeActive: true })).toBe(false);
       expect(shouldEnableShellCommandPalette("student", { isExamLocked: true })).toBe(false);
       expect(
-        shouldEnableShellCommandPalette("student", {
+        shouldEnableShellCommandPalette("teacher", {
           isFocusModeActive: true,
           isExamLocked: true,
         }),
@@ -93,18 +97,22 @@ describe("向学生与家长开放全局命令面板并升级三端直达动作"
       expect(shouldShowTopbarStaffControls("student", "student")).toBe(false);
     });
 
-    it("SSR 渲染：教师、家长、学生常规态顶栏均显示全局搜索按钮，帮助按钮仅教师可见", () => {
+    it("SSR 渲染：仅教师与管理员顶栏显示全局搜索与帮助按钮，学生与家长顶栏不常驻 ⌘K 触发器", () => {
       const teacherHtml = renderShell("teacher", "teacher");
+      const adminHtml = renderShell("teacher", "admin");
       const parentHtml = renderShell("parent", "parent");
       const studentHtml = renderShell("student", "student");
 
       expect(teacherHtml).toContain('data-testid="app-shell-command-trigger"');
       expect(teacherHtml).toContain('data-testid="app-shell-help-trigger"');
 
-      expect(parentHtml).toContain('data-testid="app-shell-command-trigger"');
+      expect(adminHtml).toContain('data-testid="app-shell-command-trigger"');
+      expect(adminHtml).toContain('data-testid="app-shell-help-trigger"');
+
+      expect(parentHtml).not.toContain('data-testid="app-shell-command-trigger"');
       expect(parentHtml).not.toContain('data-testid="app-shell-help-trigger"');
 
-      expect(studentHtml).toContain('data-testid="app-shell-command-trigger"');
+      expect(studentHtml).not.toContain('data-testid="app-shell-command-trigger"');
       expect(studentHtml).not.toContain('data-testid="app-shell-help-trigger"');
     });
 
