@@ -863,7 +863,6 @@ export function UnifiedPreferencesDrawer({
                   userId={user.id}
                   userRole={user.role}
                   onClose={() => onOpenChange(false)}
-                  footerMode="embedded"
                 />
               ) : null}
 

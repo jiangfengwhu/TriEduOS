@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useState, type SyntheticEvent } from "react";
-import { BellRing, Clock, Loader2, Moon, ShieldAlert } from "lucide-react";
+import { Clock, Loader2, Moon, ShieldAlert } from "lucide-react";
 import type {
   NotificationPreferences,
   UpdateNotificationPreferencesRequest,
-  WorkspaceRole,
 } from "@shared/types";
 import {
   fetchNotificationPreferencesApi,
@@ -14,13 +13,6 @@ import { useI18n, useIsSandbox } from "@/core";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
@@ -528,43 +520,5 @@ export function NotificationPreferencesPanel({
       </div>
       </form>
     </Reveal>
-  );
-}
-
-export interface NotificationPreferencesDialogProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  role: WorkspaceRole;
-}
-
-export function NotificationPreferencesDialog({
-  open,
-  onOpenChange,
-  role,
-}: NotificationPreferencesDialogProps) {
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        stock="paper"
-        seed={`notification-prefs-dialog-${role}`}
-        data-testid="notification-preferences-dialog"
-        className="max-h-[86dvh] overflow-y-auto sm:max-w-lg"
-      >
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 font-hand text-lg font-bold text-ink">
-            <BellRing className="size-4 text-marker" aria-hidden="true" />
-            <span>通知与免打扰设置</span>
-          </DialogTitle>
-          <DialogDescription className="text-xs text-ink-muted">
-            按分类管理站内提醒开关，并配置夜间或非工作时段的免打扰静默窗口。
-          </DialogDescription>
-        </DialogHeader>
-        <NotificationPreferencesPanel
-          active={open}
-          onCancel={() => onOpenChange(false)}
-          onSaved={() => onOpenChange(false)}
-        />
-      </DialogContent>
-    </Dialog>
   );
 }

@@ -1623,8 +1623,6 @@ describe("共享 UI 组件与高频业务滚动容器 ScrollCue 静态守卫", (
       "src/client/features/agent/InlineTextAssistTrigger.tsx",
       "src/client/features/agent/FamilyAIPackDialog.tsx",
       "src/client/features/parent/ParentTermReportCardSection.tsx",
-      "src/client/features/shell/PersonalAISettingsDialog.tsx",
-      "src/client/features/shell/AccountSecurityDialog.tsx",
       "src/client/features/student/StudentSubjectToolsDrawer.tsx",
       "src/client/features/student/StudentWorkflowsSheet.tsx",
     ];

@@ -282,7 +282,7 @@ describe("Wave 56B：下线空转功能开关抽屉、精简全局壳层并统�
 
       const dialogSrc = readClient("features/shell/PersonalAISettingsDialog.tsx");
       expect(dialogSrc).toContain('provider === "custom"');
-      expect(dialogSrc).toContain('data-testid="personal-ai-settings-dialog"');
+      expect(dialogSrc).toContain('data-testid="ai-panel-save-byok-btn"');
       expect(dialogSrc).not.toContain("sessionStorage");
     });
 

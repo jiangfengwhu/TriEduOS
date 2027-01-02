@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import {
   ArrowUpRight,
-  Bot,
   CheckCircle2,
   Clock,
   KeyRound,
@@ -25,17 +24,8 @@ import { openAIAutomationHub } from "@/features/shell/ai-automation-hub-events";
 import { canRoleConfigurePersonalByok } from "./personal-byok-access";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   Select,
   SelectContent,
@@ -90,8 +80,6 @@ export interface PersonalAISettingsPanelProps {
   userRole?: UserRole;
   onClose?: () => void;
   onSaved?: () => void;
-  /** "embedded" renders inline save button inside UnifiedPreferencesDrawer; "dialog" renders DialogFooter */
-  footerMode?: "embedded" | "dialog";
 }
 
 export function PersonalAISettingsPanel({
@@ -100,7 +88,6 @@ export function PersonalAISettingsPanel({
   userRole = "teacher",
   onClose,
   onSaved,
-  footerMode = "embedded",
 }: PersonalAISettingsPanelProps) {
   const isSandbox = useIsSandbox();
   const canUseByok = canRoleConfigurePersonalByok(userRole);
@@ -490,17 +477,15 @@ export function PersonalAISettingsPanel({
                   <KeyRound className="size-3.5" />
                   <span>{testing ? "正在测试..." : "测试连通性"}</span>
                 </Button>
-                {footerMode === "embedded" ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    data-testid="ai-panel-save-byok-btn"
-                    onClick={handleSave}
-                  >
-                    <CheckCircle2 className="size-4" />
-                    <span>保存个人配置</span>
-                  </Button>
-                ) : null}
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="ai-panel-save-byok-btn"
+                  onClick={handleSave}
+                >
+                  <CheckCircle2 className="size-4" />
+                  <span>保存个人配置</span>
+                </Button>
               </div>
             </div>
           </div>
@@ -516,95 +501,5 @@ export function PersonalAISettingsPanel({
     </div>
   );
 
-  if (footerMode === "dialog") {
-    return (
-      <>
-        <ScrollCueContainer
-          direction="vertical"
-          showScrollButtons={false}
-          className="min-h-0 flex-1"
-          viewportClassName="pr-1"
-        >
-          {bodyContent}
-        </ScrollCueContainer>
-
-        <DialogFooter className="shrink-0">
-          <Button type="button" variant="outline" onClick={() => onClose?.()}>
-            {isStudentOrParent ? "返回继续学习" : "关闭"}
-          </Button>
-          {canUseByok ? (
-            <Button type="button" onClick={handleSave}>
-              <CheckCircle2 className="size-4" />
-              <span>保存个人配置</span>
-            </Button>
-          ) : null}
-        </DialogFooter>
-      </>
-    );
-  }
-
   return bodyContent;
-}
-
-export interface PersonalAISettingsDialogProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  userId: string;
-  userRole?: UserRole;
-  initialTab?: "quota" | "instructions";
-  tabRequestId?: number;
-}
-
-export function PersonalAISettingsDialog({
-  open,
-  onOpenChange,
-  userId,
-  userRole = "teacher",
-  initialTab = "quota",
-  tabRequestId = 0,
-}: PersonalAISettingsDialogProps) {
-  const canUseByok = canRoleConfigurePersonalByok(userRole);
-  const isStudentOrParent = userRole === "student" || userRole === "parent";
-  const canManageAssistantInstructions = userRole === "teacher" || userRole === "admin";
-
-  // 若旧入口以 initialTab="instructions" 打开且为教师/管理员，自动收编跳转至宽幅「AI 自动化与指令中心」
-  useEffect(() => {
-    if (!open) return;
-    if (initialTab === "instructions" && canManageAssistantInstructions) {
-      onOpenChange(false);
-      openAIAutomationHub({ section: "instructions" });
-    }
-  }, [open, initialTab, tabRequestId, canManageAssistantInstructions, onOpenChange]);
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        className="flex max-h-[88vh] flex-col overflow-hidden sm:max-w-lg"
-        data-testid="personal-ai-settings-dialog"
-      >
-        <DialogHeader className="shrink-0">
-          <DialogTitle className="flex items-center gap-2 font-hand text-xl">
-            <Bot className="size-5 text-ink-you" />
-            <span>{isStudentOrParent ? "AI 辅导可用状态" : "学校 AI 配额与模型配置"}</span>
-          </DialogTitle>
-          <DialogDescription>
-            {isStudentOrParent
-              ? "查看今日校园 AI 辅导是否可用；若额度紧张，可一键向学校申请支持。"
-              : canUseByok
-                ? "查看所属学校套餐与今日配额，并可按需配置校级管理员个人模型密钥。"
-                : "查看所属学校套餐与今日教学 AI 配额；教学人设与自定义 / 模板已收编至全局个人助手与 AI 自动化中心管理。"}
-          </DialogDescription>
-        </DialogHeader>
-
-        <PersonalAISettingsPanel
-          active={open}
-          userId={userId}
-          userRole={userRole}
-          onClose={() => onOpenChange(false)}
-          onSaved={() => onOpenChange(false)}
-          footerMode="dialog"
-        />
-      </DialogContent>
-    </Dialog>
-  );
 }
