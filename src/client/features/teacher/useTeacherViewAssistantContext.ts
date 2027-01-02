@@ -1,15 +1,25 @@
-import { useEffect, useMemo, useState } from "react";
 import type { AgentFocusedEntity } from "@shared/types";
+import type { AssistantContextPatch } from "@/features/agent/GlobalAssistantContext";
 import {
-  useRegisterAssistantContext,
-  type AssistantContextPatch,
-} from "@/features/agent/GlobalAssistantContext";
-import { MAX_MANUAL_ATTACHED_ENTITIES } from "@/lib/composer-commands";
+  dedupeAndCapFocusedEntities,
+  sanitizeViewAssistantContextText,
+  useDebouncedViewAssistantContext,
+  VIEW_CONTEXT_DEFAULT_DEBOUNCE_MS,
+  VIEW_CONTEXT_MAX_ENTITIES,
+  VIEW_CONTEXT_MAX_SUMMARY_LENGTH,
+} from "@/features/agent/viewAssistantContextUtils";
 
-export const TEACHER_VIEW_CONTEXT_DEBOUNCE_MS = 180;
-export const TEACHER_VIEW_CONTEXT_MAX_SUMMARY_LENGTH = 160;
-export const TEACHER_VIEW_CONTEXT_MAX_ENTITIES = MAX_MANUAL_ATTACHED_ENTITIES; // 8
+export const TEACHER_VIEW_CONTEXT_DEBOUNCE_MS = VIEW_CONTEXT_DEFAULT_DEBOUNCE_MS;
+export const TEACHER_VIEW_CONTEXT_MAX_SUMMARY_LENGTH = VIEW_CONTEXT_MAX_SUMMARY_LENGTH;
+export const TEACHER_VIEW_CONTEXT_MAX_ENTITIES = VIEW_CONTEXT_MAX_ENTITIES; // 8
 export const TEACHER_CLASSES_MAX_SELECTED_STUDENTS = 5;
+
+const TEACHER_ENTITY_DEDUPE_OPTIONS = {
+  maxCount: TEACHER_VIEW_CONTEXT_MAX_ENTITIES,
+  maxLabelLength: 48,
+  maxSublabelLength: 40,
+  includeMetadata: true,
+} as const;
 
 export interface TeacherViewClassRef {
   id: string;
@@ -125,63 +135,11 @@ export type TeacherViewAssistantContextInput =
   | TeacherClassesViewContextInput
   | TeacherLessonPrepViewContextInput;
 
-const SENSITIVE_TEXT_PATTERNS: readonly RegExp[] = [
-  /(?:密码|口令|认领码|重置码|临时密码|token|password|claim[_\s-]?code|reset[_\s-]?token)\s*[:：=]?\s*[A-Za-z0-9._-]{4,}/gi,
-  /\b1[3-9]\d{9}\b/g, // 中国大陆手机号脱敏
-];
-
-const SENSITIVE_META_KEY_REGEX =
-  /(password|passwd|secret|token|claim|phone|mobile|tel|body|content|message|reset)/i;
-
 /**
  * 对动态文本（标题、搜索词、摘要）执行空白归一化、敏感信息脱敏与长度截断。
  */
 export function sanitizeTeacherContextText(raw: string | null | undefined, maxLength = 48): string {
-  if (!raw) return "";
-  let cleaned = raw.replace(/\s+/g, " ").trim();
-  for (const pattern of SENSITIVE_TEXT_PATTERNS) {
-    cleaned = cleaned.replace(pattern, "[已脱敏]");
-  }
-  if (cleaned.length <= maxLength) return cleaned;
-  return `${cleaned.slice(0, Math.max(1, maxLength - 1))}…`;
-}
-
-function sanitizeEntityMetadata(
-  meta?: Record<string, unknown>,
-): Record<string, unknown> | undefined {
-  if (!meta) return undefined;
-  const safe: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(meta)) {
-    if (SENSITIVE_META_KEY_REGEX.test(key)) continue;
-    if (typeof value === "string") {
-      safe[key] = sanitizeTeacherContextText(value, 64);
-    } else if (typeof value === "number" || typeof value === "boolean") {
-      safe[key] = value;
-    }
-  }
-  return Object.keys(safe).length > 0 ? safe : undefined;
-}
-
-function pushUniqueEntity(
-  list: AgentFocusedEntity[],
-  entity: AgentFocusedEntity | null | undefined,
-): void {
-  if (!entity) return;
-  if (list.length >= TEACHER_VIEW_CONTEXT_MAX_ENTITIES) return;
-  const id = entity.id.trim();
-  const label = sanitizeTeacherContextText(entity.label, 48);
-  if (!id || !label) return;
-  const key = `${entity.type}:${id}`;
-  if (list.some((item) => `${item.type}:${item.id}` === key)) return;
-  const sublabel = entity.sublabel ? sanitizeTeacherContextText(entity.sublabel, 40) : undefined;
-  const metadata = sanitizeEntityMetadata(entity.metadata);
-  list.push({
-    type: entity.type,
-    id,
-    label,
-    ...(sublabel ? { sublabel } : {}),
-    ...(metadata ? { metadata } : {}),
-  });
+  return sanitizeViewAssistantContextText(raw, maxLength);
 }
 
 function buildClassEntity(activeClass: TeacherViewClassRef | null): AgentFocusedEntity | null {
@@ -205,8 +163,9 @@ function buildClassEntity(activeClass: TeacherViewClassRef | null): AgentFocused
 export function buildTeacherViewAssistantContextPatch(
   input: TeacherViewAssistantContextInput,
 ): AssistantContextPatch {
-  const entities: AgentFocusedEntity[] = [];
-  pushUniqueEntity(entities, buildClassEntity(input.activeClass));
+  const entitiesRaw: (AgentFocusedEntity | null | undefined)[] = [
+    buildClassEntity(input.activeClass),
+  ];
 
   const classLabel = sanitizeTeacherContextText(input.activeClass?.className || "当前班级", 24);
 
@@ -215,7 +174,7 @@ export function buildTeacherViewAssistantContextPatch(
       const grading = input.gradingAssignment;
       const activeSub = input.activeSubmission;
       if (grading?.id) {
-        pushUniqueEntity(entities, {
+        entitiesRaw.push({
           type: "assignment",
           id: grading.id,
           label: grading.title,
@@ -223,7 +182,7 @@ export function buildTeacherViewAssistantContextPatch(
         });
       }
       if (activeSub?.studentId) {
-        pushUniqueEntity(entities, {
+        entitiesRaw.push({
           type: "student",
           id: activeSub.studentId,
           label: activeSub.studentName,
@@ -266,7 +225,7 @@ export function buildTeacherViewAssistantContextPatch(
         sectionLabel: grading ? "作业与红笔批改" : "作业管理",
         classId: input.activeClass?.id ?? null,
         classNameLabel: input.activeClass?.className,
-        entities,
+        entities: dedupeAndCapFocusedEntities(entitiesRaw, TEACHER_ENTITY_DEDUPE_OPTIONS),
         contextSummary: sanitizeTeacherContextText(summaryRaw, TEACHER_VIEW_CONTEXT_MAX_SUMMARY_LENGTH),
         quickPrompts,
         prioritySlashIntents: grading
@@ -286,7 +245,7 @@ export function buildTeacherViewAssistantContextPatch(
 
     case "gradebook": {
       if (input.focusedStudent?.id) {
-        pushUniqueEntity(entities, {
+        entitiesRaw.push({
           type: "student",
           id: input.focusedStudent.id,
           label: input.focusedStudent.name,
@@ -294,7 +253,7 @@ export function buildTeacherViewAssistantContextPatch(
         });
       }
       if (input.focusedAssignment?.id) {
-        pushUniqueEntity(entities, {
+        entitiesRaw.push({
           type: "assignment",
           id: input.focusedAssignment.id,
           label: input.focusedAssignment.title,
@@ -333,7 +292,7 @@ export function buildTeacherViewAssistantContextPatch(
         sectionLabel: "教务成绩册",
         classId: input.activeClass?.id ?? null,
         classNameLabel: input.activeClass?.className,
-        entities,
+        entities: dedupeAndCapFocusedEntities(entitiesRaw, TEACHER_ENTITY_DEDUPE_OPTIONS),
         contextSummary: sanitizeTeacherContextText(summaryRaw, TEACHER_VIEW_CONTEXT_MAX_SUMMARY_LENGTH),
         quickPrompts,
         prioritySlashIntents: [
@@ -353,7 +312,7 @@ export function buildTeacherViewAssistantContextPatch(
       };
       const dateClean = sanitizeTeacherContextText(input.attendanceDate, 16);
       if (input.activeClass?.id) {
-        pushUniqueEntity(entities, {
+        entitiesRaw.push({
           type: "attendance",
           id: `${input.activeClass.id}:${dateClean || "today"}`,
           label: `${dateClean || "今日"} 考勤与课表`,
@@ -400,7 +359,7 @@ export function buildTeacherViewAssistantContextPatch(
         sectionLabel: "课表与考勤",
         classId: input.activeClass?.id ?? null,
         classNameLabel: input.activeClass?.className,
-        entities,
+        entities: dedupeAndCapFocusedEntities(entitiesRaw, TEACHER_ENTITY_DEDUPE_OPTIONS),
         contextSummary: sanitizeTeacherContextText(summaryRaw, TEACHER_VIEW_CONTEXT_MAX_SUMMARY_LENGTH),
         quickPrompts,
         prioritySlashIntents: [
@@ -414,7 +373,7 @@ export function buildTeacherViewAssistantContextPatch(
     case "messages": {
       if (input.activeContact?.studentId && input.activeContact.parentId) {
         const threadId = `${input.activeContact.studentId}:${input.activeContact.parentId}`;
-        pushUniqueEntity(entities, {
+        entitiesRaw.push({
           type: "message_thread",
           id: threadId,
           label: `${sanitizeTeacherContextText(input.activeContact.studentName, 16)} 家长会话`,
@@ -426,7 +385,7 @@ export function buildTeacherViewAssistantContextPatch(
             unreadCount: input.activeContact.unreadCount ?? 0,
           },
         });
-        pushUniqueEntity(entities, {
+        entitiesRaw.push({
           type: "student",
           id: input.activeContact.studentId,
           label: input.activeContact.studentName,
@@ -435,7 +394,7 @@ export function buildTeacherViewAssistantContextPatch(
       }
 
       if (input.activeReceipt?.announcementId) {
-        pushUniqueEntity(entities, {
+        entitiesRaw.push({
           type: "announcement",
           id: input.activeReceipt.announcementId,
           label: input.activeReceipt.title,
@@ -479,7 +438,7 @@ export function buildTeacherViewAssistantContextPatch(
         sectionLabel: "家校书信",
         classId: input.activeClass?.id ?? null,
         classNameLabel: input.activeClass?.className,
-        entities,
+        entities: dedupeAndCapFocusedEntities(entitiesRaw, TEACHER_ENTITY_DEDUPE_OPTIONS),
         contextSummary: sanitizeTeacherContextText(summaryRaw, TEACHER_VIEW_CONTEXT_MAX_SUMMARY_LENGTH),
         quickPrompts,
         prioritySlashIntents: [
@@ -492,7 +451,7 @@ export function buildTeacherViewAssistantContextPatch(
 
     case "classes": {
       if (input.profileStudent?.id) {
-        pushUniqueEntity(entities, {
+        entitiesRaw.push({
           type: "student",
           id: input.profileStudent.id,
           label: input.profileStudent.name,
@@ -507,7 +466,7 @@ export function buildTeacherViewAssistantContextPatch(
         TEACHER_CLASSES_MAX_SELECTED_STUDENTS,
       );
       for (const stu of selectedList) {
-        pushUniqueEntity(entities, {
+        entitiesRaw.push({
           type: "student",
           id: stu.id,
           label: stu.name,
@@ -543,7 +502,7 @@ export function buildTeacherViewAssistantContextPatch(
         sectionLabel: "班级花名册",
         classId: input.activeClass?.id ?? null,
         classNameLabel: input.activeClass?.className,
-        entities,
+        entities: dedupeAndCapFocusedEntities(entitiesRaw, TEACHER_ENTITY_DEDUPE_OPTIONS),
         contextSummary: sanitizeTeacherContextText(summaryRaw, TEACHER_VIEW_CONTEXT_MAX_SUMMARY_LENGTH),
         quickPrompts,
         prioritySlashIntents: [
@@ -559,7 +518,7 @@ export function buildTeacherViewAssistantContextPatch(
       const safeSubject = sanitizeTeacherContextText(input.subject || "综合", 16);
       const safeDuration = sanitizeTeacherContextText(input.duration || "45", 8);
       if (input.activePlanId) {
-        pushUniqueEntity(entities, {
+        entitiesRaw.push({
           type: "lesson_plan",
           id: input.activePlanId,
           label: safeTopic,
@@ -578,7 +537,7 @@ export function buildTeacherViewAssistantContextPatch(
         sectionLabel: "活页备课",
         classId: input.activeClass?.id ?? null,
         classNameLabel: input.activeClass?.className,
-        entities,
+        entities: dedupeAndCapFocusedEntities(entitiesRaw, TEACHER_ENTITY_DEDUPE_OPTIONS),
         contextSummary: sanitizeTeacherContextText(summaryRaw, TEACHER_VIEW_CONTEXT_MAX_SUMMARY_LENGTH),
         quickPrompts,
         prioritySlashIntents: [
@@ -591,54 +550,6 @@ export function buildTeacherViewAssistantContextPatch(
   }
 }
 
-function areStringArraysEqual(
-  a?: readonly string[],
-  b?: readonly string[],
-): boolean {
-  if (a === b) return true;
-  if (!a || !b || a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
-}
-
-function areFocusedEntitiesEqual(
-  a?: readonly AgentFocusedEntity[],
-  b?: readonly AgentFocusedEntity[],
-): boolean {
-  if (a === b) return true;
-  if (!a || !b || a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    if (
-      a[i].type !== b[i].type ||
-      a[i].id !== b[i].id ||
-      a[i].label !== b[i].label ||
-      a[i].sublabel !== b[i].sublabel
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function areTeacherContextPatchesShallowEqual(
-  prev: AssistantContextPatch | null,
-  next: AssistantContextPatch | null,
-): boolean {
-  if (prev === next) return true;
-  if (!prev || !next) return false;
-  return (
-    prev.sectionLabel === next.sectionLabel &&
-    prev.classId === next.classId &&
-    prev.classNameLabel === next.classNameLabel &&
-    prev.contextSummary === next.contextSummary &&
-    areFocusedEntitiesEqual(prev.entities, next.entities) &&
-    areStringArraysEqual(prev.quickPrompts, next.quickPrompts) &&
-    areStringArraysEqual(prev.prioritySlashIntents, next.prioritySlashIntents)
-  );
-}
-
 /**
  * 统一的教师端业务子视图全局助手上下文注册 Hook：
  * - 判别联合类型覆盖 assignments / gradebook / timetable / messages / classes / lesson-prep 六大视图；
@@ -649,24 +560,5 @@ export function useTeacherViewAssistantContext(
   input: TeacherViewAssistantContextInput | null,
   debounceMs = TEACHER_VIEW_CONTEXT_DEBOUNCE_MS,
 ): void {
-  const nextPatch = useMemo<AssistantContextPatch | null>(
-    () => (input ? buildTeacherViewAssistantContextPatch(input) : null),
-    [input],
-  );
-
-  const [debouncedPatch, setDebouncedPatch] = useState<AssistantContextPatch | null>(() => nextPatch);
-
-  useEffect(() => {
-    if (areTeacherContextPatchesShallowEqual(debouncedPatch, nextPatch)) {
-      return;
-    }
-    const timer = setTimeout(() => {
-      setDebouncedPatch((prev) =>
-        areTeacherContextPatchesShallowEqual(prev, nextPatch) ? prev : nextPatch,
-      );
-    }, debounceMs);
-    return () => clearTimeout(timer);
-  }, [debounceMs, debouncedPatch, nextPatch]);
-
-  useRegisterAssistantContext(debouncedPatch, "view");
+  useDebouncedViewAssistantContext(input, buildTeacherViewAssistantContextPatch, debounceMs);
 }
