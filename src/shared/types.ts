@@ -4096,11 +4096,19 @@ export interface AgentSessionQueueDispatchedRun {
   dispatchedAt: string;
 }
 
+export interface AgentSessionQueueDispatchError {
+  itemId: string;
+  code: string;
+  message: string;
+  occurredAt: string;
+}
+
 export interface AgentSessionQueueResponse {
   sessionId: string;
   maxSize: number;
   items: AgentSessionQueueItem[];
   dispatchedRun?: AgentSessionQueueDispatchedRun;
+  lastDispatchError?: AgentSessionQueueDispatchError;
 }
 
 export interface EnqueueAgentSessionMessageRequest extends AIRequestProviderConfig {

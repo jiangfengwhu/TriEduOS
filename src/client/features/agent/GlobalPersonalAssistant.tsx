@@ -63,6 +63,7 @@ import type {
   AgentRunSteeredEvent,
   AgentRunStepItem,
   AgentSessionItem,
+  AgentSessionQueueItem,
   ChatImageAttachmentPayload,
   Locale,
   TutorMessageItem,
@@ -3087,6 +3088,9 @@ export function GlobalPersonalAssistant({
   const sessionLoadSeqRef = useRef<number>(0);
   const sessionLoadAbortRef = useRef<AbortController | null>(null);
   const drawerResumeAbortRef = useRef<AbortController | null>(null);
+  const seenSteerIdsRef = useRef<Set<string>>(new Set());
+  const lastQueueErrorKeyRef = useRef<string | null>(null);
+  const queuePollTimerRef = useRef<number | null>(null);
   const prevOpenRef = useRef<boolean>(open);
   const prevStudentIdRef = useRef<string | null>(studentId);
   const prevScopeIdentityRef = useRef<string>(`${userId ?? "anon"}::${role}`);
@@ -3102,6 +3106,10 @@ export function GlobalPersonalAssistant({
       sessionLoadAbortRef.current = null;
       drawerResumeAbortRef.current?.abort();
       drawerResumeAbortRef.current = null;
+      if (queuePollTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(queuePollTimerRef.current);
+        queuePollTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -3380,8 +3388,51 @@ export function GlobalPersonalAssistant({
     studentName,
   ]);
 
+  const syncLocalQueueFromServer = useCallback((serverItems: AgentSessionQueueItem[]) => {
+    setQueuedFollowUps((prev) => {
+      const byBackendId = new Map<string, AssistantQueuedFollowUp>();
+      for (const item of prev) {
+        if (item.backendItemId) {
+          byBackendId.set(item.backendItemId, item);
+        }
+      }
+      return serverItems.map((srv) => {
+        const existing = byBackendId.get(srv.id);
+        if (existing) {
+          return {
+            ...existing,
+            message: srv.message,
+            createdAt: srv.createdAt || existing.createdAt,
+          };
+        }
+        const images: ChatImageAttachment[] = (srv.attachments ?? []).map((att, idx) => ({
+          id: `${srv.id}_img_${idx}`,
+          name: att.name || `image-${idx + 1}.png`,
+          mimeType: att.mimeType || "image/png",
+          sizeBytes: att.dataUrl.length,
+          dataUrl: att.dataUrl,
+        }));
+        return {
+          id: srv.id,
+          backendItemId: srv.id,
+          message: srv.message,
+          images,
+          documents: [],
+          createdAt: srv.createdAt || new Date().toISOString(),
+        };
+      });
+    });
+  }, []);
+
   const upsertSteeredTraceStep = useCallback(
     (assistantId: string, runId: string, runSteered: AgentRunSteeredEvent) => {
+      const steerKey = runSteered.steerId ? `${runSteered.runId || runId}:${runSteered.steerId}` : "";
+      if (steerKey && seenSteerIdsRef.current.has(steerKey)) {
+        return;
+      }
+      if (steerKey) {
+        seenSteerIdsRef.current.add(steerKey);
+      }
       const steerStep: AgentRunStepItem = {
         id: `steer_${runSteered.steerId}`,
         runId: runSteered.runId || runId,
@@ -3647,39 +3698,83 @@ export function GlobalPersonalAssistant({
   );
 
   const drainNextQueuedFollowUp = useCallback(
-    async (expectedSessionGeneration: number) => {
+    async (expectedSessionGeneration: number, retryAttempt = 0) => {
       if (sessionGenerationRef.current !== expectedSessionGeneration) return;
-      const head = queuedFollowUpsRef.current[0];
-      if (!head) return;
-      setQueuedFollowUps((prev) => prev.filter((item) => item.id !== head.id));
+      if (queuePollTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(queuePollTimerRef.current);
+        queuePollTimerRef.current = null;
+      }
 
       const currentSessionId = activeSessionIdRef.current;
-      if (usePersistentAgent && currentSessionId && head.backendItemId) {
+      if (usePersistentAgent && currentSessionId) {
+        // 持久化会话模式下，服务端是追问队列自动派发的单一权威方：
+        // 前端仅拉取队列状态认领服务端派发的 DispatchedRun 或透出错误，严禁并发调用 createAgentRunApi。
         try {
           const queueState = await listAgentSessionQueueApi(currentSessionId);
           if (sessionGenerationRef.current !== expectedSessionGeneration) return;
-          if (
-            queueState.dispatchedRun &&
-            queueState.dispatchedRun.itemId === head.backendItemId &&
-            queueState.dispatchedRun.run?.id
-          ) {
-            await handleSendRef.current(head.message, head.images, head.documents, {
-              forceInterrupt: false,
-              attachRun: queueState.dispatchedRun.run,
-            });
+
+          const matchedLocalHead = queueState.dispatchedRun?.itemId
+            ? queuedFollowUpsRef.current.find(
+                (item) =>
+                  item.backendItemId === queueState.dispatchedRun?.itemId ||
+                  item.id === queueState.dispatchedRun?.itemId,
+              )
+            : undefined;
+          syncLocalQueueFromServer(queueState.items ?? []);
+
+          if (queueState.lastDispatchError) {
+            const errKey = `${queueState.lastDispatchError.itemId}:${queueState.lastDispatchError.occurredAt}`;
+            if (lastQueueErrorKeyRef.current !== errKey) {
+              lastQueueErrorKeyRef.current = errKey;
+              toast.warning(queueState.lastDispatchError.message);
+            }
+          }
+
+          if (queueState.dispatchedRun?.run?.id) {
+            const dispatchedRun = queueState.dispatchedRun.run;
+            if (activeRunIdRef.current !== dispatchedRun.id) {
+              const message =
+                matchedLocalHead?.message || dispatchedRun.inputMessage || "";
+              await handleSendRef.current(
+                message,
+                matchedLocalHead?.images,
+                matchedLocalHead?.documents,
+                {
+                  forceInterrupt: false,
+                  attachRun: dispatchedRun,
+                },
+              );
+            }
             return;
           }
-          await deleteAgentSessionQueueItemApi(currentSessionId, head.backendItemId).catch(() => {});
+
+          if (
+            (queueState.items?.length ?? 0) > 0 &&
+            retryAttempt < 2 &&
+            statusRef.current !== "streaming" &&
+            typeof window !== "undefined"
+          ) {
+            const delayMs = retryAttempt === 0 ? 300 : 700;
+            queuePollTimerRef.current = window.setTimeout(() => {
+              queuePollTimerRef.current = null;
+              void drainNextQueuedFollowUp(expectedSessionGeneration, retryAttempt + 1);
+            }, delayMs);
+          }
         } catch {
-          // 队列查询失败时平滑回退为前端直接发起下一条追问
+          // 队列状态拉取失败时静默保留队列，避免与服务端后台派发冲突产生 409 误降级
         }
+        return;
       }
+
+      const head = queuedFollowUpsRef.current[0];
+      if (!head) return;
+      setQueuedFollowUps((prev) => prev.filter((item) => item.id !== head.id));
       if (sessionGenerationRef.current !== expectedSessionGeneration) return;
       await handleSendRef.current(head.message, head.images, head.documents, {
         forceInterrupt: false,
       });
     },
-    [usePersistentAgent],
+    [syncLocalQueueFromServer, usePersistentAgent],
   );
 
   const handleSend = useCallback(
@@ -3913,17 +4008,32 @@ export function GlobalPersonalAssistant({
                 lastSeq: 0,
               };
             } else {
-              const created = await createAgentRunApi({
-                agentContext,
-                ...byokPayload,
-                sessionId: activeSessionIdRef.current ?? sessionId,
-                studentId,
-                message: requestMessage,
-                locale,
-                allowFallback: true,
-                ...multimodalFields,
-              });
+              const created = await createAgentRunApi(
+                {
+                  agentContext,
+                  ...byokPayload,
+                  sessionId: activeSessionIdRef.current ?? sessionId,
+                  studentId,
+                  message: requestMessage,
+                  locale,
+                  allowFallback: true,
+                  ...multimodalFields,
+                },
+                controller.signal,
+              );
+              if (
+                controller.signal.aborted ||
+                sessionGenerationRef.current !== sendSessionGeneration
+              ) {
+                return;
+              }
               resolvedCreated = created;
+            }
+            if (
+              controller.signal.aborted ||
+              sessionGenerationRef.current !== sendSessionGeneration
+            ) {
+              return;
             }
             if (resolvedCreated.session.id) {
               updateActiveSessionId(resolvedCreated.session.id);
@@ -3950,6 +4060,7 @@ export function GlobalPersonalAssistant({
             await streamAgentRunEventsApi(resolvedCreated.run.id, activeLastSeqRef.current, {
               signal: controller.signal,
               onSnapshot: ({ run, pendingActions: snapPending, lastSeq }) => {
+                if (sessionGenerationRef.current !== sendSessionGeneration) return;
                 batcher.flush(assistantId);
                 if (applyRunSnapshotOrSync(run, snapPending, lastSeq)) {
                   hasPartialOutput = true;
@@ -3959,12 +4070,14 @@ export function GlobalPersonalAssistant({
                 }
               },
               onDelta: ({ delta }) => {
+                if (sessionGenerationRef.current !== sendSessionGeneration) return;
                 if (delta) {
                   hasPartialOutput = true;
                   batcher.push(assistantId, delta);
                 }
               },
               onCardPreview: ({ cardPreview }) => {
+                if (sessionGenerationRef.current !== sendSessionGeneration) return;
                 hasPartialOutput = true;
                 setResultCards((prev) => mergeCardPreviewIntoResultCards(prev, cardPreview));
                 setTurns((prev) =>
@@ -3982,6 +4095,7 @@ export function GlobalPersonalAssistant({
                 );
               },
               onCitationDelta: ({ citations }) => {
+                if (sessionGenerationRef.current !== sendSessionGeneration) return;
                 if (citations.length === 0) return;
                 hasPartialOutput = true;
                 setRunCitations((prev) => mergeAgentCitations(prev, citations));
@@ -3994,10 +4108,12 @@ export function GlobalPersonalAssistant({
                 );
               },
               onRunSteered: ({ runSteered }) => {
+                if (sessionGenerationRef.current !== sendSessionGeneration) return;
                 hasPartialOutput = true;
                 upsertSteeredTraceStep(assistantId, resolvedCreated.run.id, runSteered);
               },
               onStep: (step) => {
+                if (sessionGenerationRef.current !== sendSessionGeneration) return;
                 hasPartialOutput = true;
                 if (typeof step.seq === "number") {
                   activeLastSeqRef.current = Math.max(activeLastSeqRef.current, step.seq);
@@ -4009,6 +4125,7 @@ export function GlobalPersonalAssistant({
                       ? step.payload.steerId
                       : null;
                   if (stepSteerId) {
+                    seenSteerIdsRef.current.add(`${step.runId || resolvedCreated.run.id}:${stepSteerId}`);
                     const idx = prev.findIndex(
                       (s) =>
                         s.id === `steer_${stepSteerId}` ||
@@ -4045,6 +4162,7 @@ export function GlobalPersonalAssistant({
                 }
               },
               onSync: ({ run, pendingActions: nextPending, lastSeq }) => {
+                if (sessionGenerationRef.current !== sendSessionGeneration) return;
                 batcher.flush(assistantId);
                 if (applyRunSnapshotOrSync(run, nextPending, lastSeq)) {
                   hasPartialOutput = true;
@@ -4054,6 +4172,7 @@ export function GlobalPersonalAssistant({
                 }
               },
               onDone: ({ runId: doneRunId, status: doneStatus, lastSeq }) => {
+                if (sessionGenerationRef.current !== sendSessionGeneration) return;
                 batcher.flush(assistantId);
                 if (typeof lastSeq === "number") {
                   activeLastSeqRef.current = Math.max(activeLastSeqRef.current, lastSeq);
@@ -4082,6 +4201,9 @@ export function GlobalPersonalAssistant({
                 }
               },
             });
+            if (sessionGenerationRef.current !== sendSessionGeneration) {
+              return;
+            }
             batcher.flush(assistantId);
             activeRunIdRef.current = null;
             if (!terminalErrorStatus) {
@@ -4263,6 +4385,7 @@ export function GlobalPersonalAssistant({
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
+      const resumeSessionGeneration = sessionGenerationRef.current;
       activeRunIdRef.current = runId;
       activeLastSeqRef.current = Math.max(activeLastSeqRef.current, afterSeq);
 
@@ -4277,6 +4400,7 @@ export function GlobalPersonalAssistant({
       setStatus("streaming");
 
       let terminalErrorStatus = false;
+      let finishedNormally = false;
       const syncResumedRun = (
         run: {
           status: string;
@@ -4368,15 +4492,18 @@ export function GlobalPersonalAssistant({
         await streamAgentRunEventsApi(runId, activeLastSeqRef.current, {
           signal: controller.signal,
           onSnapshot: ({ run, pendingActions: snapPending, lastSeq }) => {
+            if (sessionGenerationRef.current !== resumeSessionGeneration) return;
             resumeBatcher.flush(resumeAssistantId);
             syncResumedRun(run, snapPending, lastSeq);
           },
           onDelta: ({ delta }) => {
+            if (sessionGenerationRef.current !== resumeSessionGeneration) return;
             if (delta) {
               resumeBatcher.push(resumeAssistantId, delta);
             }
           },
           onCardPreview: ({ cardPreview }) => {
+            if (sessionGenerationRef.current !== resumeSessionGeneration) return;
             setResultCards((prev) => mergeCardPreviewIntoResultCards(prev, cardPreview));
             setTurns((prev) =>
               prev.map((item) =>
@@ -4393,6 +4520,7 @@ export function GlobalPersonalAssistant({
             );
           },
           onCitationDelta: ({ citations }) => {
+            if (sessionGenerationRef.current !== resumeSessionGeneration) return;
             if (citations.length === 0) return;
             setRunCitations((prev) => mergeAgentCitations(prev, citations));
             setTurns((prev) =>
@@ -4403,19 +4531,41 @@ export function GlobalPersonalAssistant({
               ),
             );
           },
+          onRunSteered: ({ runSteered }) => {
+            if (sessionGenerationRef.current !== resumeSessionGeneration) return;
+            upsertSteeredTraceStep(resumeAssistantId, runId, runSteered);
+          },
           onStep: (step) => {
+            if (sessionGenerationRef.current !== resumeSessionGeneration) return;
             if (typeof step.seq === "number") {
               activeLastSeqRef.current = Math.max(activeLastSeqRef.current, step.seq);
             }
-            setTraceSteps((prev) =>
-              prev.some((s) => s.id === step.id) ? prev : [...prev, step],
-            );
+            const mergeResumedStep = (prev: AgentRunStepItem[]): AgentRunStepItem[] => {
+              if (prev.some((s) => s.id === step.id)) return prev;
+              const stepSteerId =
+                step.payload?.kind === "run.steered" && typeof step.payload?.steerId === "string"
+                  ? step.payload.steerId
+                  : null;
+              if (stepSteerId) {
+                seenSteerIdsRef.current.add(`${step.runId || runId}:${stepSteerId}`);
+                const idx = prev.findIndex(
+                  (s) =>
+                    s.id === `steer_${stepSteerId}` ||
+                    (s.payload?.kind === "run.steered" && s.payload?.steerId === stepSteerId),
+                );
+                if (idx >= 0) {
+                  const next = [...prev];
+                  next[idx] = step;
+                  return next;
+                }
+              }
+              return [...prev, step];
+            };
+            setTraceSteps((prev) => mergeResumedStep(prev));
             setTurns((prev) =>
               prev.map((item) => {
                 if (item.id !== resumeAssistantId) return item;
-                const existing = item.executionSteps ?? [];
-                if (existing.some((s) => s.id === step.id)) return item;
-                return { ...item, executionSteps: [...existing, step] };
+                return { ...item, executionSteps: mergeResumedStep(item.executionSteps ?? []) };
               }),
             );
             const stepCitations = extractCitationsFromSteps([step]);
@@ -4434,10 +4584,12 @@ export function GlobalPersonalAssistant({
             }
           },
           onSync: ({ run, pendingActions: nextPending, lastSeq }) => {
+            if (sessionGenerationRef.current !== resumeSessionGeneration) return;
             resumeBatcher.flush(resumeAssistantId);
             syncResumedRun(run, nextPending, lastSeq);
           },
           onDone: ({ runId: doneRunId, status: doneStatus, lastSeq }) => {
+            if (sessionGenerationRef.current !== resumeSessionGeneration) return;
             resumeBatcher.flush(resumeAssistantId);
             if (typeof lastSeq === "number") {
               activeLastSeqRef.current = Math.max(activeLastSeqRef.current, lastSeq);
@@ -4458,19 +4610,32 @@ export function GlobalPersonalAssistant({
                 setStatus("ready");
               }
             } else if (!terminalErrorStatus) {
+              if (doneStatus === "completed") {
+                finishedNormally = true;
+              }
               setRetryableRunId(null);
               setStatus("ready");
             }
           },
         });
+        if (sessionGenerationRef.current !== resumeSessionGeneration) {
+          return;
+        }
         resumeBatcher.flush(resumeAssistantId);
         activeRunIdRef.current = null;
         if (!terminalErrorStatus) {
           setStatus("ready");
+          statusRef.current = "ready";
+        }
+        if (finishedNormally && queuedFollowUpsRef.current.length > 0) {
+          void drainNextQueuedFollowUp(resumeSessionGeneration);
         }
       } catch (err) {
         resumeBatcher.cancel(resumeAssistantId);
         activeRunIdRef.current = null;
+        if (sessionGenerationRef.current !== resumeSessionGeneration) {
+          return;
+        }
         if (err instanceof Error && err.name === "AbortError") {
           setStatus("ready");
           return;
@@ -4483,7 +4648,7 @@ export function GlobalPersonalAssistant({
         }
       }
     },
-    [getDeltaBatcher],
+    [drainNextQueuedFollowUp, getDeltaBatcher, upsertSteeredTraceStep],
   );
 
   const loadSessionById = useCallback(
@@ -4508,6 +4673,14 @@ export function GlobalPersonalAssistant({
       abortRef.current?.abort();
       abortRef.current = null;
       pausedRunIdOnCloseRef.current = null;
+      if (queuePollTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(queuePollTimerRef.current);
+        queuePollTimerRef.current = null;
+      }
+      setQueuedFollowUps([]);
+      queuedFollowUpsRef.current = [];
+      seenSteerIdsRef.current.clear();
+      lastQueueErrorKeyRef.current = null;
 
       try {
         const detail = await fetchAgentSessionDetailApi(targetSessionId, loadController.signal);
@@ -4606,10 +4779,47 @@ export function GlobalPersonalAssistant({
         setHighlightedRunId(focus?.runId ?? null);
         setHighlightedActionId(focus?.actionId ?? null);
 
-        if (focusedRun && isRunActiveStatus(focusedRun.status)) {
+        const hasActiveFocusedRun = Boolean(focusedRun && isRunActiveStatus(focusedRun.status));
+        if (hasActiveFocusedRun && focusedRun) {
+          for (const step of stepsByRunId.get(focusedRun.id) ?? []) {
+            if (step.payload?.kind === "run.steered" && typeof step.payload?.steerId === "string") {
+              seenSteerIdsRef.current.add(`${focusedRun.id}:${step.payload.steerId}`);
+            }
+          }
           activeAssistantIdRef.current = `a-${focusedRun.id}`;
           void resumeRunEventStream(focusedRun.id, focusedRun.lastSeq ?? 0);
         }
+
+        void listAgentSessionQueueApi(detail.session.id, loadController.signal)
+          .then((queueState) => {
+            if (
+              loadController.signal.aborted ||
+              sessionLoadSeqRef.current !== requestSeq ||
+              sessionGenerationRef.current !== targetGeneration
+            ) {
+              return;
+            }
+            syncLocalQueueFromServer(queueState.items ?? []);
+            if (queueState.lastDispatchError) {
+              const errKey = `${queueState.lastDispatchError.itemId}:${queueState.lastDispatchError.occurredAt}`;
+              if (lastQueueErrorKeyRef.current !== errKey) {
+                lastQueueErrorKeyRef.current = errKey;
+                toast.warning(queueState.lastDispatchError.message);
+              }
+            }
+            if (!hasActiveFocusedRun && queueState.dispatchedRun?.run?.id) {
+              const dispatched = queueState.dispatchedRun.run;
+              if (isRunActiveStatus(dispatched.status)) {
+                void handleSendRef.current(dispatched.inputMessage || "", undefined, undefined, {
+                  forceInterrupt: false,
+                  attachRun: dispatched,
+                });
+              }
+            }
+          })
+          .catch(() => {
+            // 队列拉取失败或会话切换取消时静默忽略
+          });
 
         if (typeof window !== "undefined" && (focus?.actionId || focus?.runId)) {
           window.setTimeout(() => {
@@ -4639,7 +4849,7 @@ export function GlobalPersonalAssistant({
         }
       }
     },
-    [isSandbox, resumeRunEventStream, updateActiveSessionId],
+    [isSandbox, resumeRunEventStream, syncLocalQueueFromServer, updateActiveSessionId],
   );
 
   // 解耦抽屉关闭后的 SSE 推送与后台状态同步：关闭时仅暂停前端 SSE 而不取消后端任务，重新打开时自动同步/续流

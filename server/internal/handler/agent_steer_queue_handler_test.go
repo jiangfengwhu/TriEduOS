@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/agent"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/middleware"
 )
 
 type stubSteerQueueRuntime struct {
@@ -243,5 +244,42 @@ func TestStreamRunEvents_EmitsRunSteeredSSEFrame(t *testing.T) {
 	}
 	if !strings.Contains(body, "按薄弱知识点分组") || !strings.Contains(body, "agst_sse_1") {
 		t.Fatalf("expected SSE body to contain steered message and steerId, got:\n%s", body)
+	}
+}
+
+func TestAgentHandler_EnqueueSessionMessage_LightweightGovernanceDoesNotConsumeRPMOrConcurrency(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	stub := &stubSteerQueueRuntime{}
+	gov := middleware.NewAIGovernor(middleware.AIGovernanceConfig{
+		DefaultUserRPM:      1,
+		DefaultUserConcurr:  1,
+		DefaultSchoolRPM:    1,
+		DefaultSchoolConcur: 1,
+	})
+	h := &AgentHandler{
+		steerQueueRuntime: stub,
+		governor:          gov,
+	}
+
+	router := gin.New()
+	router.POST("/api/agent/sessions/:sessionId/queue", func(c *gin.Context) {
+		c.Set("auth_user", &auth.AuthUser{
+			ID:       "u_enq_1",
+			SchoolID: "sch_enq_1",
+			Role:     "teacher",
+		})
+		c.Next()
+	}, h.governEnqueueMiddleware("agent.run"), h.enqueueSessionMessage)
+
+	// Even with RPM=1 and Concurrency=1, enqueueing 3 follow-up items must succeed without
+	// prematurely consuming RPM/concurrency budgets (which are enforced at dispatch via AcquireBackgroundAdmission).
+	for i := 1; i <= 3; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/api/agent/sessions/ags_1/queue", bytes.NewBufferString(`{"message":"排队追问"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("enqueue #%d expected 201 Created, got %d: %s", i, rec.Code, rec.Body.String())
+		}
 	}
 }

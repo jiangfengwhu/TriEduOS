@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
@@ -636,9 +637,13 @@ type RunDeltaEvent struct {
 }
 
 const (
-	DefaultMaxSessionQueueItems = 5
-	DefaultMaxRunSteerMessages  = 5
-	MaxSteerMessageRunes        = 2000
+	DefaultMaxSessionQueueItems       = 5
+	DefaultMaxRunSteerMessages        = 5
+	MaxSteerMessageRunes              = 2000
+	DefaultSessionQueueItemTTL        = 30 * time.Minute
+	DefaultSessionQueueRetryBaseDelay = 2 * time.Second
+	DefaultSessionQueueRetryMaxDelay  = 30 * time.Second
+	DefaultSessionQueueMaxRetries     = 5
 )
 
 // SteerRunRequest carries a mid-run steering constraint for an active Agent run.
@@ -700,11 +705,21 @@ type SessionQueueDispatchedRun struct {
 	DispatchedAt string  `json:"dispatchedAt"`
 }
 
+// SessionQueueDispatchError records the most recent non-recoverable dispatch error for a session queue item
+// so the frontend can surface a clear message instead of silently dropping the queued follow-up.
+type SessionQueueDispatchError struct {
+	ItemID     string `json:"itemId"`
+	Code       string `json:"code"`
+	Message    string `json:"message"`
+	OccurredAt string `json:"occurredAt"`
+}
+
 // SessionQueueResponse returns the current session queue items and any recently auto-dispatched run.
 type SessionQueueResponse struct {
-	SessionID     string                     `json:"sessionId"`
-	MaxSize       int                        `json:"maxSize"`
-	Items         []SessionQueueItem         `json:"items"`
-	DispatchedRun *SessionQueueDispatchedRun `json:"dispatchedRun,omitempty"`
+	SessionID         string                     `json:"sessionId"`
+	MaxSize           int                        `json:"maxSize"`
+	Items             []SessionQueueItem         `json:"items"`
+	DispatchedRun     *SessionQueueDispatchedRun `json:"dispatchedRun,omitempty"`
+	LastDispatchError *SessionQueueDispatchError `json:"lastDispatchError,omitempty"`
 }
 

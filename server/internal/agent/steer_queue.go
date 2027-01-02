@@ -3,7 +3,9 @@ package agent
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
@@ -31,6 +33,53 @@ type sessionQueueEntry struct {
 	UpdatedAt time.Time
 }
 
+func combineSlotReleases(fns ...func()) func() {
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			for _, fn := range fns {
+				if fn != nil {
+					fn()
+				}
+			}
+		})
+	}
+}
+
+func clearSessionQueueEntrySecrets(e *sessionQueueEntry) {
+	if e == nil {
+		return
+	}
+	e.Request.APIKey = ""
+	e.ExecOpts.APIKey = ""
+	e.Request.ImageDataURL = ""
+	e.Request.Attachments = nil
+}
+
+func cloneSessionQueueEntry(e *sessionQueueEntry) *sessionQueueEntry {
+	if e == nil {
+		return nil
+	}
+	cp := *e
+	if len(e.Request.Attachments) > 0 {
+		atts := make([]ai.ImageAttachment, len(e.Request.Attachments))
+		copy(atts, e.Request.Attachments)
+		cp.Request.Attachments = atts
+	}
+	return &cp
+}
+
+func resolveUserSafetyLocale(user *auth.AuthUser, explicitLocale string) string {
+	locale := strings.TrimSpace(explicitLocale)
+	if locale == "" && user != nil {
+		locale = strings.TrimSpace(user.PreferredLocale)
+	}
+	if locale != "en" {
+		return "zh-CN"
+	}
+	return "en"
+}
+
 func isRunStatusTerminalOrPaused(status string) bool {
 	switch strings.TrimSpace(status) {
 	case "completed", "failed", "cancelled", "timed_out", "awaiting_confirmation":
@@ -38,6 +87,163 @@ func isRunStatusTerminalOrPaused(status string) bool {
 	default:
 		return false
 	}
+}
+
+// SetQueueAdmissionController attaches a unified background admission controller
+// (such as AIGovernor.AcquireBackgroundAdmission) for queued follow-up background dispatch.
+// When unset, dispatchNextSessionQueueItem falls back to workflowAdmissionController if configured.
+func (s *RuntimeService) SetQueueAdmissionController(ctrl WorkflowAdmissionController) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.queueAdmissionController = ctrl
+	s.mu.Unlock()
+}
+
+func (s *RuntimeService) getQueueAdmissionController() WorkflowAdmissionController {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	ctrl := s.queueAdmissionController
+	if ctrl == nil {
+		ctrl = s.workflowAdmissionController
+	}
+	s.mu.Unlock()
+	return ctrl
+}
+
+func (s *RuntimeService) getSessionQueueItemTTLLocked() time.Duration {
+	if s != nil && s.sessionQueueItemTTL > 0 {
+		return s.sessionQueueItemTTL
+	}
+	return DefaultSessionQueueItemTTL
+}
+
+func (s *RuntimeService) getSessionQueueRetryPolicyLocked() (baseDelay, maxDelay time.Duration, maxRetries int) {
+	baseDelay = DefaultSessionQueueRetryBaseDelay
+	maxDelay = DefaultSessionQueueRetryMaxDelay
+	maxRetries = DefaultSessionQueueMaxRetries
+	if s == nil {
+		return baseDelay, maxDelay, maxRetries
+	}
+	if s.sessionQueueRetryBase > 0 {
+		baseDelay = s.sessionQueueRetryBase
+	}
+	if s.sessionQueueRetryMax > 0 {
+		maxDelay = s.sessionQueueRetryMax
+	}
+	if s.sessionQueueMaxRetries > 0 {
+		maxRetries = s.sessionQueueMaxRetries
+	}
+	return baseDelay, maxDelay, maxRetries
+}
+
+func (s *RuntimeService) cancelSessionQueueWakeupLocked(sessionID string) {
+	if s.sessionQueueWakeupCancels == nil {
+		return
+	}
+	if cancel, ok := s.sessionQueueWakeupCancels[sessionID]; ok {
+		delete(s.sessionQueueWakeupCancels, sessionID)
+		if cancel != nil {
+			cancel()
+		}
+	}
+}
+
+func (s *RuntimeService) pruneExpiredSessionQueueLocked(sessionID string, now time.Time) {
+	entries := s.sessionQueues[sessionID]
+	if len(entries) == 0 {
+		return
+	}
+	ttl := s.getSessionQueueItemTTLLocked()
+	kept := make([]*sessionQueueEntry, 0, len(entries))
+	for _, entry := range entries {
+		if entry == nil {
+			continue
+		}
+		refTime := entry.UpdatedAt
+		if refTime.IsZero() {
+			refTime = entry.CreatedAt
+		}
+		if !refTime.IsZero() && now.Sub(refTime) > ttl {
+			clearSessionQueueEntrySecrets(entry)
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	if len(kept) == 0 {
+		delete(s.sessionQueues, sessionID)
+		delete(s.sessionQueueRetryCounts, sessionID)
+		s.cancelSessionQueueWakeupLocked(sessionID)
+	} else {
+		s.sessionQueues[sessionID] = kept
+	}
+}
+
+// purgeSessionQueue cancels any pending backoff wakeup timer, zeroes sensitive fields (e.g. plaintext APIKey),
+// and removes all queued follow-up state for a session (called on ArchiveSession).
+func (s *RuntimeService) purgeSessionQueue(sessionID string) {
+	if s == nil {
+		return
+	}
+	trimmedSID := strings.TrimSpace(sessionID)
+	if trimmedSID == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cancelSessionQueueWakeupLocked(trimmedSID)
+	for _, entry := range s.sessionQueues[trimmedSID] {
+		clearSessionQueueEntrySecrets(entry)
+	}
+	delete(s.sessionQueues, trimmedSID)
+	delete(s.sessionDispatchedRuns, trimmedSID)
+	delete(s.sessionQueueErrors, trimmedSID)
+	delete(s.sessionQueueRetryCounts, trimmedSID)
+	delete(s.sessionQueueDispatching, trimmedSID)
+}
+
+func (s *RuntimeService) purgeAllSessionQueues() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for sid, cancel := range s.sessionQueueWakeupCancels {
+		if cancel != nil {
+			cancel()
+		}
+		delete(s.sessionQueueWakeupCancels, sid)
+	}
+	for sid, entries := range s.sessionQueues {
+		for _, entry := range entries {
+			clearSessionQueueEntrySecrets(entry)
+		}
+		delete(s.sessionQueues, sid)
+	}
+	clear(s.sessionDispatchedRuns)
+	clear(s.sessionQueueErrors)
+	clear(s.sessionQueueRetryCounts)
+	clear(s.sessionQueueDispatching)
+}
+
+func (s *RuntimeService) scheduleSessionQueueDispatch(sessionID string) {
+	if s == nil {
+		return
+	}
+	trimmedSID := strings.TrimSpace(sessionID)
+	if trimmedSID == "" {
+		return
+	}
+	baseCtx := s.baseCtx
+	if baseCtx != nil && baseCtx.Err() != nil {
+		return
+	}
+	s.wg.Go(func() {
+		s.dispatchNextSessionQueueItem(trimmedSID)
+	})
 }
 
 func (s *RuntimeService) publishRunSteered(runID string, steered RunSteeredEvent) uint64 {
@@ -148,6 +354,16 @@ func (s *RuntimeService) SteerRun(ctx context.Context, user *auth.AuthUser, runI
 	if err != nil {
 		return SteerRunResponse{}, err
 	}
+
+	locale := resolveUserSafetyLocale(user, "")
+	if inSafety := s.checkStudentInputMinorSafety(ctx, user, msg, locale, rRow.SessionID); inSafety.Blocked {
+		safeMsg := strings.TrimSpace(inSafety.SafeResponse)
+		if safeMsg == "" {
+			safeMsg = "当前输入触发安全守护规则，暂无法继续处理。如需帮助请联系老师或家长。"
+		}
+		return SteerRunResponse{}, apierror.New(http.StatusUnprocessableEntity, "MINOR_SAFETY_BLOCKED", safeMsg)
+	}
+
 	if isRunStatusTerminalOrPaused(rRow.Status) {
 		return SteerRunResponse{
 			RunID:     trimmedRunID,
@@ -223,7 +439,7 @@ func mapSessionQueueEntry(e *sessionQueueEntry) SessionQueueItem {
 }
 
 // ListSessionQueue returns the queued follow-up messages for an owned session,
-// plus any run most recently auto-dispatched from the queue.
+// plus any run most recently auto-dispatched from the queue or last non-recoverable dispatch error.
 func (s *RuntimeService) ListSessionQueue(ctx context.Context, user *auth.AuthUser, sessionID string) (SessionQueueResponse, error) {
 	if user == nil || strings.TrimSpace(user.ID) == "" {
 		return SessionQueueResponse{}, apierror.Unauthorized("UNAUTHORIZED", "请先登录。")
@@ -238,6 +454,7 @@ func (s *RuntimeService) ListSessionQueue(ctx context.Context, user *auth.AuthUs
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.pruneExpiredSessionQueueLocked(trimmedSID, time.Now().UTC())
 	entries := s.sessionQueues[trimmedSID]
 	items := make([]SessionQueueItem, 0, len(entries))
 	for _, entry := range entries {
@@ -248,11 +465,17 @@ func (s *RuntimeService) ListSessionQueue(ctx context.Context, user *auth.AuthUs
 		cp := *d
 		dispatched = &cp
 	}
+	var lastErr *SessionQueueDispatchError
+	if e, ok := s.sessionQueueErrors[trimmedSID]; ok && e != nil {
+		cp := *e
+		lastErr = &cp
+	}
 	return SessionQueueResponse{
-		SessionID:     trimmedSID,
-		MaxSize:       DefaultMaxSessionQueueItems,
-		Items:         items,
-		DispatchedRun: dispatched,
+		SessionID:         trimmedSID,
+		MaxSize:           DefaultMaxSessionQueueItems,
+		Items:             items,
+		DispatchedRun:     dispatched,
+		LastDispatchError: lastErr,
 	}, nil
 }
 
@@ -287,13 +510,7 @@ func (s *RuntimeService) EnqueueSessionMessage(
 		imageDataURL = sanitizedAttachments[0].DataURL
 	}
 
-	locale := strings.TrimSpace(in.Locale)
-	if locale == "" && user != nil {
-		locale = user.PreferredLocale
-	}
-	if locale != "en" {
-		locale = "zh-CN"
-	}
+	locale := resolveUserSafetyLocale(user, in.Locale)
 
 	msg := strings.TrimSpace(in.Message)
 	if msg == "" && imageDataURL != "" {
@@ -305,6 +522,13 @@ func (s *RuntimeService) EnqueueSessionMessage(
 	}
 	if msg == "" {
 		return SessionQueueItem{}, SessionQueueResponse{}, apierror.BadRequest("VALIDATION_ERROR", "排队追问内容不能为空。")
+	}
+	if inSafety := s.checkStudentInputMinorSafety(ctx, user, msg, locale, trimmedSID); inSafety.Blocked {
+		safeMsg := strings.TrimSpace(inSafety.SafeResponse)
+		if safeMsg == "" {
+			safeMsg = "当前输入触发安全守护规则，暂无法加入追问队列。如需帮助请联系老师或家长。"
+		}
+		return SessionQueueItem{}, SessionQueueResponse{}, apierror.New(http.StatusUnprocessableEntity, "MINOR_SAFETY_BLOCKED", safeMsg)
 	}
 
 	createReq := CreateRunRequest{
@@ -341,12 +565,15 @@ func (s *RuntimeService) EnqueueSessionMessage(
 	if s.sessionQueues == nil {
 		s.sessionQueues = make(map[string][]*sessionQueueEntry)
 	}
+	s.pruneExpiredSessionQueueLocked(trimmedSID, now)
 	existing := s.sessionQueues[trimmedSID]
 	if len(existing) >= DefaultMaxSessionQueueItems {
+		clearSessionQueueEntrySecrets(entry)
 		return SessionQueueItem{}, SessionQueueResponse{}, apierror.New(429, "SESSION_QUEUE_FULL", "当前会话待发追问队列已满（最多 5 条），请等待或移除部分条目。")
 	}
 	existing = append(existing, entry)
 	s.sessionQueues[trimmedSID] = existing
+	delete(s.sessionQueueErrors, trimmedSID)
 
 	items := make([]SessionQueueItem, 0, len(existing))
 	for _, e := range existing {
@@ -383,15 +610,25 @@ func (s *RuntimeService) UpdateSessionQueueItem(
 	if _, err := s.loadOwnedSessionForQueue(ctx, user, trimmedSID); err != nil {
 		return SessionQueueItem{}, SessionQueueResponse{}, err
 	}
+	locale := resolveUserSafetyLocale(user, "")
+	if inSafety := s.checkStudentInputMinorSafety(ctx, user, msg, locale, trimmedSID); inSafety.Blocked {
+		safeMsg := strings.TrimSpace(inSafety.SafeResponse)
+		if safeMsg == "" {
+			safeMsg = "当前输入触发安全守护规则，暂无法保存修改。如需帮助请联系老师或家长。"
+		}
+		return SessionQueueItem{}, SessionQueueResponse{}, apierror.New(http.StatusUnprocessableEntity, "MINOR_SAFETY_BLOCKED", safeMsg)
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := time.Now().UTC()
+	s.pruneExpiredSessionQueueLocked(trimmedSID, now)
 	entries := s.sessionQueues[trimmedSID]
 	var updatedEntry *sessionQueueEntry
 	for _, e := range entries {
 		if e.ID == trimmedItemID {
 			e.Request.Message = msg
-			e.UpdatedAt = time.Now().UTC()
+			e.UpdatedAt = now
 			updatedEntry = e
 			break
 		}
@@ -431,11 +668,13 @@ func (s *RuntimeService) DeleteSessionQueueItem(
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.pruneExpiredSessionQueueLocked(trimmedSID, time.Now().UTC())
 	entries := s.sessionQueues[trimmedSID]
 	next := make([]*sessionQueueEntry, 0, len(entries))
 	found := false
 	for _, e := range entries {
 		if e.ID == trimmedItemID {
+			clearSessionQueueEntrySecrets(e)
 			found = true
 			continue
 		}
@@ -446,6 +685,8 @@ func (s *RuntimeService) DeleteSessionQueueItem(
 	}
 	if len(next) == 0 {
 		delete(s.sessionQueues, trimmedSID)
+		delete(s.sessionQueueRetryCounts, trimmedSID)
+		s.cancelSessionQueueWakeupLocked(trimmedSID)
 	} else {
 		s.sessionQueues[trimmedSID] = next
 	}
@@ -478,8 +719,14 @@ func (s *RuntimeService) ClearSessionQueue(
 	}
 
 	s.mu.Lock()
+	s.cancelSessionQueueWakeupLocked(trimmedSID)
+	for _, entry := range s.sessionQueues[trimmedSID] {
+		clearSessionQueueEntrySecrets(entry)
+	}
 	delete(s.sessionQueues, trimmedSID)
 	delete(s.sessionDispatchedRuns, trimmedSID)
+	delete(s.sessionQueueErrors, trimmedSID)
+	delete(s.sessionQueueRetryCounts, trimmedSID)
 	s.mu.Unlock()
 
 	return SessionQueueResponse{
@@ -489,55 +736,133 @@ func (s *RuntimeService) ClearSessionQueue(
 	}, nil
 }
 
-func (s *RuntimeService) popNextSessionQueueEntry(sessionID string) *sessionQueueEntry {
-	trimmedSID := strings.TrimSpace(sessionID)
-	if trimmedSID == "" {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	entries := s.sessionQueues[trimmedSID]
+func (s *RuntimeService) removeSessionQueueEntryByIDLocked(sessionID, itemID string) bool {
+	entries := s.sessionQueues[sessionID]
 	if len(entries) == 0 {
-		return nil
+		return false
 	}
-	head := entries[0]
-	if len(entries) == 1 {
-		delete(s.sessionQueues, trimmedSID)
+	next := make([]*sessionQueueEntry, 0, len(entries))
+	removed := false
+	for _, e := range entries {
+		if !removed && e != nil && e.ID == itemID {
+			clearSessionQueueEntrySecrets(e)
+			removed = true
+			continue
+		}
+		next = append(next, e)
+	}
+	if len(next) == 0 {
+		delete(s.sessionQueues, sessionID)
+		delete(s.sessionQueueRetryCounts, sessionID)
+		s.cancelSessionQueueWakeupLocked(sessionID)
 	} else {
-		s.sessionQueues[trimmedSID] = entries[1:]
+		s.sessionQueues[sessionID] = next
 	}
-	return head
+	return removed
 }
 
-func (s *RuntimeService) requeueSessionQueueEntryFront(entry *sessionQueueEntry) {
-	if entry == nil || strings.TrimSpace(entry.SessionID) == "" {
-		return
+func isRetryableQueueDispatchError(code string) bool {
+	switch strings.TrimSpace(code) {
+	case "EXAM_IN_PROGRESS_AI_LOCKED",
+		"AGENT_SESSION_BUSY",
+		"AGENT_CONCURRENCY_LIMITED",
+		"AGENT_USER_CONCURRENCY_LIMITED",
+		"AI_CONCURRENCY_LIMITED",
+		"AI_SCHOOL_CONCURRENCY_LIMITED",
+		"AI_RPM_LIMITED",
+		"AI_SCHOOL_RPM_LIMITED",
+		"AI_TPM_LIMITED",
+		"AI_SCHOOL_TPM_LIMITED",
+		"AI_QUOTA_UNAVAILABLE":
+		return true
+	default:
+		return false
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.sessionQueues == nil {
-		s.sessionQueues = make(map[string][]*sessionQueueEntry)
-	}
-	existing := s.sessionQueues[entry.SessionID]
-	if len(existing) >= DefaultMaxSessionQueueItems {
-		return
-	}
-	s.sessionQueues[entry.SessionID] = append([]*sessionQueueEntry{entry}, existing...)
 }
 
-// dispatchNextSessionQueueItem pops the head follow-up item for a session after an active run
-// completes normally, re-validates exam lock and concurrency slot reservation, creates the next run,
-// and schedules it.
+func (s *RuntimeService) recordSessionQueueDispatchErrorLocked(sessionID, itemID, code, rawMsg, apiKey string) {
+	if s.sessionQueueErrors == nil {
+		s.sessionQueueErrors = make(map[string]*SessionQueueDispatchError)
+	}
+	safeMsg := strings.TrimSpace(ai.SanitizeSecret(rawMsg, apiKey))
+	if safeMsg == "" {
+		safeMsg = "排队追问自动派发失败，请稍后重试。"
+	}
+	if strings.TrimSpace(code) == "" {
+		code = "QUEUE_DISPATCH_FAILED"
+	}
+	s.sessionQueueErrors[sessionID] = &SessionQueueDispatchError{
+		ItemID:     itemID,
+		Code:       code,
+		Message:    safeMsg,
+		OccurredAt: time.Now().UTC().Format(time.RFC3339),
+	}
+}
+
+func (s *RuntimeService) scheduleSessionQueueRetryOrFailLocked(
+	baseCtx context.Context,
+	sessionID string,
+	itemID string,
+	errCode string,
+	errMsg string,
+	apiKey string,
+) {
+	if baseCtx == nil || baseCtx.Err() != nil {
+		return
+	}
+	if len(s.sessionQueues[sessionID]) == 0 {
+		return
+	}
+	baseDelay, maxDelay, maxRetries := s.getSessionQueueRetryPolicyLocked()
+	if s.sessionQueueRetryCounts == nil {
+		s.sessionQueueRetryCounts = make(map[string]int)
+	}
+	attempt := s.sessionQueueRetryCounts[sessionID] + 1
+	if attempt > maxRetries {
+		s.removeSessionQueueEntryByIDLocked(sessionID, itemID)
+		delete(s.sessionQueueRetryCounts, sessionID)
+		s.recordSessionQueueDispatchErrorLocked(sessionID, itemID, errCode, errMsg, apiKey)
+		return
+	}
+	s.sessionQueueRetryCounts[sessionID] = attempt
+
+	delay := baseDelay
+	for i := 1; i < attempt && delay < maxDelay; i++ {
+		delay *= 2
+		if delay > maxDelay {
+			delay = maxDelay
+		}
+	}
+
+	s.cancelSessionQueueWakeupLocked(sessionID)
+	timerCtx, timerCancel := context.WithCancel(baseCtx)
+	if s.sessionQueueWakeupCancels == nil {
+		s.sessionQueueWakeupCancels = make(map[string]context.CancelFunc)
+	}
+	s.sessionQueueWakeupCancels[sessionID] = timerCancel
+
+	s.wg.Go(func() {
+		defer timerCancel()
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-timerCtx.Done():
+			return
+		case <-timer.C:
+			s.dispatchNextSessionQueueItem(sessionID)
+		}
+	})
+}
+
+// dispatchNextSessionQueueItem atomically locks the session's head follow-up item under a per-session
+// dispatching guard, enforces exam lock, AIGovernor background admission, and concurrency slot reservation,
+// creates and schedules the next run, and only dequeues the head item after CreateRun succeeds.
 func (s *RuntimeService) dispatchNextSessionQueueItem(sessionID string) {
 	if s == nil {
 		return
 	}
 	trimmedSID := strings.TrimSpace(sessionID)
 	if trimmedSID == "" {
-		return
-	}
-	entry := s.popNextSessionQueueEntry(trimmedSID)
-	if entry == nil {
 		return
 	}
 
@@ -549,9 +874,48 @@ func (s *RuntimeService) dispatchNextSessionQueueItem(sessionID string) {
 		return
 	}
 
+	s.mu.Lock()
+	if s.sessionQueueDispatching == nil {
+		s.sessionQueueDispatching = make(map[string]bool)
+	}
+	if s.sessionQueueDispatching[trimmedSID] {
+		s.mu.Unlock()
+		return
+	}
+	s.pruneExpiredSessionQueueLocked(trimmedSID, time.Now().UTC())
+	entries := s.sessionQueues[trimmedSID]
+	if len(entries) == 0 {
+		s.mu.Unlock()
+		return
+	}
+	entry := cloneSessionQueueEntry(entries[0])
+	s.sessionQueueDispatching[trimmedSID] = true
+	s.cancelSessionQueueWakeupLocked(trimmedSID)
+	s.mu.Unlock()
+
+	defer func() {
+		s.mu.Lock()
+		delete(s.sessionQueueDispatching, trimmedSID)
+		s.mu.Unlock()
+	}()
+
+	if entry == nil {
+		return
+	}
+	rawAPIKey := entry.Request.APIKey
+	if rawAPIKey == "" {
+		rawAPIKey = entry.ExecOpts.APIKey
+	}
+
 	if err := s.CheckExamAILock(baseCtx, &entry.User); err != nil {
-		// Exam lock engaged while queued: do not execute and keep remaining queue paused.
-		s.requeueSessionQueueEntryFront(entry)
+		_, errCode, errMsg := ExtractErrorInfo(err)
+		if errCode == "" {
+			errCode = "EXAM_IN_PROGRESS_AI_LOCKED"
+		}
+		s.mu.Lock()
+		s.scheduleSessionQueueRetryOrFailLocked(baseCtx, trimmedSID, entry.ID, errCode, errMsg, rawAPIKey)
+		s.mu.Unlock()
+		clearSessionQueueEntrySecrets(entry)
 		slog.Default().Warn("agent_session_queue_dispatch_exam_locked",
 			slog.String("session_id", trimmedSID),
 			slog.String("queue_item_id", entry.ID),
@@ -560,20 +924,72 @@ func (s *RuntimeService) dispatchNextSessionQueueItem(sessionID string) {
 		return
 	}
 
+	var releaseAdmission func()
+	if admissionCtrl := s.getQueueAdmissionController(); admissionCtrl != nil {
+		relAdm, forceMock, admErr := admissionCtrl(
+			baseCtx,
+			entry.User.SchoolID,
+			entry.User.ID,
+			entry.User.Role,
+			entry.User.IsDemo,
+		)
+		if admErr != nil {
+			_, errCode, errMsg := ExtractErrorInfo(admErr)
+			s.mu.Lock()
+			if isRetryableQueueDispatchError(errCode) {
+				s.scheduleSessionQueueRetryOrFailLocked(baseCtx, trimmedSID, entry.ID, errCode, errMsg, rawAPIKey)
+			} else {
+				s.removeSessionQueueEntryByIDLocked(trimmedSID, entry.ID)
+				delete(s.sessionQueueRetryCounts, trimmedSID)
+				s.recordSessionQueueDispatchErrorLocked(trimmedSID, entry.ID, errCode, errMsg, rawAPIKey)
+			}
+			s.mu.Unlock()
+			clearSessionQueueEntrySecrets(entry)
+			slog.Default().Warn("agent_session_queue_dispatch_admission_rejected",
+				slog.String("session_id", trimmedSID),
+				slog.String("queue_item_id", entry.ID),
+				slog.String("user_id", entry.User.ID),
+				slog.String("error_code", errCode),
+			)
+			return
+		}
+		releaseAdmission = relAdm
+		if forceMock {
+			entry.ExecOpts.ForceMock = true
+		}
+	}
+
 	releaseSlot, slotErr := s.TryReserveRunSlot(entry.User.ID)
 	if slotErr != nil {
-		s.requeueSessionQueueEntryFront(entry)
+		if releaseAdmission != nil {
+			releaseAdmission()
+		}
+		_, errCode, errMsg := ExtractErrorInfo(slotErr)
+		if errCode == "" {
+			errCode = "AGENT_USER_CONCURRENCY_LIMITED"
+		}
+		s.mu.Lock()
+		s.scheduleSessionQueueRetryOrFailLocked(baseCtx, trimmedSID, entry.ID, errCode, errMsg, rawAPIKey)
+		s.mu.Unlock()
+		clearSessionQueueEntrySecrets(entry)
 		slog.Default().Warn("agent_session_queue_dispatch_slot_busy",
 			slog.String("session_id", trimmedSID),
 			slog.String("queue_item_id", entry.ID),
 			slog.String("user_id", entry.User.ID),
-			slog.String("error", slotErr.Error()),
+			slog.String("error", ai.SanitizeSecret(slotErr.Error(), rawAPIKey)),
 		)
 		return
 	}
 
+	combinedRelease := combineSlotReleases(releaseSlot, releaseAdmission)
+
 	if s.queueDispatchHook != nil {
-		s.queueDispatchHook(baseCtx, entry, releaseSlot)
+		s.mu.Lock()
+		s.removeSessionQueueEntryByIDLocked(trimmedSID, entry.ID)
+		delete(s.sessionQueueRetryCounts, trimmedSID)
+		delete(s.sessionQueueErrors, trimmedSID)
+		s.mu.Unlock()
+		s.queueDispatchHook(baseCtx, entry, combinedRelease)
 		return
 	}
 
@@ -581,17 +997,36 @@ func (s *RuntimeService) dispatchNextSessionQueueItem(sessionID string) {
 	defer cancel()
 	created, err := s.CreateRun(createCtx, &entry.User, entry.Request)
 	if err != nil {
-		releaseSlot()
+		combinedRelease()
+		_, errCode, errMsg := ExtractErrorInfo(err)
+		s.mu.Lock()
+		if isRetryableQueueDispatchError(errCode) {
+			s.scheduleSessionQueueRetryOrFailLocked(baseCtx, trimmedSID, entry.ID, errCode, errMsg, rawAPIKey)
+		} else {
+			s.removeSessionQueueEntryByIDLocked(trimmedSID, entry.ID)
+			delete(s.sessionQueueRetryCounts, trimmedSID)
+			s.recordSessionQueueDispatchErrorLocked(trimmedSID, entry.ID, errCode, errMsg, rawAPIKey)
+		}
+		s.mu.Unlock()
+		clearSessionQueueEntrySecrets(entry)
 		slog.Default().Warn("agent_session_queue_dispatch_create_failed",
 			slog.String("session_id", trimmedSID),
 			slog.String("queue_item_id", entry.ID),
 			slog.String("user_id", entry.User.ID),
-			slog.String("error", err.Error()),
+			slog.String("error_code", errCode),
+			slog.String("error", ai.SanitizeSecret(err.Error(), rawAPIKey)),
 		)
 		return
 	}
 
+	userCopy := entry.User
+	execOpts := entry.ExecOpts
+	clearSessionQueueEntrySecrets(entry)
+
 	s.mu.Lock()
+	s.removeSessionQueueEntryByIDLocked(trimmedSID, entry.ID)
+	delete(s.sessionQueueRetryCounts, trimmedSID)
+	delete(s.sessionQueueErrors, trimmedSID)
 	if s.sessionDispatchedRuns == nil {
 		s.sessionDispatchedRuns = make(map[string]*SessionQueueDispatchedRun)
 	}
@@ -602,5 +1037,5 @@ func (s *RuntimeService) dispatchNextSessionQueueItem(sessionID string) {
 	}
 	s.mu.Unlock()
 
-	s.ScheduleRunWithSlot(created.Run.ID, &entry.User, entry.ExecOpts, releaseSlot)
+	s.ScheduleRunWithSlot(created.Run.ID, &userCopy, execOpts, combinedRelease)
 }
