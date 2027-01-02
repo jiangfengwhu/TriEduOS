@@ -73,6 +73,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
+import { useLazyOverlayMount, useRetainedOverlayData } from "@/hooks/use-lazy-overlay-mount";
 import {
   Select,
   SelectContent,
@@ -337,6 +338,17 @@ export function SchoolPlanAndQuotaPanel({
     checkoutUrl?: string;
     isSandbox: boolean;
   } | null>(null);
+  const activeCheckoutPreview =
+    checkoutPreviewOpen && pollingOrder?.checkoutUrl && !pollingOrder.isSandbox
+      ? {
+          orderId: pollingOrder.orderId,
+          orderNo: pollingOrder.orderNo,
+          planName: pollingOrder.planName,
+          checkoutUrl: pollingOrder.checkoutUrl,
+        }
+      : null;
+  const retainedCheckoutPreview = useRetainedOverlayData(activeCheckoutPreview);
+  const checkoutPreviewMounted = useLazyOverlayMount(Boolean(activeCheckoutPreview));
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const terminalHandledOrderRef = useRef<string | null>(null);
 
@@ -2279,23 +2291,23 @@ export function SchoolPlanAndQuotaPanel({
         </>
       ) : null}
 
-      {checkoutPreviewOpen && pollingOrder?.checkoutUrl && !pollingOrder.isSandbox ? (
+      {checkoutPreviewMounted && retainedCheckoutPreview ? (
         <Suspense fallback={null}>
           <LazyInAppWebPreviewDialog
-            open={checkoutPreviewOpen}
+            open={Boolean(activeCheckoutPreview)}
             onOpenChange={(nextOpen) => {
               setCheckoutPreviewOpen(nextOpen);
               if (!nextOpen) {
-                void syncOrderStatusOnce(pollingOrder.orderId);
+                void syncOrderStatusOnce(retainedCheckoutPreview.orderId);
               }
             }}
-            url={pollingOrder.checkoutUrl}
+            url={retainedCheckoutPreview.checkoutUrl}
             title={
-              pollingOrder.planName
-                ? `学校套餐收银台 · ${pollingOrder.planName}`
+              retainedCheckoutPreview.planName
+                ? `学校套餐收银台 · ${retainedCheckoutPreview.planName}`
                 : "学校套餐站内收银台"
             }
-            subtitle={`订单号 ${pollingOrder.orderNo}`}
+            subtitle={`订单号 ${retainedCheckoutPreview.orderNo}`}
             mode="checkout"
             testId="school-plan-checkout-dialog"
           />

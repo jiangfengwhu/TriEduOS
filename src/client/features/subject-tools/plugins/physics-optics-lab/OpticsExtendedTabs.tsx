@@ -3,6 +3,8 @@ import { Pause, Play, Sparkles } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
+import { usePrefersReducedMotion } from "@/hooks/use-prefers-reduced-motion";
+import { prefersReducedMotion } from "@/lib/scroll-behavior";
 import { SubjectToolWorkspaceLayout } from "../../SubjectToolWorkspaceLayout";
 import {
   PRISM_GLASS_PRESETS,
@@ -68,17 +70,14 @@ export function OpticsExtendedTabs({ activeTab, isReadonly }: OpticsExtendedTabs
   const [dopplerF0, setDopplerF0] = useState(440);
 
   const lastRafRef = useRef<number | null>(null);
+  const reducedMotion = usePrefersReducedMotion();
 
   useEffect(() => {
-    if (activeTab !== "wave" || !wavePlaying) {
+    if (activeTab !== "wave" || !wavePlaying || reducedMotion || prefersReducedMotion()) {
       lastRafRef.current = null;
       return;
     }
     if (typeof window === "undefined") return;
-    const reducedMotion =
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reducedMotion) return;
 
     let rafId = 0;
     const loop = (now: number) => {
@@ -94,7 +93,7 @@ export function OpticsExtendedTabs({ activeTab, isReadonly }: OpticsExtendedTabs
       window.cancelAnimationFrame(rafId);
       lastRafRef.current = null;
     };
-  }, [activeTab, wavePlaying]);
+  }, [activeTab, reducedMotion, wavePlaying]);
 
   const mirrorRes = useMemo(
     () =>

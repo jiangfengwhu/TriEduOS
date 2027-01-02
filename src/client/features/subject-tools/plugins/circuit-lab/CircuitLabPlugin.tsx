@@ -13,6 +13,8 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
+import { usePrefersReducedMotion } from "@/hooks/use-prefers-reduced-motion";
+import { prefersReducedMotion } from "@/lib/scroll-behavior";
 import {
   createDefaultCircuitLabState,
   deserializeCircuitLabState,
@@ -86,17 +88,15 @@ export function CircuitLabPlugin({
   const sourceMode: CircuitSourceMode = state.sourceMode === "ac" ? "ac" : "dc";
   const acFrequencyHz = state.acFrequencyHz ?? 50;
 
+  const reducedMotion = usePrefersReducedMotion();
+
   // 虚拟示波器动画时钟（按 0.08× 视觉时间缩放，方便肉眼清晰观测 50Hz 正弦波滚动）
   useEffect(() => {
-    if (!scopeRunning) {
+    if (!scopeRunning || reducedMotion || prefersReducedMotion()) {
       lastFrameRef.current = null;
       return;
     }
     if (typeof window === "undefined") return;
-    const reducedMotion =
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reducedMotion) return;
 
     let rafId = 0;
     const tick = (now: number) => {
@@ -114,7 +114,7 @@ export function CircuitLabPlugin({
       window.cancelAnimationFrame(rafId);
       lastFrameRef.current = null;
     };
-  }, [scopeRunning, sourceMode]);
+  }, [reducedMotion, scopeRunning, sourceMode]);
 
   const result = useMemo(() => solveCircuitState(state), [state]);
   const presetMeta = useMemo(

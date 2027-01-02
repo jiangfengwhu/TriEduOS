@@ -3,6 +3,8 @@ import { Box, Layers, Pause, Play, RotateCcw, Scissors, ZoomIn, ZoomOut } from "
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
+import { usePrefersReducedMotion } from "@/hooks/use-prefers-reduced-motion";
+import { prefersReducedMotion } from "@/lib/scroll-behavior";
 import { SubjectToolWorkspaceLayout } from "../../SubjectToolWorkspaceLayout";
 import { useSvgCanvasInteraction } from "../../useSvgCanvasInteraction";
 import {
@@ -79,9 +81,11 @@ export function SolidGeometry3DView({ isReadonly }: SolidGeometry3DViewProps) {
     onWheelZoom: handleWheelZoom,
   });
 
+  const reducedMotion = usePrefersReducedMotion();
+
   // 展开图播放动画循环
   useEffect(() => {
-    if (!isPlayingNet || !solidMeta.supportsNet || isReadonly) return;
+    if (!isPlayingNet || !solidMeta.supportsNet || isReadonly || reducedMotion || prefersReducedMotion()) return;
     let rafId = 0;
     let lastTs = performance.now();
     const tick = (now: number) => {
@@ -102,7 +106,7 @@ export function SolidGeometry3DView({ isReadonly }: SolidGeometry3DViewProps) {
     };
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [isPlayingNet, isReadonly, solidMeta.supportsNet]);
+  }, [isPlayingNet, isReadonly, reducedMotion, solidMeta.supportsNet]);
 
   const camera = useMemo<Camera3D>(
     () => ({

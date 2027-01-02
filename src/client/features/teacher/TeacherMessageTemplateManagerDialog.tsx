@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Building2, Pencil, Pin, Plus, Search, Trash2, User } from "lucide-react";
 import type {
   TeacherMessageTemplateCategory,
@@ -101,6 +101,19 @@ export function TeacherMessageTemplateManagerDialog({
     setFormContent("");
     setFormPinned(false);
   };
+
+  useEffect(() => {
+    if (!open) return;
+    setScopeFilter("all");
+    setCategoryFilter("all");
+    setSearchQuery("");
+    setEditingId(null);
+    setFormTitle("");
+    setFormCategory("homework");
+    setFormScope("personal");
+    setFormContent("");
+    setFormPinned(false);
+  }, [open]);
 
   const startEdit = (tpl: TeacherMessageTemplateItem) => {
     if (!canModifyTemplate(tpl)) {

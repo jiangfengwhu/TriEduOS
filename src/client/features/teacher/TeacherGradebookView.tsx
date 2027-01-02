@@ -62,6 +62,7 @@ import {
   upsertGradebookCellApi,
 } from "@/api";
 import { exportClassGradebookCsv } from "@/lib/wechat-share";
+import { useLazyOverlayMount, useRetainedOverlayData } from "@/hooks/use-lazy-overlay-mount";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -1585,10 +1586,12 @@ export function TeacherGradebookView({
     condition: GradebookMessageCondition;
     assignmentId: string | null;
   } | null>(null);
+  const retainedBatchMessageTrigger = useRetainedOverlayData(batchMessageTrigger);
   const [extensionDialogTarget, setExtensionDialogTarget] = useState<{
     assignmentId: string;
     studentId: string;
   } | null>(null);
+  const retainedExtensionDialogTarget = useRetainedOverlayData(extensionDialogTarget);
 
   const gradebookRef = useRef<GradebookResponse | null>(null);
   const visibleStudentsRef = useRef<GradebookStudentRow[]>([]);
@@ -1624,6 +1627,12 @@ export function TeacherGradebookView({
 
   // Term Report Card Drawer
   const [reportCardDrawerOpen, setReportCardDrawerOpen] = useState(false);
+  const batchMessageDialogOpen = Boolean(activeClass?.id && gradebook && batchMessageTrigger);
+  const batchMessageDialogMounted = useLazyOverlayMount(batchMessageDialogOpen);
+  const extensionDialogOpen = Boolean(activeClass?.id && gradebook && extensionDialogTarget);
+  const extensionDialogMounted = useLazyOverlayMount(extensionDialogOpen);
+  const reportCardDrawerActive = Boolean(activeClass?.id && reportCardDrawerOpen);
+  const reportCardDrawerMounted = useLazyOverlayMount(reportCardDrawerActive);
 
   // Heatmap toggle & Weights Configuration Sheet
   const [heatmapMode, setHeatmapMode] = useState(false);
@@ -3526,10 +3535,10 @@ export function TeacherGradebookView({
         </DialogContent>
       </Dialog>
 
-      {activeClass?.id && gradebook && batchMessageTrigger ? (
+      {activeClass?.id && gradebook && batchMessageDialogMounted && retainedBatchMessageTrigger ? (
         <Suspense fallback={null}>
           <LazyGradebookBatchMessageDialog
-            open={true}
+            open={batchMessageDialogOpen}
             onOpenChange={(nextOpen) => {
               if (!nextOpen) {
                 setBatchMessageTrigger(null);
@@ -3541,22 +3550,22 @@ export function TeacherGradebookView({
             allStudents={gradebook.students}
             filteredStudents={visibleStudents}
             activeStatusFilter={statusFilter}
-            initialCondition={batchMessageTrigger.condition}
-            initialAssignmentId={batchMessageTrigger.assignmentId}
+            initialCondition={retainedBatchMessageTrigger.condition}
+            initialAssignmentId={retainedBatchMessageTrigger.assignmentId}
           />
         </Suspense>
       ) : null}
 
-      {activeClass?.id && gradebook && extensionDialogTarget ? (
+      {activeClass?.id && gradebook && extensionDialogMounted && retainedExtensionDialogTarget ? (
         <Suspense fallback={null}>
           <LazyAssignmentExtensionsDialog
-            open={true}
+            open={extensionDialogOpen}
             onOpenChange={(nextOpen) => {
               if (!nextOpen) setExtensionDialogTarget(null);
             }}
             assignment={(() => {
               const asg = gradebook.assignments.find(
-                (item) => item.id === extensionDialogTarget.assignmentId,
+                (item) => item.id === retainedExtensionDialogTarget.assignmentId,
               );
               return asg
                 ? {
@@ -3568,7 +3577,7 @@ export function TeacherGradebookView({
                 : null;
             })()}
             students={gradebook.students.map((stu) => {
-              const c = stu.scores?.[extensionDialogTarget.assignmentId];
+              const c = stu.scores?.[retainedExtensionDialogTarget.assignmentId];
               return {
                 studentId: stu.studentId,
                 studentNo: stu.studentNo,
@@ -3580,7 +3589,7 @@ export function TeacherGradebookView({
                 score: c?.score ?? null,
               };
             })}
-            initialSelectedStudentId={extensionDialogTarget.studentId}
+            initialSelectedStudentId={retainedExtensionDialogTarget.studentId}
             onChanged={() => {
               void loadGradebook(activeClass.id, { silent: true });
             }}
@@ -3588,7 +3597,7 @@ export function TeacherGradebookView({
         </Suspense>
       ) : null}
 
-      {activeClass?.id && reportCardDrawerOpen ? (
+      {activeClass?.id && reportCardDrawerMounted ? (
         <Suspense
           fallback={
             <div
@@ -3600,7 +3609,7 @@ export function TeacherGradebookView({
           }
         >
           <LazyTermReportCardDrawer
-            open={reportCardDrawerOpen}
+            open={reportCardDrawerActive}
             onOpenChange={setReportCardDrawerOpen}
             classId={activeClass.id}
             className={gradebook?.className ?? activeClass.className}

@@ -88,6 +88,7 @@ import { Stamp } from "@/components/ui/stamp";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { InlineTextAssistTrigger } from "@/features/agent/InlineTextAssistTrigger";
+import { useLazyOverlayMount, useRetainedOverlayData } from "@/hooks/use-lazy-overlay-mount";
 import {
   mergeOlderThreadMessages,
   MessageTimelineBubbleList,
@@ -189,6 +190,7 @@ export function TeacherMessagesView({
     "all" | TeacherMessageTemplateCategory
   >("all");
   const [templateManagerOpen, setTemplateManagerOpen] = useState(false);
+  const templateManagerMounted = useLazyOverlayMount(templateManagerOpen);
   const activeContactRef = useRef<HomeSchoolContactParent | null>(null);
   const contactSearchInputRef = useRef<HTMLInputElement | null>(null);
   const loadSeqRef = useRef(0);
@@ -286,7 +288,10 @@ export function TeacherMessagesView({
 
   // Unified Receipts & Form Progress View
   const [summaryTargetAnn, setSummaryTargetAnn] = useState<AnnouncementItem | null>(null);
+  const retainedSummaryTargetAnn = useRetainedOverlayData(summaryTargetAnn);
+  const summarySheetMounted = useLazyOverlayMount(Boolean(summaryTargetAnn));
   const [receiptsData, setReceiptsData] = useState<AnnouncementReceiptsResponse | null>(null);
+  const retainedReceiptsData = useRetainedOverlayData(receiptsData);
   const [receiptsLoading, setReceiptsLoading] = useState(false);
   const [exportingReceipts, setExportingReceipts] = useState(false);
   const [shareTarget, setShareTarget] = useState<ShareLinkDialogTarget | null>(null);
@@ -2144,7 +2149,7 @@ export function TeacherMessagesView({
       </Tabs>
 
       {/* 宽幅居中：家校沟通模板库管理弹窗 */}
-      {templateManagerOpen ? (
+      {templateManagerMounted ? (
         <TeacherMessageTemplateManagerDialog
           open={templateManagerOpen}
           onOpenChange={setTemplateManagerOpen}
@@ -2167,7 +2172,7 @@ export function TeacherMessagesView({
       />
 
       {/* 统一公告回执与收集表填报进度视图 */}
-      {summaryTargetAnn ? (
+      {summarySheetMounted && retainedSummaryTargetAnn ? (
         <AnnouncementFormSummarySheet
           open={Boolean(summaryTargetAnn)}
           onOpenChange={(nextOpen) => {
@@ -2176,11 +2181,11 @@ export function TeacherMessagesView({
               setReceiptsData(null);
             }
           }}
-          announcementId={summaryTargetAnn.id}
-          announcementTitle={summaryTargetAnn.titleZh}
-          hasForm={Boolean(summaryTargetAnn.form)}
-          defaultTab={summaryTargetAnn.form ? "form" : "receipts"}
-          receiptsData={receiptsData}
+          announcementId={retainedSummaryTargetAnn.id}
+          announcementTitle={retainedSummaryTargetAnn.titleZh}
+          hasForm={Boolean(retainedSummaryTargetAnn.form)}
+          defaultTab={retainedSummaryTargetAnn.form ? "form" : "receipts"}
+          receiptsData={summaryTargetAnn ? receiptsData : retainedReceiptsData}
           receiptsLoading={receiptsLoading}
           exportingReceipts={exportingReceipts}
           onExportReceiptsCsv={() => {
@@ -2193,7 +2198,10 @@ export function TeacherMessagesView({
               )
               .finally(() => setExportingReceipts(false));
           }}
-          onRemindUnread={() => void handleRemindUnread(summaryTargetAnn.id)}
+          onRemindUnread={() => {
+            if (!summaryTargetAnn) return;
+            void handleRemindUnread(summaryTargetAnn.id);
+          }}
         />
       ) : null}
     </div>

@@ -3,6 +3,8 @@ import { Rocket } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
+import { usePrefersReducedMotion } from "@/hooks/use-prefers-reduced-motion";
+import { prefersReducedMotion } from "@/lib/scroll-behavior";
 import { SubjectToolWorkspaceLayout } from "../../SubjectToolWorkspaceLayout";
 import {
   computeCircularSpeed,
@@ -144,17 +146,15 @@ export function MechanicsExtendedTabs({
     orbitV0,
   ]);
 
+  const reducedMotion = usePrefersReducedMotion();
+
   // 统一动画主循环（弹簧 / 碰撞 / 天体轨道）
   useEffect(() => {
-    if (!playing || activeTab === "buoyancy") {
+    if (!playing || activeTab === "buoyancy" || reducedMotion || prefersReducedMotion()) {
       lastRafRef.current = null;
       return;
     }
     if (typeof window === "undefined") return;
-    const reducedMotion =
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reducedMotion) return;
 
     let rafId = 0;
     const loop = (now: number) => {
@@ -237,7 +237,7 @@ export function MechanicsExtendedTabs({
       window.cancelAnimationFrame(rafId);
       lastRafRef.current = null;
     };
-  }, [playing, speed, activeTab, springK, springM, springDamping, collE, orbitMassRatio]);
+  }, [playing, speed, activeTab, springK, springM, springDamping, collE, orbitMassRatio, reducedMotion]);
 
   /* ---------------- 派生计算 ---------------- */
   const springParams = useMemo(

@@ -9,6 +9,8 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
+import { usePrefersReducedMotion } from "@/hooks/use-prefers-reduced-motion";
+import { prefersReducedMotion } from "@/lib/scroll-behavior";
 import { SubjectToolWorkspaceLayout } from "../../SubjectToolWorkspaceLayout";
 import {
   createDefaultPhysicsMechanicsLabState,
@@ -122,17 +124,15 @@ export function PhysicsMechanicsLabPlugin({
     [state.projectile],
   );
 
+  const reducedMotion = usePrefersReducedMotion();
+
   // 统一动画主循环（斜面 / 单摆 RK4 / 抛体）
   useEffect(() => {
-    if (!playing || extendedTab !== null) {
+    if (!playing || extendedTab !== null || reducedMotion || prefersReducedMotion()) {
       lastRafRef.current = null;
       return;
     }
     if (typeof window === "undefined") return;
-    const reducedMotion =
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reducedMotion) return;
 
     let rafId = 0;
     const loop = (now: number) => {
@@ -174,7 +174,7 @@ export function PhysicsMechanicsLabPlugin({
       window.cancelAnimationFrame(rafId);
       lastRafRef.current = null;
     };
-  }, [playing, speed, extendedTab, state.activeTab, state.incline, state.pendulum, projectileSummary.flightTimeSec]);
+  }, [playing, speed, extendedTab, state.activeTab, state.incline, state.pendulum, projectileSummary.flightTimeSec, reducedMotion]);
 
   /* ---------------- 实验 A：斜面计算与几何坐标 ---------------- */
   const inclineResult = useMemo(

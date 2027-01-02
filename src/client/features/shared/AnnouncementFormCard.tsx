@@ -340,12 +340,17 @@ export function AnnouncementFormSummarySheet({
   }, [defaultTab, hasForm, open, announcementId]);
 
   useEffect(() => {
-    if (!open || !announcementId || !hasForm) {
+    if (!open) {
+      setLoading(false);
+      return;
+    }
+    if (!announcementId || !hasForm) {
       setSummary(null);
       setLoading(false);
       return;
     }
     let cancelled = false;
+    setSummary(null);
     setLoading(true);
     getAnnouncementFormSummary(announcementId)
       .then((res) => {

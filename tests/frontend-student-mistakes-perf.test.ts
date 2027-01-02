@@ -892,8 +892,9 @@ describe("StudentMistakesView 渲染性能优化（React.memo 卡片、编辑态
     expect(src).toContain('import("@/features/shared/PrintableWorksheetDialog")');
     expect(src).toContain('import("@/features/shared/WorksheetBackfillDialog")');
     expect(src).toContain("if (!worksheetDialogOpen) return [];");
-    expect(src).toContain("{worksheetDialogOpen ? (");
-    expect(src).toContain("{backfillDialogOpen ? (");
+    expect(src).toContain("useLazyOverlayMount");
+    expect(src).toContain("{worksheetDialogMounted ? (");
+    expect(src).toContain("{backfillDialogMounted ? (");
   });
 
   it("390px 移动端下错题页签采用三列等分紧凑布局与防折行短文案，且快速粘贴占位文案精简至 15 字以内", async () => {

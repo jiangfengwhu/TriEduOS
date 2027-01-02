@@ -50,6 +50,7 @@ import {
 import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantContext";
 import type { PendingEntityFocus } from "@/lib/agent-store";
 import { isAbortLikeError } from "@/lib/abort";
+import { useLazyOverlayMount } from "@/hooks/use-lazy-overlay-mount";
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import { ReadAloudButton } from "@/features/shared/ReadAloudButton";
 import { InAppDocumentPreviewDialog } from "@/features/shared/InAppDocumentPreviewDialog";
@@ -1421,6 +1422,7 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
   const clearAutosaveTimerRef = useRef<() => void>(() => {});
   const [stemBarOpen, setStemBarOpen] = useState(false);
   const [subjectToolsDrawerOpen, setSubjectToolsDrawerOpen] = useState(false);
+  const subjectToolsDrawerMounted = useLazyOverlayMount(subjectToolsDrawerOpen);
   const [previewAttachmentKey, setPreviewAttachmentKey] = useState<string | null>(null);
   const [lastPreviewAttachmentKey, setLastPreviewAttachmentKey] = useState<string | null>(null);
   useEffect(() => {
@@ -4067,9 +4069,9 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
         />
 
         {/* 学生端学科互动教具抽屉（仅可编辑且非考试锁态可打开） */}
-        {subjectToolsDrawerOpen && canUseSubjectTools ? (
+        {subjectToolsDrawerMounted ? (
           <StudentSubjectToolsDrawer
-            open={subjectToolsDrawerOpen}
+            open={subjectToolsDrawerOpen && canUseSubjectTools}
             onOpenChange={setSubjectToolsDrawerOpen}
             subject={assignmentSubject}
             canInsert={canUseSubjectTools}

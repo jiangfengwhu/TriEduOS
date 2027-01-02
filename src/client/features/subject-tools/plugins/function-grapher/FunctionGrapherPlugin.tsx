@@ -24,7 +24,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Paper } from "@/components/ui/paper";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
-import { getScrollBehavior } from "@/lib/scroll-behavior";
+import { usePrefersReducedMotion } from "@/hooks/use-prefers-reduced-motion";
+import { getScrollBehavior, prefersReducedMotion } from "@/lib/scroll-behavior";
 import {
   createDefaultFunctionGrapherState,
   deserializeFunctionGrapherState,
@@ -237,9 +238,11 @@ export function FunctionGrapherPlugin({
     );
   }, [detectedParamNames, state.parameters]);
 
+  const reducedMotion = usePrefersReducedMotion();
+
   // 参数动画循环
   useEffect(() => {
-    if (!animatingParam || isReadonly) return;
+    if (!animatingParam || isReadonly || reducedMotion || prefersReducedMotion()) return;
     const target = activeParameters.find((p) => p.name === animatingParam);
     if (!target) {
       setAnimatingParam(null);
@@ -276,7 +279,7 @@ export function FunctionGrapherPlugin({
     };
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [activeParameters, animatingParam, isReadonly, updateState]);
+  }, [activeParameters, animatingParam, isReadonly, reducedMotion, updateState]);
 
   const paramVars = useMemo(() => {
     const vars: Record<string, number> = {};

@@ -29,6 +29,7 @@ import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
 import { Reveal } from "@/components/ui/reveal";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useLazyOverlayMount } from "@/hooks/use-lazy-overlay-mount";
 import {
   openGlobalAssistant,
   useRegisterAssistantContext,
@@ -572,6 +573,8 @@ export function StudentWorkbench({
         : activeTab;
   const activeTabLabel = TAB_LABELS[normalizedTab] ?? "学习书桌";
   const examLocked = hasActiveTimedQuiz || (normalizedTab === "assignments" && viewExamLocked);
+  const subjectToolModalOpen = Boolean(activeSubjectToolId && !examLocked && !focusMode);
+  const subjectToolModalMounted = useLazyOverlayMount(subjectToolModalOpen);
 
   // 入班深链自动弹窗：检测到地址栏或 sessionStorage 暂存的 joinCode 时，在非限时测验锁定态自动拉起居中入班弹窗
   useEffect(() => {
@@ -1191,10 +1194,10 @@ export function StudentWorkbench({
       />
 
       {/* 全学科互动教具全宽居中工作区（限时测验锁定或专注模式时禁止挂载） */}
-      {activeSubjectToolId && !examLocked && !focusMode ? (
+      {subjectToolModalMounted ? (
         <Suspense fallback={null}>
           <LazySubjectToolWorkspaceModal
-            activeToolId={activeSubjectToolId}
+            activeToolId={subjectToolModalOpen ? activeSubjectToolId : null}
             onSelectToolId={(nextToolId) => {
               setActiveSubjectToolId(nextToolId);
               if (nextToolId === null) {
