@@ -62,6 +62,67 @@ func cloneStructuredValue[T any](v T) T {
 	return cloned
 }
 
+func newStructuredJSONRequest(params structuredChatParams) ChatRequest {
+	req := buildStructuredChatRequest(params.Config, params.Role, params.Locale, params.AllowFallback, []Message{
+		{Role: "system", Content: params.SystemPrompt},
+		{Role: "user", Content: params.UserPrompt},
+	})
+	if params.Temperature != nil {
+		req.Temperature = params.Temperature
+	}
+	if strings.TrimSpace(params.ResponseFormat) != "" {
+		req.ResponseFormat = params.ResponseFormat
+	} else {
+		req.ResponseFormat = "json_object"
+	}
+	return req
+}
+
+func parseAndRetryStructuredJSON(
+	ctx context.Context,
+	registry *Registry,
+	req ChatRequest,
+	initialResp ChatResponse,
+	validate func(parsed map[string]any) (bool, string),
+) (map[string]any, bool, ChatResponse) {
+	parsed := ExtractJSONObject(initialResp.Reply)
+	valid := parsed != nil
+	reason := "response was not a valid JSON object"
+	if valid && validate != nil {
+		valid, reason = validate(parsed)
+	}
+
+	effectiveResp := initialResp
+	// Perform at most one deterministic corrective retry when the first non-mock output fails parsing or validation.
+	if !valid && ctx.Err() == nil {
+		retryReq := req
+		retryReq.Temperature = new(0.0)
+		retryReq.ResponseFormat = "json_object"
+		retryReq.AllowFallback = new(false)
+		retryReq.Messages = append(append([]Message{}, req.Messages...),
+			Message{Role: "assistant", Content: initialResp.Reply},
+			Message{
+				Role:    "user",
+				Content: fmt.Sprintf("Your previous output failed JSON validation (%s). Return ONLY one strictly valid JSON object matching the exact schema with all required fields.", reason),
+			},
+		)
+		if retryResp, retryErr := registry.Chat(ctx, retryReq); retryErr == nil && retryResp.Provider != ProviderMock {
+			retryParsed := ExtractJSONObject(retryResp.Reply)
+			retryValid := retryParsed != nil
+			if retryValid && validate != nil {
+				retryValid, _ = validate(retryParsed)
+			}
+			if retryValid {
+				parsed = retryParsed
+				valid = true
+				effectiveResp = retryResp
+			}
+		}
+	}
+
+	return parsed, valid, effectiveResp
+}
+
 // runStructuredJSON executes a structured JSON generation turn against registry, deep-copies the
 // fallback value to prevent shared-slice/pointer aliasing, applies response metadata, validates
 // the returned JSON (performing at most one corrective retry when a non-mock provider returns
@@ -76,18 +137,7 @@ func runStructuredJSON[T any](
 	merge func(target *T, parsed map[string]any),
 ) (T, error) {
 	var zero T
-	req := buildStructuredChatRequest(params.Config, params.Role, params.Locale, params.AllowFallback, []Message{
-		{Role: "system", Content: params.SystemPrompt},
-		{Role: "user", Content: params.UserPrompt},
-	})
-	if params.Temperature != nil {
-		req.Temperature = params.Temperature
-	}
-	if strings.TrimSpace(params.ResponseFormat) != "" {
-		req.ResponseFormat = params.ResponseFormat
-	} else {
-		req.ResponseFormat = "json_object"
-	}
+	req := newStructuredJSONRequest(params)
 
 	aiResp, err := registry.Chat(ctx, req)
 	if err != nil {
@@ -104,45 +154,13 @@ func runStructuredJSON[T any](
 	}
 
 	if aiResp.Provider != ProviderMock && merge != nil {
-		parsed := ExtractJSONObject(aiResp.Reply)
-		valid := parsed != nil
-		reason := "response was not a valid JSON object"
-		if valid && params.Validate != nil {
-			valid, reason = params.Validate(parsed)
-		}
-
-		// Perform a single deterministic corrective retry when the first non-mock output fails validation.
-		if !valid && ctx.Err() == nil {
-			retryReq := req
-			retryReq.Temperature = new(0.0)
-			retryReq.ResponseFormat = "json_object"
-			retryReq.AllowFallback = new(false)
-			retryReq.Messages = append(append([]Message{}, req.Messages...),
-				Message{Role: "assistant", Content: aiResp.Reply},
-				Message{
-					Role:    "user",
-					Content: fmt.Sprintf("Your previous output failed JSON validation (%s). Return ONLY one strictly valid JSON object matching the exact schema with all required fields.", reason),
-				},
-			)
-			if retryResp, retryErr := registry.Chat(ctx, retryReq); retryErr == nil && retryResp.Provider != ProviderMock {
-				retryParsed := ExtractJSONObject(retryResp.Reply)
-				retryValid := retryParsed != nil
-				if retryValid && params.Validate != nil {
-					retryValid, _ = params.Validate(retryParsed)
-				}
-				if retryValid {
-					parsed = retryParsed
-					valid = true
-					meta.Provider = retryResp.Provider
-					meta.Model = retryResp.Model
-					meta.UsedFallback = retryResp.UsedFallback
-					meta.FallbackReason = retryResp.FallbackReason
-					meta.RawReply = retryResp.Reply
-				}
-			}
-		}
-
+		parsed, valid, effectiveResp := parseAndRetryStructuredJSON(ctx, registry, req, aiResp, params.Validate)
 		if valid && parsed != nil {
+			meta.Provider = effectiveResp.Provider
+			meta.Model = effectiveResp.Model
+			meta.UsedFallback = effectiveResp.UsedFallback
+			meta.FallbackReason = effectiveResp.FallbackReason
+			meta.RawReply = effectiveResp.Reply
 			merge(&out, parsed)
 		} else {
 			// Transparently signal that template fallback was retained because model output was invalid.
@@ -173,55 +191,12 @@ func runOptionalStructuredJSON[T any](
 	if registry == nil || parse == nil {
 		return nil, nil
 	}
-	req := buildStructuredChatRequest(params.Config, params.Role, params.Locale, params.AllowFallback, []Message{
-		{Role: "system", Content: params.SystemPrompt},
-		{Role: "user", Content: params.UserPrompt},
-	})
-	if params.Temperature != nil {
-		req.Temperature = params.Temperature
-	}
-	if strings.TrimSpace(params.ResponseFormat) != "" {
-		req.ResponseFormat = params.ResponseFormat
-	} else {
-		req.ResponseFormat = "json_object"
-	}
+	req := newStructuredJSONRequest(params)
 	aiResp, err := registry.Chat(ctx, req)
 	if err != nil || aiResp.Provider == ProviderMock {
 		return nil, nil
 	}
-	parsed := ExtractJSONObject(aiResp.Reply)
-	valid := parsed != nil
-	reason := "response was not a valid JSON object"
-	if valid && params.Validate != nil {
-		valid, reason = params.Validate(parsed)
-	}
-
-	// Perform at most one deterministic corrective retry when the first non-mock output fails parsing or validation.
-	if !valid && ctx.Err() == nil {
-		retryReq := req
-		retryReq.Temperature = new(0.0)
-		retryReq.ResponseFormat = "json_object"
-		retryReq.AllowFallback = new(false)
-		retryReq.Messages = append(append([]Message{}, req.Messages...),
-			Message{Role: "assistant", Content: aiResp.Reply},
-			Message{
-				Role:    "user",
-				Content: fmt.Sprintf("Your previous output failed JSON validation (%s). Return ONLY one strictly valid JSON object matching the exact schema with all required fields.", reason),
-			},
-		)
-		if retryResp, retryErr := registry.Chat(ctx, retryReq); retryErr == nil && retryResp.Provider != ProviderMock {
-			retryParsed := ExtractJSONObject(retryResp.Reply)
-			retryValid := retryParsed != nil
-			if retryValid && params.Validate != nil {
-				retryValid, _ = params.Validate(retryParsed)
-			}
-			if retryValid {
-				parsed = retryParsed
-				valid = true
-			}
-		}
-	}
-
+	parsed, valid, _ := parseAndRetryStructuredJSON(ctx, registry, req, aiResp, params.Validate)
 	if !valid || parsed == nil {
 		return nil, nil
 	}
