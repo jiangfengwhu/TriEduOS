@@ -17,6 +17,10 @@ func TestNewDefaultToolRegistry_HasAll43Tools(t *testing.T) {
 		"get_timetable",
 		"list_timetable_overrides",
 		"create_timetable_date_override",
+		"swap_timetable_date_overrides",
+		"get_timetable_override_handover_pack",
+		"respond_timetable_override_handover",
+		"submit_timetable_override_feedback",
 		"get_child_timetable_overrides",
 		"acknowledge_parent_announcement",
 		"list_pending_leaves_and_announcements",
@@ -28,6 +32,9 @@ func TestNewDefaultToolRegistry_HasAll43Tools(t *testing.T) {
 		"create_class_assignment",
 		"grade_assignment_submission",
 		"remind_missing_submissions",
+		"list_assignment_extensions",
+		"grant_assignment_extensions",
+		"revoke_assignment_extensions",
 		"record_class_attendance",
 		"review_leave_request",
 		"create_parent_leave_request",
@@ -70,8 +77,8 @@ func TestNewDefaultToolRegistry_HasAll43Tools(t *testing.T) {
 		"get_class_qa_detail",
 	}
 
-	if len(all) != 54 {
-		t.Fatalf("expected 54 registered tools, got %d", len(all))
+	if len(all) != 61 {
+		t.Fatalf("expected 61 registered tools, got %d", len(all))
 	}
 	for _, name := range expected {
 		if reg.Get(name) == nil {

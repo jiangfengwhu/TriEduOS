@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
@@ -20,7 +21,32 @@ func AssignmentGradingTools() []*ToolDefinition {
 		createClassAssignmentTool(),
 		gradeAssignmentSubmissionTool(),
 		remindMissingSubmissionsTool(),
+		listAssignmentExtensionsTool(),
+		grantAssignmentExtensionsTool(),
+		revokeAssignmentExtensionsTool(),
 	}
+}
+
+func assertTeacherOwnsAssignment(ctx context.Context, execCtx *ToolExecutionContext, asgID string) error {
+	if execCtx == nil || execCtx.Services == nil || execCtx.Services.Pool == nil {
+		return nil
+	}
+	var classID, schoolID string
+	err := execCtx.Services.Pool.QueryRow(ctx, `
+		SELECT a.class_id, gc.school_id
+		FROM assignments a
+		JOIN grades_classes gc ON gc.id = a.class_id
+		WHERE a.id = $1 AND a.deleted_at IS NULL LIMIT 1`, asgID).Scan(&classID, &schoolID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return NewGuardError(http.StatusNotFound, "NOT_FOUND", fmt.Sprintf(`Assignment %q was not found`, asgID))
+		}
+		return err
+	}
+	if err := AssertSameSchool(execCtx.User, schoolID, fmt.Sprintf(`assignment %q`, asgID)); err != nil {
+		return err
+	}
+	return AssertTeacherOwnsClass(ctx, execCtx, classID)
 }
 
 func listClassAssignmentsTool() *ToolDefinition {
@@ -78,20 +104,46 @@ func listClassAssignmentsTool() *ToolDefinition {
 					asgID := mapStr(a, "id")
 					title := mapStr(a, "titleZh")
 					dueAt := mapStr(a, "dueAt")
+					effectiveDueAt := fallbackText(mapStr(a, "effectiveDueAt"), dueAt)
+					isExtended, _ := a["isExtended"].(bool)
 					subStatus := mapStr(a, "submissionStatus")
+					dueSubtitle := fmt.Sprintf("截止 %s · 状态 %s", effectiveDueAt, subStatus)
+					if isExtended {
+						dueSubtitle = fmt.Sprintf("已延期至 %s · 状态 %s", effectiveDueAt, subStatus)
+					}
+					meta := map[string]any{
+						"classId":        a["classId"],
+						"maxScore":       a["maxScore"],
+						"score":          a["score"],
+						"effectiveDueAt": effectiveDueAt,
+						"isExtended":     isExtended,
+					}
+					if origDue := mapStr(a, "originalDueAt"); origDue != "" {
+						meta["originalDueAt"] = origDue
+					}
+					if waive, ok := a["waiveLatePenalty"].(bool); ok && isExtended {
+						meta["waiveLatePenalty"] = waive
+					}
+					if reason := mapStr(a, "extensionReason"); reason != "" {
+						meta["extensionReason"] = reason
+					}
 					mapped = append(mapped, ResultCardItem{
 						ID:       asgID,
 						Title:    title,
-						Subtitle: fmt.Sprintf("截止 %s · 状态 %s", dueAt, subStatus),
+						Subtitle: dueSubtitle,
 						Badge:    mapStr(a, "assignmentType"),
-						Meta:     map[string]any{"classId": a["classId"], "maxScore": a["maxScore"], "score": a["score"]},
+						Meta:     meta,
 					})
 					if len(citations) < 6 && asgID != "" {
+						sublabel := fmt.Sprintf("截止 %s", effectiveDueAt)
+						if isExtended {
+							sublabel = fmt.Sprintf("已延期至 %s", effectiveDueAt)
+						}
 						citations = append(citations, CitationItem{
 							EntityType:   "assignment",
 							EntityID:     asgID,
 							Label:        fallbackText(title, asgID),
-							Sublabel:     fmt.Sprintf("截止 %s", dueAt),
+							Sublabel:     sublabel,
 							Snippet:      fmt.Sprintf("提交状态：%s", subStatus),
 							TargetTab:    resolveCitationTargetTab(execCtx.User.Role, "assignment"),
 							ClassID:      mapStr(a, "classId"),
@@ -572,14 +624,28 @@ func remindMissingSubmissionsTool() *ToolDefinition {
 			reminded := mapInt(res, "remindedStudents")
 			parents := mapInt(res, "notifiedParents")
 			skipped := mapInt(res, "alreadyRemindedCount")
+			skippedExtended := mapInt(res, "skippedExtendedCount")
+			skippedWithoutParent := mapInt(res, "skippedWithoutParent")
+			summaryParts := []string{
+				fmt.Sprintf("已催交 %d 名未交学生，通知 %d 位家长", reminded, parents),
+				fmt.Sprintf("已提醒跳过 %d 人", skipped),
+			}
+			if skippedExtended > 0 {
+				summaryParts = append(summaryParts, fmt.Sprintf("个人延期跳过 %d 人", skippedExtended))
+			}
+			if skippedWithoutParent > 0 {
+				summaryParts = append(summaryParts, fmt.Sprintf("无家长绑定跳过 %d 人", skippedWithoutParent))
+			}
 			return ToolHandlerResult{
 				CardType: "assignment",
 				Title:    "未交作业催交完成",
-				Summary:  fmt.Sprintf("已催交 %d 名未交学生，通知 %d 位家长，跳过已提醒 %d 人。", reminded, parents, skipped),
+				Summary:  strings.Join(summaryParts, "，") + "。",
 				Metrics: []ResultCardMetric{
 					{Label: "催交学生数", Value: reminded, Tone: "success"},
 					{Label: "通知家长数", Value: parents},
 					{Label: "已提醒跳过", Value: skipped},
+					{Label: "延期跳过", Value: skippedExtended},
+					{Label: "无家长绑定跳过", Value: skippedWithoutParent},
 				},
 				Data: res,
 			}, nil
@@ -637,10 +703,42 @@ func listAssignmentSubmissionsTool() *ToolDefinition {
 			}
 			asgMeta, _ := res["assignment"].(map[string]any)
 			asgTitleZh := mapStr(asgMeta, "titleZh")
+			globalDueAt := mapStr(asgMeta, "dueAt")
 			maxScore, _ := toFloat64(asgMeta["maxScore"])
 			if maxScore <= 0 {
 				maxScore = 100
 			}
+
+			// Best-effort load per-student due extensions so submission rows carry effectiveDueAt & extension flags.
+			extByStudent := make(map[string]service.AssignmentExtensionItem)
+			if extRes, extErr := execCtx.Services.AssignmentSvc.ListAssignmentExtensions(ctx, execCtx.User, asgID); extErr == nil && extRes != nil {
+				switch rawExts := extRes["extensions"].(type) {
+				case []service.AssignmentExtensionItem:
+					for _, ext := range rawExts {
+						if ext.StudentID != "" {
+							extByStudent[ext.StudentID] = ext
+						}
+					}
+				default:
+					if slice, ok := toAnySlice(rawExts); ok {
+						for _, raw := range slice {
+							if em, ok := raw.(map[string]any); ok {
+								sid := mapStr(em, "studentId")
+								if sid != "" {
+									waive, _ := em["waiveLatePenalty"].(bool)
+									extByStudent[sid] = service.AssignmentExtensionItem{
+										StudentID:        sid,
+										ExtendedDueAt:    mapStr(em, "extendedDueAt"),
+										WaiveLatePenalty: waive,
+										Reason:           mapStr(em, "reason"),
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+
 			rawSubs, _ := toAnySlice(res["submissions"])
 			pendingCount, submittedCount, gradedCount, returnedCount := 0, 0, 0, 0
 			filtered := make([]map[string]any, 0, len(rawSubs))
@@ -685,7 +783,20 @@ func listAssignmentSubmissionsTool() *ToolDefinition {
 				if sc, ok := toFloat64(m["score"]); ok {
 					scoreText = fmt.Sprintf("%.1f 分", sc)
 				}
-				filtered = append(filtered, map[string]any{
+				effectiveDueAt := fallbackText(mapStr(m, "effectiveDueAt"), globalDueAt)
+				isExtended, _ := m["isExtended"].(bool)
+				waiveLatePenalty, hasWaive := m["waiveLatePenalty"].(bool)
+				extensionReason := mapStr(m, "extensionReason")
+				if ext, ok := extByStudent[stuID]; ok && ext.ExtendedDueAt != "" {
+					effectiveDueAt = ext.ExtendedDueAt
+					isExtended = true
+					waiveLatePenalty = ext.WaiveLatePenalty
+					hasWaive = true
+					if ext.Reason != "" {
+						extensionReason = ext.Reason
+					}
+				}
+				subEntry := map[string]any{
 					"submissionId":     subID,
 					"studentId":        stuID,
 					"studentName":      stuName,
@@ -696,13 +807,35 @@ func listAssignmentSubmissionsTool() *ToolDefinition {
 					"returnReason":     m["returnReason"],
 					"revisionCount":    m["revisionCount"],
 					"submittedAt":      m["submittedAt"],
-				})
+					"effectiveDueAt":   effectiveDueAt,
+					"isExtended":       isExtended,
+				}
+				if globalDueAt != "" {
+					subEntry["originalDueAt"] = globalDueAt
+				}
+				if isExtended || hasWaive {
+					subEntry["waiveLatePenalty"] = waiveLatePenalty
+				}
+				if extensionReason != "" {
+					subEntry["extensionReason"] = extensionReason
+				}
+				filtered = append(filtered, subEntry)
+				subSubtitle := fmt.Sprintf("状态 %s · %s · submissionId=%s", st, scoreText, subID)
+				if isExtended && effectiveDueAt != "" {
+					subSubtitle = fmt.Sprintf("状态 %s · %s · 已延期至 %s", st, scoreText, effectiveDueAt)
+				}
 				mapped = append(mapped, ResultCardItem{
 					ID:       subID,
 					Title:    stuName,
-					Subtitle: fmt.Sprintf("状态 %s · %s · submissionId=%s", st, scoreText, subID),
+					Subtitle: subSubtitle,
 					Badge:    st,
-					Meta:     map[string]any{"submissionId": subID, "studentId": stuID, "score": m["score"]},
+					Meta: map[string]any{
+						"submissionId":   subID,
+						"studentId":      stuID,
+						"score":          m["score"],
+						"effectiveDueAt": effectiveDueAt,
+						"isExtended":     isExtended,
+					},
 				})
 			}
 
@@ -1011,6 +1144,305 @@ func getClassGradebookAnalyticsTool() *ToolDefinition {
 					ClassNames:   nonEmptyStrings(rawClassName),
 				},
 				Citations: citations,
+			}, nil
+		},
+	}
+}
+
+func listAssignmentExtensionsTool() *ToolDefinition {
+	return &ToolDefinition{
+		Name:         "list_assignment_extensions",
+		Description:  "查询指定作业的全局截止时间、逾期策略及所有已设置的学生个性化延期名单。",
+		Category:     CategoryAssignmentGrading,
+		AllowedRoles: []string{"teacher", "admin"},
+		RiskLevel:    RiskRead,
+		InputSchema: JSONSchema{
+			Type:                 "object",
+			AdditionalProperties: new(false),
+			Required:             []string{"assignmentId"},
+			Properties: map[string]*JSONSchema{
+				"assignmentId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "作业 ID"},
+			},
+		},
+		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
+			return assertTeacherOwnsAssignment(ctx, execCtx, strArg(args, "assignmentId"))
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			if execCtx.Services == nil || execCtx.Services.AssignmentSvc == nil {
+				return ToolHandlerResult{}, NewGuardError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "作业延期查询服务暂不可用")
+			}
+			asgID := strArg(args, "assignmentId")
+			res, err := execCtx.Services.AssignmentSvc.ListAssignmentExtensions(ctx, execCtx.User, asgID)
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+
+			titleZh := fallbackText(mapStr(res, "titleZh"), asgID)
+			dueAt := mapStr(res, "dueAt")
+			latePolicy := fallbackText(mapStr(res, "latePolicy"), "allow")
+
+			mapped := make([]ResultCardItem, 0)
+			piiStudentNames := make([]string, 0)
+			appendExtItem := func(stuID, displayName, displayNameEn, extDueAt, reason, subStatus string, waive bool) {
+				if displayName != "" {
+					piiStudentNames = append(piiStudentNames, displayName)
+				}
+				if displayNameEn != "" {
+					piiStudentNames = append(piiStudentNames, displayNameEn)
+				}
+				name := fallbackText(displayName, stuID)
+				waiveLabel := "免逾期扣分"
+				if !waive {
+					waiveLabel = "保留逾期扣分"
+				}
+				subParts := []string{
+					fmt.Sprintf("延期至 %s", extDueAt),
+					waiveLabel,
+					fmt.Sprintf("状态 %s", fallbackText(subStatus, "pending")),
+				}
+				if strings.TrimSpace(reason) != "" {
+					subParts = append(subParts, "原因："+strings.TrimSpace(reason))
+				}
+				mapped = append(mapped, ResultCardItem{
+					ID:       stuID,
+					Title:    name,
+					Subtitle: strings.Join(subParts, " · "),
+					Badge:    "已延期",
+					Meta: map[string]any{
+						"studentId":        stuID,
+						"effectiveDueAt":   extDueAt,
+						"isExtended":       true,
+						"waiveLatePenalty": waive,
+						"extensionReason":  reason,
+						"submissionStatus": subStatus,
+					},
+				})
+			}
+
+			switch exts := res["extensions"].(type) {
+			case []service.AssignmentExtensionItem:
+				for _, ext := range exts {
+					appendExtItem(ext.StudentID, ext.DisplayName, ext.DisplayNameEn, ext.ExtendedDueAt, ext.Reason, ext.SubmissionStatus, ext.WaiveLatePenalty)
+				}
+			default:
+				if slice, ok := toAnySlice(exts); ok {
+					for _, raw := range slice {
+						if em, ok := raw.(map[string]any); ok {
+							waive, _ := em["waiveLatePenalty"].(bool)
+							appendExtItem(
+								mapStr(em, "studentId"),
+								mapStr(em, "displayName"),
+								mapStr(em, "displayNameEn"),
+								mapStr(em, "extendedDueAt"),
+								mapStr(em, "reason"),
+								mapStr(em, "submissionStatus"),
+								waive,
+							)
+						}
+					}
+				}
+			}
+
+			items, total, truncated := TruncateItems(mapped, execCtx.MaxListItems)
+			tCopy := total
+			summary := fmt.Sprintf("作业《%s》全局截止时间 %s（逾期策略：%s），当前共有 %d 名学生设置了个人延期。", titleZh, dueAt, latePolicy, total)
+			if total == 0 {
+				summary = fmt.Sprintf("作业《%s》全局截止时间 %s（逾期策略：%s），当前暂无学生个人延期记录。", titleZh, dueAt, latePolicy)
+			}
+
+			return ToolHandlerResult{
+				CardType: "assignment",
+				Title:    fmt.Sprintf("作业延期名单：%s", titleZh),
+				Summary:  summary,
+				Metrics: []ResultCardMetric{
+					{Label: "全局截止", Value: fallbackText(dueAt, "—")},
+					{Label: "已延期人数", Value: total, Unit: "人"},
+					{Label: "逾期策略", Value: latePolicy},
+				},
+				Items:      items,
+				TotalCount: &tCopy,
+				Truncated:  truncated,
+				Data:       res,
+				PIIEntities: &ToolPIIEntities{
+					StudentNames: piiStudentNames,
+				},
+			}, nil
+		},
+	}
+}
+
+func grantAssignmentExtensionsTool() *ToolDefinition {
+	return &ToolDefinition{
+		Name:         "grant_assignment_extensions",
+		Description:  "为指定作业的一名或多名学生授予或更新个性化截止时间延期，支持免除逾期扣分与重算已交逾期记录。需人工二次确认。",
+		Category:     CategoryAssignmentGrading,
+		AllowedRoles: []string{"teacher", "admin"},
+		RiskLevel:    RiskWrite,
+		InputSchema: JSONSchema{
+			Type:                 "object",
+			AdditionalProperties: new(false),
+			Required:             []string{"assignmentId", "studentIds", "extendedDueAt"},
+			Properties: map[string]*JSONSchema{
+				"assignmentId":         {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "作业 ID"},
+				"studentIds":           {Type: "array", MinItems: new(1), MaxItems: new(200), Items: &JSONSchema{Type: "string", MinLength: new(1), MaxLength: new(64)}, Description: "需要延期的学生 ID 列表"},
+				"extendedDueAt":        {Type: "string", MinLength: new(8), MaxLength: new(40), Description: "延期后的个人截止时间（ISO 8601 字符串）"},
+				"waiveLatePenalty":     {Type: "boolean", Description: "是否免除延期窗口内的逾期扣分，默认 true"},
+				"reason":               {Type: "string", MaxLength: new(300), Description: "可选，延期原因说明（如病假、竞赛外出）"},
+				"recalculateSubmitted": {Type: "boolean", Description: "是否对已提交的逾期作业重算状态并恢复已扣逾期分，默认 false"},
+			},
+		},
+		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
+			if len(strSliceArg(args, "studentIds")) == 0 {
+				return NewGuardError(http.StatusBadRequest, "VALIDATION_ERROR", "studentIds must contain at least one student")
+			}
+			if strArg(args, "extendedDueAt") == "" {
+				return NewGuardError(http.StatusBadRequest, "VALIDATION_ERROR", "extendedDueAt is required")
+			}
+			return assertTeacherOwnsAssignment(ctx, execCtx, strArg(args, "assignmentId"))
+		},
+		BuildConfirmationPreview: func(_ context.Context, args map[string]any, _ *ToolExecutionContext) (ConfirmationPreview, error) {
+			asgID := fallbackText(strArg(args, "assignmentId"), "指定作业")
+			sids := strSliceArg(args, "studentIds")
+			extDue := fallbackText(strArg(args, "extendedDueAt"), "待确认时间")
+			waive := boolArg(args, "waiveLatePenalty", true)
+			recalc := boolArg(args, "recalculateSubmitted", false)
+			reason := strArg(args, "reason")
+
+			waiveText := "免除逾期扣分"
+			if !waive {
+				waiveText = "保留逾期扣分规则"
+			}
+			recalcText := "不重算已提交记录"
+			if recalc {
+				recalcText = "重算已交逾期记录并恢复扣分"
+			}
+			items := []ResultCardItem{
+				{
+					ID:       asgID,
+					Title:    fmt.Sprintf("为 %d 名学生设置个人延期", len(sids)),
+					Subtitle: fmt.Sprintf("新截止时间：%s · %s · %s", extDue, waiveText, recalcText),
+					Badge:    "pending_confirmation",
+				},
+			}
+			if reason != "" {
+				items = append(items, ResultCardItem{
+					ID:       "extension_reason",
+					Title:    "延期原因",
+					Subtitle: reason,
+					Badge:    "说明",
+				})
+			}
+			return ConfirmationPreview{
+				Title:   fmt.Sprintf("确认授予作业延期（%d 名学生）", len(sids)),
+				Summary: fmt.Sprintf("将为作业 %s 下的 %d 名学生延长截止时间至 %s（%s，%s），并向学生及家长发送温和通知，确认前不会落库。", asgID, len(sids), extDue, waiveText, recalcText),
+				Metrics: []ResultCardMetric{
+					{Label: "受影响学生", Value: len(sids), Unit: "人"},
+					{Label: "新截止时间", Value: extDue},
+					{Label: "逾期扣分", Value: waiveText},
+				},
+				Items: items,
+			}, nil
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			if execCtx.Services == nil || execCtx.Services.AssignmentSvc == nil {
+				return ToolHandlerResult{}, NewGuardError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "作业延期服务暂不可用")
+			}
+			asgID := strArg(args, "assignmentId")
+			waive := boolArg(args, "waiveLatePenalty", true)
+			recalc := boolArg(args, "recalculateSubmitted", false)
+			res, err := execCtx.Services.AssignmentSvc.UpsertAssignmentExtensions(ctx, execCtx.User, asgID, service.UpsertAssignmentExtensionsInput{
+				StudentIDs:           strSliceArg(args, "studentIds"),
+				ExtendedDueAt:        strArg(args, "extendedDueAt"),
+				WaiveLatePenalty:     &waive,
+				Reason:               strArg(args, "reason"),
+				RecalculateSubmitted: recalc,
+			})
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+			updatedCount := mapInt(res, "updatedCount")
+			recalcCount := mapInt(res, "recalculatedCount")
+			restoredTotal, _ := toFloat64(res["restoredPenaltyTotal"])
+			titleZh := fallbackText(mapStr(res, "titleZh"), asgID)
+			extDue := strArg(args, "extendedDueAt")
+			return ToolHandlerResult{
+				CardType: "assignment",
+				Title:    fmt.Sprintf("作业延期已生效：%s", titleZh),
+				Summary:  fmt.Sprintf("已为 %d 名学生延长作业《%s》截止时间至 %s，重算已交逾期记录 %d 份。", updatedCount, titleZh, extDue, recalcCount),
+				Metrics: []ResultCardMetric{
+					{Label: "已延期人数", Value: updatedCount, Unit: "人", Tone: "success"},
+					{Label: "重算已交记录", Value: recalcCount, Unit: "份"},
+					{Label: "恢复逾期扣分", Value: restoredTotal, Unit: "分"},
+				},
+				Data: res,
+			}, nil
+		},
+	}
+}
+
+func revokeAssignmentExtensionsTool() *ToolDefinition {
+	return &ToolDefinition{
+		Name:         "revoke_assignment_extensions",
+		Description:  "撤销指定作业下部分学生的个人截止时间延期，恢复为作业全局截止时间；绝不会静默改写已评分成绩。需人工二次确认。",
+		Category:     CategoryAssignmentGrading,
+		AllowedRoles: []string{"teacher", "admin"},
+		RiskLevel:    RiskWrite,
+		InputSchema: JSONSchema{
+			Type:                 "object",
+			AdditionalProperties: new(false),
+			Required:             []string{"assignmentId", "studentIds"},
+			Properties: map[string]*JSONSchema{
+				"assignmentId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "作业 ID"},
+				"studentIds":   {Type: "array", MinItems: new(1), MaxItems: new(200), Items: &JSONSchema{Type: "string", MinLength: new(1), MaxLength: new(64)}, Description: "需要撤销延期的学生 ID 列表"},
+			},
+		},
+		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
+			if len(strSliceArg(args, "studentIds")) == 0 {
+				return NewGuardError(http.StatusBadRequest, "VALIDATION_ERROR", "studentIds must contain at least one student")
+			}
+			return assertTeacherOwnsAssignment(ctx, execCtx, strArg(args, "assignmentId"))
+		},
+		BuildConfirmationPreview: func(_ context.Context, args map[string]any, _ *ToolExecutionContext) (ConfirmationPreview, error) {
+			asgID := fallbackText(strArg(args, "assignmentId"), "指定作业")
+			sids := strSliceArg(args, "studentIds")
+			return ConfirmationPreview{
+				Title:   fmt.Sprintf("确认撤销 %d 名学生的作业延期", len(sids)),
+				Summary: fmt.Sprintf("将撤销作业 %s 下 %d 名学生的个人延期设置并恢复全局截止时间。注意：此操作不会静默改写已评分成绩，确认前不会落库。", asgID, len(sids)),
+				Metrics: []ResultCardMetric{
+					{Label: "撤销人数", Value: len(sids), Unit: "人"},
+					{Label: "已评分成绩保护", Value: "原样保留", Tone: "success"},
+				},
+				Items: []ResultCardItem{
+					{
+						ID:       asgID,
+						Title:    fmt.Sprintf("撤销 %d 名学生的个人延期", len(sids)),
+						Subtitle: "恢复作业全局截止时间；已批改提交的分数将原样保留，不会被静默扣分或改写。",
+						Badge:    "pending_confirmation",
+					},
+				},
+			}, nil
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			if execCtx.Services == nil || execCtx.Services.AssignmentSvc == nil {
+				return ToolHandlerResult{}, NewGuardError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "作业延期服务暂不可用")
+			}
+			asgID := strArg(args, "assignmentId")
+			res, err := execCtx.Services.AssignmentSvc.RevokeAssignmentExtensions(ctx, execCtx.User, asgID, strSliceArg(args, "studentIds"))
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+			revokedCount := mapInt(res, "revokedCount")
+			preservedGraded := mapInt(res, "preservedGradedCount")
+			titleZh := fallbackText(mapStr(res, "titleZh"), asgID)
+			return ToolHandlerResult{
+				CardType: "assignment",
+				Title:    fmt.Sprintf("作业延期已撤销：%s", titleZh),
+				Summary:  fmt.Sprintf("已撤销 %d 名学生的个人延期，保留已评分成绩 %d 份（未改写分数）。", revokedCount, preservedGraded),
+				Metrics: []ResultCardMetric{
+					{Label: "已撤销人数", Value: revokedCount, Unit: "人", Tone: "success"},
+					{Label: "保留已评成绩", Value: preservedGraded, Unit: "份", Tone: "success"},
+				},
+				Data: res,
 			}, nil
 		},
 	}

@@ -313,12 +313,40 @@ export function ApprovalAndReminderListCard(props: AgentCardRendererProps) {
 
 // 12. timetable_overrides
 export function TimetableOverridesCard(props: AgentCardRendererProps) {
-  const { card, cardId, title, summary, sources, actions, followUps, invokingActionId, onCardAction, onFollowUp } =
-    props;
+  const {
+    card,
+    cardId,
+    title,
+    summary,
+    sources,
+    actions,
+    followUps,
+    invokingActionId,
+    cardActionStates,
+    onCardAction,
+    onFollowUp,
+  } = props;
   const payload = asRecord(card.uiPayload);
   const overrides = asArray(payload.overrides);
   const fromDate = strVal(payload, "fromDate");
   const toDate = strVal(payload, "toDate");
+
+  const handoverStatusBadge = (
+    status: string,
+  ): { label: string; variant: "default" | "secondary" | "destructive" | "outline" } | null => {
+    switch (status.trim().toLowerCase()) {
+      case "accepted":
+        return { label: "已接单", variant: "default" };
+      case "declined":
+        return { label: "已拒单", variant: "destructive" };
+      case "pending":
+        return { label: "待接单", variant: "outline" };
+      default:
+        return null;
+    }
+  };
+
+  const hasRowActions = overrides.some((ov) => parseEmbeddedActions(ov.actions).length > 0);
 
   const computedMetrics: AgentResultCardMetric[] =
     props.metrics.length > 0
@@ -361,31 +389,64 @@ export function TimetableOverridesCard(props: AgentCardRendererProps) {
             <TableHeader>
               <TableRow>
                 <TableHead>日期</TableHead>
-                <TableHead>类型</TableHead>
+                <TableHead>类型 / 交接</TableHead>
                 <TableHead>课程 / 时段</TableHead>
-                <TableHead>说明</TableHead>
+                <TableHead>说明 / 交接备注</TableHead>
+                {hasRowActions ? <TableHead>操作</TableHead> : null}
               </TableRow>
             </TableHeader>
             <TableBody>
               {overrides.map((ov, idx) => {
                 const isCancel = strVal(ov, "overrideType").toLowerCase().includes("cancel");
+                const hsBadge = handoverStatusBadge(strVal(ov, "handoverStatus"));
+                const handoverNote = strVal(ov, "handoverNote");
+                const postClassProgress = strVal(ov, "postClassProgress");
+                const lessonPlanId = strVal(ov, "lessonPlanId");
+                const rowActions = parseEmbeddedActions(ov.actions);
+                const baseNote =
+                  strVal(ov, "reason") ||
+                  [strVal(ov, "teacherName"), strVal(ov, "room")].filter(Boolean).join(" / ");
                 return (
                   <TableRow key={strVal(ov, "id", `ov-${idx}`)}>
                     <TableCell className="font-medium">{strVal(ov, "overrideDate", "—")}</TableCell>
                     <TableCell>
-                      <Badge variant={isCancel ? "destructive" : "secondary"}>
-                        {strVal(ov, "typeLabel", strVal(ov, "overrideType", "调整"))}
-                      </Badge>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <Badge variant={isCancel ? "destructive" : "secondary"}>
+                          {strVal(ov, "typeLabel", strVal(ov, "overrideType", "调整"))}
+                        </Badge>
+                        {hsBadge ? <Badge variant={hsBadge.variant}>{hsBadge.label}</Badge> : null}
+                        {lessonPlanId ? <Badge variant="outline">已关联教案</Badge> : null}
+                      </div>
                     </TableCell>
                     <TableCell className="text-xs text-ink">
                       {strVal(ov, "subject", "课程")}
                       {strVal(ov, "startTime") ? ` (${strVal(ov, "startTime")}–${strVal(ov, "endTime")})` : ""}
                     </TableCell>
                     <TableCell className="text-xs text-ink-muted">
-                      {strVal(ov, "reason") ||
-                        [strVal(ov, "teacherName"), strVal(ov, "room")].filter(Boolean).join(" / ") ||
-                        "—"}
+                      <div className="space-y-0.5">
+                        <p>{baseNote || "—"}</p>
+                        {handoverNote ? <p className="text-ink-soft">交接备注：{handoverNote}</p> : null}
+                        {postClassProgress ? <p className="text-ink-soft">课后进度：{postClassProgress}</p> : null}
+                      </div>
                     </TableCell>
+                    {hasRowActions ? (
+                      <TableCell>
+                        <div className="flex flex-wrap gap-1.5">
+                          {rowActions.map((act) => (
+                            <CardActionButton
+                              key={act.id}
+                              card={card}
+                              cardId={cardId}
+                              action={act}
+                              invokingActionId={invokingActionId}
+                              cardActionStates={cardActionStates}
+                              onCardAction={onCardAction}
+                              compact
+                            />
+                          ))}
+                        </div>
+                      </TableCell>
+                    ) : null}
                   </TableRow>
                 );
               })}
@@ -402,6 +463,7 @@ export function TimetableOverridesCard(props: AgentCardRendererProps) {
         actions={actions}
         followUps={followUps}
         invokingActionId={invokingActionId}
+        cardActionStates={cardActionStates}
         onCardAction={onCardAction}
         onFollowUp={onFollowUp}
       />

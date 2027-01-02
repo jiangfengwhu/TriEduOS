@@ -66,12 +66,23 @@ func getStudentLearningHubTool() *ToolDefinition {
 				subStatus := mapStr(m, "submissionStatus")
 				if subStatus == "pending" || subStatus == "returned" {
 					pendingAsgs = append(pendingAsgs, m)
+					effDue := fallbackText(mapStr(m, "effectiveDueAt"), mapStr(m, "dueAt"))
+					isExt, _ := m["isExtended"].(bool)
+					subText := fmt.Sprintf("截止 %s · 状态 %s", effDue, subStatus)
+					if isExt {
+						subText = fmt.Sprintf("已延期至 %s · 状态 %s", effDue, subStatus)
+					}
 					mapped = append(mapped, ResultCardItem{
 						ID:       mapStr(m, "id"),
 						Title:    mapStr(m, "titleZh"),
-						Subtitle: fmt.Sprintf("截止 %s · 状态 %s", mapStr(m, "dueAt"), subStatus),
+						Subtitle: subText,
 						Badge:    mapStr(m, "assignmentType"),
-						Meta:     map[string]any{"classId": m["classId"], "maxScore": m["maxScore"]},
+						Meta: map[string]any{
+							"classId":        m["classId"],
+							"maxScore":       m["maxScore"],
+							"effectiveDueAt": effDue,
+							"isExtended":     isExt,
+						},
 					})
 				}
 			}
@@ -114,11 +125,16 @@ func getStudentLearningHubTool() *ToolDefinition {
 				if asgID == "" {
 					continue
 				}
+				effDue := fallbackText(mapStr(a, "effectiveDueAt"), mapStr(a, "dueAt"))
+				sublabel := fmt.Sprintf("截止 %s", effDue)
+				if isExt, _ := a["isExtended"].(bool); isExt {
+					sublabel = fmt.Sprintf("已延期至 %s", effDue)
+				}
 				citations = append(citations, CitationItem{
 					EntityType:   "assignment",
 					EntityID:     asgID,
 					Label:        fallbackText(mapStr(a, "titleZh"), asgID),
-					Sublabel:     fmt.Sprintf("截止 %s", mapStr(a, "dueAt")),
+					Sublabel:     sublabel,
 					Snippet:      fmt.Sprintf("状态：%s", mapStr(a, "submissionStatus")),
 					TargetTab:    resolveCitationTargetTab(execCtx.User.Role, "assignment"),
 					ClassID:      mapStr(a, "classId"),

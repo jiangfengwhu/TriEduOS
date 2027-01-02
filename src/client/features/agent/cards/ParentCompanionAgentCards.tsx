@@ -197,18 +197,38 @@ export function CompanionOverviewCard(props: AgentCardRendererProps) {
       {actionableAssignments.length > 0 ? (
         <div className="space-y-1.5">
           <p className="text-xs font-medium text-ink-muted">待完成作业提醒</p>
-          {actionableAssignments.slice(0, 4).map((asg, ai) => (
-            <div
-              key={strVal(asg, "id", `comp-asg-${ai}`)}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/30 px-3 py-1.5 text-sm"
-            >
-              <span className="flex items-center gap-1.5 text-ink">
-                <CheckCircle2 className="size-3.5 text-green" />
-                <span>{strVal(asg, "titleZh", strVal(asg, "title", "作业"))}</span>
-              </span>
-              {strVal(asg, "dueAt") ? <Badge variant="outline">{strVal(asg, "dueAt")}</Badge> : null}
-            </div>
-          ))}
+          {actionableAssignments.slice(0, 4).map((asg, ai) => {
+            const isExtended = asg.isExtended === true;
+            const effectiveDueAt = strVal(asg, "effectiveDueAt") || strVal(asg, "dueAt");
+            const originalDueAt = strVal(asg, "originalDueAt");
+            const extensionReason = strVal(asg, "extensionReason");
+            return (
+              <div
+                key={strVal(asg, "id", `comp-asg-${ai}`)}
+                className="space-y-1 rounded-sm border border-line-soft bg-paper-shade/30 px-3 py-1.5 text-sm"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="flex flex-wrap items-center gap-1.5 text-ink">
+                    <CheckCircle2 className="size-3.5 text-green" />
+                    <span>{strVal(asg, "titleZh", strVal(asg, "title", "作业"))}</span>
+                    {isExtended ? <Badge variant="secondary">已延期</Badge> : null}
+                  </span>
+                  {effectiveDueAt ? (
+                    <Badge variant="outline">
+                      {isExtended ? `已延期至 ${effectiveDueAt}` : effectiveDueAt}
+                    </Badge>
+                  ) : null}
+                </div>
+                {isExtended && (originalDueAt || extensionReason) ? (
+                  <p className="text-xs text-ink-muted">
+                    {originalDueAt && originalDueAt !== effectiveDueAt ? `原截止 ${originalDueAt}` : ""}
+                    {originalDueAt && originalDueAt !== effectiveDueAt && extensionReason ? " · " : ""}
+                    {extensionReason ? `老师已放宽时间：${extensionReason}` : ""}
+                  </p>
+                ) : null}
+              </div>
+            );
+          })}
         </div>
       ) : null}
 

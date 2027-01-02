@@ -150,13 +150,27 @@ func getChildCompanionOverviewTool() *ToolDefinition {
 					}
 					st := strings.ToLower(mapStr(m, "submissionStatus"))
 					if st == "pending" || st == "overdue" || st == "returned" {
+						dueAt := mapStr(m, "dueAt")
+						effectiveDueAt := fallbackText(mapStr(m, "effectiveDueAt"), dueAt)
+						isExtended, _ := m["isExtended"].(bool)
 						item := map[string]any{
 							"id":               mapStr(m, "id"),
 							"titleZh":          mapStr(m, "titleZh"),
 							"titleEn":          mapStr(m, "titleEn"),
 							"courseNameZh":     mapStr(m, "courseNameZh"),
-							"dueAt":            mapStr(m, "dueAt"),
+							"dueAt":            dueAt,
+							"effectiveDueAt":   effectiveDueAt,
+							"isExtended":       isExtended,
 							"submissionStatus": st,
+						}
+						if origDue := mapStr(m, "originalDueAt"); origDue != "" {
+							item["originalDueAt"] = origDue
+						}
+						if waive, ok := m["waiveLatePenalty"].(bool); ok && isExtended {
+							item["waiveLatePenalty"] = waive
+						}
+						if reason := mapStr(m, "extensionReason"); reason != "" {
+							item["extensionReason"] = reason
 						}
 						actionableAssignments = append(actionableAssignments, item)
 						badge := "待提交"
@@ -164,13 +178,24 @@ func getChildCompanionOverviewTool() *ToolDefinition {
 							badge = "待订正"
 						} else if st == "overdue" {
 							badge = "已逾期"
+						} else if isExtended {
+							badge = "已延期"
+						}
+						subText := fmt.Sprintf("%s · 截止 %s", mapStr(m, "courseNameZh"), effectiveDueAt)
+						if isExtended {
+							subText = fmt.Sprintf("%s · 已延期至 %s", mapStr(m, "courseNameZh"), effectiveDueAt)
 						}
 						actionableItems = append(actionableItems, ResultCardItem{
 							ID:       mapStr(m, "id"),
 							Title:    mapStr(m, "titleZh"),
-							Subtitle: fmt.Sprintf("%s · 截止 %s", mapStr(m, "courseNameZh"), mapStr(m, "dueAt")),
+							Subtitle: subText,
 							Badge:    badge,
-							Meta:     map[string]any{"type": "assignment", "status": st},
+							Meta: map[string]any{
+								"type":           "assignment",
+								"status":         st,
+								"effectiveDueAt": effectiveDueAt,
+								"isExtended":     isExtended,
+							},
 						})
 						if len(actionableAssignments) >= 12 {
 							break
