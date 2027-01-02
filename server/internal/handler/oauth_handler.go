@@ -108,12 +108,7 @@ func (h *AuthHandler) HandleOAuthCallback(c *gin.Context) {
 
 	if res.Mode == oauth.ModeLogin && res.User != nil && res.Token != "" {
 		existingVault := h.readVaultWithCurrentSession(c)
-		nextVault := auth.UpsertVaultEntry(existingVault, res.User.ID, res.Token)
-		h.writeSessionAndVaultCookies(
-			c,
-			auth.BuildSessionCookie(h.authenticator.CookieName(), res.Token, c.Request),
-			auth.BuildAccountVaultCookie(nextVault, c.Request),
-		)
+		h.upsertAndWriteSessionCookies(c, existingVault, res.User.ID, res.Token, 0)
 	}
 
 	if wantJSON {

@@ -378,7 +378,14 @@ class MiniText extends MiniNode {
 class MiniElement extends MiniNode {
   tagName: string;
   attributes = new Map<string, string>();
-  style: Record<string, string> = {};
+  style: Record<string, unknown> = {
+    setProperty: (k: string, v: string) => {
+      this.style[k] = v;
+    },
+    removeProperty: (k: string) => {
+      delete this.style[k];
+    },
+  };
   value = "";
   disabled = false;
   ownerDocument: MiniDocument;

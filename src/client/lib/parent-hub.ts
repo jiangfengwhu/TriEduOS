@@ -5,7 +5,6 @@ import type {
   LinkedChildSummary,
   ParentChildAssignmentItem,
   ParentChildHubResponse,
-  ParentTimelineEvent,
   StudentTimetableSlot,
   TimetableDateOverride,
   TimetableOverrideType,
@@ -119,22 +118,6 @@ export function resolveParentTodayDateKey(
   return normalizeDateKey(serverTodayDateKey) ?? getLocalDateKey(now);
 }
 
-/**
- * Resolves the canonical YYYY-MM-DD date key for a timeline event.
- * Prefers the explicit `recordDate` (attached to attendance events by the backend) so that
- * cross-timezone timestamp offsets never disagree with attendance record dates, falling back
- * to the local date of `timestamp`.
- */
-export function resolveTimelineEventDateKey(
-  ev: Pick<ParentTimelineEvent, "type" | "recordDate" | "timestamp">,
-): string | null {
-  const explicitDate = normalizeDateKey(ev.recordDate);
-  if (explicitDate) return explicitDate;
-  const parsed = new Date(ev.timestamp);
-  if (Number.isNaN(parsed.getTime())) return null;
-  return getLocalDateKey(parsed);
-}
-
 export function isAttendanceRecordForDate(
   record: Pick<AttendanceItem, "recordDate">,
   targetDateKey: string,
@@ -142,12 +125,6 @@ export function isAttendanceRecordForDate(
   const normalizedTarget = normalizeDateKey(targetDateKey);
   if (!normalizedTarget) return false;
   return normalizeDateKey(record.recordDate) === normalizedTarget;
-}
-
-export interface GroupedParentTimeline {
-  today: ParentTimelineEvent[];
-  thisWeek: ParentTimelineEvent[];
-  earlier: ParentTimelineEvent[];
 }
 
 /**

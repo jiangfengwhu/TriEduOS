@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/mail"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
@@ -25,6 +26,7 @@ const (
 	defaultWeeklyReportBatchLimit        = 50
 	defaultWeeklyReportWorkerConcurrency = 6
 	defaultWeeklyReportItemTimeout       = 18 * time.Second
+	defaultWeeklyReportEmailTimeout      = 10 * time.Second
 	defaultWeeklyReportFailureCooldown   = 2 * time.Hour
 	defaultWeeklyReportTimezone          = "Asia/Shanghai"
 	defaultWeeklyReportCronExpr          = "0 19 * * 5"
@@ -33,15 +35,23 @@ const (
 
 // WeeklyReportCandidate represents a linked (parent, student) pair eligible for weekly report generation.
 type WeeklyReportCandidate struct {
-	SchoolID        string
-	ParentUserID    string
-	ParentName      string
-	ParentNameEn    string
-	PreferredLocale string
-	IsDemo          bool
-	StudentUserID   string
-	CronExpr        string
-	Timezone        string
+	SchoolID                 string
+	SchoolName               string
+	SchoolNameEn             string
+	ParentUserID             string
+	ParentEmail              string
+	ParentName               string
+	ParentNameEn             string
+	PreferredLocale          string
+	IsDemo                   bool
+	StudentUserID            string
+	StudentName              string
+	StudentNameEn            string
+	CronExpr                 string
+	Timezone                 string
+	EnableWeeklyEmailSummary bool
+	WeeklyEmailFrequency     string
+	ExistingReportID         string
 }
 
 type weeklyReportCursor struct {
@@ -67,6 +77,15 @@ type cursorWeeklyReportStore interface {
 	ListMissingWeeklyReportCandidatesAfter(ctx context.Context, weekStart, weekEnd string, cursor weeklyReportCursor, limit int) ([]WeeklyReportCandidate, error)
 }
 
+type weeklyReportEmailIdempotencyStore interface {
+	ClaimWeeklyReportEmailDelivery(ctx context.Context, reportID string) (bool, error)
+	ReleaseWeeklyReportEmailDelivery(ctx context.Context, reportID string) error
+}
+
+type weeklyReportExistingLoader interface {
+	GetWeeklyReportByID(ctx context.Context, reportID string) (repository.ParentWeeklyReportItem, error)
+}
+
 type weeklyReportGenerator interface {
 	GenerateParentWeeklyReport(ctx context.Context, parent *auth.AuthUser, studentID string, in GenerateWeeklyReportInput) (repository.ParentWeeklyReportItem, error)
 }
@@ -83,6 +102,8 @@ type WeeklyReportRunSummary struct {
 	Generated       int
 	FallbackUsed    int
 	SkippedOrFailed int
+	EmailSent       int
+	EmailFailed     int
 }
 
 type pgWeeklyReportStore struct {
@@ -112,14 +133,25 @@ func (s *pgWeeklyReportStore) ListMissingWeeklyReportCandidatesAfter(
 
 	demoUserIDs := weeklyReportDemoUserIDs()
 
-	const baseSelect = `SELECT p.school_id, p.id, p.display_name, COALESCE(p.display_name_en, ''),
-		        COALESCE(p.preferred_locale, 'zh-CN'), COALESCE(p.is_demo, FALSE), psl.student_user_id,
-		        COALESCE(aw.cron_expr, ''), COALESCE(aw.timezone, '')
+	const baseSelect = `SELECT p.school_id, sch.name, COALESCE(sch.name_en, ''),
+		        p.id, COALESCE(p.email, ''), p.display_name, COALESCE(p.display_name_en, ''),
+		        COALESCE(p.preferred_locale, 'zh-CN'),
+		        (COALESCE(sch.is_demo, FALSE) OR (p.id = ANY($4::text[]))),
+		        psl.student_user_id, stu.display_name, COALESCE(stu.display_name_en, ''),
+		        CASE WHEN COALESCE(aw.enabled, FALSE) = TRUE THEN COALESCE(aw.cron_expr, '') ELSE '' END,
+		        CASE WHEN COALESCE(aw.enabled, FALSE) = TRUE THEN COALESCE(aw.timezone, '') ELSE '' END,
+		        COALESCE(pcwes.enable_weekly_email_summary, np.enable_weekly_email_summary, 0),
+		        COALESCE(pcwes.weekly_email_frequency, np.weekly_email_frequency, 'off'),
+		        COALESCE(existing_rep.id, '')
 		 FROM parent_student_links psl
 		 JOIN users p ON p.id = psl.parent_user_id
 		 JOIN users stu ON stu.id = psl.student_user_id
 		 JOIN schools sch ON sch.id = p.school_id
-		 JOIN LATERAL (
+		 LEFT JOIN notification_preferences np ON np.user_id = p.id
+		 LEFT JOIN parent_child_weekly_email_subscriptions pcwes
+		   ON pcwes.parent_user_id = p.id
+		  AND pcwes.student_user_id = psl.student_user_id
+		 LEFT JOIN LATERAL (
 		   SELECT aw_inner.enabled, aw_inner.cron_expr, aw_inner.timezone
 		   FROM agent_workflows aw_inner
 		   WHERE aw_inner.school_id = p.school_id
@@ -129,36 +161,59 @@ func (s *pgWeeklyReportStore) ListMissingWeeklyReportCandidatesAfter(
 		   ORDER BY aw_inner.updated_at DESC, aw_inner.id DESC
 		   LIMIT 1
 		 ) aw ON TRUE
+		 LEFT JOIN LATERAL (
+		   SELECT r_inner.id, r_inner.email_sent_at
+		   FROM parent_weekly_reports r_inner
+		   WHERE r_inner.student_user_id = psl.student_user_id
+		     AND r_inner.parent_user_id = p.id
+		     AND r_inner.week_start = $1
+		     AND r_inner.week_end = $2
+		   ORDER BY r_inner.created_at DESC, r_inner.id DESC
+		   LIMIT 1
+		 ) existing_rep ON TRUE
 		 WHERE p.role = 'parent'
 		   AND p.status = 'active'
 		   AND stu.status = 'active'
 		   AND p.school_id = stu.school_id
-		   AND aw.enabled = TRUE
+		   AND (
+		     COALESCE(aw.enabled, FALSE) = TRUE
+		     OR (
+		       COALESCE(pcwes.enable_weekly_email_summary, np.enable_weekly_email_summary, 0) = 1
+		       AND COALESCE(pcwes.weekly_email_frequency, np.weekly_email_frequency, 'off') = 'weekly'
+		     )
+		   )
 		   AND COALESCE(sch.is_demo, FALSE) = FALSE
-		   AND COALESCE(p.is_demo, FALSE) = FALSE
-		   AND COALESCE(stu.is_demo, FALSE) = FALSE
 		   AND NOT (p.id = ANY($4::text[]))
 		   AND NOT (stu.id = ANY($4::text[]))
-		   AND NOT EXISTS (
-		     SELECT 1 FROM parent_weekly_reports r
-		     WHERE r.student_user_id = psl.student_user_id
-		       AND r.parent_user_id = p.id
-		       AND r.week_start = $1
-		       AND r.week_end = $2
+		   AND (
+		     existing_rep.id IS NULL
+		     OR (
+		       existing_rep.email_sent_at IS NULL
+		       AND COALESCE(pcwes.enable_weekly_email_summary, np.enable_weekly_email_summary, 0) = 1
+		       AND COALESCE(pcwes.weekly_email_frequency, np.weekly_email_frequency, 'off') = 'weekly'
+		     )
 		   )`
 
 	scanCandidates := func(rows pgx.Rows) []WeeklyReportCandidate {
 		defer rows.Close()
 		items := make([]WeeklyReportCandidate, 0)
 		for rows.Next() {
-			var c WeeklyReportCandidate
+			var (
+				c        WeeklyReportCandidate
+				emailInt int
+			)
 			if scanErr := rows.Scan(
-				&c.SchoolID, &c.ParentUserID, &c.ParentName, &c.ParentNameEn,
-				&c.PreferredLocale, &c.IsDemo, &c.StudentUserID,
+				&c.SchoolID, &c.SchoolName, &c.SchoolNameEn,
+				&c.ParentUserID, &c.ParentEmail, &c.ParentName, &c.ParentNameEn,
+				&c.PreferredLocale, &c.IsDemo,
+				&c.StudentUserID, &c.StudentName, &c.StudentNameEn,
 				&c.CronExpr, &c.Timezone,
+				&emailInt, &c.WeeklyEmailFrequency,
+				&c.ExistingReportID,
 			); scanErr != nil {
 				continue
 			}
+			c.EnableWeeklyEmailSummary = emailInt == 1
 			items = append(items, c)
 		}
 		return items
@@ -265,6 +320,53 @@ func (s *pgWeeklyReportStore) DispatchWeeklyReportReadyNotification(
 	}})
 }
 
+func (s *pgWeeklyReportStore) ClaimWeeklyReportEmailDelivery(ctx context.Context, reportID string) (bool, error) {
+	if s == nil || s.pool == nil || strings.TrimSpace(reportID) == "" {
+		return false, nil
+	}
+	var claimedID string
+	err := s.pool.QueryRow(
+		ctx,
+		`UPDATE parent_weekly_reports
+		 SET email_sent_at = NOW()
+		 WHERE id = $1 AND email_sent_at IS NULL
+		 RETURNING id`,
+		strings.TrimSpace(reportID),
+	).Scan(&claimedID)
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			return false, nil
+		}
+		return false, err
+	}
+	return claimedID != "", nil
+}
+
+func (s *pgWeeklyReportStore) ReleaseWeeklyReportEmailDelivery(ctx context.Context, reportID string) error {
+	if s == nil || s.pool == nil || strings.TrimSpace(reportID) == "" {
+		return nil
+	}
+	_, err := s.pool.Exec(
+		ctx,
+		`UPDATE parent_weekly_reports
+		 SET email_sent_at = NULL
+		 WHERE id = $1`,
+		strings.TrimSpace(reportID),
+	)
+	return err
+}
+
+func (s *pgWeeklyReportStore) GetWeeklyReportByID(ctx context.Context, reportID string) (repository.ParentWeeklyReportItem, error) {
+	if s == nil || s.pool == nil || strings.TrimSpace(reportID) == "" {
+		return repository.ParentWeeklyReportItem{}, pgx.ErrNoRows
+	}
+	rep, err := repository.LoadParentWeeklyReportByID(ctx, s.pool, reportID)
+	if err != nil {
+		return repository.ParentWeeklyReportItem{}, err
+	}
+	return *rep, nil
+}
+
 // WeeklyReportSchedulerService periodically checks bound parent-student pairs and
 // idempotently generates weekly growth reports with bounded concurrency, per-item timeouts,
 // AI quota awareness, deterministic fallback, and cross-cycle fair cursor rotation.
@@ -273,17 +375,21 @@ type WeeklyReportSchedulerService struct {
 	generator         weeklyReportGenerator
 	quotaChecker      WeeklyReportQuotaChecker
 	errorRecorder     observability.ErrorRecorder
+	mailer            mail.Mailer
+	appBaseURL        string
 	batchLimit        int
 	workerConcurrency int
 	itemTimeout       time.Duration
+	emailTimeout      time.Duration
 	runBudget         time.Duration
 	failureCooldown   time.Duration
 	now               func() time.Time
 	bgWg              sync.WaitGroup
 
-	stateMu     sync.Mutex
-	cursor      weeklyReportCursor
-	failedUntil map[string]time.Time
+	stateMu       sync.Mutex
+	cursor        weeklyReportCursor
+	failedUntil   map[string]time.Time
+	sentEmailKeys map[string]struct{}
 }
 
 func NewWeeklyReportSchedulerService(pool *pgxpool.Pool, aiSvc *AIService) *WeeklyReportSchedulerService {
@@ -301,10 +407,12 @@ func NewWeeklyReportSchedulerService(pool *pgxpool.Pool, aiSvc *AIService) *Week
 		batchLimit:        defaultWeeklyReportBatchLimit,
 		workerConcurrency: defaultWeeklyReportWorkerConcurrency,
 		itemTimeout:       defaultWeeklyReportItemTimeout,
+		emailTimeout:      defaultWeeklyReportEmailTimeout,
 		runBudget:         defaultWeeklyReportRunBudget,
 		failureCooldown:   defaultWeeklyReportFailureCooldown,
 		now:               func() time.Time { return time.Now().UTC() },
 		failedUntil:       make(map[string]time.Time),
+		sentEmailKeys:     make(map[string]struct{}),
 	}
 }
 
@@ -318,6 +426,25 @@ func (s *WeeklyReportSchedulerService) SetErrorRecorder(rec observability.ErrorR
 	if s != nil {
 		s.errorRecorder = rec
 	}
+}
+
+func (s *WeeklyReportSchedulerService) SetMailer(m mail.Mailer) {
+	if s != nil {
+		s.mailer = m
+	}
+}
+
+func (s *WeeklyReportSchedulerService) SetAppBaseURL(baseURL string) {
+	if s != nil {
+		s.appBaseURL = strings.TrimSpace(baseURL)
+	}
+}
+
+func (s *WeeklyReportSchedulerService) effectiveEmailTimeout() time.Duration {
+	if s == nil || s.emailTimeout <= 0 {
+		return defaultWeeklyReportEmailTimeout
+	}
+	return s.emailTimeout
 }
 
 // SetWorkerConcurrency configures the bounded worker pool size used by RunOnce.
@@ -340,39 +467,6 @@ func (s *WeeklyReportSchedulerService) SetItemTimeout(d time.Duration) {
 		d = defaultWeeklyReportItemTimeout
 	}
 	s.itemTimeout = d
-}
-
-// SetBatchLimit configures the maximum number of candidates processed in a single RunOnce sweep.
-func (s *WeeklyReportSchedulerService) SetBatchLimit(limit int) {
-	if s == nil {
-		return
-	}
-	if limit <= 0 {
-		limit = defaultWeeklyReportBatchLimit
-	}
-	s.batchLimit = limit
-}
-
-// SetFailureCooldown configures how long a failed candidate is skipped before retry in subsequent sweeps.
-func (s *WeeklyReportSchedulerService) SetFailureCooldown(d time.Duration) {
-	if s == nil {
-		return
-	}
-	if d <= 0 {
-		d = defaultWeeklyReportFailureCooldown
-	}
-	s.failureCooldown = d
-}
-
-// SetRunBudget configures the outer timeout budget for each scheduled RunOnce tick in StartLoop.
-func (s *WeeklyReportSchedulerService) SetRunBudget(d time.Duration) {
-	if s == nil {
-		return
-	}
-	if d <= 0 {
-		d = defaultWeeklyReportRunBudget
-	}
-	s.runBudget = d
 }
 
 func (s *WeeklyReportSchedulerService) effectiveBatchLimit() int {
@@ -784,14 +878,14 @@ func isWeeklyReportScheduleDue(cronExpr, timezone string, now time.Time, grace t
 	weekStartLocal := time.Date(localNow.Year(), localNow.Month(), localNow.Day()-(weekday-1), 0, 0, 0, 0, loc)
 
 	firstHour := -1
-	for h := 0; h < 24; h++ {
+	for h := range 24 {
 		if sched.hours[h] {
 			firstHour = h
 			break
 		}
 	}
 	firstMinute := -1
-	for m := 0; m < 60; m++ {
+	for m := range 60 {
 		if sched.minutes[m] {
 			firstMinute = m
 			break
@@ -801,7 +895,7 @@ func isWeeklyReportScheduleDue(cronExpr, timezone string, now time.Time, grace t
 		return false
 	}
 
-	for d := 0; d < 7; d++ {
+	for d := range 7 {
 		day := weekStartLocal.AddDate(0, 0, d)
 		if !sched.months[int(day.Month())] {
 			continue
@@ -871,6 +965,8 @@ func (s *WeeklyReportSchedulerService) RunOnce(ctx context.Context, now time.Tim
 		generatedCount       atomic.Int64
 		fallbackUsedCount    atomic.Int64
 		skippedOrFailedCount atomic.Int64
+		emailSentCount       atomic.Int64
+		emailFailedCount     atomic.Int64
 		lastDispatched       *WeeklyReportCandidate
 	)
 
@@ -895,6 +991,51 @@ func (s *WeeklyReportSchedulerService) RunOnce(ctx context.Context, now time.Tim
 					}
 				}
 			}()
+
+			if existingID := strings.TrimSpace(cand.ExistingReportID); existingID != "" {
+				existingReport := repository.ParentWeeklyReportItem{
+					ID:            existingID,
+					StudentUserID: cand.StudentUserID,
+					ParentUserID:  cand.ParentUserID,
+					WeekStart:     weekStart,
+					WeekEnd:       weekEnd,
+				}
+				if loader, ok := s.store.(weeklyReportExistingLoader); ok {
+					loadCtx, loadCancel := context.WithTimeout(ctx, itemTimeout)
+					loaded, loadErr := loader.GetWeeklyReportByID(loadCtx, existingID)
+					loadCancel()
+					if loadErr != nil {
+						completed = true
+						skippedOrFailedCount.Add(1)
+						if ctx.Err() == nil {
+							s.markCandidateFailed(weekStart, weekEnd, cand, now)
+						}
+						slog.WarnContext(ctx, "weekly_report_scheduler_existing_load_failed",
+							slog.String("school_id", cand.SchoolID),
+							slog.String("parent_id", cand.ParentUserID),
+							slog.String("student_id", cand.StudentUserID),
+							slog.String("report_id", existingID),
+							slog.String("error", loadErr.Error()),
+						)
+						return nil
+					}
+					existingReport = loaded
+				}
+				completed = true
+				switch s.maybeSendWeeklyReportEmail(ctx, weekStart, weekEnd, cand, existingReport) {
+				case weeklyEmailSent:
+					s.clearCandidateFailure(weekStart, weekEnd, cand)
+					emailSentCount.Add(1)
+				case weeklyEmailFailed:
+					if ctx.Err() == nil {
+						s.markCandidateFailed(weekStart, weekEnd, cand, now)
+					}
+					emailFailedCount.Add(1)
+				default:
+					s.clearCandidateFailure(weekStart, weekEnd, cand)
+				}
+				return nil
+			}
 
 			parent := &auth.AuthUser{
 				ID:              cand.ParentUserID,
@@ -981,6 +1122,13 @@ func (s *WeeklyReportSchedulerService) RunOnce(ctx context.Context, now time.Tim
 				notifyCtx, notifyCancel := context.WithTimeout(ctx, itemTimeout)
 				s.store.DispatchWeeklyReportReadyNotification(notifyCtx, cand, report)
 				notifyCancel()
+
+				switch s.maybeSendWeeklyReportEmail(ctx, weekStart, weekEnd, cand, report) {
+				case weeklyEmailSent:
+					emailSentCount.Add(1)
+				case weeklyEmailFailed:
+					emailFailedCount.Add(1)
+				}
 			}
 			return nil
 		})
@@ -996,7 +1144,186 @@ func (s *WeeklyReportSchedulerService) RunOnce(ctx context.Context, now time.Tim
 	summary.Generated = int(generatedCount.Load())
 	summary.FallbackUsed = int(fallbackUsedCount.Load())
 	summary.SkippedOrFailed = int(skippedOrFailedCount.Load())
+	summary.EmailSent = int(emailSentCount.Load())
+	summary.EmailFailed = int(emailFailedCount.Load())
 	return summary, nil
+}
+
+type weeklyEmailOutcome int
+
+const (
+	weeklyEmailSkipped weeklyEmailOutcome = iota
+	weeklyEmailSent
+	weeklyEmailFailed
+)
+
+func (s *WeeklyReportSchedulerService) claimWeeklyEmailDelivery(
+	ctx context.Context,
+	weekStart, weekEnd string,
+	cand WeeklyReportCandidate,
+	report repository.ParentWeeklyReportItem,
+) (claimed bool, key string, useStore bool, err error) {
+	reportID := strings.TrimSpace(report.ID)
+	key = weekStart + "|" + weekEnd + "|" + cand.SchoolID + "|" + cand.ParentUserID + "|" + cand.StudentUserID
+	if reportID != "" {
+		if idempStore, ok := s.store.(weeklyReportEmailIdempotencyStore); ok {
+			okClaim, claimErr := idempStore.ClaimWeeklyReportEmailDelivery(ctx, reportID)
+			return okClaim, reportID, true, claimErr
+		}
+	}
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.sentEmailKeys == nil {
+		s.sentEmailKeys = make(map[string]struct{})
+	}
+	if _, exists := s.sentEmailKeys[key]; exists {
+		return false, key, false, nil
+	}
+	s.sentEmailKeys[key] = struct{}{}
+	return true, key, false, nil
+}
+
+func (s *WeeklyReportSchedulerService) releaseWeeklyEmailDelivery(ctx context.Context, key string, useStore bool) {
+	if useStore {
+		if idempStore, ok := s.store.(weeklyReportEmailIdempotencyStore); ok {
+			releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			defer cancel()
+			_ = idempStore.ReleaseWeeklyReportEmailDelivery(releaseCtx, key)
+		}
+		return
+	}
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	delete(s.sentEmailKeys, key)
+}
+
+func (s *WeeklyReportSchedulerService) maybeSendWeeklyReportEmail(
+	ctx context.Context,
+	weekStart, weekEnd string,
+	cand WeeklyReportCandidate,
+	report repository.ParentWeeklyReportItem,
+) weeklyEmailOutcome {
+	if s == nil || s.mailer == nil || !s.mailer.IsConfigured() {
+		return weeklyEmailSkipped
+	}
+	if !cand.EnableWeeklyEmailSummary || !strings.EqualFold(strings.TrimSpace(cand.WeeklyEmailFrequency), "weekly") {
+		return weeklyEmailSkipped
+	}
+	_, parentIsDemo := auth.DemoUserIDs[cand.ParentUserID]
+	_, studentIsDemo := auth.DemoUserIDs[cand.StudentUserID]
+	if cand.IsDemo || parentIsDemo || studentIsDemo {
+		return weeklyEmailSkipped
+	}
+	email := strings.TrimSpace(cand.ParentEmail)
+	if !mail.IsDeliverableParentEmail(email) {
+		return weeklyEmailSkipped
+	}
+
+	claimCtx, claimCancel := context.WithTimeout(ctx, 5*time.Second)
+	claimed, claimKey, useStore, claimErr := s.claimWeeklyEmailDelivery(claimCtx, weekStart, weekEnd, cand, report)
+	claimCancel()
+	if claimErr != nil {
+		slog.WarnContext(ctx, "weekly_report_email_claim_failed",
+			slog.String("school_id", cand.SchoolID),
+			slog.String("parent_id", cand.ParentUserID),
+			slog.String("student_id", cand.StudentUserID),
+			slog.String("error", claimErr.Error()),
+		)
+		return weeklyEmailFailed
+	}
+	if !claimed {
+		return weeklyEmailSkipped
+	}
+
+	locale := "zh-CN"
+	if strings.EqualFold(strings.TrimSpace(cand.PreferredLocale), "en") {
+		locale = "en"
+	}
+	isEnglish := locale == "en"
+	parentName := strings.TrimSpace(cand.ParentName)
+	childName := strings.TrimSpace(cand.StudentName)
+	schoolName := strings.TrimSpace(cand.SchoolName)
+	if isEnglish {
+		if strings.TrimSpace(cand.ParentNameEn) != "" {
+			parentName = strings.TrimSpace(cand.ParentNameEn)
+		}
+		if strings.TrimSpace(cand.StudentNameEn) != "" {
+			childName = strings.TrimSpace(cand.StudentNameEn)
+		}
+		if strings.TrimSpace(cand.SchoolNameEn) != "" {
+			schoolName = strings.TrimSpace(cand.SchoolNameEn)
+		}
+	}
+
+	repStart := strings.TrimSpace(report.WeekStart)
+	if repStart == "" {
+		repStart = weekStart
+	}
+	repEnd := strings.TrimSpace(report.WeekEnd)
+	if repEnd == "" {
+		repEnd = weekEnd
+	}
+	msg := mail.BuildParentWeeklySummaryMessage(mail.ParentWeeklySummaryEmailParams{
+		To:                   email,
+		ParentName:           parentName,
+		ChildName:            childName,
+		SchoolName:           schoolName,
+		WeekStart:            repStart,
+		WeekEnd:              repEnd,
+		Locale:               locale,
+		Summary:              report.Summary,
+		Highlights:           report.Highlights,
+		AttentionItems:       report.WeakPoints,
+		ParentTips:           report.ParentTips,
+		AttendanceRate:       extractMetricInt(report.MetricsSnapshot, "attendanceRate"),
+		CompletedAssignments: extractMetricInt(report.MetricsSnapshot, "completedAssignments"),
+		TotalAssignments:     extractMetricInt(report.MetricsSnapshot, "totalAssignments"),
+		ReportURL:            mail.BuildParentWeeklyReportURL(s.appBaseURL, cand.StudentUserID, report.ID),
+	})
+
+	emailCtx, emailCancel := context.WithTimeout(ctx, s.effectiveEmailTimeout())
+	sendErr := s.mailer.Send(emailCtx, msg)
+	emailCancel()
+	if sendErr != nil {
+		s.releaseWeeklyEmailDelivery(ctx, claimKey, useStore)
+		slog.WarnContext(ctx, "weekly_report_email_delivery_failed",
+			slog.String("school_id", cand.SchoolID),
+			slog.String("parent_id", cand.ParentUserID),
+			slog.String("student_id", cand.StudentUserID),
+			slog.String("report_id", report.ID),
+			slog.String("email", mail.MaskEmail(email)),
+			slog.String("provider", s.mailer.Provider()),
+			slog.String("error", sendErr.Error()),
+		)
+		if s.errorRecorder != nil {
+			s.errorRecorder.RecordBackendError(ctx, observability.ServerErrorRecord{
+				SchoolID:   cand.SchoolID,
+				ErrorType:  "weekly_report_email_delivery_failed",
+				Message:    sendErr.Error(),
+				Route:      "scheduler/weekly_report_email",
+				Role:       "parent",
+				HTTPStatus: 502,
+				Metadata: map[string]any{
+					"provider":  s.mailer.Provider(),
+					"reportId":  report.ID,
+					"studentId": cand.StudentUserID,
+					"email":     mail.MaskEmail(email),
+				},
+			})
+		}
+		return weeklyEmailFailed
+	}
+
+	slog.InfoContext(ctx, "weekly_report_email_delivered",
+		slog.String("school_id", cand.SchoolID),
+		slog.String("parent_id", cand.ParentUserID),
+		slog.String("student_id", cand.StudentUserID),
+		slog.String("report_id", report.ID),
+		slog.String("email", mail.MaskEmail(email)),
+		slog.String("locale", locale),
+		slog.String("provider", s.mailer.Provider()),
+	)
+	return weeklyEmailSent
 }
 
 // StartLoop launches the background weekly report scheduler ticker bound to ctx for graceful shutdown.
@@ -1027,13 +1354,15 @@ func (s *WeeklyReportSchedulerService) StartLoop(ctx context.Context, interval t
 				runCtx, cancel := context.WithTimeout(ctx, s.effectiveRunBudget())
 				if res, err := s.RunOnce(runCtx, s.currentTime()); err != nil && ctx.Err() == nil {
 					slog.WarnContext(ctx, "weekly_report_scheduler_tick_failed", slog.String("error", err.Error()))
-				} else if res.Generated > 0 {
+				} else if res.Generated > 0 || res.EmailSent > 0 {
 					slog.InfoContext(ctx, "weekly_report_scheduler_tick_completed",
 						slog.String("week_start", res.WeekStart),
 						slog.String("week_end", res.WeekEnd),
 						slog.Int("generated", res.Generated),
 						slog.Int("fallback_used", res.FallbackUsed),
 						slog.Int("skipped_or_failed", res.SkippedOrFailed),
+						slog.Int("email_sent", res.EmailSent),
+						slog.Int("email_failed", res.EmailFailed),
 					)
 				}
 				cancel()

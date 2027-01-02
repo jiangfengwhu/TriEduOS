@@ -19,6 +19,7 @@ import {
   solveSnellRefraction,
   solveThinLens,
 } from "./optics-engine";
+import { OpticsExtendedTabs, type ExtendedOpticsTabId } from "./OpticsExtendedTabs";
 
 function fmt(n: number, digits = 2): string {
   if (!Number.isFinite(n)) return "0.00";
@@ -41,6 +42,7 @@ export function PhysicsOpticsLabPlugin({
     deserializePhysicsOpticsLabState(initialState),
   );
   const [draggingObj, setDraggingObj] = useState(false);
+  const [extendedTab, setExtendedTab] = useState<ExtendedOpticsTabId | null>(null);
   const lensSvgRef = useRef<SVGSVGElement | null>(null);
 
   const updateState = useCallback(
@@ -199,7 +201,7 @@ export function PhysicsOpticsLabPlugin({
               { id: "refraction", label: "光的反射与折射（全反射）" },
             ] as const
           ).map((tab) => {
-            const active = state.activeTab === tab.id;
+            const active = extendedTab === null && state.activeTab === tab.id;
             return (
               <Button
                 key={tab.id}
@@ -209,7 +211,34 @@ export function PhysicsOpticsLabPlugin({
                 size="sm"
                 variant={active ? "secondary" : "outline"}
                 data-testid={`optics-tab-${tab.id}`}
-                onClick={() => updateState((prev) => ({ ...prev, activeTab: tab.id as OpticsExperimentTab }))}
+                onClick={() => {
+                  setExtendedTab(null);
+                  updateState((prev) => ({ ...prev, activeTab: tab.id as OpticsExperimentTab }));
+                }}
+                className={`h-7 px-2.5 text-xs ${active ? "border-ink-you font-bold" : ""}`}
+              >
+                {tab.label}
+              </Button>
+            );
+          })}
+          {(
+            [
+              { id: "mirror", label: "平面镜与球面镜" },
+              { id: "dispersion", label: "三棱镜色散与双缝干涉" },
+              { id: "wave", label: "机械波、驻波与多普勒" },
+            ] as const
+          ).map((tab) => {
+            const active = extendedTab === tab.id;
+            return (
+              <Button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                size="sm"
+                variant={active ? "secondary" : "outline"}
+                data-testid={`optics-tab-${tab.id}`}
+                onClick={() => setExtendedTab(tab.id)}
                 className={`h-7 px-2.5 text-xs ${active ? "border-ink-you font-bold" : ""}`}
               >
                 {tab.label}
@@ -232,8 +261,13 @@ export function PhysicsOpticsLabPlugin({
         ) : null}
       </div>
 
+      {/* ================= 实验 C-E：PhET 扩展光学与波动实验 ================= */}
+      {extendedTab !== null ? (
+        <OpticsExtendedTabs activeTab={extendedTab} isReadonly={isReadonly} />
+      ) : null}
+
       {/* ================= 实验 A：透镜成像 ================= */}
-      {state.activeTab === "lens" ? (
+      {extendedTab === null && state.activeTab === "lens" ? (
         <SubjectToolWorkspaceLayout
           testId="optics-lens-view"
           controlsTestId="optics-lens-controls"
@@ -633,7 +667,7 @@ export function PhysicsOpticsLabPlugin({
       ) : null}
 
       {/* ================= 实验 B：反射、折射与全反射 ================= */}
-      {state.activeTab === "refraction" ? (
+      {extendedTab === null && state.activeTab === "refraction" ? (
         <SubjectToolWorkspaceLayout
           testId="optics-refraction-view"
           controlsTestId="optics-refraction-controls"

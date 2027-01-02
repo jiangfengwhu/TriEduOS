@@ -40,6 +40,10 @@ import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store"
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import { StudentOverviewView } from "@/features/student/StudentOverviewView";
 import {
+  clearPendingCodeFromBrowser,
+  readPendingJoinCodeFromStorage,
+} from "@/lib/invite-codes";
+import {
   collectActiveTimedQuizzes,
   deriveClockOffsetFromAssignments,
 } from "@/lib/timed-quiz-guard";
@@ -55,9 +59,12 @@ import {
   type StudentScheduleSection,
   type StudentScheduleSectionFocus,
   type StudentTabId,
+  type TextbookFocusTarget,
   type TutorLaunchContext,
 } from "@/features/student/shared";
 import { shouldRefreshOnAgentActionUpdate } from "@/features/shared/workbench-primitives";
+import { buildSubjectToolCommands } from "@/features/subject-tools/command-palette";
+import type { BuiltinSubjectToolId } from "@/features/subject-tools/types";
 
 const StudentAssignmentsView = lazy(() =>
   import("@/features/student/StudentAssignmentsView").then((m) => ({
@@ -77,6 +84,11 @@ const StudentScheduleNoticesView = lazy(() =>
 const StudentTextbooksView = lazy(() =>
   import("@/features/student/StudentTextbooksView").then((m) => ({
     default: m.StudentTextbooksView,
+  })),
+);
+const LazySubjectToolWorkspaceModal = lazy(() =>
+  import("@/features/subject-tools/SubjectToolWorkspaceModal").then((m) => ({
+    default: m.SubjectToolWorkspaceModal,
   })),
 );
 
@@ -377,10 +389,20 @@ export function StudentWorkbench({
     useState<MistakeNavigationFilter | null>(null);
   const [pendingScheduleSection, setPendingScheduleSection] =
     useState<StudentScheduleSectionFocus | null>(null);
+  const [localTextbookFocus, setLocalTextbookFocus] = useState<PendingEntityFocus | null>(null);
+  const localTextbookFocusNonceRef = useRef(0);
   const [viewExamLocked, setViewExamLocked] = useState(false);
   const [viewExamBannerVisible, setViewExamBannerVisible] = useState(false);
   const [expiredDeadlineMs, setExpiredDeadlineMs] = useState<number | null>(null);
   const [joinClassOpen, setJoinClassOpen] = useState(false);
+  const [pendingJoinCode, setPendingJoinCode] = useState<string | null>(() =>
+    readPendingJoinCodeFromStorage(),
+  );
+  const [activeSubjectToolId, setActiveSubjectToolId] = useState<string | null>(null);
+  const [activeSubjectToolContext, setActiveSubjectToolContext] = useState<{
+    subject?: string;
+    title?: string;
+  } | null>(null);
   const [focusMode, setFocusMode] = useState<boolean>(() => readStudentFocusMode());
 
   const handleSetFocusMode = useCallback((next: boolean) => {
@@ -550,8 +572,47 @@ export function StudentWorkbench({
         : activeTab;
   const activeTabLabel = TAB_LABELS[normalizedTab] ?? "学习书桌";
   const examLocked = hasActiveTimedQuiz || (normalizedTab === "assignments" && viewExamLocked);
+
+  // 入班深链自动弹窗：检测到地址栏或 sessionStorage 暂存的 joinCode 时，在非限时测验锁定态自动拉起居中入班弹窗
+  useEffect(() => {
+    if (!pendingJoinCode || examLocked) return;
+    setJoinClassOpen(true);
+  }, [pendingJoinCode, examLocked]);
+
+  const handleJoinClassOpenChange = useCallback((nextOpen: boolean) => {
+    setJoinClassOpen(nextOpen);
+    if (!nextOpen) {
+      setPendingJoinCode((prev) => {
+        if (prev) {
+          clearPendingCodeFromBrowser("join");
+        }
+        return null;
+      });
+    }
+  }, []);
+
   const showWorkbenchExamBanner =
     examLocked && !(normalizedTab === "assignments" && viewExamBannerVisible);
+
+  // 限时测验锁定或专注模式生效时立即关闭互动教具工作区，防止借教具绕过锁定或打断专注
+  useEffect(() => {
+    if (examLocked || focusMode) {
+      setActiveSubjectToolId(null);
+      setActiveSubjectToolContext(null);
+    }
+  }, [examLocked, focusMode]);
+
+  const handleOpenSubjectTool = useCallback(
+    (
+      toolId: BuiltinSubjectToolId,
+      context?: { subject?: string; title?: string },
+    ) => {
+      if (examLocked || focusMode) return;
+      setActiveSubjectToolContext(context ?? null);
+      setActiveSubjectToolId(toolId);
+    },
+    [examLocked, focusMode],
+  );
 
   // 兼容路由回退：历史状态传入 tutor / ai-tutor 自动落回学习书桌并打开苏格拉底导学工作区
   useEffect(() => {
@@ -591,7 +652,14 @@ export function StudentWorkbench({
 
   const handleNavigateMistakes = useCallback(
     (filter?: MistakeNavigationFilter) => {
-      if (filter && (filter.subject || filter.knowledgePoint || filter.nodeId)) {
+      if (
+        filter &&
+        (filter.subject ||
+          filter.knowledgePoint ||
+          filter.nodeId ||
+          filter.textbookId ||
+          filter.chapterId)
+      ) {
         setPendingMistakeFilter(filter);
         setPendingMistakeMode("catalog");
       }
@@ -599,6 +667,48 @@ export function StudentWorkbench({
     },
     [onSelectTab],
   );
+
+  const handleOpenTextbookFocus = useCallback(
+    (target: TextbookFocusTarget) => {
+      const textbookId = target.textbookId?.trim() || undefined;
+      const chapterId = target.chapterId?.trim() || undefined;
+      const pageNumber =
+        typeof target.pageNumber === "number" &&
+        Number.isFinite(target.pageNumber) &&
+        target.pageNumber > 0
+          ? Math.floor(target.pageNumber)
+          : undefined;
+      if (!textbookId && !chapterId && !pageNumber) {
+        onSelectTab("textbooks");
+        return;
+      }
+      localTextbookFocusNonceRef.current += 1;
+      setLocalTextbookFocus({
+        nonce: Date.now() * 1000 + localTextbookFocusNonceRef.current,
+        role: "student",
+        tab: "textbooks",
+        textbookId,
+        chapterId,
+        pageNumber,
+        entityType: "textbook",
+        entityId: textbookId || chapterId,
+        entityLabel: target.entityLabel?.trim() || undefined,
+      });
+      onSelectTab("textbooks");
+    },
+    [onSelectTab],
+  );
+
+  const effectiveTextbookEntityFocus =
+    localTextbookFocus ??
+    (pendingEntityFocus?.tab === "textbooks" ? pendingEntityFocus : null);
+
+  const handleClearTextbookEntityFocus = useCallback(() => {
+    setLocalTextbookFocus(null);
+    if (pendingEntityFocus?.tab === "textbooks") {
+      onClearEntityFocus?.();
+    }
+  }, [onClearEntityFocus, pendingEntityFocus?.tab]);
 
   const handleOpenMistakeReview = useCallback(() => {
     setPendingMistakeMode("review");
@@ -727,6 +837,8 @@ export function StudentWorkbench({
     [effectiveAssignments],
   );
 
+  const studentPrimarySubject = hub?.enrolledClasses?.[0]?.subject ?? undefined;
+
   const studentCommandGroups = useMemo<ShellCommandGroup[]>(() => {
     const items: ShellCommandGroup["items"] = [
       {
@@ -804,13 +916,26 @@ export function StudentWorkbench({
       });
     }
 
-    return [
+    const groups: ShellCommandGroup[] = [
       {
         id: "student-actions",
         heading: "学习快捷命令",
         items,
       },
     ];
+
+    if (!examLocked) {
+      groups.push(
+        buildSubjectToolCommands({
+          role: "student",
+          subject: studentPrimarySubject,
+          onOpenSubjectTool: setActiveSubjectToolId,
+          groupId: "student-subject-tools",
+        }),
+      );
+    }
+
+    return groups;
   }, [
     activeTabLabel,
     examLocked,
@@ -820,6 +945,7 @@ export function StudentWorkbench({
     handleOpenMistakeReview,
     normalizedTab,
     onSelectTab,
+    studentPrimarySubject,
   ]);
 
   useEffect(() => {
@@ -988,6 +1114,8 @@ export function StudentWorkbench({
               onClearEntityFocus={onClearEntityFocus}
               onLaunchTutor={handleLaunchTutor}
               onNavigateTab={handleNavigateTab}
+              onOpenTextbook={handleOpenTextbookFocus}
+              onOpenSubjectTool={examLocked || focusMode ? undefined : handleOpenSubjectTool}
               onRefreshHub={handleRefreshAll}
             />
           ) : normalizedTab === "textbooks" ? (
@@ -997,8 +1125,8 @@ export function StudentWorkbench({
               isExamLocked={examLocked}
               studentGradeLevel={hub?.enrolledClasses?.[0]?.gradeLevel ?? null}
               onLaunchTutor={handleLaunchTutor}
-              pendingEntityFocus={pendingEntityFocus}
-              onClearEntityFocus={onClearEntityFocus}
+              pendingEntityFocus={effectiveTextbookEntityFocus}
+              onClearEntityFocus={handleClearTextbookEntityFocus}
             />
           ) : normalizedTab === "schedule" ? (
             <StudentScheduleNoticesView
@@ -1029,6 +1157,14 @@ export function StudentWorkbench({
               onOpenWorkflows={() =>
                 openAIAutomationHub({ section: "student-rhythm", isExamLocked: examLocked })
               }
+              onOpenSubjectTools={
+                examLocked || focusMode
+                  ? undefined
+                  : () => {
+                      setActiveSubjectToolContext(null);
+                      setActiveSubjectToolId("math-function-grapher");
+                    }
+              }
               onNavigateTab={handleNavigateTab}
               onNavigateScheduleSection={handleNavigateScheduleSection}
               onOpenAssignment={handleOpenAssignment}
@@ -1045,9 +1181,33 @@ export function StudentWorkbench({
       {/* 全局加入班级邀请码弹窗 */}
       <JoinClassDialog
         open={joinClassOpen}
-        onOpenChange={setJoinClassOpen}
-        onJoined={handleRefreshAll}
+        initialCode={pendingJoinCode}
+        onOpenChange={handleJoinClassOpenChange}
+        onJoined={() => {
+          clearPendingCodeFromBrowser("join");
+          setPendingJoinCode(null);
+          handleRefreshAll();
+        }}
       />
+
+      {/* 全学科互动教具全宽居中工作区（限时测验锁定或专注模式时禁止挂载） */}
+      {activeSubjectToolId && !examLocked && !focusMode ? (
+        <Suspense fallback={null}>
+          <LazySubjectToolWorkspaceModal
+            activeToolId={activeSubjectToolId}
+            onSelectToolId={(nextToolId) => {
+              setActiveSubjectToolId(nextToolId);
+              if (nextToolId === null) {
+                setActiveSubjectToolContext(null);
+              }
+            }}
+            role="student"
+            subject={activeSubjectToolContext?.subject ?? studentPrimarySubject}
+            title={activeSubjectToolContext?.title}
+            testId="student-subject-tool-workspace-modal"
+          />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

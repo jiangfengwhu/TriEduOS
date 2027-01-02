@@ -1,12 +1,6 @@
 import type { NamespaceDictionary } from "../../types";
 
 export const studentEn: NamespaceDictionary = {
-  "workbench.role": "Student",
-  "workbench.nav.overview": "Study Desk",
-  "workbench.nav.assignments": "My Assignments",
-  "workbench.nav.mistakes": "Mistakes & Mastery",
-  "workbench.nav.textbooks": "Textbooks",
-  "workbench.nav.schedule": "Timetable & Notices",
   "assignments.breadcrumbHome": "My Assignments",
   "assignments.backToList": "Back to Assignments",
 
@@ -87,6 +81,7 @@ export const studentEn: NamespaceDictionary = {
   "kg.correctAttempts": "{count} correct",
   "kg.socraticTutorBtn": "Socratic Guided Practice",
   "kg.goMistakesBtn": "Review Mistakes",
+  "kg.openTextbookBtn": "Open Textbook Chapter",
   "kg.nodeDescriptionTitle": "Concept Overview",
   "kg.prerequisitesTitle": "Prerequisite Concepts",
   "kg.noPrerequisites": "This is a foundational starting concept—you can dive right in.",

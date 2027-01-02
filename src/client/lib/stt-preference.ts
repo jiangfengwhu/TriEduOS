@@ -74,7 +74,3 @@ export function getTinyAsrSupportInfo(): TinyAsrSupportInfo {
   }
   return { isSupported: true, reason: null };
 }
-
-export function isTinyAsrSupported(): boolean {
-  return getTinyAsrSupportInfo().isSupported;
-}

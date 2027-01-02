@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"net/http"
 	"strconv"
@@ -46,11 +47,11 @@ type AIHandler struct {
 	meteringSvc           *service.AIMeteringService
 	billingSvc            *service.BillingService
 	now                   func() time.Time
-	testLimiter       atomic.Pointer[middleware.BoundedRateLimiter]
-	chatLimiter       atomic.Pointer[middleware.BoundedRateLimiter]
-	governor          *middleware.AIGovernor
-	recorderMu        sync.RWMutex
-	errorRecorder     observability.ErrorRecorder
+	testLimiter           atomic.Pointer[middleware.BoundedRateLimiter]
+	chatLimiter           atomic.Pointer[middleware.BoundedRateLimiter]
+	governor              *middleware.AIGovernor
+	recorderMu            sync.RWMutex
+	errorRecorder         observability.ErrorRecorder
 }
 
 func NewAIHandler(svc *service.AIService, authenticator *auth.Authenticator, isProd bool) *AIHandler {
@@ -386,6 +387,7 @@ func (h *AIHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/ai/family-packs/me", parentOnly, h.listMyFamilyAIPacks)
 	api.POST("/ai/family-packs/purchase", parentOnly, h.purchaseFamilyAIPack)
 	api.POST("/ai/family-packs/:id/confirm-sandbox", parentOnly, h.confirmSandboxFamilyAIPack)
+	api.POST("/ai/family-packs/:id/cancel", requireAuth, h.cancelFamilyAIPack)
 	api.POST("/ai/family-packs/:id/refund", parentOnly, h.refundFamilyAIPack)
 	api.POST("/ai/family-packs/notify-parent", studentOnly, h.notifyParentFamilyPack)
 	api.GET("/ai/providers", requireAuth, h.listProviders)
@@ -433,8 +435,10 @@ func (h *AIHandler) RegisterRoutes(api *gin.RouterGroup) {
 	// Home-School Read-Only AI Tutor Review & Guardrail Alert Acknowledgment (parent / teacher / admin)
 	api.GET("/tutor/review/students/:studentId/sessions", msgRoles, h.listReviewTutorSessions)
 	api.GET("/tutor/review/students/:studentId/sessions/:sessionId", msgRoles, h.getReviewTutorSessionDetail)
+	api.GET("/tutor/review/students/:studentId/agent-sessions/:agentSessionId", msgRoles, h.getReviewAgentSessionDetail)
 	api.GET("/tutor/review/students/:studentId/guardrail-events", msgRoles, h.listReviewGuardrailEvents)
 	api.POST("/tutor/review/guardrail-events/:eventId/ack", msgRoles, h.acknowledgeReviewGuardrailEvent)
+	api.POST("/tutor/review/students/:studentId/mistake-reinforcement", teacherOrAdmin, h.pushReviewMistakeReinforcement)
 
 	// Parent Weekly Report AI Generation & Home-School Message AI Translation
 	api.POST("/parent/children/:studentId/reports/generate", parentOnly, h.governMiddleware("parent.weekly_report"), h.generateParentWeeklyReport)
@@ -646,18 +650,18 @@ func (h *AIHandler) getAIStatus(c *gin.Context) {
 // MyAIQuotaResponse 表示当前登录用户所属学校与自身角色生效的聚合 AI 平台配额状态。
 // 严禁包含其他用户或全校明细数据。
 type MyAIQuotaResponse struct {
-	Role                    string                            `json:"role"`
-	PolicyRole              string                            `json:"policyRole"`
-	Enabled                 bool                              `json:"enabled"`
-	Unlimited               bool                              `json:"unlimited"`
-	DailyTokenLimit         int64                             `json:"dailyTokenLimit"`
-	TodayPlatformTokens     int64                             `json:"todayPlatformTokens"`
-	RemainingTokens         *int64                            `json:"remainingTokens"`
-	Exceeded                bool                              `json:"exceeded"`
-	RPMLimit                int                               `json:"rpmLimit"`
-	MaxConcurrent           int                               `json:"maxConcurrent"`
-	ResetAt                 string                            `json:"resetAt"`
-	Degraded                bool                              `json:"degraded,omitempty"`
+	Role                      string                            `json:"role"`
+	PolicyRole                string                            `json:"policyRole"`
+	Enabled                   bool                              `json:"enabled"`
+	Unlimited                 bool                              `json:"unlimited"`
+	DailyTokenLimit           int64                             `json:"dailyTokenLimit"`
+	TodayPlatformTokens       int64                             `json:"todayPlatformTokens"`
+	RemainingTokens           *int64                            `json:"remainingTokens"`
+	Exceeded                  bool                              `json:"exceeded"`
+	RPMLimit                  int                               `json:"rpmLimit"`
+	MaxConcurrent             int                               `json:"maxConcurrent"`
+	ResetAt                   string                            `json:"resetAt"`
+	Degraded                  bool                              `json:"degraded,omitempty"`
 	CanUsePersonalBYOK        bool                              `json:"canUsePersonalByok"`
 	SchoolPlan                *service.SchoolPlanSummary        `json:"schoolPlan,omitempty"`
 	PendingExpansionRequest   *repository.QuotaExpansionRequest `json:"pendingExpansionRequest,omitempty"`
@@ -839,6 +843,20 @@ func (h *AIHandler) confirmSandboxFamilyAIPack(c *gin.Context) {
 	h.writeJSON(c, http.StatusOK, gin.H{"pack": pack}, err)
 }
 
+func (h *AIHandler) cancelFamilyAIPack(c *gin.Context) {
+	user := h.currentUser(c)
+	if user == nil || strings.TrimSpace(user.Role) != "parent" {
+		h.writeError(c, apierror.Forbidden("MINOR_PAYMENT_FORBIDDEN", "依据 K-12 未成年人支付保护规范，仅限家长账号取消家庭 AI 加量包订单"))
+		return
+	}
+	if h == nil || h.billingSvc == nil {
+		h.writeError(c, apierror.ServiceUnavailable("BILLING_UNAVAILABLE", "家庭 AI 加量包服务暂未启用"))
+		return
+	}
+	pack, err := h.billingSvc.CancelFamilyAIPack(c.Request.Context(), user, strings.TrimSpace(c.Param("id")))
+	h.writeJSON(c, http.StatusOK, gin.H{"pack": pack}, err)
+}
+
 func (h *AIHandler) refundFamilyAIPack(c *gin.Context) {
 	if h == nil || h.billingSvc == nil {
 		h.writeError(c, apierror.ServiceUnavailable("BILLING_UNAVAILABLE", "家庭 AI 加量包服务暂未启用"))
@@ -972,6 +990,75 @@ func (h *AIHandler) testConnection(c *gin.Context) {
 	c.JSON(http.StatusOK, res)
 }
 
+type aiStreamPipelineConfig[T any] struct {
+	stream            bool
+	apiKey            string
+	logEvent          string
+	errorMeta         map[string]any
+	successStatus     int
+	streamFn          func(ctx context.Context, onDelta ai.DeltaCallback) (T, error)
+	syncFn            func(ctx context.Context) (T, error)
+	observabilityFn   func(resp T) (provider, model string, degraded bool)
+	enrichStreamError func(err error, meta map[string]any, errPayload gin.H)
+}
+
+func serveAIStreamOrJSON[T any](h *AIHandler, c *gin.Context, cfg aiStreamPipelineConfig[T]) {
+	if wantsSSEStream(c, cfg.stream) {
+		sse := h.beginSSE(c)
+		defer sse.Close()
+		resp, err := cfg.streamFn(c.Request.Context(), func(delta string) {
+			sse.send("delta", gin.H{"delta": delta})
+		})
+		if err != nil {
+			errCode, errMsg, isInternal := resolveSSEStreamErrorDetail(err, cfg.apiKey)
+			meta := make(map[string]any, len(cfg.errorMeta)+1)
+			maps.Copy(meta, cfg.errorMeta)
+			errPayload := gin.H{}
+			if cfg.enrichStreamError != nil {
+				cfg.enrichStreamError(err, meta, errPayload)
+			}
+			reqID, safeMsg := h.reportSSEError(c, cfg.logEvent, errCode, errMsg, meta)
+			errPayload["code"] = errCode
+			errPayload["message"] = h.sseClientErrorMessage(safeMsg, isInternal)
+			errPayload["requestId"] = reqID
+			sse.send("error", gin.H{"error": errPayload})
+			return
+		}
+		sse.send("done", resp)
+		return
+	}
+
+	resp, err := cfg.syncFn(c.Request.Context())
+	if err == nil && cfg.observabilityFn != nil {
+		provider, model, degraded := cfg.observabilityFn(resp)
+		setAIObservabilityHeaders(c, provider, model, degraded)
+	}
+	status := cfg.successStatus
+	if status == 0 {
+		status = http.StatusOK
+	}
+	h.writeJSON(c, status, resp, mapAISecurityError(err))
+}
+
+func (h *AIHandler) servePreparedChatResponse(c *gin.Context, prep *service.PreparedChat, stream bool, apiKey, logEvent string, errorMeta map[string]any) {
+	serveAIStreamOrJSON(h, c, aiStreamPipelineConfig[ai.ChatResponse]{
+		stream:        stream,
+		apiKey:        apiKey,
+		logEvent:      logEvent,
+		errorMeta:     errorMeta,
+		successStatus: http.StatusOK,
+		streamFn: func(ctx context.Context, onDelta ai.DeltaCallback) (ai.ChatResponse, error) {
+			return h.svc.ChatStream(ctx, prep, onDelta)
+		},
+		syncFn: func(ctx context.Context) (ai.ChatResponse, error) {
+			return h.svc.Chat(ctx, prep)
+		},
+		observabilityFn: func(resp ai.ChatResponse) (string, string, bool) {
+			return string(resp.Provider), resp.Model, resp.UsedFallback
+		},
+	})
+}
+
 func (h *AIHandler) chat(c *gin.Context) {
 	var in service.ChatWithOptionsRequest
 	if !h.bindJSON(c, &in, false) {
@@ -989,34 +1076,10 @@ func (h *AIHandler) chat(c *gin.Context) {
 		return
 	}
 
-	if wantsSSEStream(c, in.Stream) {
-		sse := h.beginSSE(c)
-		defer sse.Close()
-		resp, err := h.svc.ChatStream(c.Request.Context(), prep, func(delta string) {
-			sse.send("delta", gin.H{"delta": delta})
-		})
-		if err != nil {
-			errCode, errMsg, isInternal := resolveSSEStreamErrorDetail(err, in.APIKey)
-			reqID, safeMsg := h.reportSSEError(c, "ai_chat_stream_error", errCode, errMsg, map[string]any{
-				"provider": strings.TrimSpace(string(in.Provider)),
-				"model":    strings.TrimSpace(in.Model),
-			})
-			sse.send("error", gin.H{"error": gin.H{
-				"code":      errCode,
-				"message":   h.sseClientErrorMessage(safeMsg, isInternal),
-				"requestId": reqID,
-			}})
-			return
-		}
-		sse.send("done", resp)
-		return
-	}
-
-	resp, err := h.svc.Chat(c.Request.Context(), prep)
-	if err == nil {
-		setAIObservabilityHeaders(c, string(resp.Provider), resp.Model, resp.UsedFallback)
-	}
-	h.writeJSON(c, http.StatusOK, resp, mapAISecurityError(err))
+	h.servePreparedChatResponse(c, prep, in.Stream, in.APIKey, "ai_chat_stream_error", map[string]any{
+		"provider": strings.TrimSpace(string(in.Provider)),
+		"model":    strings.TrimSpace(in.Model),
+	})
 }
 
 func (h *AIHandler) inlinePolish(c *gin.Context) {
@@ -1036,36 +1099,12 @@ func (h *AIHandler) inlinePolish(c *gin.Context) {
 		return
 	}
 
-	if wantsSSEStream(c, in.Stream) {
-		sse := h.beginSSE(c)
-		defer sse.Close()
-		resp, err := h.svc.ChatStream(c.Request.Context(), prep, func(delta string) {
-			sse.send("delta", gin.H{"delta": delta})
-		})
-		if err != nil {
-			errCode, errMsg, isInternal := resolveSSEStreamErrorDetail(err, in.APIKey)
-			reqID, safeMsg := h.reportSSEError(c, "ai_inline_polish_stream_error", errCode, errMsg, map[string]any{
-				"provider": strings.TrimSpace(string(in.Provider)),
-				"model":    strings.TrimSpace(in.Model),
-				"action":   strings.TrimSpace(in.Action),
-				"scenario": strings.TrimSpace(in.Scenario),
-			})
-			sse.send("error", gin.H{"error": gin.H{
-				"code":      errCode,
-				"message":   h.sseClientErrorMessage(safeMsg, isInternal),
-				"requestId": reqID,
-			}})
-			return
-		}
-		sse.send("done", resp)
-		return
-	}
-
-	resp, err := h.svc.Chat(c.Request.Context(), prep)
-	if err == nil {
-		setAIObservabilityHeaders(c, string(resp.Provider), resp.Model, resp.UsedFallback)
-	}
-	h.writeJSON(c, http.StatusOK, resp, mapAISecurityError(err))
+	h.servePreparedChatResponse(c, prep, in.Stream, in.APIKey, "ai_inline_polish_stream_error", map[string]any{
+		"provider": strings.TrimSpace(string(in.Provider)),
+		"model":    strings.TrimSpace(in.Model),
+		"action":   strings.TrimSpace(in.Action),
+		"scenario": strings.TrimSpace(in.Scenario),
+	})
 }
 
 func (h *AIHandler) structuredDraft(c *gin.Context) {
@@ -1085,36 +1124,12 @@ func (h *AIHandler) structuredDraft(c *gin.Context) {
 		return
 	}
 
-	if wantsSSEStream(c, in.Stream) {
-		sse := h.beginSSE(c)
-		defer sse.Close()
-		resp, err := h.svc.ChatStream(c.Request.Context(), prep, func(delta string) {
-			sse.send("delta", gin.H{"delta": delta})
-		})
-		if err != nil {
-			errCode, errMsg, isInternal := resolveSSEStreamErrorDetail(err, in.APIKey)
-			reqID, safeMsg := h.reportSSEError(c, "ai_structured_draft_stream_error", errCode, errMsg, map[string]any{
-				"provider": strings.TrimSpace(string(in.Provider)),
-				"model":    strings.TrimSpace(in.Model),
-				"scenario": strings.TrimSpace(in.Scenario),
-				"mode":     strings.TrimSpace(in.Mode),
-			})
-			sse.send("error", gin.H{"error": gin.H{
-				"code":      errCode,
-				"message":   h.sseClientErrorMessage(safeMsg, isInternal),
-				"requestId": reqID,
-			}})
-			return
-		}
-		sse.send("done", resp)
-		return
-	}
-
-	resp, err := h.svc.Chat(c.Request.Context(), prep)
-	if err == nil {
-		setAIObservabilityHeaders(c, string(resp.Provider), resp.Model, resp.UsedFallback)
-	}
-	h.writeJSON(c, http.StatusOK, resp, mapAISecurityError(err))
+	h.servePreparedChatResponse(c, prep, in.Stream, in.APIKey, "ai_structured_draft_stream_error", map[string]any{
+		"provider": strings.TrimSpace(string(in.Provider)),
+		"model":    strings.TrimSpace(in.Model),
+		"scenario": strings.TrimSpace(in.Scenario),
+		"mode":     strings.TrimSpace(in.Mode),
+	})
 }
 
 // ==================== Teacher AI Handlers ====================
@@ -1346,43 +1361,35 @@ func (h *AIHandler) sendTutorMessage(c *gin.Context) {
 		return
 	}
 
-	if wantsSSEStream(c, in.Stream) {
-		sse := h.beginSSE(c)
-		defer sse.Close()
-		resp, err := tutorSvc.SendTutorMessageStream(c.Request.Context(), user, turn, func(delta string) {
-			sse.send("delta", gin.H{"delta": delta})
-		})
-		if err != nil {
-			errCode, errMsg, isInternal := resolveSSEStreamErrorDetail(err, in.APIKey)
+	serveAIStreamOrJSON(h, c, aiStreamPipelineConfig[service.SendTutorMessageResponse]{
+		stream:   in.Stream,
+		apiKey:   in.APIKey,
+		logEvent: "ai_tutor_stream_error",
+		errorMeta: map[string]any{
+			"provider": strings.TrimSpace(string(in.Provider)),
+			"model":    strings.TrimSpace(in.Model),
+		},
+		successStatus: http.StatusCreated,
+		streamFn: func(ctx context.Context, onDelta ai.DeltaCallback) (service.SendTutorMessageResponse, error) {
+			return tutorSvc.SendTutorMessageStream(ctx, user, turn, onDelta)
+		},
+		syncFn: func(ctx context.Context) (service.SendTutorMessageResponse, error) {
+			return h.svc.SendTutorMessage(ctx, user, turn)
+		},
+		observabilityFn: func(resp service.SendTutorMessageResponse) (string, string, bool) {
+			return string(resp.Provider), resp.Model, resp.UsedFallback
+		},
+		enrichStreamError: func(err error, meta map[string]any, errPayload gin.H) {
 			partialSaved := false
 			if interrupted, ok := errors.AsType[*service.TutorStreamInterruptedError](err); ok && interrupted != nil && interrupted.PartialSaved {
 				partialSaved = true
 			}
-			reqID, safeMsg := h.reportSSEError(c, "ai_tutor_stream_error", errCode, errMsg, map[string]any{
-				"provider":      strings.TrimSpace(string(in.Provider)),
-				"model":         strings.TrimSpace(in.Model),
-				"partial_saved": partialSaved,
-			})
-			errPayload := gin.H{
-				"code":      errCode,
-				"message":   h.sseClientErrorMessage(safeMsg, isInternal),
-				"requestId": reqID,
-			}
+			meta["partial_saved"] = partialSaved
 			if partialSaved {
 				errPayload["partialSaved"] = true
 			}
-			sse.send("error", gin.H{"error": errPayload})
-			return
-		}
-		sse.send("done", resp)
-		return
-	}
-
-	resp, err := h.svc.SendTutorMessage(c.Request.Context(), user, turn)
-	if err == nil {
-		setAIObservabilityHeaders(c, string(resp.Provider), resp.Model, resp.UsedFallback)
-	}
-	h.writeJSON(c, http.StatusCreated, resp, mapAISecurityError(err))
+		},
+	})
 }
 
 func (h *AIHandler) deleteTutorSession(c *gin.Context) {
@@ -1487,6 +1494,22 @@ func (h *AIHandler) getReviewTutorSessionDetail(c *gin.Context) {
 	user := h.currentUser(c)
 	res, err := h.svc.GetStudentTutorSessionDetailForReview(c.Request.Context(), user, c.Param("studentId"), c.Param("sessionId"))
 	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AIHandler) getReviewAgentSessionDetail(c *gin.Context) {
+	user := h.currentUser(c)
+	res, err := h.svc.GetStudentAgentSessionDetailForReview(c.Request.Context(), user, c.Param("studentId"), c.Param("agentSessionId"))
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AIHandler) pushReviewMistakeReinforcement(c *gin.Context) {
+	user := h.currentUser(c)
+	var in service.PushMistakeReinforcementInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	res, err := h.svc.PushStudentMistakeReinforcement(c.Request.Context(), user, c.Param("studentId"), in)
+	h.writeJSON(c, http.StatusCreated, res, err)
 }
 
 func (h *AIHandler) listReviewGuardrailEvents(c *gin.Context) {

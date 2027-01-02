@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode, type UIEvent } from "react";
-import { Clock, Download, Eye, FileText, History, Languages, Loader2, Send, X } from "lucide-react";
+import { Check, CheckCheck, Clock, Download, Eye, FileText, History, Languages, Loader2, Send, X } from "lucide-react";
 import type { HomeSchoolThreadMessage, Locale } from "@shared/types";
 import { buildStorageDownloadUrl } from "@/api";
 import { Bubble, BubbleContent, BubbleGroup } from "@/components/ui/bubble";
@@ -345,6 +345,28 @@ export function MessageTimelineBubbleList({
                     translation?.visible && translation.translatedText.trim().length > 0,
                   );
 
+                  const showReadReceipt = mine && !msg.isRecalled && !isScheduled;
+                  const isRead = Boolean(msg.readAt);
+                  const readReceiptIndicator = showReadReceipt ? (
+                    <span
+                      data-testid={`message-read-receipt-${msg.id}`}
+                      data-read-status={isRead ? "read" : "unread"}
+                      title={isRead ? `已读于 ${formatDate(msg.readAt)}` : "对方暂未阅读"}
+                      className={`inline-flex items-center gap-0.5 text-xs leading-none ${
+                        isRead
+                          ? "text-emerald-700 dark:text-emerald-400"
+                          : "text-ink-muted"
+                      }`}
+                    >
+                      {isRead ? (
+                        <CheckCheck className="size-3.5 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                      )}
+                      <span>{isRead ? "已读" : "未读"}</span>
+                    </span>
+                  ) : null;
+
                   const translateButton =
                     onTranslateMessage && hasTranslatableBody ? (
                       <Button
@@ -513,6 +535,7 @@ export function MessageTimelineBubbleList({
                             {showSenderHeader ? (
                               (mine && !msg.isRecalled) || translateButton ? (
                                 <div className="flex flex-wrap items-center justify-end gap-2">
+                                  {readReceiptIndicator}
                                   {translateButton}
                                   {isScheduled ? (
                                     <>
@@ -565,7 +588,10 @@ export function MessageTimelineBubbleList({
                                   mine ? "text-ink-soft dark:text-ink" : "text-ink-muted"
                                 }`}
                               >
-                                <span>{formatDate(msg.createdAt)}</span>
+                                <div className="flex items-center gap-2">
+                                  <span>{formatDate(msg.createdAt)}</span>
+                                  {readReceiptIndicator}
+                                </div>
                                 <div className="flex items-center gap-2">
                                   {translateButton}
                                   {isScheduled ? (

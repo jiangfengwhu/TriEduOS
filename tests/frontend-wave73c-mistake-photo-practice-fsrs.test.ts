@@ -351,7 +351,14 @@ class MiniElement extends MiniNode {
   tagName: string;
   namespaceURI = "http://www.w3.org/1999/xhtml";
   attributes = new Map<string, string>();
-  style: Record<string, string> = {};
+  style: Record<string, unknown> = {
+    setProperty: (k: string, v: string) => {
+      this.style[k] = v;
+    },
+    removeProperty: (k: string) => {
+      delete this.style[k];
+    },
+  };
   value = "";
   disabled = false;
   listeners = new Map<string, Set<(...args: unknown[]) => void>>();

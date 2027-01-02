@@ -31,8 +31,11 @@ func (h *TimetableHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/classes/:classId/timetable/copy-day", h.authenticator.RequireAuth("teacher", "admin"), h.CopyTimetableDay)
 	api.GET("/classes/:classId/timetable/overrides", h.authenticator.RequireAuth(), h.ListClassTimetableOverrides)
 	api.POST("/classes/:classId/timetable/overrides", h.authenticator.RequireAuth("teacher", "admin"), h.CreateTimetableDateOverride)
+	api.POST("/timetable/overrides/swap", h.authenticator.RequireAuth("teacher", "admin"), h.SwapTimetableDateOverrides)
 	api.DELETE("/timetable/overrides/:overrideId", h.authenticator.RequireAuth("teacher", "admin"), h.DeleteTimetableDateOverride)
 	api.GET("/timetable/overrides/:overrideId/handover-pack", h.authenticator.RequireAuth("teacher", "admin"), h.GetTimetableOverrideHandoverPack)
+	api.POST("/timetable/overrides/:overrideId/handover-response", h.authenticator.RequireAuth("teacher", "admin"), h.RespondTimetableOverrideHandover)
+	api.POST("/timetable/overrides/:overrideId/handover-feedback", h.authenticator.RequireAuth("teacher", "admin"), h.SubmitTimetableOverrideFeedback)
 	api.GET("/school/teachers", h.authenticator.RequireAuth("teacher", "admin"), h.ListSchoolTeachers)
 	api.GET("/school/timetable/available-teachers", h.authenticator.RequireAuth("teacher", "admin"), h.ListAvailableTeachers)
 	api.GET("/school/timetable", h.authenticator.RequireAuth("teacher", "admin"), h.ListSchoolTimetable)
@@ -129,6 +132,36 @@ func (h *TimetableHandler) GetTimetableOverrideHandoverPack(c *gin.Context) {
 	user := h.currentUser(c)
 	res, err := h.ttSvc.GetTimetableOverrideHandoverPack(c.Request.Context(), user, c.Param("overrideId"))
 	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *TimetableHandler) RespondTimetableOverrideHandover(c *gin.Context) {
+	user := h.currentUser(c)
+	var body service.RespondHandoverInput
+	if !h.bindJSON(c, &body, false) {
+		return
+	}
+	ov, err := h.ttSvc.RespondTimetableOverrideHandover(c.Request.Context(), user, c.Param("overrideId"), body)
+	h.writeJSON(c, http.StatusOK, gin.H{"override": ov}, err)
+}
+
+func (h *TimetableHandler) SubmitTimetableOverrideFeedback(c *gin.Context) {
+	user := h.currentUser(c)
+	var body service.SubmitHandoverFeedbackInput
+	if !h.bindJSON(c, &body, false) {
+		return
+	}
+	ov, err := h.ttSvc.SubmitTimetableOverrideFeedback(c.Request.Context(), user, c.Param("overrideId"), body)
+	h.writeJSON(c, http.StatusOK, gin.H{"override": ov}, err)
+}
+
+func (h *TimetableHandler) SwapTimetableDateOverrides(c *gin.Context) {
+	user := h.currentUser(c)
+	var body service.SwapTimetableDateOverridesInput
+	if !h.bindJSON(c, &body, false) {
+		return
+	}
+	res, err := h.ttSvc.SwapTimetableDateOverrides(c.Request.Context(), user, body)
+	h.writeJSON(c, http.StatusCreated, res, err)
 }
 
 func (h *TimetableHandler) ListSchoolTimetable(c *gin.Context) {

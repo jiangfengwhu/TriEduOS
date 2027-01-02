@@ -1,16 +1,6 @@
 import type { NamespaceDictionary } from "../../types";
 
 export const teacherEn: NamespaceDictionary = {
-  "workbench.role": "Teacher",
-  "workbench.nav.overview": "Teaching Desk",
-  "workbench.nav.classes": "Class Roster",
-  "workbench.nav.lessonPrep": "Lesson Prep",
-  "workbench.nav.assignments": "Assignments & Grades",
-  "workbench.nav.gradebook": "Gradebook & Analytics",
-  "workbench.nav.timetable": "Timetable & Attendance",
-  "workbench.nav.messages": "Home-School Messages",
-  "workbench.nav.system": "School Ops & AI Governance",
-
   // TeacherRecycleBinPanel
   "recycle.type.lesson_plan": "Lesson Plan",
   "recycle.type.assignment": "Assignment",
@@ -235,14 +225,11 @@ export const teacherEn: NamespaceDictionary = {
   "toolkit.groupAwardBtn": "Award Group {delta}",
   "toolkit.subjectToolsTitle": "Native Interactive Subject Tools",
   "toolkit.subjectToolsMatchedDesc": "Recommended tools pinned for \"{subject}\". Click to launch in the full interactive workbench.",
-  "toolkit.subjectToolsDefaultDesc": "Built-in interactive periodic table, graphing & scientific calculator, dynamic geometry board, and DC circuit lab with zero external redirects.",
+  "toolkit.subjectToolsDefaultDesc": "10 native interactive tools across Math, Physics, Chemistry, Biology, and Geography & Astronomy with zero external redirects.",
   "toolkit.currentSubject": "Subject: {subject}",
   "toolkit.noMatchedTools": "No pinned tools for this subject yet. Expand other subject tools below.",
   "toolkit.otherTools": "Other Subject Tools ({count})",
-  "toolkit.workbenchDefaultTitle": "Interactive Subject Tool Workbench",
   "toolkit.switchToolAria": "Switch subject tool",
-  "toolkit.workbenchDefaultDesc": "Built-in interactive teaching workbench with live classroom demos and measurements.",
-  "toolkit.loadingTool": "Loading subject tool workbench...",
   "toolkit.sheetTitle": "Classroom Toolkit & Subject Tools",
   "toolkit.sheetDesc": "Random picker, discussion timer, instant grouping, praise stamps, and native interactive subject tools.",
 
@@ -279,10 +266,6 @@ export const teacherEn: NamespaceDictionary = {
   "conf.detailLoadFailed": "Failed to load conference details",
 
   // SchoolPlanAndQuotaPanel
-  "plan.status.trialing": "Trialing",
-  "plan.status.expired": "Expired",
-  "plan.status.suspended": "Suspended",
-  "plan.status.active": "Active",
   "plan.activeSeatsLabel": "Active Seats (Hard Limit)",
   "plan.todayAiQuota": "Today's Platform AI Quota",
   "plan.costAndPending": "Est. Period Cost & Pending Requests",
@@ -317,7 +300,6 @@ export const teacherEn: NamespaceDictionary = {
   "rubric.itemsSummary": "{count} criteria · {points} pts total",
   "rubric.titleLabel": "Template Title *",
   "rubric.titlePlaceholder": "e.g., 4-Level Essay Grading Rubric",
-  "rubric.pointsSuffix": "{points} pts",
 
   // TeacherMessagesView
   "msg.tabLetters": "Messages ({count})",
@@ -347,8 +329,10 @@ export const teacherEn: NamespaceDictionary = {
   "msg.backToList": "Back to List",
   "msg.letterTo": "To {parent} ({student}'s Parent)",
   "msg.paperLetterBadge": "Letter",
+  "msg.autoTranslate": "Auto-translate",
+  "msg.autoTranslateOnHint": "Auto-translate is on for incoming messages in other languages",
+  "msg.autoTranslateOffHint": "Turn on to auto-translate incoming messages in other languages",
   "msg.recalledText": "(Message recalled)",
-  "msg.loadingThread": "Loading home-school messages...",
   "msg.emptyThread": "No messages yet. Write a warm first note below.",
   "msg.composePlaceholder": "Write a warm, concise note (Press Enter to send)...",
   "msg.footerHint": "Encrypted home-school messaging · Recall supported",
@@ -360,8 +344,6 @@ export const teacherEn: NamespaceDictionary = {
   "redpen.suggestedScore": "Suggested Score (Max {max})",
   "redpen.visionPages": "Vision analyzed {count} page(s)",
   "redpen.strengthsLabel": "Strengths:",
-  "redpen.publicQaTitle": "Assignment Public Q&A",
-  "redpen.publicQaSubtitle": "Visible to the whole class. Toggle comments, pin key answers, or moderate replies anytime.",
   "redpen.noteTitle": "Red-Pen Grading Note",
   "redpen.ungraded": "Ungraded",
   "redpen.totalScoreLabel": "Red-Pen Score (Max {max})",
@@ -389,19 +371,8 @@ export const teacherEn: NamespaceDictionary = {
   "asgEditor.aiDraftDesc": "Refine question type, points, prompt, and answer key before inserting into the assignment.",
   "asgEditor.aiDraftConfirm": "Insert into Assignment",
   "asgEditor.aiDraftLoading": "Splitting problems into structured question drafts...",
-  "asgEditor.addQuestion": "Add Question",
 
   // TeacherAttendanceTimetableView
-  "timetable.guardSaveSlot": "save timetable slot",
-  "timetable.saveSlotFailed": "Failed to save timetable slot",
-  "timetable.slotSaved": "Scheduled {day} {period} \"{subject}\"",
-  "timetable.weekday.Mon": "Mon",
-  "timetable.weekday.Tue": "Tue",
-  "timetable.weekday.Wed": "Wed",
-  "timetable.weekday.Thu": "Thu",
-  "timetable.weekday.Fri": "Fri",
-  "timetable.weekday.Sat": "Sat",
-  "timetable.weekday.Sun": "Sun",
   "timetable.tabGrid": "Weekly Timetable",
   "timetable.tabAttendance": "Roll Call & Attendance",
   "timetable.tabLeaves": "Leave Approvals ({count})",
@@ -415,12 +386,6 @@ export const teacherEn: NamespaceDictionary = {
   "timetable.exportCsv": "Export CSV",
 
   // TeacherGradebookView
-  "gradebook.cat.homework": "Homework",
-  "gradebook.cat.quiz": "Quiz",
-  "gradebook.cat.midterm": "Midterm",
-  "gradebook.cat.final": "Final Exam",
-  "gradebook.cat.participation": "Participation",
-  "gradebook.title": "Gradebook & Analytics",
   "gradebook.weightsBtn": "Weights",
   "gradebook.weightsEnabled": "Weights (Active)",
   "gradebook.heatmapClose": "Hide Heatmap",
@@ -440,11 +405,6 @@ export const teacherEn: NamespaceDictionary = {
   "workflows.allClasses": "All Assigned Classes",
   "workflows.newCustomBtn": "New Custom Routine",
   "workflows.refreshBtn": "Refresh",
-  "workflows.saveAndEnable": "Save & Enable",
-  "workflows.guardrail": "Scheduled workflows only summarize and draft suggestions; repeated failures auto-trip circuit breakers and never send external messages without teacher approval.",
-  "workflows.emptyTitle": "No workflow templates available",
-  "workflows.emptyDesc": "No teaching automation templates are configured for your current role.",
-  "workflows.scopedClassFallback": "Assigned Class",
 };
 
 export default teacherEn;

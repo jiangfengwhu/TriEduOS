@@ -2196,6 +2196,105 @@ func BuildSubjectToolCardPayload(payload subjecttool.SanitizedPayload, userRole 
 				{ID: "st-cir-teach", Label: "设计实验观察记录表", Prompt: "请围绕当前电路拓扑设计一份简短的课堂实验观察与猜想引导单。"},
 			}
 		}
+	case subjecttool.ToolMathFunctionGrapher:
+		if userRole == "student" {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-mfg-deriv", Label: "探究导数与切线斜率", Prompt: "请结合刚才的函数图像计算器，用苏格拉底提问引导我理解导数和切线斜率的关系。"},
+				{ID: "st-mfg-integ", Label: "理解定积分几何意义", Prompt: "能结合曲线下方阴影面积，一步步启发我理解定积分的几何意义吗？"},
+			}
+		} else if userRole == "parent" {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-mfg-parent", Label: "亲子直观理解函数", Prompt: "怎么用函数曲线变化图，温和直观地陪孩子理解函数单调性与极值？"},
+			}
+		} else {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-mfg-teach", Label: "设计课堂变式函数组", Prompt: "请基于当前函数计算器，推荐 2 组适合课堂对比讲解的导数或极值变式函数。"},
+			}
+		}
+	case subjecttool.ToolPhysicsMechanicsLab:
+		if userRole == "student" {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-mech-traj", Label: "分析轨迹与受力关系", Prompt: "请结合刚才的力学实验台，通过提问引导我分析初速度、角度与受力分解的关系。"},
+			}
+		} else if userRole == "parent" {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-mech-parent", Label: "生活现象联系力学", Prompt: "怎样结合力学仿真实验台，用投篮或滑梯等生活场景陪孩子理解抛体与受力？"},
+			}
+		} else {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-mech-teach", Label: "设计控制变量实验单", Prompt: "请围绕当前力学仿真模块设计一份控制变量探究任务单。"},
+			}
+		}
+	case subjecttool.ToolPhysicsOpticsLab:
+		if userRole == "student" {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-opt-img", Label: "总结透镜成像规律", Prompt: "请结合光学实验台的光路变化，引导我自己归纳物距、像距与实虚像的规律。"},
+			}
+		} else if userRole == "parent" {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-opt-parent", Label: "亲子趣味光学实验", Prompt: "怎么结合透镜成像和折射实验台，和孩子一起讨论放大镜与近视镜的原理？"},
+			}
+		} else {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-opt-teach", Label: "设计光路作图提问", Prompt: "请基于当前光学实验台设计 2 道递进式课堂光路作图与成像分析问题。"},
+			}
+		}
+	case subjecttool.ToolPhysicsEMThermoLab:
+		if userRole == "student" {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-emt-law", Label: "探究场线与状态规律", Prompt: "请结合电磁与热力学实验台，启发我分析参数变化对受力方向或状态参量的影响。"},
+			}
+		} else if userRole == "parent" {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-emt-parent", Label: "通俗讲解电磁与热学", Prompt: "怎样用通俗易懂的语言结合仿真实验台陪孩子理解电磁感应或热力学循环？"},
+			}
+		} else {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-emt-teach", Label: "设计演示对比环节", Prompt: "请为当前电磁/热力学实验模块设计一组课堂对比演示参数与提问。"},
+			}
+		}
+	case subjecttool.ToolChemistrySolutionLab:
+		if userRole == "student" {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-chem-ph", Label: "分析滴定突跃与构型", Prompt: "请结合化学实验台，用启发式提问帮我分析酸碱滴定突跃或分子空间构型的成因。"},
+			}
+		} else if userRole == "parent" {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-chem-parent", Label: "生活酸碱趣味科普", Prompt: "如何结合溶液 pH 实验台，用生活中的醋和小苏打陪孩子理解酸碱中和？"},
+			}
+		} else {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-chem-teach", Label: "设计滴定/配平练习", Prompt: "请结合当前化学实验台设计 2 道课堂互动探究问题。"},
+			}
+		}
+	case subjecttool.ToolBiologyLab:
+		if userRole == "student" {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-bio-exp", Label: "探究遗传与生理规律", Prompt: "请结合生物实验台，一步步启发我分析实验现象背后的细胞或遗传规律。"},
+			}
+		} else if userRole == "parent" {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-bio-parent", Label: "亲子探索生命科学", Prompt: "今晚如何用生物显微与遗传实验台，和孩子做 10 分钟有趣的生命科学互动问答？"},
+			}
+		} else {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-bio-teach", Label: "设计生物探究任务", Prompt: "请围绕当前生物实验台模块设计一份课堂观察与假设验证任务单。"},
+			}
+		}
+	case subjecttool.ToolGeographyAstronomyLab:
+		if userRole == "student" {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-geoast-exp", Label: "分析地形与天文变化", Prompt: "请结合地理天文实验台，引导我分析等高线疏密或太阳高度角变化背后的地理原理。"},
+			}
+		} else if userRole == "parent" {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-geoast-parent", Label: "亲子观察四季与时区", Prompt: "怎样结合地理天文实验台，陪孩子直观理解时差、月相和四季更替？"},
+			}
+		} else {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-geoast-teach", Label: "设计地理情境提问", Prompt: "请基于当前地理天文实验台设计 2 道情境化课堂读图探究问题。"},
+			}
+		}
 	}
 
 	return GenerativeUIArtifact{
@@ -2229,7 +2328,7 @@ func truncateStringList(items []string, limit int, maxRune int) ([]string, bool)
 	truncated := len(items) > limit
 	n := min(len(items), limit)
 	out := make([]string, 0, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		s := strings.TrimSpace(items[i])
 		if s == "" {
 			continue
@@ -2273,7 +2372,7 @@ func BuildLessonPlanCardPayload(lp *repository.LessonPlanItem, mode string) Gene
 	flowTrunc := len(lp.TeachingFlow) > maxPayloadLessonPlanSteps
 	flowLimit := min(len(lp.TeachingFlow), maxPayloadLessonPlanSteps)
 	flowItems := make([]map[string]any, 0, flowLimit)
-	for i := 0; i < flowLimit; i++ {
+	for i := range flowLimit {
 		step := lp.TeachingFlow[i]
 		stepTitle := fallbackText(mapStr(step, "title"), fallbackText(mapStr(step, "phase"), fallbackText(mapStr(step, "step"), fmt.Sprintf("环节 %d", i+1))))
 		stepDur := mapInt(step, "durationMinutes")
@@ -2292,7 +2391,7 @@ func BuildLessonPlanCardPayload(lp *repository.LessonPlanItem, mode string) Gene
 	exTrunc := len(lp.DifferentiatedExercises) > maxPayloadLessonPlanSteps
 	exLimit := min(len(lp.DifferentiatedExercises), maxPayloadLessonPlanSteps)
 	exerciseItems := make([]map[string]any, 0, exLimit)
-	for i := 0; i < exLimit; i++ {
+	for i := range exLimit {
 		ex := lp.DifferentiatedExercises[i]
 		level := fallbackText(mapStr(ex, "level"), fallbackText(mapStr(ex, "tier"), "分层练习"))
 		prompt := fallbackText(mapStr(ex, "prompt"), fallbackText(mapStr(ex, "question"), fallbackText(mapStr(ex, "title"), mapStr(ex, "content"))))
@@ -2851,7 +2950,7 @@ func BuildClassMistakesClusterPayload(res *service.ClassMistakesAnalyticsResult)
 	groupLimit := min(len(res.KnowledgeGroups), maxPayloadMistakeClusters)
 	payloadGroups := make([]map[string]any, 0, groupLimit)
 	topKPs := make([]string, 0, 3)
-	for i := 0; i < groupLimit; i++ {
+	for i := range groupLimit {
 		g := res.KnowledgeGroups[i]
 		if len(topKPs) < 3 && strings.TrimSpace(g.KnowledgePoint) != "" {
 			topKPs = append(topKPs, g.KnowledgePoint)
@@ -2881,7 +2980,7 @@ func BuildClassMistakesClusterPayload(res *service.ClassMistakesAnalyticsResult)
 	freqTrunc := len(res.FrequentMistakes) > maxPayloadFrequentMistakes
 	freqLimit := min(len(res.FrequentMistakes), maxPayloadFrequentMistakes)
 	payloadFreq := make([]map[string]any, 0, freqLimit)
-	for i := 0; i < freqLimit; i++ {
+	for i := range freqLimit {
 		fm := res.FrequentMistakes[i]
 		reasons, _ := truncateStringList(fm.ErrorReasons, 4, 48)
 		payloadFreq = append(payloadFreq, map[string]any{
@@ -2899,7 +2998,7 @@ func BuildClassMistakesClusterPayload(res *service.ClassMistakesAnalyticsResult)
 
 	weakLimit := min(len(res.WeakNodes), maxPayloadMistakeClusters)
 	payloadWeakNodes := make([]map[string]any, 0, weakLimit)
-	for i := 0; i < weakLimit; i++ {
+	for i := range weakLimit {
 		wn := res.WeakNodes[i]
 		payloadWeakNodes = append(payloadWeakNodes, map[string]any{
 			"nodeId":           wn.NodeID,
@@ -2986,7 +3085,7 @@ func BuildStudentLearningHubPayload(
 	asgTrunc := len(pendingAsgs) > maxPayloadHubAssignments
 	asgLimit := min(len(pendingAsgs), maxPayloadHubAssignments)
 	payloadAsgs := make([]map[string]any, 0, asgLimit)
-	for i := 0; i < asgLimit; i++ {
+	for i := range asgLimit {
 		a := pendingAsgs[i]
 		id := mapStr(a, "id")
 		cid := mapStr(a, "classId")
@@ -3014,7 +3113,7 @@ func BuildStudentLearningHubPayload(
 	ttTrunc := len(timetable) > maxPayloadHubTimetable
 	ttLimit := min(len(timetable), maxPayloadHubTimetable)
 	payloadTimetable := make([]map[string]any, 0, ttLimit)
-	for i := 0; i < ttLimit; i++ {
+	for i := range ttLimit {
 		m, ok := convertStructOrMap(timetable[i])
 		if !ok {
 			continue

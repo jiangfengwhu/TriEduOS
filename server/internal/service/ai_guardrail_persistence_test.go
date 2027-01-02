@@ -76,6 +76,31 @@ func (s *stubTutorReviewStore) GetTutorSessionDetailForReview(_ context.Context,
 	}, evList, nil
 }
 
+func (s *stubTutorReviewStore) GetAgentSessionDetailForReview(_ context.Context, schoolID, studentID, agentSessionID string) (*repository.TutorSessionDetail, []repository.AIGuardrailEventItem, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	evList := make([]repository.AIGuardrailEventItem, 0)
+	for _, id := range s.eventOrder {
+		ev := s.events[id]
+		if ev != nil && ev.SchoolID == schoolID && ev.StudentUserID == studentID && ev.AgentSessionID != nil && *ev.AgentSessionID == agentSessionID {
+			evList = append(evList, *ev)
+		}
+	}
+	return &repository.TutorSessionDetail{
+		Session: repository.TutorSessionItem{
+			ID:            agentSessionID,
+			StudentUserID: studentID,
+			Title:         "通用 AI 助手学习咨询",
+			Subject:       "通用 AI 助手",
+			Locale:        "zh-CN",
+		},
+		Messages: []repository.TutorMessageItem{
+			{ID: "am1", SessionID: agentSessionID, Role: "user", Content: "请帮我梳理一次函数图像性质"},
+			{ID: "am2", SessionID: agentSessionID, Role: "assistant", Content: "我们先看斜率 k 和截距 b 对直线方向的影响。"},
+		},
+	}, evList, nil
+}
+
 func (s *stubTutorReviewStore) CreateGuardrailEvent(_ context.Context, in repository.CreateAIGuardrailEventInput) (*repository.AIGuardrailEventItem, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -85,6 +110,7 @@ func (s *stubTutorReviewStore) CreateGuardrailEvent(_ context.Context, in reposi
 		SchoolID:        in.SchoolID,
 		StudentUserID:   in.StudentUserID,
 		SessionID:       in.SessionID,
+		AgentSessionID:  in.AgentSessionID,
 		Category:        in.Category,
 		RuleHit:         in.RuleHit,
 		Action:          in.Action,

@@ -634,3 +634,77 @@ type RunDeltaEvent struct {
 	Provider string `json:"provider,omitempty"`
 	Model    string `json:"model,omitempty"`
 }
+
+const (
+	DefaultMaxSessionQueueItems = 5
+	DefaultMaxRunSteerMessages  = 5
+	MaxSteerMessageRunes        = 2000
+)
+
+// SteerRunRequest carries a mid-run steering constraint for an active Agent run.
+type SteerRunRequest struct {
+	Message string `json:"message"`
+}
+
+// SteerRunResponse reports whether a steering message was buffered for an active run
+// or the run has already reached a terminal/paused state (so the client can degrade to a follow-up).
+type SteerRunResponse struct {
+	RunID         string `json:"runId"`
+	SessionID     string `json:"sessionId,omitempty"`
+	SteerID       string `json:"steerId,omitempty"`
+	Status        string `json:"status"` // "buffered" | "terminal"
+	RunStatus     string `json:"runStatus"`
+	Message       string `json:"message,omitempty"`
+	BufferedCount int    `json:"bufferedCount,omitempty"`
+}
+
+// SessionQueueItem represents a queued follow-up message waiting for the active session run to complete.
+type SessionQueueItem struct {
+	ID              string                  `json:"id"`
+	SessionID       string                  `json:"sessionId"`
+	Message         string                  `json:"message"`
+	Attachments     []ai.ImageAttachment    `json:"attachments,omitempty"`
+	AttachmentCount int                     `json:"attachmentCount,omitempty"`
+	Locale          string                  `json:"locale,omitempty"`
+	CreatedAt       string                  `json:"createdAt"`
+	UpdatedAt       string                  `json:"updatedAt"`
+}
+
+// EnqueueSessionMessageRequest adds a multimodal follow-up message to a session's queue.
+type EnqueueSessionMessageRequest struct {
+	StudentID      *string                 `json:"studentId,omitempty"`
+	Message        string                  `json:"message"`
+	ImageDataURL   string                  `json:"imageDataUrl,omitempty"`
+	Attachments    []ai.ImageAttachment    `json:"attachments,omitempty"`
+	Provider       string                  `json:"provider,omitempty"`
+	Model          string                  `json:"model,omitempty"`
+	APIKey         string                  `json:"apiKey,omitempty"`
+	BaseURL        string                  `json:"baseUrl,omitempty"`
+	Locale         string                  `json:"locale,omitempty"`
+	AllowFallback  *bool                   `json:"allowFallback,omitempty"`
+	MaxSteps       int                     `json:"maxSteps,omitempty"`
+	TimeoutSeconds int                     `json:"timeoutSeconds,omitempty"`
+	AgentContext   *ai.AgentContextPayload `json:"agentContext,omitempty"`
+}
+
+// UpdateSessionQueueItemRequest updates a queued follow-up message's text before execution.
+type UpdateSessionQueueItemRequest struct {
+	Message string `json:"message"`
+}
+
+// SessionQueueDispatchedRun describes a run automatically created and scheduled from the session queue
+// when the previous active run completed normally.
+type SessionQueueDispatchedRun struct {
+	ItemID       string  `json:"itemId"`
+	Run          RunItem `json:"run"`
+	DispatchedAt string  `json:"dispatchedAt"`
+}
+
+// SessionQueueResponse returns the current session queue items and any recently auto-dispatched run.
+type SessionQueueResponse struct {
+	SessionID     string                     `json:"sessionId"`
+	MaxSize       int                        `json:"maxSize"`
+	Items         []SessionQueueItem         `json:"items"`
+	DispatchedRun *SessionQueueDispatchedRun `json:"dispatchedRun,omitempty"`
+}
+

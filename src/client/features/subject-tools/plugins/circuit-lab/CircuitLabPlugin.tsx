@@ -27,9 +27,16 @@ import type {
 import {
   CIRCUIT_PRESET_META,
   generateCircuitWaveform,
+  measureVirtualAmmeter,
+  measureVirtualVoltmeter,
   sampleCircuitInstantaneous,
   solveCircuitState,
+  type CircuitDiagramStyle,
+  type CurrentFlowVisualMode,
+  type ExtendedCircuitMode,
+  type ExtendedCircuitNode,
 } from "./circuit-engine";
+import { CircuitExtendedView } from "./CircuitExtendedView";
 
 function fmt(n: number, digits = 2): string {
   if (!Number.isFinite(n)) return "0.00";
@@ -57,6 +64,12 @@ export function CircuitLabPlugin({
   const [scopeRunning, setScopeRunning] = useState(true);
   const [msPerDiv, setMsPerDiv] = useState<number>(10);
   const [scopeTimeSec, setScopeTimeSec] = useState(0);
+  const [extendedMode, setExtendedMode] = useState<ExtendedCircuitMode>("classic");
+  const [flowMode, setFlowMode] = useState<CurrentFlowVisualMode>("electron");
+  const [diagramStyle, setDiagramStyle] = useState<CircuitDiagramStyle>("schematic");
+  const [classicNodeA, setClassicNodeA] = useState("N0");
+  const [classicNodeB, setClassicNodeB] = useState("N1");
+  const [classicAmmeterBranch, setClassicAmmeterBranch] = useState("main");
   const lastFrameRef = useRef<number | null>(null);
 
   const updateState = useCallback(
@@ -153,6 +166,7 @@ export function CircuitLabPlugin({
 
   const handleSelectPreset = (presetId: CircuitPresetId) => {
     if (isReadonly) return;
+    setExtendedMode("classic");
     const next = {
       ...createDefaultCircuitLabState(presetId),
       sourceMode,
@@ -161,6 +175,35 @@ export function CircuitLabPlugin({
     setState(next);
     onStateChange?.(next);
   };
+
+  const classicProbeNodes: ExtendedCircuitNode[] = useMemo(() => {
+    const u = state.mainSwitchClosed ? result.rmsVoltageV : 0;
+    const r0 = result.readings[0]?.voltageV ?? 0;
+    const nodes: ExtendedCircuitNode[] = [
+      { id: "N0", label: "电源正极 N₀", potentialV: u },
+      { id: "N1", label: `${state.components[0]?.label ?? "R₁"} 后 N₁`, potentialV: Math.max(0, u - r0) },
+      { id: "N2", label: "电源负极 N₂", potentialV: 0 },
+    ];
+    return nodes;
+  }, [state.mainSwitchClosed, state.components, result.rmsVoltageV, result.readings]);
+
+  const classicProbeBranches = useMemo(
+    () => [
+      { id: "main", label: "干路主线", currentA: result.rmsCurrentA },
+      ...result.readings.map((r) => ({ id: r.id, label: `${r.label} 支路`, currentA: r.currentA })),
+    ],
+    [result.rmsCurrentA, result.readings],
+  );
+
+  const classicProbeVoltageV = measureVirtualVoltmeter(classicProbeNodes, classicNodeA, classicNodeB);
+  const classicAmmeterReading = measureVirtualAmmeter(classicProbeBranches, classicAmmeterBranch);
+  const classicHasFlow =
+    flowMode !== "hidden" &&
+    state.mainSwitchClosed &&
+    !result.isOpenCircuit &&
+    !result.isShortCircuit &&
+    result.rmsCurrentA > 0.01;
+  const classicFlowPhase = (scopeTimeSec * 220 * (flowMode === "electron" ? -1 : 1)) % 36;
 
   const handleSelectSourceMode = (nextMode: CircuitSourceMode) => {
     if (isReadonly) return;
@@ -187,11 +230,11 @@ export function CircuitLabPlugin({
 
   return (
     <div className="space-y-4" data-testid="circuit-lab-plugin">
-      {/* 顶部：预设实验切换 + 直流/交流模式切换 */}
+      {/* 顶部：预设实验切换 + PhET 进阶模式 + 直流/交流模式切换 */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="物理电路预设实验">
           {CIRCUIT_PRESET_META.map((preset) => {
-            const active = state.presetId === preset.id;
+            const active = extendedMode === "classic" && state.presetId === preset.id;
             return (
               <Button
                 key={preset.id}
@@ -204,6 +247,35 @@ export function CircuitLabPlugin({
                 className={`h-7 px-2.5 text-xs ${active ? "border-ink-you font-bold" : ""}`}
               >
                 {preset.labelZh}
+              </Button>
+            );
+          })}
+          {(
+            [
+              { id: "rlc-series", label: "RLC 交流串联" },
+              { id: "rc-transient", label: "RC 充放电" },
+              { id: "diode-rectifier", label: "二极管整流" },
+              { id: "free-builder", label: "自由元件组合" },
+            ] as const
+          ).map((ext) => {
+            const active = extendedMode === ext.id;
+            return (
+              <Button
+                key={ext.id}
+                type="button"
+                size="sm"
+                variant={active ? "secondary" : "outline"}
+                disabled={isReadonly}
+                data-testid={`circuit-mode-${ext.id}`}
+                onClick={() => {
+                  setExtendedMode(ext.id);
+                  if (ext.id === "rlc-series" && sourceMode === "dc") {
+                    handleSelectSourceMode("ac");
+                  }
+                }}
+                className={`h-7 px-2.5 text-xs ${active ? "border-ink-you font-bold" : ""}`}
+              >
+                {ext.label}
               </Button>
             );
           })}
@@ -250,6 +322,77 @@ export function CircuitLabPlugin({
         </div>
       </div>
 
+      {/* 教学可视化工具条：电子流/常规电流动画 + 实物图/标准符号图切换 */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/25 px-2.5 py-1.5">
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="电流显示模式">
+          <span className="text-xs font-medium text-ink-muted">电流动画：</span>
+          {(
+            [
+              { id: "electron", label: "电子流（负→正）" },
+              { id: "conventional", label: "常规电流（正→负）" },
+              { id: "hidden", label: "隐藏" },
+            ] as const
+          ).map((item) => (
+            <Button
+              key={item.id}
+              type="button"
+              size="sm"
+              variant={flowMode === item.id ? "secondary" : "ghost"}
+              data-testid={`circuit-flow-${item.id}`}
+              onClick={() => setFlowMode(item.id)}
+              className="h-6 px-2 text-xs"
+            >
+              {item.label}
+            </Button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="电路视图风格">
+          <span className="text-xs font-medium text-ink-muted">视图风格：</span>
+          <Button
+            type="button"
+            size="sm"
+            variant={diagramStyle === "schematic" ? "secondary" : "ghost"}
+            data-testid="circuit-style-schematic"
+            onClick={() => setDiagramStyle("schematic")}
+            className="h-6 px-2 text-xs"
+          >
+            标准电路符号图
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={diagramStyle === "realistic" ? "secondary" : "ghost"}
+            data-testid="circuit-style-realistic"
+            onClick={() => setDiagramStyle("realistic")}
+            className="h-6 px-2 text-xs"
+          >
+            实物风格图
+          </Button>
+        </div>
+      </div>
+
+      {extendedMode !== "classic" ? (
+        <CircuitExtendedView
+          mode={extendedMode}
+          isReadonly={isReadonly}
+          sourceMode={sourceMode}
+          voltageV={state.voltageV}
+          acFrequencyHz={acFrequencyHz}
+          mainSwitchClosed={state.mainSwitchClosed}
+          flowMode={flowMode}
+          diagramStyle={diagramStyle}
+          scopeRunning={scopeRunning}
+          msPerDiv={msPerDiv}
+          scopeTimeSec={scopeTimeSec}
+          onToggleScopeRunning={() => setScopeRunning((r) => !r)}
+          onChangeMsPerDiv={setMsPerDiv}
+          onChangeVoltage={(nextV) => updateState((prev) => ({ ...prev, voltageV: nextV }))}
+          onChangeFrequency={(nextHz) => updateState((prev) => ({ ...prev, acFrequencyHz: nextHz }))}
+          onToggleMainSwitch={handleToggleMainSwitch}
+        />
+      ) : (
+        <>
       <p className="text-xs text-ink-muted">{presetMeta.descriptionZh}</p>
 
       {/* 短路安全告警横幅 */}
@@ -284,9 +427,24 @@ export function CircuitLabPlugin({
                 d="M 80 230 L 80 70 L 480 70 L 480 230 L 80 230"
                 fill="none"
                 stroke={wireStroke}
-                strokeWidth="3"
+                strokeWidth={diagramStyle === "realistic" ? "4.5" : "3"}
                 strokeLinejoin="round"
               />
+              {classicHasFlow ? (
+                <path
+                  d="M 80 230 L 80 70 L 480 70 L 480 230 L 80 230"
+                  fill="none"
+                  stroke={
+                    flowMode === "electron"
+                      ? "var(--ll-ink-you, #2b5b84)"
+                      : "var(--ll-marker, #d96b38)"
+                  }
+                  strokeWidth="3.2"
+                  strokeLinecap="round"
+                  strokeDasharray="4 14"
+                  strokeDashoffset={classicFlowPhase}
+                />
+              ) : null}
 
               {/* 并联 / 混联中间支路导线 */}
               {state.presetId === "parallel" || state.presetId === "mixed" ? (
@@ -959,6 +1117,51 @@ export function CircuitLabPlugin({
                   </div>
                 </>
               ) : null}
+
+              {/* 经典模式虚拟探针 */}
+              <div className="space-y-1.5 border-t border-line-soft pt-2">
+                <div className="text-xs font-bold text-ink">虚拟探针（任意节点电压 / 非接触支路电流）</div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <select
+                    value={classicNodeA}
+                    onChange={(e) => setClassicNodeA(e.target.value)}
+                    aria-label="经典模式电压表红表笔"
+                    className="h-7 rounded-sm border border-line-soft bg-paper px-1.5 text-xs text-ink"
+                  >
+                    {classicProbeNodes.map((n) => (
+                      <option key={`ca-${n.id}`} value={n.id}>{n.label}</option>
+                    ))}
+                  </select>
+                  <select
+                    value={classicNodeB}
+                    onChange={(e) => setClassicNodeB(e.target.value)}
+                    aria-label="经典模式电压表黑表笔"
+                    className="h-7 rounded-sm border border-line-soft bg-paper px-1.5 text-xs text-ink"
+                  >
+                    {classicProbeNodes.map((n) => (
+                      <option key={`cb-${n.id}`} value={n.id}>{n.label}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
+                  <span className="text-ink-muted">
+                    探针 V_AB：<strong className="font-mono text-green">{fmt(classicProbeVoltageV, 2)} V</strong>
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      value={classicAmmeterBranch}
+                      onChange={(e) => setClassicAmmeterBranch(e.target.value)}
+                      aria-label="经典模式非接触电流表位置"
+                      className="h-6 rounded-sm border border-line-soft bg-paper px-1.5 text-xs text-ink"
+                    >
+                      {classicProbeBranches.map((b) => (
+                        <option key={`cb-am-${b.id}`} value={b.id}>{b.label}</option>
+                      ))}
+                    </select>
+                    <strong className="font-mono text-ink-you">{fmt(classicAmmeterReading.currentA, 2)} A</strong>
+                  </div>
+                </div>
+              </div>
             </div>
           </Paper>
 
@@ -1022,6 +1225,8 @@ export function CircuitLabPlugin({
           </>
         }
       />
+        </>
+      )}
     </div>
   );
 }

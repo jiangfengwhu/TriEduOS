@@ -157,6 +157,7 @@ func TestAIRoutesGovernanceCoverage(t *testing.T) {
 		"POST /api/ai/family-packs/purchase":              true,
 		"POST /api/ai/family-packs/notify-parent":         true,
 		"POST /api/ai/family-packs/:id/confirm-sandbox":   true,
+		"POST /api/ai/family-packs/:id/cancel":            true,
 		"POST /api/ai/family-packs/:id/refund":            true,
 		"PUT /api/admin/ai/quotas":                        true,
 		"PUT /api/admin/ai/plan":                          true,

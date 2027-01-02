@@ -544,10 +544,7 @@ func (s *AuthService) RefreshSession(ctx context.Context, rawToken string) (*Ses
 		return nil, apierror.Unauthorized("SESSION_REVOKED", "Session is invalid or has been revoked")
 	}
 
-	maxAge := max(int(effectiveExpiresAt.Sub(now).Seconds()), 1)
-	if maxAge > auth.SessionMaxAgeSeconds {
-		maxAge = auth.SessionMaxAgeSeconds
-	}
+	maxAge := min(max(int(effectiveExpiresAt.Sub(now).Seconds()), 1), auth.SessionMaxAgeSeconds)
 
 	return &SessionRefreshResult{
 		User:              rec.User,

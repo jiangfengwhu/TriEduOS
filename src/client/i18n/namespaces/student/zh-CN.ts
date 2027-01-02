@@ -1,12 +1,6 @@
 import type { NamespaceDictionary } from "../../types";
 
 export const studentZhCN: NamespaceDictionary = {
-  "workbench.role": "学生端",
-  "workbench.nav.overview": "今日自习桌",
-  "workbench.nav.assignments": "我的作业本",
-  "workbench.nav.mistakes": "错题与学情",
-  "workbench.nav.textbooks": "电子教材库",
-  "workbench.nav.schedule": "课表与通知",
   "assignments.breadcrumbHome": "我的作业本",
   "assignments.backToList": "返回作业目录",
 
@@ -87,6 +81,7 @@ export const studentZhCN: NamespaceDictionary = {
   "kg.correctAttempts": "答对 {count} 次",
   "kg.socraticTutorBtn": "苏格拉底启发辅导",
   "kg.goMistakesBtn": "去错题本巩固",
+  "kg.openTextbookBtn": "翻回教材章节",
   "kg.nodeDescriptionTitle": "知识点说明",
   "kg.prerequisitesTitle": "前置基础知识点",
   "kg.noPrerequisites": "这是本单元的基础起点知识点，可直接开始学习。",

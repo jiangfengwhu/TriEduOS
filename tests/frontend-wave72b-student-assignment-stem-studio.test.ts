@@ -347,7 +347,14 @@ class MiniElement extends MiniNode {
   tagName: string;
   attributes = new Map<string, string>();
   listeners = new Map<string, Set<Listener>>();
-  style: Record<string, string> = {};
+  style: Record<string, unknown> = {
+    setProperty: (k: string, v: string) => {
+      this.style[k] = v;
+    },
+    removeProperty: (k: string) => {
+      delete this.style[k];
+    },
+  };
   value = "";
   checked = false;
   disabled = false;
@@ -1043,7 +1050,7 @@ describe("Wave 72B：学生端草稿持久化、附件管理、打回订正对�
         onInsertBlock: () => {},
       }),
     );
-    expect(drawerHtml).toContain("几何与函数动态画板");
+    expect(drawerHtml).toContain("2D/3D 动态几何与函数画板");
     expect(drawerHtml).toContain("当前学科推荐");
     expect(drawerHtml).toContain("插入到作答区");
   });

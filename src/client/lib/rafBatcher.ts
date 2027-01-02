@@ -1,9 +1,3 @@
-export interface DeltaBatcher {
-  push: (delta: string) => void;
-  flush: () => void;
-  cancel: () => void;
-}
-
 export interface DeltaBatcherOptions {
   /**
    * Optional minimum interval in milliseconds between scheduled flushes.

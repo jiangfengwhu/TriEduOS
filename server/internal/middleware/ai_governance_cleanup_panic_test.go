@@ -77,8 +77,7 @@ func TestPostgresGovernanceStoreStartCleanupLoopRecoversTickPanicAndContinues(t 
 	}
 	store.SetErrorRecorder(spy)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	store.StartCleanupLoop(ctx, 10*time.Millisecond, 100)
 	t.Cleanup(func() {
 		shutCtx, shutCancel := context.WithTimeout(context.Background(), 2*time.Second)

@@ -347,3 +347,260 @@ func TestBatchGradeQuestionScores_Integration_PG(t *testing.T) {
 		t.Fatalf("期望记录至少 2 条 assignment.grade_submission 审计日志，实际 %d", auditCount)
 	}
 }
+
+func TestAfterSubmissionGradedAndReleased_SkipNotificationsAndOptions(t *testing.T) {
+	legacy := &legacyOnlyMistakeIngestor{}
+	svc := &AssignmentService{mistakeIngestor: legacy}
+	teacher := &auth.AuthUser{ID: "tch_flywheel_1", SchoolID: "sch_1", Role: "teacher"}
+
+	qsJSON, _ := json.Marshal([]AssignmentQuestion{
+		{ID: "q1", Prompt: "函数解析式", Points: 40, Type: "short_answer"},
+		{ID: "q2", Prompt: "压轴证明题", Points: 60, Type: "essay"},
+	})
+	qScoresJSON := `[{"questionId":"q1","score":40,"maxPoints":40},{"questionId":"q2","score":35,"maxPoints":60,"comment":"辅助线漏画"}]`
+
+	// 1. 首次批改放分（SkipNotifications=false）：应触发错题入库并计入学生通知
+	stuNotifs, parentNotifs := svc.afterSubmissionGradedAndReleased(context.Background(), teacher, []releasedSubmissionSideEffect{
+		{
+			SubmissionID:       "sub_fw_1",
+			AssignmentID:       "asg_fw_1",
+			StudentID:          "stu_fw_1",
+			StudentSchoolID:    "sch_1",
+			ClassID:            "cls_1",
+			CourseID:           "crs_1",
+			TitleZh:            "一次函数综合",
+			CourseSubject:      "数学",
+			QuestionsJSON:      string(qsJSON),
+			KnowledgePtsJSON:   `["一次函数"]`,
+			MaxScore:           100,
+			SubAnswersJSON:     `[{"questionId":"q1","answer":"y=2x+1"},{"questionId":"q2","answer":"略"}]`,
+			Score:              75,
+			Feedback:           "第2题再梳理一下条件",
+			QuestionScoresJSON: &qScoresJSON,
+			EventKind:          "graded",
+			SubmissionSource:   "online",
+			SkipNotifications:  false,
+		},
+	})
+	if stuNotifs != 1 || parentNotifs != 0 {
+		t.Fatalf("期望首次放分 stuNotifs=1 parentNotifs=0，实际 stu=%d parent=%d", stuNotifs, parentNotifs)
+	}
+	if len(legacy.calls) != 1 || len(legacy.calls[0].Items) != 1 {
+		t.Fatalf("期望首次放分触发 1 条失分错题入库，实际 %+v", legacy.calls)
+	}
+
+	// 2. 重复微调已放分提交（SkipNotifications=true）：保留幂等错题补录，但跳过通知分发
+	stuNotifs2, parentNotifs2 := svc.afterSubmissionGradedAndReleased(context.Background(), teacher, []releasedSubmissionSideEffect{
+		{
+			SubmissionID:       "sub_fw_1",
+			AssignmentID:       "asg_fw_1",
+			StudentID:          "stu_fw_1",
+			StudentSchoolID:    "sch_1",
+			ClassID:            "cls_1",
+			CourseID:           "crs_1",
+			TitleZh:            "一次函数综合",
+			CourseSubject:      "数学",
+			QuestionsJSON:      string(qsJSON),
+			KnowledgePtsJSON:   `["一次函数"]`,
+			MaxScore:           100,
+			SubAnswersJSON:     `[{"questionId":"q1","answer":"y=2x+1"},{"questionId":"q2","answer":"略"}]`,
+			Score:              80,
+			Feedback:           "微调第2题得分",
+			QuestionScoresJSON: &qScoresJSON,
+			EventKind:          "graded",
+			SubmissionSource:   "online",
+			SkipNotifications:  true,
+		},
+	})
+	if stuNotifs2 != 0 || parentNotifs2 != 0 {
+		t.Fatalf("重复微调已放分提交不应重复触发通知，实际 stu=%d parent=%d", stuNotifs2, parentNotifs2)
+	}
+	if len(legacy.calls) != 2 {
+		t.Fatalf("重复微调仍应保留幂等错题补录调用，实际 %d 次", len(legacy.calls))
+	}
+}
+
+func TestBatchGradeQuestionScores_FlywheelImmediateVsManualAndRegrade_PG(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping PostgreSQL integration test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("pgxpool.New: %v", err)
+	}
+	defer pool.Close()
+
+	migDir := filepath.Join("..", "..", "migrations")
+	if _, err := db.RunMigrations(ctx, pool, migDir); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+
+	suffix := fmt.Sprintf("bqg_fw_%d", time.Now().UnixNano())
+	schoolID := "sch_" + suffix
+	teacherID := "usr_t_" + suffix
+	studentID := "usr_s_" + suffix
+	parentID := "usr_p_" + suffix
+	classID := "cls_" + suffix
+	courseID := "crs_" + suffix
+	immAsgID := "asg_imm_" + suffix
+	manAsgID := "asg_man_" + suffix
+	immSubID := "sub_imm_" + suffix
+	manSubID := "sub_man_" + suffix
+
+	t.Cleanup(func() {
+		cCtx, cCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cCancel()
+		_, _ = pool.Exec(cCtx, `DELETE FROM notifications WHERE user_id = ANY($1)`, []string{studentID, parentID})
+		_, _ = pool.Exec(cCtx, `DELETE FROM knowledge_observations WHERE student_user_id = $1`, studentID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM student_knowledge_mastery WHERE student_user_id = $1`, studentID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM mistake_book WHERE student_user_id = $1`, studentID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM parent_student_links WHERE student_user_id = $1`, studentID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM submissions WHERE id = ANY($1)`, []string{immSubID, manSubID})
+		_, _ = pool.Exec(cCtx, `DELETE FROM assignments WHERE id = ANY($1)`, []string{immAsgID, manAsgID})
+		_, _ = pool.Exec(cCtx, `DELETE FROM subjects_courses WHERE id = $1`, courseID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM class_enrollments WHERE class_id = $1`, classID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM grades_classes WHERE id = $1`, classID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM users WHERE id = ANY($1)`, []string{teacherID, studentID, parentID})
+		_, _ = pool.Exec(cCtx, `DELETE FROM schools WHERE id = $1`, schoolID)
+	})
+
+	if _, err := pool.Exec(ctx, `INSERT INTO schools (id, code, name, name_en) VALUES ($1, $2, '飞轮测试校', 'Flywheel School')`, schoolID, "code_"+suffix); err != nil {
+		t.Fatalf("insert school: %v", err)
+	}
+	for _, u := range []struct{ id, role, name string }{
+		{teacherID, "teacher", "飞轮老师"},
+		{studentID, "student", "飞轮学生"},
+		{parentID, "parent", "飞轮家长"},
+	} {
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO users (id, school_id, email, display_name, display_name_en, role) VALUES ($1, $2, $3, $4, $4, $5)`,
+			u.id, schoolID, u.id+"@test.edu", u.name, u.role,
+		); err != nil {
+			t.Fatalf("insert user %s: %v", u.id, err)
+		}
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relationship) VALUES ($1, $2, $3, 'mother')`,
+		"psl_"+suffix, parentID, studentID,
+	); err != nil {
+		t.Fatalf("insert parent link: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO grades_classes (id, school_id, stage, grade_level, class_name, class_name_en, subject, academic_year, homeroom_teacher_id)
+		 VALUES ($1, $2, 'middle', 8, '八年级飞轮班', 'Grade 8 Flywheel', '数学', '2025-2026', $3)`,
+		classID, schoolID, teacherID,
+	); err != nil {
+		t.Fatalf("insert class: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO class_enrollments (id, class_id, student_user_id) VALUES ($1, $2, $3)`,
+		"ce_"+suffix, classID, studentID,
+	); err != nil {
+		t.Fatalf("insert enrollment: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO subjects_courses (id, school_id, class_id, teacher_user_id, code, name_zh, name_en, stage)
+		 VALUES ($1, $2, $3, $4, $5, '数学', 'Math', 'middle')`,
+		courseID, schoolID, classID, teacherID, "MATH_FW_"+suffix,
+	); err != nil {
+		t.Fatalf("insert course: %v", err)
+	}
+
+	questionsJSON, _ := json.Marshal([]AssignmentQuestion{
+		{ID: "q1", Prompt: "基础题", Points: 40, Type: "short_answer"},
+		{ID: "q2", Prompt: "综合应用题", Points: 60, Type: "essay"},
+	})
+	now := time.Now().UTC()
+	for _, spec := range []struct {
+		id     string
+		policy string
+		subID  string
+		title  string
+	}{
+		{immAsgID, GradeReleasePolicyImmediate, immSubID, "即时放分逐题批改测试"},
+		{manAsgID, GradeReleasePolicyManual, manSubID, "手动放分逐题批改测试"},
+	} {
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO assignments (id, course_id, class_id, teacher_user_id, title_zh, title_en, assignment_type, due_at, max_score, status, questions_json, knowledge_points_json, answer_release_policy, grade_release_policy)
+			 VALUES ($1, $2, $3, $4, $5, $5, 'quiz', $6, 100, 'published', $7, '["勾股定理"]', 'immediate', $8)`,
+			spec.id, courseID, classID, teacherID, spec.title, now.Add(24*time.Hour), string(questionsJSON), spec.policy,
+		); err != nil {
+			t.Fatalf("insert assignment %s: %v", spec.id, err)
+		}
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO submissions (
+				id, assignment_id, student_user_id, content, answers_json, status, score,
+				question_scores_json, grade_release_status, revision_count, submitted_at
+			) VALUES ($1, $2, $3, '学生解题过程', '[{"questionId":"q1","answer":"对"},{"questionId":"q2","answer":"错"}]', 'submitted', 40,
+			          '[{"questionId":"q1","score":40,"maxPoints":40}]', 'draft', 1, $4)`,
+			spec.subID, spec.id, studentID, now.Add(-time.Hour),
+		); err != nil {
+			t.Fatalf("insert submission %s: %v", spec.subID, err)
+		}
+	}
+
+	asgRepo := repository.NewAssignmentRepository(pool)
+	classRepo := repository.NewClassRepository(pool)
+	mistakeSvc := NewMistakeService(repository.NewMistakeRepository(pool))
+	svc := NewAssignmentService(asgRepo, classRepo, nil, nil)
+	svc.SetMistakeIngestor(mistakeSvc)
+	teacher := &auth.AuthUser{ID: teacherID, SchoolID: schoolID, Role: "teacher"}
+
+	// 1. 手动放分模式下批完最后一题：应保持草稿态，不写 BKT、不录错题、不发任何通知
+	if _, err := svc.BatchGradeQuestionScores(ctx, teacher, manAsgID, "q2", BatchGradeQuestionScoresInput{
+		Items: []BatchGradeQuestionScoreEntry{{SubmissionID: manSubID, Score: 30}},
+	}); err != nil {
+		t.Fatalf("manual BatchGradeQuestionScores failed: %v", err)
+	}
+	var manNotifs, manMistakes, manObs int
+	_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM notifications WHERE target_entity_id = $1`, manSubID).Scan(&manNotifs)
+	_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM mistake_book WHERE submission_id = $1`, manSubID).Scan(&manMistakes)
+	_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM knowledge_observations WHERE student_user_id = $1`, studentID).Scan(&manObs)
+	if manNotifs != 0 || manMistakes != 0 || manObs != 0 {
+		t.Fatalf("手动放分草稿态不应触发后置副作用，实际 notifs=%d mistakes=%d obs=%d", manNotifs, manMistakes, manObs)
+	}
+
+	// 2. 即时放分模式下批完最后一题：触发 BKT、错题入库以及学生与家长低焦虑通知
+	q2Comment := "勾股定理逆用条件漏写"
+	if _, err := svc.BatchGradeQuestionScores(ctx, teacher, immAsgID, "q2", BatchGradeQuestionScoresInput{
+		Items: []BatchGradeQuestionScoreEntry{{SubmissionID: immSubID, Score: 30, Comment: &q2Comment}},
+	}); err != nil {
+		t.Fatalf("immediate BatchGradeQuestionScores failed: %v", err)
+	}
+
+	var immStuNotifs, immParNotifs, immMistakes, immObs int
+	_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM notifications WHERE target_entity_id = $1 AND role = 'student' AND user_id = $2`, immSubID, studentID).Scan(&immStuNotifs)
+	_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM notifications WHERE target_entity_id = $1 AND role = 'parent' AND user_id = $2 AND child_student_id = $3`, immSubID, parentID, studentID).Scan(&immParNotifs)
+	_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM mistake_book WHERE submission_id = $1 AND student_user_id = $2`, immSubID, studentID).Scan(&immMistakes)
+	_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM knowledge_observations WHERE student_user_id = $1`, studentID).Scan(&immObs)
+	if immStuNotifs != 1 || immParNotifs != 1 {
+		t.Fatalf("即时放分逐题批改后应向学生与家长各发送 1 条通知，实际 student=%d parent=%d", immStuNotifs, immParNotifs)
+	}
+	if immMistakes < 1 {
+		t.Fatalf("即时放分逐题批改失分题应自动收录至错题本，实际 mistakes=%d", immMistakes)
+	}
+	if immObs < 1 {
+		t.Fatalf("即时放分逐题批改后应写入 BKT 观测记录，实际 obs=%d", immObs)
+	}
+
+	// 3. 重复微调已放分提交：BKT 幂等不重复累加，且不重复向学生和家长发通知
+	if _, err := svc.BatchGradeQuestionScores(ctx, teacher, immAsgID, "q2", BatchGradeQuestionScoresInput{
+		Items: []BatchGradeQuestionScoreEntry{{SubmissionID: immSubID, Score: 35, Comment: &q2Comment}},
+	}); err != nil {
+		t.Fatalf("regrade BatchGradeQuestionScores failed: %v", err)
+	}
+	var afterStuNotifs, afterParNotifs, afterObs int
+	_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM notifications WHERE target_entity_id = $1 AND role = 'student' AND user_id = $2`, immSubID, studentID).Scan(&afterStuNotifs)
+	_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM notifications WHERE target_entity_id = $1 AND role = 'parent' AND user_id = $2`, immSubID, parentID).Scan(&afterParNotifs)
+	_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM knowledge_observations WHERE student_user_id = $1`, studentID).Scan(&afterObs)
+	if afterStuNotifs != 1 || afterParNotifs != 1 {
+		t.Fatalf("重复微调已放分提交不应重复发送通知，实际 student=%d parent=%d", afterStuNotifs, afterParNotifs)
+	}
+	if afterObs != immObs {
+		t.Fatalf("重复微调已放分提交不应重复累加 BKT 观测，before=%d after=%d", immObs, afterObs)
+	}
+}

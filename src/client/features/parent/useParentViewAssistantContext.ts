@@ -1,14 +1,17 @@
-import { useEffect, useMemo, useState } from "react";
 import type { AgentFocusedEntity } from "@shared/types";
+import type { AssistantContextPatch } from "@/features/agent/GlobalAssistantContext";
 import {
-  useRegisterAssistantContext,
-  type AssistantContextPatch,
-} from "@/features/agent/GlobalAssistantContext";
-import { MAX_MANUAL_ATTACHED_ENTITIES } from "@/lib/composer-commands";
+  dedupeAndCapFocusedEntities,
+  sanitizeViewAssistantContextText,
+  useDebouncedViewAssistantContext,
+  VIEW_CONTEXT_DEFAULT_DEBOUNCE_MS,
+  VIEW_CONTEXT_MAX_ENTITIES,
+  VIEW_CONTEXT_MAX_SUMMARY_LENGTH,
+} from "@/features/agent/viewAssistantContextUtils";
 
-export const PARENT_VIEW_CONTEXT_DEBOUNCE_MS = 180;
-export const PARENT_VIEW_CONTEXT_MAX_SUMMARY_LENGTH = 160;
-export const PARENT_VIEW_CONTEXT_MAX_ENTITIES = MAX_MANUAL_ATTACHED_ENTITIES; // 8
+export const PARENT_VIEW_CONTEXT_DEBOUNCE_MS = VIEW_CONTEXT_DEFAULT_DEBOUNCE_MS;
+export const PARENT_VIEW_CONTEXT_MAX_SUMMARY_LENGTH = VIEW_CONTEXT_MAX_SUMMARY_LENGTH;
+export const PARENT_VIEW_CONTEXT_MAX_ENTITIES = VIEW_CONTEXT_MAX_ENTITIES; // 8
 
 export interface ParentViewChildRef {
   studentId: string;
@@ -117,48 +120,11 @@ export type ParentViewAssistantContextInput =
   | ParentTimetableNoticesViewContextInput
   | ParentMessagesViewContextInput;
 
-const SENSITIVE_TEXT_PATTERNS: readonly RegExp[] = [
-  /(?:密码|口令|认领码|重置码|临时密码|token|password|claim[_\s-]?code|reset[_\s-]?token)\s*[:：=]?\s*[A-Za-z0-9._-]{4,}/gi,
-  /\b1[3-9]\d{9}\b/g, // 中国大陆手机号脱敏
-];
-
 /**
  * 对家长端动态文本（标题、亮点、关注项、摘要）执行空白归一化、敏感信息脱敏与长度截断。
  */
 export function sanitizeParentContextText(raw: string | null | undefined, maxLength = 48): string {
-  if (!raw) return "";
-  let cleaned = raw.replace(/\s+/g, " ").trim();
-  if (!cleaned) return "";
-  for (const pattern of SENSITIVE_TEXT_PATTERNS) {
-    cleaned = cleaned.replace(pattern, "[已脱敏]");
-  }
-  if (cleaned.length <= maxLength) return cleaned;
-  return `${cleaned.slice(0, Math.max(1, maxLength - 1)).trimEnd()}…`;
-}
-
-function dedupeAndCapEntities(
-  items: readonly AgentFocusedEntity[],
-  maxCount = PARENT_VIEW_CONTEXT_MAX_ENTITIES,
-): AgentFocusedEntity[] {
-  const seen = new Set<string>();
-  const result: AgentFocusedEntity[] = [];
-  for (const item of items) {
-    const id = item.id?.trim();
-    const label = sanitizeParentContextText(item.label, 48);
-    if (!id || !label) continue;
-    const key = `${item.type}:${id}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const sublabel = sanitizeParentContextText(item.sublabel, 48);
-    result.push({
-      type: item.type,
-      id,
-      label,
-      ...(sublabel ? { sublabel } : {}),
-    });
-    if (result.length >= maxCount) break;
-  }
-  return result;
+  return sanitizeViewAssistantContextText(raw, maxLength);
 }
 
 function buildChildEntity(child: ParentViewChildRef): AgentFocusedEntity {
@@ -245,7 +211,7 @@ export function buildParentViewAssistantContextPatch(
 
       const patch: AssistantContextPatch = {
         sectionLabel: input.focusedHomework ? "伴学总览 · 作业辅导" : "伴学总览",
-        entities: dedupeAndCapEntities(entitiesRaw),
+        entities: dedupeAndCapFocusedEntities(entitiesRaw),
         contextSummary: sanitizeParentContextText(
           parts.join(" · "),
           PARENT_VIEW_CONTEXT_MAX_SUMMARY_LENGTH,
@@ -297,7 +263,7 @@ export function buildParentViewAssistantContextPatch(
         sectionLabel: report
           ? `成长周报 · ${sanitizeParentContextText(report.periodLabel, 24)}`
           : "成长周报",
-        entities: dedupeAndCapEntities(entitiesRaw),
+        entities: dedupeAndCapFocusedEntities(entitiesRaw),
         contextSummary: sanitizeParentContextText(
           parts.join(" · "),
           PARENT_VIEW_CONTEXT_MAX_SUMMARY_LENGTH,
@@ -366,7 +332,7 @@ export function buildParentViewAssistantContextPatch(
 
       const patch: AssistantContextPatch = {
         sectionLabel: `课表与通知 · ${sectionMap[input.activeSection]}`,
-        entities: dedupeAndCapEntities(entitiesRaw),
+        entities: dedupeAndCapFocusedEntities(entitiesRaw),
         contextSummary: sanitizeParentContextText(
           parts.join(" · "),
           PARENT_VIEW_CONTEXT_MAX_SUMMARY_LENGTH,
@@ -427,7 +393,7 @@ export function buildParentViewAssistantContextPatch(
 
       const patch: AssistantContextPatch = {
         sectionLabel: "家校沟通",
-        entities: dedupeAndCapEntities(entitiesRaw),
+        entities: dedupeAndCapFocusedEntities(entitiesRaw),
         contextSummary: sanitizeParentContextText(
           parts.join(" · "),
           PARENT_VIEW_CONTEXT_MAX_SUMMARY_LENGTH,
@@ -440,40 +406,6 @@ export function buildParentViewAssistantContextPatch(
   }
 }
 
-function areFocusedEntitiesEqual(
-  a?: readonly AgentFocusedEntity[],
-  b?: readonly AgentFocusedEntity[],
-): boolean {
-  if (a === b) return true;
-  if (!a || !b || a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    if (
-      a[i].type !== b[i].type ||
-      a[i].id !== b[i].id ||
-      a[i].label !== b[i].label ||
-      a[i].sublabel !== b[i].sublabel
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function areParentContextPatchesShallowEqual(
-  prev: AssistantContextPatch | null,
-  next: AssistantContextPatch | null,
-): boolean {
-  if (prev === next) return true;
-  if (!prev || !next) return false;
-  return (
-    prev.sectionLabel === next.sectionLabel &&
-    prev.classId === next.classId &&
-    prev.classNameLabel === next.classNameLabel &&
-    prev.contextSummary === next.contextSummary &&
-    areFocusedEntitiesEqual(prev.entities, next.entities)
-  );
-}
-
 /**
  * 统一的家长端业务子视图全局助手上下文注册 Hook：
  * - 判别联合类型覆盖 overview / weekly-report / timetable / messages 四大核心子视图；
@@ -484,24 +416,5 @@ export function useParentViewAssistantContext(
   input: ParentViewAssistantContextInput | null,
   debounceMs = PARENT_VIEW_CONTEXT_DEBOUNCE_MS,
 ): void {
-  const nextPatch = useMemo<AssistantContextPatch | null>(
-    () => (input ? buildParentViewAssistantContextPatch(input) : null),
-    [input],
-  );
-
-  const [debouncedPatch, setDebouncedPatch] = useState<AssistantContextPatch | null>(() => nextPatch);
-
-  useEffect(() => {
-    if (areParentContextPatchesShallowEqual(debouncedPatch, nextPatch)) {
-      return;
-    }
-    const timer = setTimeout(() => {
-      setDebouncedPatch((prev) =>
-        areParentContextPatchesShallowEqual(prev, nextPatch) ? prev : nextPatch,
-      );
-    }, debounceMs);
-    return () => clearTimeout(timer);
-  }, [debounceMs, debouncedPatch, nextPatch]);
-
-  useRegisterAssistantContext(debouncedPatch, "view");
+  useDebouncedViewAssistantContext(input, buildParentViewAssistantContextPatch, debounceMs);
 }

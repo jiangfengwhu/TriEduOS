@@ -111,7 +111,7 @@
 ### 5.3 班级管理、考勤、课表与课堂行为（`class_handler.go`, `attendance_handler.go`, `timetable_handler.go`, `behavior_handler.go`）
 - **班级**：`GET / POST /api/classes`、`PATCH /api/classes/:classId`、`POST /api/classes/:classId/{archive,restore,promote}`、`POST /api/classes/join`、`GET/POST/PATCH /api/classes/:classId/invite-code*`、协管教师 `/teachers*`、花名册 `/students*`（含 CSV 导出与批量导入）、预邀 `/pre-invites*`、学习小组 `/study-groups*`。
 - **考勤与请假**：`GET /api/classes/:classId/attendance`、`POST /api/classes/:classId/attendance/bulk`、`GET /api/classes/:classId/leave-requests`、`PATCH .../review`；家长侧 `GET/POST /api/parent/children/:studentId/leave-requests`、`PATCH .../cancel`。
-- **课表**：`GET/POST /api/classes/:classId/timetable`、`GET/POST /api/classes/:classId/timetable/overrides`、`DELETE /api/timetable/overrides/:overrideId`、`GET /api/school/{teachers,timetable}`、`POST /api/school/timetable/{bulk,allocate-quotas}`、`PUT/DELETE /api/timetable/:slotId`。
+- **课表**：`GET/POST /api/classes/:classId/timetable`、`GET/POST /api/classes/:classId/timetable/overrides`、`POST /api/timetable/overrides/swap`、`DELETE /api/timetable/overrides/:overrideId`、`GET /api/timetable/overrides/:overrideId/handover-pack`、`POST /api/timetable/overrides/:overrideId/handover-response`、`POST /api/timetable/overrides/:overrideId/handover-feedback`、`GET /api/school/{teachers,timetable}`、`POST /api/school/timetable/{bulk,allocate-quotas}`、`PUT/DELETE /api/timetable/:slotId`。
 - **课堂行为与鼓励**：`GET/POST/DELETE /api/classes/:classId/behavior/rules*`、`GET .../summary`、`POST .../award`；家长侧 `GET .../behavior`、`POST/DELETE .../encouragements*`；学生侧 `GET /api/student/encouragements`。
 
 ### 5.4 家校沟通、通知、家长中心与周报（`communication_handler.go`）

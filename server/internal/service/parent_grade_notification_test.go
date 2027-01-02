@@ -3,6 +3,7 @@ package service
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestBuildParentLowAnxietyGradeNotification_AllBandsAndFallbacks(t *testing.T) {
@@ -105,4 +106,49 @@ func TestFormatAttendanceNotificationCopy_GentleParentCheckIn(t *testing.T) {
 	if !strings.Contains(daily.ParentBodyZh, "请假说明") || !strings.Contains(daily.ParentBodyZh, "联系班主任") {
 		t.Fatalf("按日家长正文应包含补假与联系班主任指引，实际=%q", daily.ParentBodyZh)
 	}
+}
+
+func TestBuildParentLowAnxietyExtensionNotification(t *testing.T) {
+	extDue := time.Date(2027, 3, 15, 10, 30, 0, 0, time.UTC)
+
+	t.Run("免除迟交扣分且带原因时输出温和双语说明且无责备词", func(t *testing.T) {
+		got := BuildParentLowAnxietyExtensionNotification(ParentExtensionNotificationInput{
+			TitleZh:          "几何证明专项练习",
+			TitleEn:          "Geometry Proof Practice",
+			ExtendedDueAt:    extDue,
+			WaiveLatePenalty: true,
+			Reason:           "病假休息两天",
+		})
+		if !strings.Contains(got.TitleZh, "家校同步") || !strings.Contains(got.TitleZh, "几何证明专项练习") {
+			t.Fatalf("家长延期中文标题不符合低焦虑规范：%q", got.TitleZh)
+		}
+		if strings.Contains(got.TitleZh, "警告") || strings.Contains(got.TitleZh, "逾期") || strings.Contains(got.TitleZh, "未交") {
+			t.Fatalf("家长延期标题不应包含焦虑/责备词：%q", got.TitleZh)
+		}
+		for _, want := range []string{"03-15 18:30", "免除迟交扣分", "延期说明：病假休息两天", "无需担心逾期提醒"} {
+			if !strings.Contains(got.BodyZh, want) {
+				t.Fatalf("家长延期中文正文缺少 %q，实际=%q", want, got.BodyZh)
+			}
+		}
+		for _, want := range []string{"2027-03-15 10:30 UTC", "Late penalty is waived", "Note: 病假休息两天", "No need to worry about overdue alerts"} {
+			if !strings.Contains(got.BodyEn, want) {
+				t.Fatalf("家长延期英文正文缺少 %q，实际=%q", want, got.BodyEn)
+			}
+		}
+	})
+
+	t.Run("不免扣分且无原因时兜底标题与柔和提示完整", func(t *testing.T) {
+		got := BuildParentLowAnxietyExtensionNotification(ParentExtensionNotificationInput{
+			TitleZh:          "",
+			ExtendedDueAt:    extDue,
+			WaiveLatePenalty: false,
+			Reason:           "",
+		})
+		if !strings.Contains(got.TitleZh, "本次作业") || !strings.Contains(got.BodyZh, "合理安排学习节奏") {
+			t.Fatalf("兜底中文文案不完整：%+v", got)
+		}
+		if strings.Contains(got.BodyZh, "延期说明：") || strings.Contains(got.BodyEn, "Note:") {
+			t.Fatalf("无延期原因时不应输出空原因前缀：%+v", got)
+		}
+	})
 }

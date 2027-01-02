@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -919,12 +918,4 @@ func strPtr(s string) *string {
 	}
 	v := strings.TrimSpace(s)
 	return &v
-}
-
-func buildInClause(startIdx, count int) string {
-	parts := make([]string, count)
-	for i := range count {
-		parts[i] = fmt.Sprintf("$%d", startIdx+i)
-	}
-	return strings.Join(parts, ",")
 }

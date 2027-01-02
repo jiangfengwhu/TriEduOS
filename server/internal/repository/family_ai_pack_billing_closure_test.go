@@ -366,4 +366,102 @@ func TestFamilyAIPackBillingClosurePG16(t *testing.T) {
 			t.Fatalf("expected reserve rejected after exhaustion, got allowed=%v err=%v", allowedAfter, err)
 		}
 	})
+
+	// 4. 待支付订单原子取消与异步 Webhook 激活并发竞态校验
+	t.Run("atomic cancel pending pack, reject non-pending or cross-parent, and webhook race safety", func(t *testing.T) {
+		pendingPack, err := repo.CreateFamilyAIPack(ctx, CreateFamilyAIPackInput{
+			SchoolID:        schoolID,
+			ParentUserID:    parentID,
+			OrderNo:         "FAM-CANCEL-TEST-1",
+			PackCode:        "family_boost_200k",
+			PackName:        "待取消测试包",
+			TotalTokens:     200000,
+			PriceCents:      1990,
+			Currency:        "CNY",
+			PaymentProvider: "stripe",
+			ProviderTradeNo: "cs_cancel_1",
+			CheckoutURL:     "https://checkout.stripe.com/c/pay/cs_cancel_1",
+			Status:          "pending",
+			ExpiresAt:       now.Add(30 * 24 * time.Hour),
+		})
+		if err != nil {
+			t.Fatalf("create pendingPack failed: %v", err)
+		}
+
+		// 跨家长或跨学校取消必须返回 404 ORDER_NOT_FOUND
+		if _, err := repo.CancelFamilyAIPack(ctx, schoolID, "usr_other_parent", pendingPack.ID); err == nil {
+			t.Fatalf("expected cross-parent cancel to fail")
+		} else if appErr, ok := err.(*apierror.AppError); !ok || appErr.Status != http.StatusNotFound || appErr.Code != "ORDER_NOT_FOUND" {
+			t.Fatalf("expected 404 ORDER_NOT_FOUND, got %v", err)
+		}
+
+		// 正常取消 pending 订单 -> cancelled
+		cancelled, err := repo.CancelFamilyAIPack(ctx, schoolID, parentID, pendingPack.ID)
+		if err != nil || cancelled == nil || cancelled.Status != "cancelled" {
+			t.Fatalf("expected pending pack cancelled, got pack=%+v err=%v", cancelled, err)
+		}
+
+		// 重复取消已取消订单返回 409 ORDER_CANCEL_NOT_ALLOWED
+		if _, err := repo.CancelFamilyAIPack(ctx, schoolID, parentID, pendingPack.ID); err == nil {
+			t.Fatalf("expected cancelling already cancelled pack to fail")
+		} else if appErr, ok := err.(*apierror.AppError); !ok || appErr.Status != http.StatusConflict || appErr.Code != "ORDER_CANCEL_NOT_ALLOWED" {
+			t.Fatalf("expected 409 ORDER_CANCEL_NOT_ALLOWED, got %v", err)
+		}
+
+		// 并发竞态：CancelFamilyAIPack 与 ActivateFamilyAIPack 同时执行，只能有一个胜出且无覆写
+		racePack, err := repo.CreateFamilyAIPack(ctx, CreateFamilyAIPackInput{
+			SchoolID:        schoolID,
+			ParentUserID:    parentID,
+			OrderNo:         "FAM-CANCEL-RACE-1",
+			PackCode:        "family_boost_600k",
+			PackName:        "并发竞态测试包",
+			TotalTokens:     600000,
+			PriceCents:      4900,
+			Currency:        "CNY",
+			PaymentProvider: "stripe",
+			ProviderTradeNo: "cs_race_1",
+			CheckoutURL:     "https://checkout.stripe.com/c/pay/cs_race_1",
+			Status:          "pending",
+			ExpiresAt:       now.Add(90 * 24 * time.Hour),
+		})
+		if err != nil {
+			t.Fatalf("create racePack failed: %v", err)
+		}
+
+		startGate := make(chan struct{})
+		var wg sync.WaitGroup
+		var cancelErr, activateErr error
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-startGate
+			_, cancelErr = repo.CancelFamilyAIPack(ctx, schoolID, parentID, racePack.ID)
+		}()
+		go func() {
+			defer wg.Done()
+			<-startGate
+			_, activateErr = repo.ActivateFamilyAIPack(ctx, ActivateFamilyAIPackInput{
+				OrderNo:         racePack.OrderNo,
+				ProviderTradeNo: "trd_race_win",
+				PaidAt:          now,
+				ExpiresAt:       now.Add(90 * 24 * time.Hour),
+			})
+		}()
+		close(startGate)
+		wg.Wait()
+
+		if (cancelErr == nil) == (activateErr == nil) {
+			t.Fatalf("expected exactly one winner in cancel vs activate race, got cancelErr=%v activateErr=%v", cancelErr, activateErr)
+		}
+		finalRace, err := repo.GetFamilyAIPackByID(ctx, schoolID, parentID, racePack.ID)
+		if err != nil || finalRace == nil {
+			t.Fatalf("GetFamilyAIPackByID failed: %v", err)
+		}
+		if cancelErr == nil && finalRace.Status != "cancelled" {
+			t.Fatalf("expected status=cancelled when cancel won, got %q", finalRace.Status)
+		}
+		if activateErr == nil && finalRace.Status != "active" {
+			t.Fatalf("expected status=active when activate won, got %q", finalRace.Status)
+		}
+	})
 }

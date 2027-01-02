@@ -390,6 +390,7 @@ describe("原生 PhET 物理/化学多实验交互仿真套件（阶段 2）", (
         "circuit-lab",
         "physics-mechanics-lab",
         "physics-optics-lab",
+        "physics-em-thermo-lab",
       ]);
 
       const chemPart = partitionSubjectToolPluginsBySubject("高一化学", "teacher");

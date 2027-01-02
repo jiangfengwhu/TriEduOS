@@ -20,7 +20,7 @@ func SubjectToolTools() []*ToolDefinition {
 	return []*ToolDefinition{
 		{
 			Name: ToolNameRenderSubjectTool,
-			Description: "在对话流中渲染交互式学科教具 GenUI 卡片（支持元素周期表 periodic-table、几何与函数画板 geometry-function-board、直流电路实验台 circuit-lab），用于直观辅助讲解元素周期律、函数与几何变换、直流电路与欧姆定律等教学场景。在学生导学模式下仅用于概念可视化探究，严禁在标题、说明或参数中泄露作业/考试最终答案。",
+			Description: "在对话流中渲染交互式全学科教具 GenUI 卡片（支持 10 款插件：函数图像与微积分 math-function-grapher、几何与函数画板 geometry-function-board、直流电路实验台 circuit-lab、力学仿真实验室 physics-mechanics-lab、光学实验台 physics-optics-lab、电磁与热力学实验台 physics-em-thermo-lab、元素周期表 periodic-table、化学溶液与分子实验台 chemistry-solution-lab、生物显微与遗传实验台 biology-lab、地理天文与地形实验台 geography-astronomy-lab），用于直观辅助数学、物理、化学、生物、地理天文等教学场景。在学生导学模式下仅用于概念可视化探究，严禁在标题、说明或参数中泄露作业/考试最终答案。",
 			Category:             CategoryKnowledgeCourseware,
 			AllowedRoles:         []string{"teacher", "student", "parent", "admin"},
 			RiskLevel:            RiskRead,
@@ -30,22 +30,22 @@ func SubjectToolTools() []*ToolDefinition {
 				Properties: map[string]*JSONSchema{
 					"tool_id": {
 						Type:        "string",
-						Description: "已注册学科教具插件 ID（严格白名单：periodic-table、geometry-function-board、circuit-lab）",
+						Description: "已注册学科教具插件 ID（严格 10 工具白名单：math-function-grapher、geometry-function-board、circuit-lab、physics-mechanics-lab、physics-optics-lab、physics-em-thermo-lab、periodic-table、chemistry-solution-lab、biology-lab、geography-astronomy-lab）",
 						Enum:        subjecttool.AllowedToolIDsAny(),
 					},
 					"title": {
 						Type:        "string",
-						Description: "可选，简短中文标题（如「碱金属与卤素元素对比」「二次函数顶点变换画板」「串并联分压实验台」）",
+						Description: "可选，简短中文标题（如「导数切线与积分面积探究」「平抛运动轨迹实验台」「酸碱滴定曲线实验」「DNA 双螺旋与遗传探究」）",
 						MaxLength:   new(80),
 					},
 					"subject": {
 						Type:        "string",
-						Description: "可选，学科标签（如「化学」「数学」「物理」）",
+						Description: "可选，学科标签（如「数学」「物理」「化学」「生物」「地理」）",
 						MaxLength:   new(32),
 					},
 					"initial_state": {
 						Type:        "object",
-						Description: "可选初始状态 JSON 对象：periodic-table 支持 highlightedElements/selectedElement/categoryFilter/searchQuery；geometry-function-board 支持 presetId/viewport/functions/parameters/shapes；circuit-lab 支持 presetId/voltageV/mainSwitchClosed/branchSwitchClosed/components",
+						Description: "可选初始状态 JSON 对象：按各教具支持的预设与参数传入（如 presetId、curves/functions/parameters/viewport、highlightedElements/selectedElement、voltageV/components 等）",
 					},
 					"caption": {
 						Type:        "string",

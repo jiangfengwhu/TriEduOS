@@ -591,12 +591,6 @@ export function resetPromptRegistryCacheForTests(): void {
   notifyRegistryListeners();
 }
 
-export function setPromptRegistryTemplates(items: readonly AIPromptTemplateItem[]): void {
-  cachedTemplates = sortCustomPromptTemplates(items);
-  hasFetchedOnce = true;
-  notifyRegistryListeners();
-}
-
 export async function refreshPromptRegistryTemplates(options?: {
   force?: boolean;
 }): Promise<AIPromptTemplateItem[]> {

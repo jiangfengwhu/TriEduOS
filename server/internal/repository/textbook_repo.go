@@ -1066,33 +1066,42 @@ func buildKnowledgeNodesQuery(schoolID, studentID, subject string) (string, []an
 	 LEFT JOIN textbooks tb ON tb.id = kn.textbook_id
 	 LEFT JOIN student_knowledge_mastery m ON m.node_id = kn.id AND m.student_user_id = $1
 	 LEFT JOIN (
-	     SELECT kn_m.id AS node_id, COUNT(sm.id)::int AS mistake_count
+	     SELECT kn_m.id AS node_id, COUNT(DISTINCT sm.id)::int AS mistake_count
 	     FROM knowledge_nodes kn_m
 	     JOIN student_mistakes sm
 	       ON sm.student_user_id = $1
 	      AND sm.mastery_status != 'mastered'` + mistakeSchoolCond + `
-	      AND BTRIM(sm.knowledge_point) != ''
 	      AND (
-	          (BTRIM(kn_m.name_zh) != '' AND LOWER(BTRIM(sm.knowledge_point)) = LOWER(BTRIM(kn_m.name_zh)))
-	          OR (BTRIM(kn_m.name_en) != '' AND LOWER(BTRIM(sm.knowledge_point)) = LOWER(BTRIM(kn_m.name_en)))
-	      )
-	      AND BTRIM(sm.subject) != ''
-	      AND (
-	          (BTRIM(kn_m.subject_zh) != '' AND (
-	              LOWER(BTRIM(sm.subject)) = LOWER(BTRIM(kn_m.subject_zh))
-	              OR LOWER(BTRIM(SPLIT_PART(sm.subject, '/', 1))) = LOWER(BTRIM(kn_m.subject_zh))
-	              OR (STRPOS(sm.subject, '/') > 0 AND LOWER(BTRIM(SPLIT_PART(sm.subject, '/', 2))) = LOWER(BTRIM(kn_m.subject_zh)))
-	          ))
-	          OR (BTRIM(kn_m.subject_en) != '' AND (
-	              LOWER(BTRIM(sm.subject)) = LOWER(BTRIM(kn_m.subject_en))
-	              OR LOWER(BTRIM(SPLIT_PART(sm.subject, '/', 1))) = LOWER(BTRIM(kn_m.subject_en))
-	              OR (STRPOS(sm.subject, '/') > 0 AND LOWER(BTRIM(SPLIT_PART(sm.subject, '/', 2))) = LOWER(BTRIM(kn_m.subject_en)))
-	          ))
-	          OR (BTRIM(kn_m.subject_code) != '' AND (
-	              LOWER(BTRIM(sm.subject)) = LOWER(BTRIM(kn_m.subject_code))
-	              OR LOWER(BTRIM(SPLIT_PART(sm.subject, '/', 1))) = LOWER(BTRIM(kn_m.subject_code))
-	              OR (STRPOS(sm.subject, '/') > 0 AND LOWER(BTRIM(SPLIT_PART(sm.subject, '/', 2))) = LOWER(BTRIM(kn_m.subject_code)))
-	          ))
+	          (
+	              kn_m.chapter_id IS NOT NULL
+	              AND BTRIM(kn_m.chapter_id) != ''
+	              AND sm.chapter_id = kn_m.chapter_id
+	          )
+	          OR (
+	              BTRIM(sm.knowledge_point) != ''
+	              AND (
+	                  (BTRIM(kn_m.name_zh) != '' AND LOWER(BTRIM(sm.knowledge_point)) = LOWER(BTRIM(kn_m.name_zh)))
+	                  OR (BTRIM(kn_m.name_en) != '' AND LOWER(BTRIM(sm.knowledge_point)) = LOWER(BTRIM(kn_m.name_en)))
+	              )
+	              AND BTRIM(sm.subject) != ''
+	              AND (
+	                  (BTRIM(kn_m.subject_zh) != '' AND (
+	                      LOWER(BTRIM(sm.subject)) = LOWER(BTRIM(kn_m.subject_zh))
+	                      OR LOWER(BTRIM(SPLIT_PART(sm.subject, '/', 1))) = LOWER(BTRIM(kn_m.subject_zh))
+	                      OR (STRPOS(sm.subject, '/') > 0 AND LOWER(BTRIM(SPLIT_PART(sm.subject, '/', 2))) = LOWER(BTRIM(kn_m.subject_zh)))
+	                  ))
+	                  OR (BTRIM(kn_m.subject_en) != '' AND (
+	                      LOWER(BTRIM(sm.subject)) = LOWER(BTRIM(kn_m.subject_en))
+	                      OR LOWER(BTRIM(SPLIT_PART(sm.subject, '/', 1))) = LOWER(BTRIM(kn_m.subject_en))
+	                      OR (STRPOS(sm.subject, '/') > 0 AND LOWER(BTRIM(SPLIT_PART(sm.subject, '/', 2))) = LOWER(BTRIM(kn_m.subject_en)))
+	                  ))
+	                  OR (BTRIM(kn_m.subject_code) != '' AND (
+	                      LOWER(BTRIM(sm.subject)) = LOWER(BTRIM(kn_m.subject_code))
+	                      OR LOWER(BTRIM(SPLIT_PART(sm.subject, '/', 1))) = LOWER(BTRIM(kn_m.subject_code))
+	                      OR (STRPOS(sm.subject, '/') > 0 AND LOWER(BTRIM(SPLIT_PART(sm.subject, '/', 2))) = LOWER(BTRIM(kn_m.subject_code)))
+	                  ))
+	              )
+	          )
 	      )
 	     GROUP BY kn_m.id
 	 ) mc ON mc.node_id = kn.id

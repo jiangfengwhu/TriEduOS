@@ -56,6 +56,7 @@ export interface AIAutomationHubWorkspaceProps {
   studentId?: string | null;
   studentName?: string | null;
   isExamLocked?: boolean;
+  onOpenAccountSettings?: () => void;
 }
 
 function HubPanelFallback() {
@@ -94,6 +95,7 @@ export function AIAutomationHubWorkspace({
   studentId = null,
   studentName = null,
   isExamLocked = false,
+  onOpenAccountSettings,
 }: AIAutomationHubWorkspaceProps) {
   const isStaff = role === "teacher" || userRole === "admin";
   const resolvedStaffSection: "instructions" | "automation" =
@@ -216,6 +218,7 @@ export function AIAutomationHubWorkspace({
                 <ParentCompanionAutomationPanel
                   studentId={studentId}
                   studentName={studentName}
+                  onOpenAccountSettings={onOpenAccountSettings}
                 />
               </div>
             ) : (

@@ -108,10 +108,36 @@ vi.mock("@/components/ui/checkbox", async () => {
 
 vi.mock("@/components/ui/popover", () => ({
   Popover: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
+  PopoverAnchor: ({ children }: { children?: ReactNode }) =>
+    createElement("div", null, children),
   PopoverTrigger: ({ children }: { children?: ReactNode }) =>
     createElement("div", null, children),
   PopoverContent: ({ children }: { children?: ReactNode }) =>
     createElement("div", null, children),
+}));
+
+vi.mock("@/components/ui/dropdown-menu", () => ({
+  DropdownMenu: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
+  DropdownMenuTrigger: ({ children }: { children?: ReactNode }) =>
+    createElement("div", null, children),
+  DropdownMenuContent: ({ children }: { children?: ReactNode }) =>
+    createElement("div", null, children),
+  DropdownMenuItem: ({
+    children,
+    onSelect,
+    ...rest
+  }: {
+    children?: ReactNode;
+    onSelect?: () => void;
+    "data-testid"?: string;
+    className?: string;
+  }) =>
+    createElement(
+      "button",
+      { type: "button", onClick: onSelect, ...rest },
+      children,
+    ),
+  DropdownMenuSeparator: () => createElement("hr"),
 }));
 
 vi.mock("@/components/ui/collapsible", () => ({
@@ -646,6 +672,6 @@ describe("TeacherClassesView 性能优化：记忆化学生行、延迟搜索、
     expect(src).toContain("data-testid={`roster-profile360-${stu.studentId}`}");
     expect(src).toContain("data-testid={`roster-reset-password-${stu.studentId}`}");
     expect(src).toContain("aria-label={`勾选学生 ${stu.displayName}`}");
-    expect(src).toContain("aria-label={`重置 ${stu.displayName} 登录密码`}");
+    expect(src).toContain("aria-label={`更多教务操作 · ${stu.displayName}`}");
   });
 });

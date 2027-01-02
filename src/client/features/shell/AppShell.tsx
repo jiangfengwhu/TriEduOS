@@ -189,11 +189,12 @@ export function shouldShowTopbarStaffControls(
 export function shouldEnableShellCommandPalette(
   role: WorkspaceRole,
   options?: {
+    userRole?: AuthUser["role"] | string | null;
     isFocusModeActive?: boolean;
     isExamLocked?: boolean;
   },
 ): boolean {
-  if (role !== "teacher" && role !== "parent" && role !== "student") {
+  if (!shouldShowTopbarStaffControls(role, options?.userRole)) {
     return false;
   }
   if (options?.isFocusModeActive || options?.isExamLocked) {
@@ -561,6 +562,7 @@ function AppShellAutomationHubSlot({
   overrideStudentId,
   overrideStudentName,
   overrideExamLocked,
+  onOpenAccountSettings,
 }: {
   open: boolean;
   role: WorkspaceRole;
@@ -574,6 +576,7 @@ function AppShellAutomationHubSlot({
   overrideStudentId: string | null;
   overrideStudentName: string | null;
   overrideExamLocked: boolean | null;
+  onOpenAccountSettings: () => void;
 }) {
   const { context } = useGlobalAssistantState();
   const { openWithFocusTarget } = useGlobalAssistantActions();
@@ -617,6 +620,7 @@ function AppShellAutomationHubSlot({
           studentId={overrideStudentId ?? context.studentId ?? null}
           studentName={overrideStudentName ?? context.studentName ?? null}
           isExamLocked={overrideExamLocked ?? Boolean(context.isExamLocked)}
+          onOpenAccountSettings={onOpenAccountSettings}
         />
       </Suspense>
     </ErrorBoundary>
@@ -694,6 +698,7 @@ function AppShellInner({
   const lastMeasuredHeaderHeightRef = useRef<number>(53);
   const showTopbarStaffControls = shouldShowTopbarStaffControls(role, user.role);
   const canOpenCommandPalette = shouldEnableShellCommandPalette(role, {
+    userRole: user.role,
     isFocusModeActive,
     isExamLocked,
   });
@@ -1379,7 +1384,7 @@ function AppShellInner({
                 {/* ⌘J Global Personal Assistant Trigger (Hidden in Student Focus Mode) */}
                 {!isFocusModeActive ? <AppShellAssistantTrigger /> : null}
 
-                {/* ⌘K Global Search & Command Trigger (All Roles; Hidden in Focus Mode / Exam Lock) */}
+                {/* ⌘K Global Search & Command Trigger (Teacher / Admin Only; Hidden in Focus Mode / Exam Lock) */}
                 {canOpenCommandPalette ? (
                   <Button
                     type="button"
@@ -1683,6 +1688,10 @@ function AppShellInner({
             overrideStudentId={automationHubStudentId}
             overrideStudentName={automationHubStudentName}
             overrideExamLocked={automationHubExamLocked}
+            onOpenAccountSettings={() => {
+              setAutomationHubOpen(false);
+              openPreferencesCenter("security");
+            }}
           />
         ) : null}
 

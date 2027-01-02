@@ -556,6 +556,9 @@ func (s *stubAgentGuardrailReviewStore) ListTutorSessionsForReview(_ context.Con
 func (s *stubAgentGuardrailReviewStore) GetTutorSessionDetailForReview(_ context.Context, _, _, _ string) (*repository.TutorSessionDetail, []repository.AIGuardrailEventItem, error) {
 	return nil, nil, nil
 }
+func (s *stubAgentGuardrailReviewStore) GetAgentSessionDetailForReview(_ context.Context, _, _, _ string) (*repository.TutorSessionDetail, []repository.AIGuardrailEventItem, error) {
+	return nil, nil, nil
+}
 func (s *stubAgentGuardrailReviewStore) CreateGuardrailEvent(_ context.Context, in repository.CreateAIGuardrailEventInput) (*repository.AIGuardrailEventItem, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -565,6 +568,7 @@ func (s *stubAgentGuardrailReviewStore) CreateGuardrailEvent(_ context.Context, 
 		SchoolID:        in.SchoolID,
 		StudentUserID:   in.StudentUserID,
 		SessionID:       in.SessionID,
+		AgentSessionID:  in.AgentSessionID,
 		Category:        in.Category,
 		RuleHit:         in.RuleHit,
 		Action:          in.Action,
@@ -612,7 +616,7 @@ func TestRuntimeSecurity_StudentStreamGuardPersistsAuditEventWithoutAgentSession
 		SchoolID: "sch_agent_audit_1",
 	}
 
-	opts := rt.buildStudentSocraticGuardOptions(context.Background(), student, "zh-CN", []string{"B"})
+	opts := rt.buildStudentSocraticGuardOptions(context.Background(), student, "zh-CN", []string{"B"}, "ags_student_01")
 	if opts.SchoolID != student.SchoolID {
 		t.Fatalf("expected SchoolID=%q, got %q", student.SchoolID, opts.SchoolID)
 	}
@@ -621,6 +625,9 @@ func TestRuntimeSecurity_StudentStreamGuardPersistsAuditEventWithoutAgentSession
 	}
 	if opts.SessionID != "" {
 		t.Fatalf("expected empty SessionID to avoid student_tutor_sessions FK violation, got %q", opts.SessionID)
+	}
+	if opts.AgentSessionID != "ags_student_01" {
+		t.Fatalf("expected AgentSessionID=%q, got %q", "ags_student_01", opts.AgentSessionID)
 	}
 	if opts.OnGuardrailEvent == nil {
 		t.Fatalf("expected non-nil OnGuardrailEvent callback when AISvc is wired")

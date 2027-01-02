@@ -3,12 +3,16 @@ package repository
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
+	embeddedmigrations "github.com/jiangfengwhu/TriEduOS/server/migrations"
 )
 
 func TestFormatRFC3339(t *testing.T) {
@@ -257,4 +261,230 @@ func TestQuerySchoolPlan(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 	})
+}
+
+func TestValidateScheduledPaidDowngrade(t *testing.T) {
+	intPtr := func(v int) *int { return &v }
+	strPtr := func(v string) *string { return &v }
+
+	t.Run("allows strict tier downgrade with reduced or equal seats", func(t *testing.T) {
+		seats, cycle, verr := ValidateScheduledPaidDowngrade("campus_pro", 1000, "monthly", "campus_standard", intPtr(500), nil)
+		if verr != nil || seats != 500 || cycle != "monthly" {
+			t.Fatalf("got seats=%d cycle=%q verr=%v, want 500 monthly nil", seats, cycle, verr)
+		}
+	})
+
+	t.Run("allows same tier strict seat reduction", func(t *testing.T) {
+		seats, cycle, verr := ValidateScheduledPaidDowngrade("campus_standard", 600, "monthly", "campus_standard", intPtr(300), strPtr("monthly"))
+		if verr != nil || seats != 300 || cycle != "monthly" {
+			t.Fatalf("got seats=%d cycle=%q verr=%v, want 300 monthly nil", seats, cycle, verr)
+		}
+	})
+
+	t.Run("allows annual to monthly shortening on same tier and seats", func(t *testing.T) {
+		seats, cycle, verr := ValidateScheduledPaidDowngrade("campus_standard", 300, "annual", "campus_standard", intPtr(300), strPtr("monthly"))
+		if verr != nil || seats != 300 || cycle != "monthly" {
+			t.Fatalf("got seats=%d cycle=%q verr=%v, want 300 monthly nil", seats, cycle, verr)
+		}
+	})
+
+	t.Run("rejects seat expansion", func(t *testing.T) {
+		_, _, verr := ValidateScheduledPaidDowngrade("campus_standard", 200, "monthly", "campus_standard", intPtr(5000), nil)
+		if verr == nil || verr.Code != "SCHEDULED_SEAT_EXPANSION_FORBIDDEN" {
+			t.Fatalf("expected SCHEDULED_SEAT_EXPANSION_FORBIDDEN, got %v", verr)
+		}
+	})
+
+	t.Run("rejects monthly to annual cycle extension", func(t *testing.T) {
+		_, _, verr := ValidateScheduledPaidDowngrade("campus_pro", 1000, "monthly", "campus_standard", intPtr(500), strPtr("annual"))
+		if verr == nil || verr.Code != "SCHEDULED_CYCLE_EXTENSION_FORBIDDEN" {
+			t.Fatalf("expected SCHEDULED_CYCLE_EXTENSION_FORBIDDEN, got %v", verr)
+		}
+	})
+
+	t.Run("rejects same tier same seat free renewal", func(t *testing.T) {
+		_, _, verr := ValidateScheduledPaidDowngrade("campus_standard", 300, "monthly", "campus_standard", intPtr(300), strPtr("monthly"))
+		if verr == nil || verr.Code != "SCHEDULED_SAME_PLAN_RENEWAL_FORBIDDEN" {
+			t.Fatalf("expected SCHEDULED_SAME_PLAN_RENEWAL_FORBIDDEN, got %v", verr)
+		}
+	})
+
+	t.Run("rejects tier upgrade", func(t *testing.T) {
+		_, _, verr := ValidateScheduledPaidDowngrade("campus_standard", 600, "monthly", "campus_pro", intPtr(500), nil)
+		if verr == nil || verr.Code != "PLAN_UPGRADE_REQUIRES_CHECKOUT" {
+			t.Fatalf("expected PLAN_UPGRADE_REQUIRES_CHECKOUT, got %v", verr)
+		}
+	})
+
+	t.Run("rejects trial target", func(t *testing.T) {
+		_, _, verr := ValidateScheduledPaidDowngrade("campus_standard", 300, "monthly", "trial", nil, nil)
+		if verr == nil || verr.Code != "INVALID_PLAN_CODE" {
+			t.Fatalf("expected INVALID_PLAN_CODE, got %v", verr)
+		}
+	})
+}
+
+func TestCalculateScheduledRenewalPricing(t *testing.T) {
+	monthly, ok := CalculateScheduledRenewalPricing("campus_standard", "monthly", 400)
+	if !ok || monthly.UnitPriceCents != 1200 || monthly.TotalCents != 400*1200 || monthly.DiscountCents != 0 || monthly.DailyTokenLimit != 1500000 {
+		t.Fatalf("unexpected monthly pricing: ok=%v pricing=%+v", ok, monthly)
+	}
+
+	annual, ok := CalculateScheduledRenewalPricing("campus_pro", "annual", 2000)
+	if !ok || annual.UnitPriceCents != 1920 || annual.SubtotalCents != 2400*2000*12 || annual.TotalCents != 1920*2000*12 || annual.DiscountCents != (2400-1920)*2000*12 || annual.DailyTokenLimit != 6000000 {
+		t.Fatalf("unexpected annual pricing: ok=%v pricing=%+v", ok, annual)
+	}
+
+	if _, ok := CalculateScheduledRenewalPricing("campus_standard", "monthly", 50); ok {
+		t.Fatalf("expected seats below minSeats to fail pricing calculation")
+	}
+}
+
+func TestScheduledPlanSettlementAndSanitizePG16(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping PostgreSQL 16 scheduled plan settlement test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	adminPool, err := db.OpenPostgres(ctx, db.PoolConfig{URL: dsn, MaxConns: 2, MinConns: 1})
+	if err != nil {
+		t.Fatalf("OpenPostgres(admin) failed: %v", err)
+	}
+	defer adminPool.Close()
+
+	schemaName := fmt.Sprintf("test_sched_plan_%d", time.Now().UTC().UnixNano())
+	if _, err := adminPool.Exec(ctx, fmt.Sprintf(`CREATE SCHEMA "%s"`, schemaName)); err != nil {
+		t.Fatalf("create isolated schema %s: %v", schemaName, err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cleanupCancel()
+		_, _ = adminPool.Exec(cleanupCtx, fmt.Sprintf(`DROP SCHEMA IF EXISTS "%s" CASCADE`, schemaName))
+	})
+
+	pool, err := db.OpenPostgres(ctx, db.PoolConfig{
+		URL:        dsn,
+		MaxConns:   8,
+		MinConns:   1,
+		SearchPath: schemaName,
+	})
+	if err != nil {
+		t.Fatalf("OpenPostgres(schema=%s) failed: %v", schemaName, err)
+	}
+	defer pool.Close()
+
+	if _, err := db.RunMigrationsFS(ctx, pool, embeddedmigrations.FS); err != nil {
+		t.Fatalf("RunMigrationsFS failed: %v", err)
+	}
+
+	repo := NewBillingRepository(pool)
+	now := time.Now().UTC().Truncate(time.Second)
+	pStart := now.AddDate(0, -1, 0)
+	pEndDue := now.Add(-10 * time.Minute)
+	pEndFuture := now.AddDate(0, 0, 15)
+
+	// 创建 4 所测试学校
+	for _, sid := range []string{"sch_sched_free", "sch_sched_down", "sch_sched_dirty_due", "sch_sched_dirty_future"} {
+		if _, err := pool.Exec(ctx, `INSERT INTO schools (id, name, name_en, code) VALUES ($1, $2, $3, $4)`, sid, sid, sid, sid); err != nil {
+			t.Fatalf("insert school %s: %v", sid, err)
+		}
+	}
+
+	// 1. 预约降级 free（已到期）
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO school_plans (school_id, plan_code, plan_name, max_seats, default_daily_token_limit, status, billing_cycle, current_period_start, current_period_end, unit_price_cents, cancel_at_period_end, scheduled_plan_tier)
+		 VALUES ('sch_sched_free', 'campus_standard', '智慧校园标准版', 300, 1500000, 'active', 'monthly', $1, $2, 1200, TRUE, 'free')`,
+		pStart, pEndDue,
+	); err != nil {
+		t.Fatalf("insert sch_sched_free: %v", err)
+	}
+
+	// 2. 合法付费降级（campus_pro 1000 年付 -> campus_standard 400 月付，已到期）
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO school_plans (school_id, plan_code, plan_name, max_seats, default_daily_token_limit, status, billing_cycle, current_period_start, current_period_end, unit_price_cents, cancel_at_period_end, scheduled_plan_tier, scheduled_seat_limit, scheduled_billing_cycle)
+		 VALUES ('sch_sched_down', 'campus_pro', '智慧校园旗舰版', 1000, 5000000, 'active', 'annual', $1, $2, 1920, TRUE, 'campus_standard', 400, 'monthly')`,
+		pStart, pEndDue,
+	); err != nil {
+		t.Fatalf("insert sch_sched_down: %v", err)
+	}
+
+	// 3. 存量非法已到期预约（席位扩容至 50000 + 月转年）
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO school_plans (school_id, plan_code, plan_name, max_seats, default_daily_token_limit, status, billing_cycle, current_period_start, current_period_end, unit_price_cents, cancel_at_period_end, scheduled_plan_tier, scheduled_seat_limit, scheduled_billing_cycle)
+		 VALUES ('sch_sched_dirty_due', 'campus_pro', '智慧校园旗舰版', 300, 5000000, 'active', 'monthly', $1, $2, 2400, TRUE, 'campus_pro', 50000, 'annual')`,
+		pStart, pEndDue,
+	); err != nil {
+		t.Fatalf("insert sch_sched_dirty_due: %v", err)
+	}
+
+	// 4. 存量非法未到期预约（同档位同席位续期）
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO school_plans (school_id, plan_code, plan_name, max_seats, default_daily_token_limit, status, billing_cycle, current_period_start, current_period_end, unit_price_cents, cancel_at_period_end, scheduled_plan_tier, scheduled_seat_limit, scheduled_billing_cycle)
+		 VALUES ('sch_sched_dirty_future', 'campus_standard', '智慧校园标准版', 500, 1500000, 'active', 'monthly', $1, $2, 1200, TRUE, 'campus_standard', 500, 'monthly')`,
+		pStart, pEndFuture,
+	); err != nil {
+		t.Fatalf("insert sch_sched_dirty_future: %v", err)
+	}
+
+	// 执行到期结算
+	applied, err := repo.ApplyDueScheduledPlanChanges(ctx, now)
+	if err != nil {
+		t.Fatalf("ApplyDueScheduledPlanChanges failed: %v", err)
+	}
+	if len(applied) != 3 {
+		t.Fatalf("expected 3 due records processed, got %d: %+v", len(applied), applied)
+	}
+
+	bySchool := make(map[string]AppliedScheduledPlanChange, len(applied))
+	for _, item := range applied {
+		bySchool[item.SchoolID] = item
+	}
+
+	if got := bySchool["sch_sched_free"]; got.Outcome != "downgraded_to_free" || got.ToPlanCode != "free" || got.MaxSeats != 60 || got.RenewalOrderID != "" {
+		t.Fatalf("unexpected sch_sched_free result: %+v", got)
+	}
+	if got := bySchool["sch_sched_dirty_due"]; got.Outcome != "invalid_schedule_rejected" || got.ToPlanCode != "free" || got.MaxSeats != 60 || got.RenewalOrderID != "" {
+		t.Fatalf("unexpected sch_sched_dirty_due result: %+v", got)
+	}
+	downRes := bySchool["sch_sched_down"]
+	if downRes.Outcome != "pending_renewal_order_created" || downRes.ToPlanCode != "free" || downRes.MaxSeats != 60 || downRes.RenewalOrderID == "" || downRes.RenewalTotalCents != 400*1200 {
+		t.Fatalf("unexpected sch_sched_down result: %+v", downRes)
+	}
+
+	// 核验数据库内未付款 sch_sched_down 已回退免费版、未延长周期，且生成待付续费单
+	planBeforePay, err := repo.GetSchoolPlanForBilling(ctx, "sch_sched_down")
+	if err != nil || planBeforePay == nil || planBeforePay.PlanCode != "free" || planBeforePay.MaxSeats != 60 || planBeforePay.CurrentPeriodEnd != nil {
+		t.Fatalf("expected sch_sched_down rolled back to free before payment, got %+v err=%v", planBeforePay, err)
+	}
+	order, err := repo.GetBillingOrder(ctx, "sch_sched_down", downRes.RenewalOrderID)
+	if err != nil || order == nil || order.Status != "quote_issued" || order.PlanCode != "campus_standard" || order.SeatCount != 400 || order.TotalCents != 400*1200 {
+		t.Fatalf("unexpected renewal order in DB: %+v err=%v", order, err)
+	}
+
+	// 核验支付完成后才激活新付费周期
+	completed, err := repo.CompleteBillingOrderAndApplyPlan(ctx, CompleteBillingOrderInput{
+		SchoolID:        "sch_sched_down",
+		OrderID:         order.ID,
+		ProviderTradeNo: "BANK-PG16-001",
+		PaidAt:          now,
+		PeriodStart:     now,
+		PeriodEnd:       now.AddDate(0, 1, 0),
+		VoucherNo:       "VCH-PG16-001",
+	})
+	if err != nil || completed.Plan == nil || completed.Plan.PlanCode != "campus_standard" || completed.Plan.MaxSeats != 400 || completed.Plan.CurrentPeriodEnd == nil {
+		t.Fatalf("CompleteBillingOrderAndApplyPlan failed: err=%v res=%+v", err, completed)
+	}
+
+	// 执行存量非法预约清理，核验 sch_sched_dirty_future 非法预约被清除但当前付费周期权益不变
+	sanitized, err := repo.SanitizeInvalidScheduledPlanChanges(ctx)
+	if err != nil || len(sanitized) != 1 || sanitized[0].SchoolID != "sch_sched_dirty_future" {
+		t.Fatalf("SanitizeInvalidScheduledPlanChanges failed: err=%v res=%+v", err, sanitized)
+	}
+	keptPlan, err := repo.GetSchoolPlanForBilling(ctx, "sch_sched_dirty_future")
+	if err != nil || keptPlan == nil || keptPlan.PlanCode != "campus_standard" || keptPlan.MaxSeats != 500 || keptPlan.ScheduledPlanTier != nil || keptPlan.CurrentPeriodEnd == nil {
+		t.Fatalf("expected sanitized school to retain active paid period, got %+v err=%v", keptPlan, err)
+	}
 }

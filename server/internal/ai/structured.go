@@ -249,6 +249,7 @@ type TextbookContextSummary struct {
 	ChapterTitleEn     string
 	LearningObjectives string
 	KeyPoints          []string
+	ContentExcerpts    []string
 }
 
 // ==================== 1. Structured Lesson Plan ====================
@@ -1001,23 +1002,23 @@ type AIRubricScoreSuggestion struct {
 }
 
 type AIGradeSuggestion struct {
-	SuggestedScore          int                       `json:"suggestedScore"`
-	MaxScore                int                       `json:"maxScore"`
-	Strengths               []string                  `json:"strengths"`
-	Weaknesses              []string                  `json:"weaknesses"`
-	KnowledgeGaps           []string                  `json:"knowledgeGaps"`
-	Feedback                string                    `json:"feedback"`
-	RubricScores            []AIRubricScoreSuggestion `json:"rubricScores,omitempty"`
-	SuggestedWrongQuestionIDs []string                `json:"suggestedWrongQuestionIds,omitempty"`
-	AttachmentWarnings      []string                  `json:"attachmentWarnings,omitempty"`
-	AnalyzedImageCount      int                       `json:"analyzedImageCount,omitempty"`
-	Provider                ProviderID                `json:"provider"`
-	Model                   string                    `json:"model"`
-	UsedFallback            bool                      `json:"usedFallback"`
-	Degraded                bool                      `json:"degraded"`
-	DegradeReason           string                    `json:"degradeReason,omitempty"`
-	EmptySubmissionGuard    bool                      `json:"emptySubmissionGuard,omitempty"`
-	RawModelReply           string                    `json:"-"`
+	SuggestedScore            int                       `json:"suggestedScore"`
+	MaxScore                  int                       `json:"maxScore"`
+	Strengths                 []string                  `json:"strengths"`
+	Weaknesses                []string                  `json:"weaknesses"`
+	KnowledgeGaps             []string                  `json:"knowledgeGaps"`
+	Feedback                  string                    `json:"feedback"`
+	RubricScores              []AIRubricScoreSuggestion `json:"rubricScores,omitempty"`
+	SuggestedWrongQuestionIDs []string                  `json:"suggestedWrongQuestionIds,omitempty"`
+	AttachmentWarnings        []string                  `json:"attachmentWarnings,omitempty"`
+	AnalyzedImageCount        int                       `json:"analyzedImageCount,omitempty"`
+	Provider                  ProviderID                `json:"provider"`
+	Model                     string                    `json:"model"`
+	UsedFallback              bool                      `json:"usedFallback"`
+	Degraded                  bool                      `json:"degraded"`
+	DegradeReason             string                    `json:"degradeReason,omitempty"`
+	EmptySubmissionGuard      bool                      `json:"emptySubmissionGuard,omitempty"`
+	RawModelReply             string                    `json:"-"`
 }
 
 func buildFallbackRubricScores(rubric []GeneratedAssignmentRubricItem, ratio float64, locale string) []AIRubricScoreSuggestion {
@@ -1730,6 +1731,20 @@ func GenerateTargetedPracticeQuestions(ctx context.Context, registry *Registry, 
 	if in.TextbookContext != nil {
 		tb := in.TextbookContext
 		lines = append(lines, fmt.Sprintf("- Textbook: %s %s (%s) %s", tb.RegionNameZh, tb.TitleZh, tb.EditionName, tb.ChapterTitleZh))
+		if obj := strings.TrimSpace(tb.LearningObjectives); obj != "" {
+			lines = append(lines, "- Chapter Learning Objectives: "+obj)
+		}
+		if len(tb.KeyPoints) > 0 {
+			lines = append(lines, "- Chapter Key Points: "+strings.Join(tb.KeyPoints, "; "))
+		}
+		if len(tb.ContentExcerpts) > 0 {
+			lines = append(lines, "- Textbook Original Excerpts:")
+			for _, excerpt := range tb.ContentExcerpts {
+				if trimmed := strings.TrimSpace(excerpt); trimmed != "" {
+					lines = append(lines, "  * "+trimmed)
+				}
+			}
+		}
 	}
 	lines = append(lines, `Schema: {"title":"string","questions":[{"id":"pq_1","type":"multiple-choice"|"short-answer"|"problem-solving","prompt":"string","options":["A. ..."],"hint":"string","referenceAnswer":"string","explanation":"string","points":number}]}`)
 
@@ -1965,7 +1980,7 @@ func buildSocraticTutorMessages(in SocraticTutorInput, locale string) []Message 
 			"STRICT PEDAGOGICAL RULE: Never give away the direct final answer immediately. Guide the student through the 4-stage scaffold: Understand -> Strategy -> Derivation -> Verification.",
 			fmt.Sprintf("Current Scaffold Stage: %s (%s).", stageTitle, stageDesc),
 			"Acknowledge what the student got right, address any weak prerequisite concept gently, and end with 1 clear guiding question for the student's next step.",
-			"Interactive Subject Tools: When explaining periodic table trends (periodic-table), math functions/geometry transformations (geometry-function-board), or DC circuits/Ohm's law (circuit-lab), you may append one <subject_tool>{\"tool_id\":\"...\",\"title\":\"...\",\"subject\":\"...\",\"initial_state\":{...},\"caption\":\"...\",\"guiding_question\":\"...\"}</subject_tool> block at the very end for visual exploration. NEVER reveal homework or exam final answers inside any tool field.",
+			"Interactive Subject Tools: When explaining math functions/calculus (math-function-grapher), geometry/functions (geometry-function-board), DC circuits (circuit-lab), mechanics (physics-mechanics-lab), optics (physics-optics-lab), EM/thermodynamics (physics-em-thermo-lab), periodic table (periodic-table), chemistry solutions/VSEPR/balancing (chemistry-solution-lab), biology microscope/genetics/DNA (biology-lab), or geography/astronomy (geography-astronomy-lab), you may append one <subject_tool>{\"tool_id\":\"...\",\"title\":\"...\",\"subject\":\"...\",\"initial_state\":{...},\"caption\":\"...\",\"guiding_question\":\"...\"}</subject_tool> block at the very end for visual exploration. NEVER reveal homework or exam final answers inside any tool field.",
 		)
 		if in.ContextSummary != "" {
 			sysParts = append(sysParts, "Learning Context:\n"+in.ContextSummary)
@@ -1979,7 +1994,7 @@ func buildSocraticTutorMessages(in SocraticTutorInput, locale string) []Message 
 			"核心教学原则：绝不直接抛出最终标准答案，严格遵循「审题 → 思路 → 推演 → 验证」四阶段脚手架，通过启发式追问引导学生自主完成解题。",
 			fmt.Sprintf("当前脚手架阶段：%s（%s）。", stageTitle, stageDesc),
 			"先肯定学生已有的合理思路，如上下文包含 BKT 薄弱前置点或校本讲义片段请优先结合它们进行针对性点拨，最后提出 1 个清晰的下一步引导问题。",
-			"学科互动教具引导：当讲解化学元素周期律（periodic-table）、数学函数图像与几何变换（geometry-function-board）、物理直流电路与欧姆定律（circuit-lab）时，可在回复最末尾附加一个 <subject_tool>{\"tool_id\":\"...\",\"title\":\"...\",\"subject\":\"...\",\"initial_state\":{...},\"caption\":\"...\",\"guiding_question\":\"...\"}</subject_tool> 互动教具块辅助直观探究；严禁在教具标题、引导说明或参数中直接泄露作业或考试的最终答案。",
+			"学科互动教具引导：当讲解函数微积分（math-function-grapher）、几何与函数画板（geometry-function-board）、直流电路（circuit-lab）、物理力学（physics-mechanics-lab）、光学（physics-optics-lab）、电磁与热力学（physics-em-thermo-lab）、元素周期表（periodic-table）、化学溶液与分子（chemistry-solution-lab）、生物显微与遗传（biology-lab）、地理天文与地形（geography-astronomy-lab）时，可在回复最末尾附加一个 <subject_tool>{\"tool_id\":\"...\",\"title\":\"...\",\"subject\":\"...\",\"initial_state\":{...},\"caption\":\"...\",\"guiding_question\":\"...\"}</subject_tool> 互动教具块辅助直观探究；严禁在教具标题、引导说明或参数中直接泄露作业或考试的最终答案。",
 		)
 		if in.ContextSummary != "" {
 			sysParts = append(sysParts, "学习上下文：\n"+in.ContextSummary)
@@ -2520,13 +2535,7 @@ func GradePracticeSubjectiveAnswer(ctx context.Context, registry *Registry, in P
 			isCorrect := ratio >= 0.85
 			earned := 0
 			if in.MaxPoints > 0 {
-				earned = int(math.Round(float64(in.MaxPoints) * ratio))
-				if earned < 0 {
-					earned = 0
-				}
-				if earned > in.MaxPoints {
-					earned = in.MaxPoints
-				}
+				earned = min(max(int(math.Round(float64(in.MaxPoints)*ratio)), 0), in.MaxPoints)
 				if isCorrect && ratio >= 0.999 {
 					earned = in.MaxPoints
 				}

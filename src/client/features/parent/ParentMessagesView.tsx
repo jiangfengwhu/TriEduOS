@@ -6,6 +6,7 @@ import {
   CheckCheck,
   Clock,
   FileText,
+  Languages,
   Mail,
   Moon,
   Paperclip,
@@ -48,6 +49,7 @@ import {
   MessageTimelineBubbleList,
   type MessageTranslationViewState,
 } from "@/features/messaging/MessageTimelineBubbleList";
+import { useAutoTranslateMessages } from "@/features/messaging/useAutoTranslateMessages";
 import { useHomeSchoolMessageActions } from "@/features/messaging/useHomeSchoolMessageActions";
 import { VoiceComposeBar } from "@/features/messaging/VoiceComposeBar";
 import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
@@ -458,6 +460,13 @@ export function ParentMessagesView({
   const activeThreadKey = selectedTeacher
     ? `${activeChild.studentId}:${selectedTeacher.teacherId}`
     : null;
+  const activeThreadKeyRef = useRef<string | null>(activeThreadKey);
+  activeThreadKeyRef.current = activeThreadKey;
+  const translationsByMessageIdRef = useRef(translationsByMessageId);
+  translationsByMessageIdRef.current = translationsByMessageId;
+  const markManualTranslationVisibilityRef = useRef<(messageId: string, visible: boolean) => void>(
+    () => {},
+  );
 
   const totalUnreadMessages = useMemo(
     () => teachers.reduce((sum, item) => sum + (item.unreadCount ?? 0), 0),
@@ -880,18 +889,44 @@ export function ParentMessagesView({
     });
   };
 
-  const handleTranslateMessage = useCallback(
-    async (msg: HomeSchoolThreadMessage) => {
-      const existing = translationsByMessageId[msg.id];
+  const runTranslateMessage = useCallback(
+    async (
+      msg: HomeSchoolThreadMessage,
+      options?: { silent?: boolean; expectedThreadKey?: string | null },
+    ) => {
+      if (msg.isRecalled || !msg.body.trim()) return;
+      const silent = Boolean(options?.silent);
+      const expectedThreadKey = options?.expectedThreadKey ?? activeThreadKeyRef.current;
+      const existing = translationsByMessageIdRef.current[msg.id];
+      const targetLocale = resolveDefaultTranslationTargetLocale(msg.body, locale);
+
       if (existing && !existing.loading && existing.translatedText.trim().length > 0) {
+        if (silent) {
+          if (expectedThreadKey && activeThreadKeyRef.current !== expectedThreadKey) return;
+          if (!existing.visible && existing.targetLocale === targetLocale) {
+            setTranslationsByMessageId((prev) => ({
+              ...prev,
+              [msg.id]: { ...existing, visible: true },
+            }));
+          }
+          return;
+        }
+        const nextVisible = !existing.visible;
+        markManualTranslationVisibilityRef.current(msg.id, nextVisible);
         setTranslationsByMessageId((prev) => ({
           ...prev,
-          [msg.id]: { ...existing, visible: !existing.visible },
+          [msg.id]: { ...existing, visible: nextVisible },
         }));
         return;
       }
 
-      const targetLocale = resolveDefaultTranslationTargetLocale(msg.body, locale);
+      if (!silent) {
+        markManualTranslationVisibilityRef.current(msg.id, true);
+      }
+      if (expectedThreadKey && activeThreadKeyRef.current !== expectedThreadKey) {
+        return;
+      }
+
       setTranslationsByMessageId((prev) => ({
         ...prev,
         [msg.id]: {
@@ -904,6 +939,9 @@ export function ParentMessagesView({
 
       try {
         const res = await translateMessageApi(msg.id, { targetLocale });
+        if (expectedThreadKey && activeThreadKeyRef.current !== expectedThreadKey) {
+          return;
+        }
         setTranslationsByMessageId((prev) => ({
           ...prev,
           [msg.id]: {
@@ -914,16 +952,44 @@ export function ParentMessagesView({
           },
         }));
       } catch (err) {
+        if (expectedThreadKey && activeThreadKeyRef.current !== expectedThreadKey) {
+          return;
+        }
         setTranslationsByMessageId((prev) => {
           const next = { ...prev };
           delete next[msg.id];
           return next;
         });
-        toast.error(err instanceof Error ? err.message : "翻译该条消息失败，请稍后重试");
+        if (!silent) {
+          toast.error(err instanceof Error ? err.message : "翻译该条消息失败，请稍后重试");
+        }
       }
     },
-    [locale, translationsByMessageId],
+    [locale],
   );
+
+  const handleTranslateMessage = useCallback(
+    (msg: HomeSchoolThreadMessage) => runTranslateMessage(msg, { silent: false }),
+    [runTranslateMessage],
+  );
+
+  const isParentOwnMessage = useCallback(
+    (msg: HomeSchoolThreadMessage) => msg.senderId === currentUserId,
+    [currentUserId],
+  );
+
+  const { autoTranslateEnabled, toggleAutoTranslate, markManualVisibility } =
+    useAutoTranslateMessages({
+      userId: currentUserId,
+      threadKey: activeThreadKey,
+      locale,
+      messages,
+      loading: loadingMessages,
+      isMine: isParentOwnMessage,
+      translationsByMessageId,
+      translateMessage: runTranslateMessage,
+    });
+  markManualTranslationVisibilityRef.current = markManualVisibility;
 
   const handleSend = async (
     rawText: string,
@@ -1294,7 +1360,30 @@ export function ParentMessagesView({
                       </p>
                     </div>
                   </div>
-                  <Badge variant="outline">{messages.length} 条来往记录</Badge>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={autoTranslateEnabled ? "default" : "outline"}
+                      aria-pressed={autoTranslateEnabled}
+                      data-testid="parent-auto-translate-toggle"
+                      title={
+                        autoTranslateEnabled
+                          ? isEn
+                            ? "Auto-translate is on for incoming messages in other languages"
+                            : "已开启：自动翻译对方发来的异语消息"
+                          : isEn
+                            ? "Turn on to auto-translate incoming messages in other languages"
+                            : "开启后自动翻译对方发来的异语消息"
+                      }
+                      onClick={toggleAutoTranslate}
+                      className="min-h-9 gap-1.5 px-2.5 text-xs sm:min-h-0 sm:h-7"
+                    >
+                      <Languages className="size-3.5 shrink-0" />
+                      <span>{isEn ? "Auto-translate" : "自动翻译"}</span>
+                    </Button>
+                    <Badge variant="outline">{messages.length} 条来往记录</Badge>
+                  </div>
                 </div>
 
                 <MessageTimelineBubbleList

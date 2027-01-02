@@ -4,6 +4,15 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      strict_onboarding_gate:
+        description: "冷启动建校锁定时阻断部署（initialized=false && bootstrapEnabled=false）"
+        type: boolean
+        default: false
+      strict_mail_gate:
+        description: "邮件通道或邮箱找回密码未就绪时阻断部署（mailConfigured=false || emailResetEnabled=false）"
+        type: boolean
+        default: false
 
 concurrency:
   group: deploy-baremetal
@@ -257,38 +266,122 @@ jobs:
         env:
           EXPECTED_RELEASE_VERSION: ${{ needs.build-and-test.outputs.release_version }}
           LIVE_BASE_URL: https://eduos.297782.xyz
+          STRICT_ONBOARDING_GATE: ${{ inputs.strict_onboarding_gate == true && '1' || vars.STRICT_ONBOARDING_GATE || '0' }}
+          STRICT_MAIL_GATE: ${{ inputs.strict_mail_gate == true && '1' || vars.STRICT_MAIL_GATE || '0' }}
         run: |
           node -e '
+            const fs = require("node:fs");
             const base = process.env.LIVE_BASE_URL;
             const expected = (process.env.EXPECTED_RELEASE_VERSION || "").trim();
-            async function main() {
-              const healthRes = await fetch(`${base}/api/health`);
-              if (!healthRes.ok) {
-                throw new Error(`GET /api/health 返回异常状态码 ${healthRes.status}`);
+            const strictOnboarding = process.env.STRICT_ONBOARDING_GATE === "1";
+            const strictMail = process.env.STRICT_MAIL_GATE === "1";
+
+            async function fetchJson(url) {
+              const res = await fetch(url);
+              if (!res.ok) {
+                throw new Error(`HTTP ${res.status}`);
               }
-              const health = await healthRes.json();
+              return res.json();
+            }
+
+            async function main() {
+              const health = await fetchJson(`${base}/api/health`);
               const actual = String(health.releaseVersion || "").trim();
               console.log(`线上 /api/health 核验：releaseVersion=${actual}, db=${health.db}, storage=${health.storage}`);
               if (expected && actual !== expected) {
                 throw new Error(`线上 releaseVersion (${actual}) 与当前构建版本 (${expected}) 不一致`);
               }
 
+              let onboarding = null;
+              let onboardingErr = null;
               try {
-                const statusRes = await fetch(`${base}/api/schools/onboarding-status`);
-                if (!statusRes.ok) {
-                  console.log(`::warning::无法核验 /api/schools/onboarding-status（HTTP ${statusRes.status}），不影响已部署服务运行。`);
-                  return;
-                }
-                const st = await statusRes.json();
-                console.log(`线上 /api/schools/onboarding-status：initialized=${st.initialized}, bootstrapEnabled=${st.bootstrapEnabled}, mailConfigured=${st.mailConfigured}`);
-                if (st.initialized === false && st.bootstrapEnabled === false) {
-                  console.log("::warning::生产库尚未初始化正式学校且建校入口已锁定（initialized=false, bootstrapEnabled=false）。请在物理机 /etc/trieduos/trieduos.env 中配置 SCHOOL_BOOTSTRAP_TOKEN 并重启服务以开放首次建校。");
-                }
-                if (st.initialized === false && st.mailConfigured === false) {
-                  console.log("::notice::生产实例尚未配置邮件通道（mailConfigured=false），建议补齐 MAIL_PROVIDER/MAIL_FROM/SMTP_* 以支持找回密码与教师激活邮件。");
-                }
+                onboarding = await fetchJson(`${base}/api/schools/onboarding-status`);
               } catch (err) {
-                console.log(`::warning::核验 /api/schools/onboarding-status 异常（不阻断部署）：${err instanceof Error ? err.message : String(err)}`);
+                onboardingErr = err instanceof Error ? err.message : String(err);
+              }
+
+              let recovery = null;
+              let recoveryErr = null;
+              try {
+                recovery = await fetchJson(`${base}/api/auth/recovery-status`);
+              } catch (err) {
+                recoveryErr = err instanceof Error ? err.message : String(err);
+              }
+
+              const initialized = onboarding ? Boolean(onboarding.initialized) : null;
+              const bootstrapEnabled = onboarding ? Boolean(onboarding.bootstrapEnabled) : null;
+              const mailConfigured = onboarding ? Boolean(onboarding.mailConfigured) : null;
+              const emailResetEnabled = recovery ? Boolean(recovery.emailResetEnabled) : null;
+
+              console.log(
+                `线上冷启动与邮件就绪摘要：initialized=${initialized}, bootstrapEnabled=${bootstrapEnabled}, mailConfigured=${mailConfigured}, emailResetEnabled=${emailResetEnabled}`,
+              );
+
+              const warnings = [];
+              const blockingErrors = [];
+
+              if (onboardingErr) {
+                const msg = `无法核验 /api/schools/onboarding-status（${onboardingErr}）。`;
+                warnings.push(msg);
+                if (strictOnboarding || strictMail) {
+                  blockingErrors.push(`严格门禁已开启，但${msg}`);
+                }
+              }
+
+              if (recoveryErr) {
+                const msg = `无法核验 /api/auth/recovery-status（${recoveryErr}）。`;
+                warnings.push(msg);
+                if (strictMail) {
+                  blockingErrors.push(`严格邮件门禁已开启，但${msg}`);
+                }
+              }
+
+              if (initialized === false && bootstrapEnabled === false) {
+                const msg = "生产库尚未初始化正式学校且建校入口已锁定（initialized=false, bootstrapEnabled=false）。请在物理机 /etc/trieduos/trieduos.env 中配置 SCHOOL_BOOTSTRAP_TOKEN 并重启服务（systemctl restart trieduos）以开放首次建校。";
+                warnings.push(msg);
+                if (strictOnboarding) {
+                  blockingErrors.push(`STRICT_ONBOARDING_GATE=1 已阻断：${msg}`);
+                }
+              }
+
+              if (mailConfigured === false || emailResetEnabled === false) {
+                const msg = `生产邮件通道或邮箱找回密码未就绪（mailConfigured=${mailConfigured}, emailResetEnabled=${emailResetEnabled}）。请在物理机 /etc/trieduos/trieduos.env 中补齐 MAIL_PROVIDER、MAIL_FROM、MAIL_FROM_NAME、APP_BASE_URL 与 SMTP_*（或 RESEND_API_KEY）并重启服务。`;
+                warnings.push(msg);
+                if (strictMail) {
+                  blockingErrors.push(`STRICT_MAIL_GATE=1 已阻断：${msg}`);
+                }
+              }
+
+              for (const w of warnings) {
+                console.log(`::warning::${w}`);
+              }
+
+              if (process.env.GITHUB_STEP_SUMMARY) {
+                const fmt = (val) => (val === null ? "⚠️ 未获取" : val ? "✅ true" : "❌ false");
+                const lines = [
+                  "### 🚦 生产冷启动与邮件就绪核验摘要",
+                  "",
+                  "| 指标 | 当前状态 | 说明 |",
+                  "| --- | --- | --- |",
+                  `| releaseVersion | \`${actual || "unknown"}\` | /api/health 发布版本 |`,
+                  `| initialized | ${fmt(initialized)} | 正式学校初始化状态 |`,
+                  `| bootstrapEnabled | ${fmt(bootstrapEnabled)} | 首次建校向导解锁状态 |`,
+                  `| mailConfigured | ${fmt(mailConfigured)} | 服务端邮件通道配置状态 |`,
+                  `| emailResetEnabled | ${fmt(emailResetEnabled)} | 邮箱自助找回密码就绪状态 |`,
+                  "",
+                  `门禁模式：\`STRICT_ONBOARDING_GATE=${strictOnboarding ? "1" : "0"}\`，\`STRICT_MAIL_GATE=${strictMail ? "1" : "0"}\``,
+                ];
+                if (warnings.length > 0) {
+                  lines.push("", "**运维提示：**", ...warnings.map((w) => `- ${w}`));
+                }
+                fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${lines.join("\n")}\n`);
+              }
+
+              if (blockingErrors.length > 0) {
+                for (const errMsg of blockingErrors) {
+                  console.error(`::error::${errMsg}`);
+                }
+                process.exit(1);
               }
             }
             main().catch((err) => {

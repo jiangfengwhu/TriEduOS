@@ -916,6 +916,10 @@ func (s *AssignmentService) SaveSubmissionDraft(ctx context.Context, student *au
 	}
 
 	now := time.Now().UTC()
+	effDue := s.resolveStudentEffectiveDueDate(ctx, *rec, student.ID)
+	if _, lateErr := evaluateLateSubmissionPolicyForStudent(*rec, effDue, now); lateErr != nil {
+		return nil, lateErr
+	}
 	if _, timeLimitErr := EvaluateTimeLimitPolicy(*rec, existingStartedAt, now); timeLimitErr != nil {
 		return nil, timeLimitErr
 	}

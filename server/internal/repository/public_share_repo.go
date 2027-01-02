@@ -557,39 +557,6 @@ func (r *PublicShareRepository) UpsertPublicAnnouncementReceipt(
 	return FormatISO(insertedAt), false, nil
 }
 
-func (r *PublicShareRepository) ListPublicAnnouncementReceipts(ctx context.Context, announcementID string) ([]PublicAnnouncementReceiptItem, error) {
-	if err := RequirePool(r.pool); err != nil {
-		return nil, err
-	}
-	rows, err := r.pool.Query(
-		ctx,
-		`SELECT id, share_link_id, student_name, signer_note, confirmed_at
-		 FROM public_announcement_receipts
-		 WHERE announcement_id = $1
-		 ORDER BY confirmed_at DESC`,
-		announcementID,
-	)
-	if err != nil {
-		return nil, apierror.Internal("Failed to load public announcement receipts")
-	}
-	defer rows.Close()
-
-	out := make([]PublicAnnouncementReceiptItem, 0)
-	for rows.Next() {
-		var (
-			it          PublicAnnouncementReceiptItem
-			confirmedAt time.Time
-		)
-		if scanErr := rows.Scan(&it.ID, &it.ShareLinkID, &it.StudentName, &it.SignerNote, &confirmedAt); scanErr != nil {
-			continue
-		}
-		it.Source = "wechat_share"
-		it.ConfirmedAt = FormatISO(confirmedAt)
-		out = append(out, it)
-	}
-	return out, nil
-}
-
 func parseStringSliceJSON(raw string) []string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || trimmed == "[]" {

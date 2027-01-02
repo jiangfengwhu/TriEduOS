@@ -239,9 +239,7 @@ func TestScheduledMessages_VisibilityIsolationCancelSendNowAndIdempotentClaim(t 
 		claimErrors []error
 	)
 	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			recs, cErr := repo.ClaimDueScheduledMessages(ctx, claimTime)
 			mu.Lock()
 			defer mu.Unlock()
@@ -252,7 +250,7 @@ func TestScheduledMessages_VisibilityIsolationCancelSendNowAndIdempotentClaim(t 
 			for _, rec := range recs {
 				claimedIDs = append(claimedIDs, rec.ID)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	if len(claimErrors) > 0 {

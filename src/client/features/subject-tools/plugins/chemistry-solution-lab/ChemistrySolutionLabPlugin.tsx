@@ -26,6 +26,15 @@ import {
   SOLUTE_PRESETS,
   solveSolutionConcentration,
 } from "./solution-engine";
+import { BalancingStoichiometryTab } from "./BalancingStoichiometryTab";
+import { EquilibriumElectrochemTab } from "./EquilibriumElectrochemTab";
+import { VseprPolarityTab } from "./VseprPolarityTab";
+
+type ExtendedChemistryTab =
+  | ChemistrySolutionTab
+  | "balancing"
+  | "vsepr"
+  | "equilibrium";
 
 function fmt(n: number, digits = 2): string {
   if (!Number.isFinite(n)) return "0.00";
@@ -53,6 +62,21 @@ export function ChemistrySolutionLabPlugin({
   const [state, setState] = useState<ChemistrySolutionLabState>(() =>
     deserializeChemistrySolutionLabState(initialState),
   );
+  // 扩展实验 Tab 保存在插件内部 React state，完全向后兼容原有 ChemistrySolutionLabState
+  const [extendedTab, setExtendedTab] = useState<ExtendedChemistryTab>(() => {
+    if (
+      initialState &&
+      typeof initialState === "object" &&
+      "activeTab" in initialState &&
+      typeof initialState.activeTab === "string"
+    ) {
+      const rawTab = initialState.activeTab;
+      if (rawTab === "balancing" || rawTab === "vsepr" || rawTab === "equilibrium") {
+        return rawTab;
+      }
+    }
+    return deserializeChemistrySolutionLabState(initialState).activeTab;
+  });
 
   const updateState = useCallback(
     (updater: (prev: ChemistrySolutionLabState) => ChemistrySolutionLabState) => {
@@ -131,14 +155,17 @@ export function ChemistrySolutionLabPlugin({
     <div className="space-y-4" data-testid="chemistry-solution-lab-plugin">
       {/* 顶部实验切换条 */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="化学溶液交互实验">
+        <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="化学交互实验全集">
           {(
             [
-              { id: "titration", label: "酸碱中和滴定与 pH 实时仿真" },
-              { id: "solubility", label: "溶液浓度配比与溶解度仿真" },
+              { id: "titration", label: "1. 酸碱滴定与 pH" },
+              { id: "solubility", label: "2. 溶液浓度与溶解度" },
+              { id: "balancing", label: "3. 方程式配平与化学计量" },
+              { id: "vsepr", label: "4. VSEPR 3D 构型与极性" },
+              { id: "equilibrium", label: "5. 化学平衡与电化学" },
             ] as const
           ).map((tab) => {
-            const active = state.activeTab === tab.id;
+            const active = extendedTab === tab.id;
             return (
               <Button
                 key={tab.id}
@@ -148,9 +175,15 @@ export function ChemistrySolutionLabPlugin({
                 size="sm"
                 variant={active ? "secondary" : "outline"}
                 data-testid={`chem-tab-${tab.id}`}
-                onClick={() =>
-                  updateState((prev) => ({ ...prev, activeTab: tab.id as ChemistrySolutionTab }))
-                }
+                onClick={() => {
+                  setExtendedTab(tab.id);
+                  if (tab.id === "titration" || tab.id === "solubility") {
+                    updateState((prev) => ({
+                      ...prev,
+                      activeTab: tab.id as ChemistrySolutionTab,
+                    }));
+                  }
+                }}
                 className={`h-7 px-2.5 text-xs ${active ? "border-ink-you font-bold" : ""}`}
               >
                 {tab.label}
@@ -174,7 +207,7 @@ export function ChemistrySolutionLabPlugin({
       </div>
 
       {/* ================= 实验 A：酸碱中和滴定与 pH ================= */}
-      {state.activeTab === "titration" ? (
+      {extendedTab === "titration" ? (
         <SubjectToolWorkspaceLayout
           testId="chem-titration-view"
           controlsTestId="chem-titration-controls"
@@ -604,7 +637,7 @@ export function ChemistrySolutionLabPlugin({
       ) : null}
 
       {/* ================= 实验 B：溶液浓度配比与溶解度 ================= */}
-      {state.activeTab === "solubility" ? (
+      {extendedTab === "solubility" ? (
         <SubjectToolWorkspaceLayout
           testId="chem-solubility-view"
           controlsTestId="chem-solubility-controls"
@@ -864,6 +897,15 @@ export function ChemistrySolutionLabPlugin({
           }
         />
       ) : null}
+
+      {/* ================= 实验 C：化学方程式配平与化学计量 ================= */}
+      {extendedTab === "balancing" ? <BalancingStoichiometryTab isReadonly={isReadonly} /> : null}
+
+      {/* ================= 实验 D：分子空间构型（VSEPR）与键极性 ================= */}
+      {extendedTab === "vsepr" ? <VseprPolarityTab isReadonly={isReadonly} /> : null}
+
+      {/* ================= 实验 E：化学平衡（勒夏特列）与原电池/电解池 ================= */}
+      {extendedTab === "equilibrium" ? <EquilibriumElectrochemTab isReadonly={isReadonly} /> : null}
     </div>
   );
 }

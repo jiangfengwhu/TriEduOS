@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -45,7 +46,7 @@ type SchoolBillingOrder struct {
 	PaymentProvider        string                          `json:"paymentProvider"`
 	ProviderTradeNo        string                          `json:"providerTradeNo,omitempty"`
 	CheckoutURL            string                          `json:"checkoutUrl,omitempty"`
-	Status                 string                          `json:"status"` // "pending_payment" | "quote_issued" | "proof_submitted" | "proof_rejected" | "paid" | "cancelled" | "refunded"
+	Status                 string                          `json:"status"` // "pending_payment" | "quote_issued" | "proof_submitted" | "proof_rejected" | "paid" | "refund_pending" | "cancelled" | "refunded"
 	QuoteNo                string                          `json:"quoteNo,omitempty"`
 	PaymentProofRef        string                          `json:"paymentProofRef,omitempty"`
 	PaymentProofNote       string                          `json:"paymentProofNote,omitempty"`
@@ -72,6 +73,8 @@ type SchoolBillingOrder struct {
 	RefundAmountCents      int                             `json:"refundAmountCents,omitempty"`
 	RefundReason           string                          `json:"refundReason,omitempty"`
 	GatewayRefundID        string                          `json:"gatewayRefundId,omitempty"`
+	RefundIdempotencyKey   string                          `json:"refundIdempotencyKey,omitempty"`
+	RefundRequestedAt      *string                         `json:"refundRequestedAt,omitempty"`
 	CreatedAt              string                          `json:"createdAt"`
 	UpdatedAt              string                          `json:"updatedAt"`
 }
@@ -128,6 +131,17 @@ type SchedulePlanChangeInput struct {
 	RequestedBy           string
 }
 
+type BeginBillingOrderRefundInput struct {
+	SchoolID             string
+	OrderID              string
+	RefundedBy           string
+	RefundAmountCents    int
+	RefundReason         string
+	RefundIdempotencyKey string
+	RequestedAt          time.Time
+	RefundWindow         time.Duration
+}
+
 type RefundBillingOrderInput struct {
 	SchoolID          string
 	OrderID           string
@@ -137,6 +151,7 @@ type RefundBillingOrderInput struct {
 	GatewayRefundID   string
 	RefundedAt        time.Time
 	RollbackToFree    bool
+	RefundWindow      time.Duration
 }
 
 type RefundBillingOrderResult struct {
@@ -145,10 +160,207 @@ type RefundBillingOrderResult struct {
 }
 
 type AppliedScheduledPlanChange struct {
-	SchoolID     string
-	FromPlanCode string
-	ToPlanCode   string
-	MaxSeats     int
+	SchoolID            string `json:"schoolId"`
+	FromPlanCode        string `json:"fromPlanCode"`
+	ToPlanCode          string `json:"toPlanCode"`
+	MaxSeats            int    `json:"maxSeats"`
+	Outcome             string `json:"outcome"` // "downgraded_to_free" | "pending_renewal_order_created" | "invalid_schedule_rejected"
+	RenewalOrderID      string `json:"renewalOrderId,omitempty"`
+	RenewalOrderNo      string `json:"renewalOrderNo,omitempty"`
+	RenewalPlanCode     string `json:"renewalPlanCode,omitempty"`
+	RenewalSeatCount    int    `json:"renewalSeatCount,omitempty"`
+	RenewalBillingCycle string `json:"renewalBillingCycle,omitempty"`
+	RenewalTotalCents   int    `json:"renewalTotalCents,omitempty"`
+	RejectionReason     string `json:"rejectionReason,omitempty"`
+}
+
+type SanitizedScheduledPlanChange struct {
+	SchoolID              string  `json:"schoolId"`
+	CurrentPlanCode       string  `json:"currentPlanCode"`
+	CurrentMaxSeats       int     `json:"currentMaxSeats"`
+	CurrentBillingCycle   string  `json:"currentBillingCycle"`
+	InvalidTargetPlanCode string  `json:"invalidTargetPlanCode"`
+	InvalidTargetSeats    *int    `json:"invalidTargetSeats,omitempty"`
+	InvalidTargetCycle    *string `json:"invalidTargetCycle,omitempty"`
+	Reason                string  `json:"reason"`
+}
+
+type ScheduledPlanValidationError struct {
+	Code    string
+	Message string
+}
+
+func (e *ScheduledPlanValidationError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.Message
+}
+
+type ScheduledRenewalPricing struct {
+	PlanCode        string
+	PlanName        string
+	BillingCycle    string
+	SeatCount       int
+	DailyTokenLimit int64
+	UnitPriceCents  int
+	SubtotalCents   int
+	DiscountCents   int
+	TotalCents      int
+	Currency        string
+}
+
+func scheduledPlanTierRank(code string) int {
+	switch strings.TrimSpace(code) {
+	case "free":
+		return 0
+	case "trial":
+		return 1
+	case "campus_standard":
+		return 2
+	case "campus_pro":
+		return 3
+	default:
+		return -1
+	}
+}
+
+func scheduledPaidTierSpec(code string) (planName string, minSeats, maxSeats int, monthlyUnitCents, annualUnitCents int, baseDailyLimit, perSeatDailyTokens int64, ok bool) {
+	switch strings.TrimSpace(code) {
+	case "campus_standard":
+		return "智慧校园标准版", 100, 5000, 1200, 960, 1500000, 2500, true
+	case "campus_pro":
+		return "智慧校园旗舰版", 300, 50000, 2400, 1920, 5000000, 3000, true
+	default:
+		return "", 0, 0, 0, 0, 0, 0, false
+	}
+}
+
+// ValidateScheduledPaidDowngrade 校验预约付费档位变更为严格期末降级（供入口校验、到期结算二次断言与存量清理共用）。
+func ValidateScheduledPaidDowngrade(
+	currentPlanCode string,
+	currentMaxSeats int,
+	currentCycle string,
+	targetPlanCode string,
+	targetSeats *int,
+	targetCycle *string,
+) (effectiveSeats int, effectiveCycle string, verr *ScheduledPlanValidationError) {
+	curCode := strings.TrimSpace(currentPlanCode)
+	tgtCode := strings.TrimSpace(targetPlanCode)
+	if curCode != "campus_standard" && curCode != "campus_pro" {
+		return 0, "", &ScheduledPlanValidationError{
+			Code:    "PLAN_NOT_ACTIVE",
+			Message: "仅生效中的付费订阅支持预约期末降级或取消续费",
+		}
+	}
+	if tgtCode == "trial" {
+		return 0, "", &ScheduledPlanValidationError{
+			Code:    "INVALID_PLAN_CODE",
+			Message: "不支持预约切换至试用版",
+		}
+	}
+	planName, minSeats, maxAllowedSeats, _, _, _, _, ok := scheduledPaidTierSpec(tgtCode)
+	if !ok {
+		return 0, "", &ScheduledPlanValidationError{
+			Code:    "INVALID_PLAN_CODE",
+			Message: "不支持的目标套餐档位",
+		}
+	}
+	curRank := scheduledPlanTierRank(curCode)
+	tgtRank := scheduledPlanTierRank(tgtCode)
+	if tgtRank > curRank {
+		return 0, "", &ScheduledPlanValidationError{
+			Code:    "PLAN_UPGRADE_REQUIRES_CHECKOUT",
+			Message: "升级至更高档位请通过在线结账或对公采购流程付款生效",
+		}
+	}
+
+	seats := currentMaxSeats
+	if targetSeats != nil {
+		seats = *targetSeats
+	}
+	if seats < minSeats || seats > maxAllowedSeats {
+		return 0, "", &ScheduledPlanValidationError{
+			Code:    "INVALID_SEAT_COUNT",
+			Message: fmt.Sprintf("%s 席位数需在 %d 至 %d 之间", planName, minSeats, maxAllowedSeats),
+		}
+	}
+	if seats > currentMaxSeats {
+		return 0, "", &ScheduledPlanValidationError{
+			Code:    "SCHEDULED_SEAT_EXPANSION_FORBIDDEN",
+			Message: "期末预约变更不支持扩容席位，增购席位请通过在线结账或对公采购流程付款生效",
+		}
+	}
+
+	normCurCycle := strings.TrimSpace(currentCycle)
+	if normCurCycle != "annual" {
+		normCurCycle = "monthly"
+	}
+	normTgtCycle := normCurCycle
+	if targetCycle != nil && strings.TrimSpace(*targetCycle) != "" {
+		raw := strings.TrimSpace(*targetCycle)
+		if raw != "monthly" && raw != "annual" {
+			return 0, "", &ScheduledPlanValidationError{
+				Code:    "INVALID_BILLING_CYCLE",
+				Message: "不支持的目标计费周期，仅支持 monthly 或 annual",
+			}
+		}
+		normTgtCycle = raw
+	}
+	if normCurCycle == "monthly" && normTgtCycle == "annual" {
+		return 0, "", &ScheduledPlanValidationError{
+			Code:    "SCHEDULED_CYCLE_EXTENSION_FORBIDDEN",
+			Message: "期末预约变更不支持月付切换年付，切换年付请通过在线结账或对公采购流程付款生效",
+		}
+	}
+
+	isSubstantiveDowngrade := tgtRank < curRank ||
+		seats < currentMaxSeats ||
+		(normCurCycle == "annual" && normTgtCycle == "monthly")
+	if !isSubstantiveDowngrade {
+		return 0, "", &ScheduledPlanValidationError{
+			Code:    "SCHEDULED_SAME_PLAN_RENEWAL_FORBIDDEN",
+			Message: "期末预约变更仅支持降级或期末停续，续订当前档位请通过在线结账或对公采购流程付款生效",
+		}
+	}
+	return seats, normTgtCycle, nil
+}
+
+// CalculateScheduledRenewalPricing 计算到期付费降级续费订单的全周期应付价格与日配额。
+func CalculateScheduledRenewalPricing(planCode, billingCycle string, seatCount int) (ScheduledRenewalPricing, bool) {
+	planName, minSeats, maxAllowedSeats, monthlyUnit, annualUnit, baseDaily, perSeatDaily, ok := scheduledPaidTierSpec(planCode)
+	if !ok || seatCount < minSeats || seatCount > maxAllowedSeats {
+		return ScheduledRenewalPricing{}, false
+	}
+	cycle := strings.TrimSpace(billingCycle)
+	if cycle != "annual" {
+		cycle = "monthly"
+	}
+	var unitPrice, subtotal, discount, total int
+	if cycle == "annual" {
+		unitPrice = annualUnit
+		subtotal = monthlyUnit * seatCount * 12
+		total = annualUnit * seatCount * 12
+		discount = max(subtotal-total, 0)
+	} else {
+		unitPrice = monthlyUnit
+		subtotal = monthlyUnit * seatCount
+		total = subtotal
+		discount = 0
+	}
+	dailyLimit := max(baseDaily, int64(seatCount)*perSeatDaily)
+	return ScheduledRenewalPricing{
+		PlanCode:        strings.TrimSpace(planCode),
+		PlanName:        planName,
+		BillingCycle:    cycle,
+		SeatCount:       seatCount,
+		DailyTokenLimit: dailyLimit,
+		UnitPriceCents:  unitPrice,
+		SubtotalCents:   subtotal,
+		DiscountCents:   discount,
+		TotalCents:      total,
+		Currency:        "CNY",
+	}, true
 }
 
 type ActivateFamilyAIPackInput struct {
@@ -156,6 +368,16 @@ type ActivateFamilyAIPackInput struct {
 	ProviderTradeNo string
 	PaidAt          time.Time
 	ExpiresAt       time.Time
+}
+
+type BeginFamilyAIPackRefundInput struct {
+	SchoolID             string
+	ParentUserID         string
+	PackID               string
+	RefundReason         string
+	RefundIdempotencyKey string
+	RequestedAt          time.Time
+	RefundWindow         time.Duration
 }
 
 type RefundFamilyAIPackInput struct {
@@ -269,6 +491,7 @@ type FamilyAIPack struct {
 	SchoolID        string  `json:"schoolId"`
 	ParentUserID    string  `json:"parentUserId"`
 	StudentUserID   *string `json:"studentUserId,omitempty"`
+	StudentName     *string `json:"studentName,omitempty"`
 	OrderNo         string  `json:"orderNo"`
 	PackCode        string  `json:"packCode"`
 	PackName        string  `json:"packName"`
@@ -280,12 +503,14 @@ type FamilyAIPack struct {
 	PaymentProvider string  `json:"paymentProvider"`
 	ProviderTradeNo string  `json:"providerTradeNo,omitempty"`
 	CheckoutURL     string  `json:"checkoutUrl,omitempty"`
-	Status          string  `json:"status"` // "pending" | "active" | "exhausted" | "expired" | "refunded"
-	PaidAt          *string `json:"paidAt,omitempty"`
-	RefundedAt      *string `json:"refundedAt,omitempty"`
-	RefundReason    string  `json:"refundReason,omitempty"`
-	GatewayRefundID string  `json:"gatewayRefundId,omitempty"`
-	ExpiresAt       string  `json:"expiresAt"`
+	Status               string  `json:"status"` // "pending" | "active" | "exhausted" | "expired" | "refund_pending" | "refunded" | "cancelled"
+	PaidAt               *string `json:"paidAt,omitempty"`
+	RefundedAt           *string `json:"refundedAt,omitempty"`
+	RefundReason         string  `json:"refundReason,omitempty"`
+	GatewayRefundID      string  `json:"gatewayRefundId,omitempty"`
+	RefundIdempotencyKey string  `json:"refundIdempotencyKey,omitempty"`
+	RefundRequestedAt    *string `json:"refundRequestedAt,omitempty"`
+	ExpiresAt            string  `json:"expiresAt"`
 	CreatedAt       string  `json:"createdAt"`
 	UpdatedAt       string  `json:"updatedAt"`
 }
@@ -314,6 +539,7 @@ type BillingStore interface {
 	ScheduleSchoolPlanChange(ctx context.Context, in SchedulePlanChangeInput) (*SchoolPlan, error)
 	RevokeSchoolPlanChange(ctx context.Context, schoolID, actorID string) (*SchoolPlan, error)
 	ApplyDueScheduledPlanChanges(ctx context.Context, now time.Time) ([]AppliedScheduledPlanChange, error)
+	SanitizeInvalidScheduledPlanChanges(ctx context.Context) ([]SanitizedScheduledPlanChange, error)
 
 	CreateBillingOrder(ctx context.Context, in CreateBillingOrderInput) (*SchoolBillingOrder, error)
 	UpdateOrderCheckoutSession(ctx context.Context, schoolID, orderID, provider, tradeNo, checkoutURL string) (*SchoolBillingOrder, error)
@@ -326,6 +552,10 @@ type BillingStore interface {
 	RejectOrderPaymentProof(ctx context.Context, in RejectOrderPaymentProofInput) (*SchoolBillingOrder, error)
 	CompleteBillingOrderAndApplyPlan(ctx context.Context, in CompleteBillingOrderInput) (*CompleteBillingOrderResult, error)
 	CancelBillingOrder(ctx context.Context, schoolID, orderID, actorID, reason string) (*SchoolBillingOrder, error)
+	BeginBillingOrderRefund(ctx context.Context, in BeginBillingOrderRefundInput) (*SchoolBillingOrder, error)
+	CompleteBillingOrderRefund(ctx context.Context, in RefundBillingOrderInput) (*RefundBillingOrderResult, error)
+	RollbackBillingOrderRefundPending(ctx context.Context, schoolID, orderID string) (*SchoolBillingOrder, error)
+	ListStaleRefundPendingOrders(ctx context.Context, olderThan time.Time, limit int) ([]SchoolBillingOrder, error)
 	RefundBillingOrderAndRollbackPlan(ctx context.Context, in RefundBillingOrderInput) (*RefundBillingOrderResult, error)
 
 	GetSchoolInvoiceProfile(ctx context.Context, schoolID string) (*SchoolInvoiceProfile, error)
@@ -339,6 +569,11 @@ type BillingStore interface {
 	GetFamilyAIPackByID(ctx context.Context, schoolID, parentUserID, packID string) (*FamilyAIPack, error)
 	GetFamilyAIPackByNo(ctx context.Context, orderNo string) (*FamilyAIPack, error)
 	ActivateFamilyAIPack(ctx context.Context, in ActivateFamilyAIPackInput) (*FamilyAIPack, error)
+	CancelFamilyAIPack(ctx context.Context, schoolID, parentUserID, packID string) (*FamilyAIPack, error)
+	BeginFamilyAIPackRefund(ctx context.Context, in BeginFamilyAIPackRefundInput) (*FamilyAIPack, error)
+	CompleteFamilyAIPackRefund(ctx context.Context, in RefundFamilyAIPackInput) (*FamilyAIPack, error)
+	RollbackFamilyAIPackRefundPending(ctx context.Context, schoolID, parentUserID, packID string) (*FamilyAIPack, error)
+	ListStaleRefundPendingFamilyAIPacks(ctx context.Context, olderThan time.Time, limit int) ([]FamilyAIPack, error)
 	RefundFamilyAIPack(ctx context.Context, in RefundFamilyAIPackInput) (*FamilyAIPack, error)
 	ReserveFamilyAIPackTokens(ctx context.Context, in ReserveFamilyAIPackInput) (reservationID string, allowed bool, err error)
 	ReleaseFamilyAIPackReservation(ctx context.Context, reservationID string) error
@@ -372,14 +607,15 @@ const billingOrderSelectColumns = `
 	proof_rejected_at, proof_rejected_by, proof_rejection_reason, proof_rejection_history_json,
 	paid_at, period_start, period_end,
 	cancelled_at, cancelled_by, cancel_reason, refunded_at, refunded_by,
-	refund_amount_cents, refund_reason, gateway_refund_id, created_at, updated_at
+	refund_amount_cents, refund_reason, gateway_refund_id,
+	refund_idempotency_key, refund_requested_at, created_at, updated_at
 `
 
 func scanBillingOrder(row pgx.Row) (*SchoolBillingOrder, error) {
 	var o SchoolBillingOrder
 	var prorationRaw, rejectionHistoryRaw []byte
 	var proofSubmittedAt, financeReviewedAt, proofRejectedAt *time.Time
-	var paidAt, periodStart, periodEnd, cancelledAt, refundedAt *time.Time
+	var paidAt, periodStart, periodEnd, cancelledAt, refundedAt, refundRequestedAt *time.Time
 	var createdAt, updatedAt time.Time
 	err := row.Scan(
 		&o.ID, &o.SchoolID, &o.OrderNo, &o.PlanCode, &o.PlanName, &o.BillingCycle, &o.SeatCount,
@@ -393,7 +629,8 @@ func scanBillingOrder(row pgx.Row) (*SchoolBillingOrder, error) {
 		&proofRejectedAt, &o.ProofRejectedBy, &o.ProofRejectionReason, &rejectionHistoryRaw,
 		&paidAt, &periodStart, &periodEnd,
 		&cancelledAt, &o.CancelledBy, &o.CancelReason, &refundedAt, &o.RefundedBy,
-		&o.RefundAmountCents, &o.RefundReason, &o.GatewayRefundID, &createdAt, &updatedAt,
+		&o.RefundAmountCents, &o.RefundReason, &o.GatewayRefundID,
+		&o.RefundIdempotencyKey, &refundRequestedAt, &createdAt, &updatedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -418,6 +655,7 @@ func scanBillingOrder(row pgx.Row) (*SchoolBillingOrder, error) {
 	o.PeriodEnd = formatOptionalRFC3339(periodEnd)
 	o.CancelledAt = formatOptionalRFC3339(cancelledAt)
 	o.RefundedAt = formatOptionalRFC3339(refundedAt)
+	o.RefundRequestedAt = formatOptionalRFC3339(refundRequestedAt)
 	o.CreatedAt = formatRFC3339(createdAt)
 	o.UpdatedAt = formatRFC3339(updatedAt)
 	return &o, nil
@@ -549,15 +787,18 @@ func (r *BillingRepository) ApplyDueScheduledPlanChanges(ctx context.Context, no
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	nowUTC := now.UTC()
 	rows, err := tx.Query(ctx,
-		`SELECT school_id, plan_code, cancel_at_period_end, scheduled_plan_tier, scheduled_seat_limit, scheduled_billing_cycle
+		`SELECT school_id, plan_code, max_seats, billing_cycle, cancel_at_period_end,
+		        scheduled_plan_tier, scheduled_seat_limit, scheduled_billing_cycle,
+		        scheduled_change_requested_by
 		 FROM school_plans
 		 WHERE status = 'active'
 		   AND current_period_end IS NOT NULL
 		   AND current_period_end <= $1
 		   AND (cancel_at_period_end = TRUE OR scheduled_plan_tier IS NOT NULL)
 		 FOR UPDATE SKIP LOCKED`,
-		now.UTC(),
+		nowUTC,
 	)
 	if err != nil {
 		return nil, apierror.Internal("扫描到期预约订阅失败")
@@ -566,15 +807,21 @@ func (r *BillingRepository) ApplyDueScheduledPlanChanges(ctx context.Context, no
 	type dueRow struct {
 		schoolID       string
 		fromPlan       string
+		fromMaxSeats   int
+		fromCycle      string
 		cancelAtEnd    bool
 		scheduledTier  *string
 		scheduledSeats *int
 		scheduledCycle *string
+		scheduledBy    *string
 	}
 	dueList := make([]dueRow, 0)
 	for rows.Next() {
 		var d dueRow
-		if err := rows.Scan(&d.schoolID, &d.fromPlan, &d.cancelAtEnd, &d.scheduledTier, &d.scheduledSeats, &d.scheduledCycle); err != nil {
+		if err := rows.Scan(
+			&d.schoolID, &d.fromPlan, &d.fromMaxSeats, &d.fromCycle, &d.cancelAtEnd,
+			&d.scheduledTier, &d.scheduledSeats, &d.scheduledCycle, &d.scheduledBy,
+		); err != nil {
 			rows.Close()
 			return nil, apierror.Internal("解析到期预约订阅失败")
 		}
@@ -588,71 +835,89 @@ func (r *BillingRepository) ApplyDueScheduledPlanChanges(ctx context.Context, no
 		if d.scheduledTier != nil && strings.TrimSpace(*d.scheduledTier) != "" {
 			targetTier = strings.TrimSpace(*d.scheduledTier)
 		}
-		planName := "校园免费版"
-		maxSeats := 60
-		dailyLimit := int64(150000)
-		unitPrice := 0
-		cycle := "monthly"
-		var newPeriodEnd *time.Time
 
-		switch targetTier {
-		case "campus_standard":
-			planName = "智慧校园标准版"
-			maxSeats = 600
-			if d.scheduledSeats != nil && *d.scheduledSeats >= 100 {
-				maxSeats = *d.scheduledSeats
-			}
-			dailyLimit = max(int64(1500000), int64(maxSeats)*2500)
-			if d.scheduledCycle != nil && *d.scheduledCycle == "annual" {
-				cycle = "annual"
-				unitPrice = 960
-				pe := now.UTC().AddDate(1, 0, 0)
-				newPeriodEnd = &pe
+		// 安全不变量：定时结算严禁在无已支付订单支撑下为任何付费档位延长 current_period_end 或激活付费席位/配额。
+		// 所有到期记录统一先回退至 60 席位校园免费版并清空预约字段；合法付费降级则同步生成待支付续费订单，待订单支付后激活。
+		outcome := "downgraded_to_free"
+		var renewalOrderID, renewalOrderNo, renewalPlanCode, renewalCycle, rejectionReason string
+		var renewalSeats, renewalTotalCents int
+
+		if targetTier != "free" {
+			effectiveSeats, effectiveCycle, verr := ValidateScheduledPaidDowngrade(
+				d.fromPlan, d.fromMaxSeats, d.fromCycle,
+				targetTier, d.scheduledSeats, d.scheduledCycle,
+			)
+			if verr != nil {
+				outcome = "invalid_schedule_rejected"
+				rejectionReason = verr.Code + ": " + verr.Message
+			} else if pricing, ok := CalculateScheduledRenewalPricing(targetTier, effectiveCycle, effectiveSeats); !ok {
+				outcome = "invalid_schedule_rejected"
+				rejectionReason = "INVALID_RENEWAL_PRICING: 无法计算目标付费档位续费价格"
 			} else {
-				cycle = "monthly"
-				unitPrice = 1200
-				pe := now.UTC().AddDate(0, 1, 0)
-				newPeriodEnd = &pe
+				orderID := "ord_" + ai.RandomHex(6)
+				dateStr := nowUTC.Format("20060102")
+				orderNo := fmt.Sprintf("REN-%s-%s", dateStr, strings.ToUpper(ai.RandomHex(4)))
+				quoteNo := fmt.Sprintf("QT-%s-%s", dateStr, strings.ToUpper(ai.RandomHex(4)))
+				estPeriodStart := nowUTC
+				estPeriodEnd := nowUTC.AddDate(0, 1, 0)
+				if pricing.BillingCycle == "annual" {
+					estPeriodEnd = nowUTC.AddDate(1, 0, 0)
+				}
+				detailBytes, _ := json.Marshal(map[string]any{
+					"prorationApplied": false,
+					"prorationMode":    "none",
+					"keepPeriodEnd":    false,
+					"source":           "scheduled_plan_downgrade_renewal",
+					"fromPlanCode":     d.fromPlan,
+					"fromMaxSeats":     d.fromMaxSeats,
+					"fromBillingCycle": d.fromCycle,
+				})
+				_, insErr := tx.Exec(ctx,
+					`INSERT INTO school_billing_orders (
+						id, school_id, order_no, plan_code, plan_name, billing_cycle, seat_count,
+						daily_token_limit, unit_price_cents, subtotal_cents, discount_cents,
+						proration_credit_cents, proration_remaining_days, proration_detail_json,
+						total_cents, currency, payment_method, payment_provider, provider_trade_no,
+						checkout_url, status, quote_no, period_start, period_end,
+						buyer_user_id, buyer_name, created_at, updated_at
+					) VALUES (
+						$1, $2, $3, $4, $5, $6, $7,
+						$8, $9, $10, $11,
+						0, 0, $12::jsonb,
+						$13, $14, 'corporate_po', 'bank_transfer', '',
+						'', 'quote_issued', $15, $16, $17,
+						$18, '系统到期续费单', NOW(), NOW()
+					)`,
+					orderID, d.schoolID, orderNo, pricing.PlanCode, pricing.PlanName, pricing.BillingCycle, pricing.SeatCount,
+					pricing.DailyTokenLimit, pricing.UnitPriceCents, pricing.SubtotalCents, pricing.DiscountCents,
+					string(detailBytes),
+					pricing.TotalCents, pricing.Currency, quoteNo, estPeriodStart, estPeriodEnd,
+					d.scheduledBy,
+				)
+				if insErr != nil {
+					return nil, apierror.Internal("生成到期付费降级待支付续费订单失败")
+				}
+				outcome = "pending_renewal_order_created"
+				renewalOrderID = orderID
+				renewalOrderNo = orderNo
+				renewalPlanCode = pricing.PlanCode
+				renewalSeats = pricing.SeatCount
+				renewalCycle = pricing.BillingCycle
+				renewalTotalCents = pricing.TotalCents
 			}
-		case "campus_pro":
-			planName = "智慧校园旗舰版"
-			maxSeats = 2000
-			if d.scheduledSeats != nil && *d.scheduledSeats >= 300 {
-				maxSeats = *d.scheduledSeats
-			}
-			dailyLimit = max(int64(5000000), int64(maxSeats)*3000)
-			if d.scheduledCycle != nil && *d.scheduledCycle == "annual" {
-				cycle = "annual"
-				unitPrice = 1920
-				pe := now.UTC().AddDate(1, 0, 0)
-				newPeriodEnd = &pe
-			} else {
-				cycle = "monthly"
-				unitPrice = 2400
-				pe := now.UTC().AddDate(0, 1, 0)
-				newPeriodEnd = &pe
-			}
-		default:
-			targetTier = "free"
-			planName = "校园免费版"
-			maxSeats = 60
-			dailyLimit = 150000
-			unitPrice = 0
-			cycle = "monthly"
-			newPeriodEnd = nil
 		}
 
 		_, err := tx.Exec(ctx,
 			`UPDATE school_plans
-			 SET plan_code = $2,
-			     plan_name = $3,
-			     max_seats = $4,
-			     default_daily_token_limit = $5,
+			 SET plan_code = 'free',
+			     plan_name = '校园免费版',
+			     max_seats = 60,
+			     default_daily_token_limit = 150000,
 			     status = 'active',
-			     billing_cycle = $6,
-			     current_period_start = CASE WHEN $7::timestamptz IS NOT NULL THEN $8 ELSE NULL END,
-			     current_period_end = $7::timestamptz,
-			     unit_price_cents = $9,
+			     billing_cycle = 'monthly',
+			     current_period_start = NULL,
+			     current_period_end = NULL,
+			     unit_price_cents = 0,
 			     cancel_at_period_end = FALSE,
 			     scheduled_plan_tier = NULL,
 			     scheduled_seat_limit = NULL,
@@ -661,17 +926,24 @@ func (r *BillingRepository) ApplyDueScheduledPlanChanges(ctx context.Context, no
 			     scheduled_change_requested_by = NULL,
 			     updated_at = NOW()
 			 WHERE school_id = $1`,
-			d.schoolID, targetTier, planName, maxSeats, dailyLimit,
-			cycle, newPeriodEnd, now.UTC(), unitPrice,
+			d.schoolID,
 		)
 		if err != nil {
 			return nil, apierror.Internal("执行到期订阅切换失败")
 		}
 		applied = append(applied, AppliedScheduledPlanChange{
-			SchoolID:     d.schoolID,
-			FromPlanCode: d.fromPlan,
-			ToPlanCode:   targetTier,
-			MaxSeats:     maxSeats,
+			SchoolID:            d.schoolID,
+			FromPlanCode:        d.fromPlan,
+			ToPlanCode:          "free",
+			MaxSeats:            60,
+			Outcome:             outcome,
+			RenewalOrderID:      renewalOrderID,
+			RenewalOrderNo:      renewalOrderNo,
+			RenewalPlanCode:     renewalPlanCode,
+			RenewalSeatCount:    renewalSeats,
+			RenewalBillingCycle: renewalCycle,
+			RenewalTotalCents:   renewalTotalCents,
+			RejectionReason:     rejectionReason,
 		})
 	}
 
@@ -679,6 +951,97 @@ func (r *BillingRepository) ApplyDueScheduledPlanChanges(ctx context.Context, no
 		return nil, apierror.Internal("提交到期订阅结算事务失败")
 	}
 	return applied, nil
+}
+
+// SanitizeInvalidScheduledPlanChanges 扫描并清理存量非法预约变更记录（席位扩容、同档位续期、月转年、升档等），
+// 同时严格保留学校当前已付费周期的档位、席位与到期日权益不被提前削减。
+func (r *BillingRepository) SanitizeInvalidScheduledPlanChanges(ctx context.Context) ([]SanitizedScheduledPlanChange, error) {
+	if r == nil || r.pool == nil {
+		return nil, nil
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, apierror.Internal("开启存量非法预约清理事务失败")
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	rows, err := tx.Query(ctx,
+		`SELECT school_id, plan_code, max_seats, billing_cycle,
+		        scheduled_plan_tier, scheduled_seat_limit, scheduled_billing_cycle
+		 FROM school_plans
+		 WHERE scheduled_plan_tier IS NOT NULL
+		 FOR UPDATE SKIP LOCKED`,
+	)
+	if err != nil {
+		return nil, apierror.Internal("扫描存量预约变更记录失败")
+	}
+
+	type candRow struct {
+		schoolID       string
+		planCode       string
+		maxSeats       int
+		billingCycle   string
+		scheduledTier  string
+		scheduledSeats *int
+		scheduledCycle *string
+	}
+	candidates := make([]candRow, 0)
+	for rows.Next() {
+		var c candRow
+		if err := rows.Scan(
+			&c.schoolID, &c.planCode, &c.maxSeats, &c.billingCycle,
+			&c.scheduledTier, &c.scheduledSeats, &c.scheduledCycle,
+		); err != nil {
+			rows.Close()
+			return nil, apierror.Internal("解析存量预约变更记录失败")
+		}
+		candidates = append(candidates, c)
+	}
+	rows.Close()
+
+	sanitized := make([]SanitizedScheduledPlanChange, 0)
+	for _, c := range candidates {
+		tgt := strings.TrimSpace(c.scheduledTier)
+		if tgt == "free" {
+			continue
+		}
+		_, _, verr := ValidateScheduledPaidDowngrade(
+			c.planCode, c.maxSeats, c.billingCycle,
+			tgt, c.scheduledSeats, c.scheduledCycle,
+		)
+		if verr == nil {
+			continue
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE school_plans
+			 SET cancel_at_period_end = FALSE,
+			     scheduled_plan_tier = NULL,
+			     scheduled_seat_limit = NULL,
+			     scheduled_billing_cycle = NULL,
+			     scheduled_change_requested_at = NULL,
+			     scheduled_change_requested_by = NULL,
+			     updated_at = NOW()
+			 WHERE school_id = $1`,
+			c.schoolID,
+		); err != nil {
+			return nil, apierror.Internal("清理存量非法预约变更记录失败")
+		}
+		sanitized = append(sanitized, SanitizedScheduledPlanChange{
+			SchoolID:              c.schoolID,
+			CurrentPlanCode:       c.planCode,
+			CurrentMaxSeats:       c.maxSeats,
+			CurrentBillingCycle:   c.billingCycle,
+			InvalidTargetPlanCode: tgt,
+			InvalidTargetSeats:    c.scheduledSeats,
+			InvalidTargetCycle:    c.scheduledCycle,
+			Reason:                verr.Code + ": " + verr.Message,
+		})
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, apierror.Internal("提交存量非法预约清理事务失败")
+	}
+	return sanitized, nil
 }
 
 func (r *BillingRepository) CreateBillingOrder(ctx context.Context, in CreateBillingOrderInput) (*SchoolBillingOrder, error) {
@@ -1215,7 +1578,274 @@ func (r *BillingRepository) CancelBillingOrder(ctx context.Context, schoolID, or
 	return order, nil
 }
 
-// RefundBillingOrderAndRollbackPlan 原子标记已支付学校订单为 refunded、作废关联电子凭证并按需回退套餐。
+// BeginBillingOrderRefund 两阶段退款阶段一（预锁定冻结）：
+// 在事务内执行 FOR UPDATE 锁定学校账单订单，校验状态为 paid 且处于退款窗口内，
+// 原子推进至 refund_pending 并持久化确定性 refund_idempotency_key 与 refund_requested_at，随即提交释放行锁。
+func (r *BillingRepository) BeginBillingOrderRefund(ctx context.Context, in BeginBillingOrderRefundInput) (*SchoolBillingOrder, error) {
+	if r == nil || r.pool == nil {
+		return nil, apierror.Internal("数据库未就绪，无法锁定订单退款")
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, apierror.Internal("开启订单退款预锁定事务失败")
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	sid := strings.TrimSpace(in.SchoolID)
+	oid := strings.TrimSpace(in.OrderID)
+	now := in.RequestedAt.UTC()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+
+	var lockedID, orderNo, status, existingIdemKey string
+	var totalCents int
+	var paidAt *time.Time
+	err = tx.QueryRow(ctx,
+		`SELECT id, order_no, status, total_cents, paid_at, refund_idempotency_key
+		 FROM school_billing_orders
+		 WHERE school_id = $1 AND id = $2
+		 FOR UPDATE`,
+		sid, oid,
+	).Scan(&lockedID, &orderNo, &status, &totalCents, &paidAt, &existingIdemKey)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "账单订单不存在")
+	}
+	if err != nil {
+		return nil, apierror.Internal("锁定账单订单失败")
+	}
+	switch status {
+	case "refunded":
+		return nil, apierror.Conflict("ORDER_ALREADY_REFUNDED", "该订单已完成退款，请勿重复操作")
+	case "refund_pending":
+		return nil, apierror.Conflict("ORDER_REFUND_IN_PROGRESS", "该订单退款正在处理中，请勿重复提交")
+	case "paid":
+	default:
+		return nil, apierror.Conflict("ORDER_REFUND_NOT_ALLOWED", "仅已支付生效的订单可发起原路退款")
+	}
+	if in.RefundWindow > 0 && paidAt != nil && now.Sub(paidAt.UTC()) > in.RefundWindow {
+		windowDays := int(in.RefundWindow / (24 * time.Hour))
+		if windowDays <= 0 {
+			windowDays = 7
+		}
+		return nil, apierror.Conflict("REFUND_WINDOW_EXPIRED", fmt.Sprintf("该订单已超过 %d 天无忧退款窗口，请联系专属客服处理", windowDays))
+	}
+
+	idemKey := strings.TrimSpace(existingIdemKey)
+	if idemKey == "" {
+		idemKey = strings.TrimSpace(in.RefundIdempotencyKey)
+	}
+	if idemKey == "" {
+		idemKey = "rfnd_ord_" + strings.TrimSpace(orderNo)
+	}
+	refundAmount := in.RefundAmountCents
+	if refundAmount <= 0 {
+		refundAmount = totalCents
+	}
+	var refundedBy *string
+	if rb := strings.TrimSpace(in.RefundedBy); rb != "" {
+		refundedBy = &rb
+	}
+
+	order, err := scanBillingOrder(tx.QueryRow(ctx,
+		`UPDATE school_billing_orders
+		 SET status = 'refund_pending',
+		     refunded_by = COALESCE($3::text, refunded_by),
+		     refund_amount_cents = $4,
+		     refund_reason = $5,
+		     refund_idempotency_key = $6,
+		     refund_requested_at = $7,
+		     updated_at = NOW()
+		 WHERE school_id = $1 AND id = $2 AND status = 'paid'
+		 RETURNING `+billingOrderSelectColumns,
+		sid, oid, refundedBy, refundAmount, strings.TrimSpace(in.RefundReason), idemKey, now,
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, apierror.Conflict("ORDER_REFUND_NOT_ALLOWED", "订单当前状态不允许发起退款")
+	}
+	if err != nil {
+		return nil, apierror.Internal("冻结订单进入退款处理态失败")
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, apierror.Internal("提交订单退款预锁定事务失败")
+	}
+	return order, nil
+}
+
+// CompleteBillingOrderRefund 两阶段退款阶段三（终态提交）：
+// 将处于 refund_pending 的订单原子提交为 refunded、写入 gateway_refund_id、作废关联电子凭证并回退学校套餐。
+// 若订单已处于 refunded 终态，则幂等返回当前结果。
+func (r *BillingRepository) CompleteBillingOrderRefund(ctx context.Context, in RefundBillingOrderInput) (*RefundBillingOrderResult, error) {
+	if r == nil || r.pool == nil {
+		return nil, apierror.Internal("数据库未就绪，无法提交订单退款终态")
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, apierror.Internal("开启订单退款终态提交事务失败")
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	sid := strings.TrimSpace(in.SchoolID)
+	oid := strings.TrimSpace(in.OrderID)
+	now := in.RefundedAt.UTC()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	var refundedBy *string
+	if rb := strings.TrimSpace(in.RefundedBy); rb != "" {
+		refundedBy = &rb
+	}
+
+	order, err := scanBillingOrder(tx.QueryRow(ctx,
+		`UPDATE school_billing_orders
+		 SET status = 'refunded',
+		     refunded_at = $3,
+		     refunded_by = COALESCE($4::text, refunded_by),
+		     refund_amount_cents = CASE WHEN $5 > 0 THEN $5 ELSE refund_amount_cents END,
+		     refund_reason = CASE WHEN $6 <> '' THEN $6 ELSE refund_reason END,
+		     gateway_refund_id = CASE WHEN $7 <> '' THEN $7 ELSE gateway_refund_id END,
+		     updated_at = NOW()
+		 WHERE school_id = $1 AND id = $2 AND status = 'refund_pending'
+		 RETURNING `+billingOrderSelectColumns,
+		sid, oid, now, refundedBy, in.RefundAmountCents,
+		strings.TrimSpace(in.RefundReason), strings.TrimSpace(in.GatewayRefundID),
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		existing, gErr := scanBillingOrder(tx.QueryRow(ctx,
+			`SELECT `+billingOrderSelectColumns+` FROM school_billing_orders WHERE school_id = $1 AND id = $2`,
+			sid, oid,
+		))
+		if gErr == nil && existing != nil && existing.Status == "refunded" {
+			existingPlan, _ := scanBillingSchoolPlan(tx.QueryRow(ctx,
+				`SELECT `+billingSchoolPlanSelectColumns+` FROM school_plans WHERE school_id = $1`, sid,
+			))
+			return &RefundBillingOrderResult{Order: existing, Plan: existingPlan}, nil
+		}
+		return nil, apierror.Conflict("ORDER_REFUND_NOT_ALLOWED", "订单不存在或当前不处于退款处理中状态")
+	}
+	if err != nil {
+		return nil, apierror.Internal("提交订单退款终态失败")
+	}
+
+	// 作废该订单关联的所有已开具电子收据/发票凭证
+	_, err = tx.Exec(ctx,
+		`UPDATE school_billing_vouchers SET status = 'void' WHERE school_id = $1 AND order_id = $2 AND status = 'issued'`,
+		sid, oid,
+	)
+	if err != nil {
+		return nil, apierror.Internal("作废订单关联电子凭证失败")
+	}
+
+	var plan *SchoolPlan
+	if in.RollbackToFree {
+		plan, err = rollbackSchoolPlanToFreeTx(ctx, tx, sid, refundedBy)
+		if err != nil {
+			return nil, apierror.Internal("退款回退学校套餐失败")
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, apierror.Internal("提交订单退款终态事务失败")
+	}
+	return &RefundBillingOrderResult{
+		Order: order,
+		Plan:  plan,
+	}, nil
+}
+
+// RollbackBillingOrderRefundPending 两阶段退款补偿回滚：
+// 当支付网关明确返回不可重试业务拒绝（如 4xx）时，将 refund_pending 原子恢复为 paid。
+func (r *BillingRepository) RollbackBillingOrderRefundPending(ctx context.Context, schoolID, orderID string) (*SchoolBillingOrder, error) {
+	if r == nil || r.pool == nil {
+		return nil, apierror.Internal("数据库未就绪，无法回滚退款处理态")
+	}
+	o, err := scanBillingOrder(r.pool.QueryRow(ctx,
+		`UPDATE school_billing_orders
+		 SET status = 'paid',
+		     refunded_by = NULL,
+		     refund_amount_cents = 0,
+		     refund_reason = '',
+		     refund_idempotency_key = '',
+		     refund_requested_at = NULL,
+		     updated_at = NOW()
+		 WHERE school_id = $1 AND id = $2 AND status = 'refund_pending'
+		 RETURNING `+billingOrderSelectColumns,
+		strings.TrimSpace(schoolID), strings.TrimSpace(orderID),
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, apierror.Internal("回滚订单退款处理态失败")
+	}
+	return o, nil
+}
+
+// ListStaleRefundPendingOrders 扫描超过阈值仍停留在 refund_pending 的学校账单订单，供后台定时补偿任务收敛。
+func (r *BillingRepository) ListStaleRefundPendingOrders(ctx context.Context, olderThan time.Time, limit int) ([]SchoolBillingOrder, error) {
+	if r == nil || r.pool == nil {
+		return []SchoolBillingOrder{}, nil
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := r.pool.Query(ctx,
+		`SELECT `+billingOrderSelectColumns+`
+		 FROM school_billing_orders
+		 WHERE status = 'refund_pending'
+		   AND (refund_requested_at IS NULL OR refund_requested_at <= $1)
+		 ORDER BY refund_requested_at ASC NULLS FIRST
+		 LIMIT $2`,
+		olderThan.UTC(), limit,
+	)
+	if err != nil {
+		return nil, apierror.Internal("扫描超时待收敛退款订单失败")
+	}
+	defer rows.Close()
+
+	res := make([]SchoolBillingOrder, 0)
+	for rows.Next() {
+		o, err := scanBillingOrder(rows)
+		if err != nil {
+			return nil, apierror.Internal("解析待收敛退款订单失败")
+		}
+		res = append(res, *o)
+	}
+	return res, nil
+}
+
+func rollbackSchoolPlanToFreeTx(ctx context.Context, tx pgx.Tx, schoolID string, refundedBy *string) (*SchoolPlan, error) {
+	plan, err := scanBillingSchoolPlan(tx.QueryRow(ctx,
+		`UPDATE school_plans
+		 SET plan_code = 'free',
+		     plan_name = '校园免费版',
+		     max_seats = 60,
+		     default_daily_token_limit = 150000,
+		     status = 'active',
+		     billing_cycle = 'monthly',
+		     current_period_start = NULL,
+		     current_period_end = NULL,
+		     unit_price_cents = 0,
+		     cancel_at_period_end = FALSE,
+		     scheduled_plan_tier = NULL,
+		     scheduled_seat_limit = NULL,
+		     scheduled_billing_cycle = NULL,
+		     scheduled_change_requested_at = NULL,
+		     scheduled_change_requested_by = NULL,
+		     updated_by = COALESCE($2, updated_by),
+		     updated_at = NOW()
+		 WHERE school_id = $1
+		 RETURNING `+billingSchoolPlanSelectColumns,
+		schoolID, refundedBy,
+	))
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	return plan, nil
+}
+
+// RefundBillingOrderAndRollbackPlan 单事务原子退款（适用于无外部网关调用的对公采购单）：
+// 在事务内加 FOR UPDATE 锁校验状态与退款窗口，标记为 refunded、作废关联电子凭证并按需回退套餐。
 func (r *BillingRepository) RefundBillingOrderAndRollbackPlan(ctx context.Context, in RefundBillingOrderInput) (*RefundBillingOrderResult, error) {
 	if r == nil || r.pool == nil {
 		return nil, apierror.Internal("数据库未就绪，无法处理退款")
@@ -1228,9 +1858,42 @@ func (r *BillingRepository) RefundBillingOrderAndRollbackPlan(ctx context.Contex
 
 	sid := strings.TrimSpace(in.SchoolID)
 	oid := strings.TrimSpace(in.OrderID)
+	now := in.RefundedAt.UTC()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
 	var refundedBy *string
 	if rb := strings.TrimSpace(in.RefundedBy); rb != "" {
 		refundedBy = &rb
+	}
+
+	var status string
+	var paidAt *time.Time
+	err = tx.QueryRow(ctx,
+		`SELECT status, paid_at
+		 FROM school_billing_orders
+		 WHERE school_id = $1 AND id = $2
+		 FOR UPDATE`,
+		sid, oid,
+	).Scan(&status, &paidAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "账单订单不存在")
+	}
+	if err != nil {
+		return nil, apierror.Internal("锁定账单订单失败")
+	}
+	if status == "refunded" {
+		return nil, apierror.Conflict("ORDER_ALREADY_REFUNDED", "该订单已完成退款，请勿重复操作")
+	}
+	if status != "paid" {
+		return nil, apierror.Conflict("ORDER_REFUND_NOT_ALLOWED", "订单不存在或当前状态不允许发起退款")
+	}
+	if in.RefundWindow > 0 && paidAt != nil && now.Sub(paidAt.UTC()) > in.RefundWindow {
+		windowDays := int(in.RefundWindow / (24 * time.Hour))
+		if windowDays <= 0 {
+			windowDays = 7
+		}
+		return nil, apierror.Conflict("REFUND_WINDOW_EXPIRED", fmt.Sprintf("该订单已超过 %d 天无忧退款窗口，请联系专属客服处理", windowDays))
 	}
 
 	order, err := scanBillingOrder(tx.QueryRow(ctx,
@@ -1244,7 +1907,7 @@ func (r *BillingRepository) RefundBillingOrderAndRollbackPlan(ctx context.Contex
 		     updated_at = NOW()
 		 WHERE school_id = $1 AND id = $2 AND status = 'paid'
 		 RETURNING `+billingOrderSelectColumns,
-		sid, oid, in.RefundedAt.UTC(), refundedBy, in.RefundAmountCents,
+		sid, oid, now, refundedBy, in.RefundAmountCents,
 		strings.TrimSpace(in.RefundReason), strings.TrimSpace(in.GatewayRefundID),
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1265,30 +1928,8 @@ func (r *BillingRepository) RefundBillingOrderAndRollbackPlan(ctx context.Contex
 
 	var plan *SchoolPlan
 	if in.RollbackToFree {
-		plan, err = scanBillingSchoolPlan(tx.QueryRow(ctx,
-			`UPDATE school_plans
-			 SET plan_code = 'free',
-			     plan_name = '校园免费版',
-			     max_seats = 60,
-			     default_daily_token_limit = 150000,
-			     status = 'active',
-			     billing_cycle = 'monthly',
-			     current_period_start = NULL,
-			     current_period_end = NULL,
-			     unit_price_cents = 0,
-			     cancel_at_period_end = FALSE,
-			     scheduled_plan_tier = NULL,
-			     scheduled_seat_limit = NULL,
-			     scheduled_billing_cycle = NULL,
-			     scheduled_change_requested_at = NULL,
-			     scheduled_change_requested_by = NULL,
-			     updated_by = COALESCE($2, updated_by),
-			     updated_at = NOW()
-			 WHERE school_id = $1
-			 RETURNING `+billingSchoolPlanSelectColumns,
-			sid, refundedBy,
-		))
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		plan, err = rollbackSchoolPlanToFreeTx(ctx, tx, sid, refundedBy)
+		if err != nil {
 			return nil, apierror.Internal("退款回退学校套餐失败")
 		}
 	}
@@ -1500,17 +2141,19 @@ const familyAIPackSelectColumns = `
 	id, school_id, parent_user_id, student_user_id, order_no, pack_code, pack_name,
 	total_tokens, used_tokens, price_cents, currency, payment_provider, provider_trade_no,
 	checkout_url, status, paid_at, refunded_at, refund_reason, gateway_refund_id,
+	refund_idempotency_key, refund_requested_at,
 	expires_at, created_at, updated_at
 `
 
 func scanFamilyAIPack(row pgx.Row) (*FamilyAIPack, error) {
 	var p FamilyAIPack
-	var paidAt, refundedAt *time.Time
+	var paidAt, refundedAt, refundRequestedAt *time.Time
 	var expiresAt, createdAt, updatedAt time.Time
 	err := row.Scan(
 		&p.ID, &p.SchoolID, &p.ParentUserID, &p.StudentUserID, &p.OrderNo, &p.PackCode, &p.PackName,
 		&p.TotalTokens, &p.UsedTokens, &p.PriceCents, &p.Currency, &p.PaymentProvider, &p.ProviderTradeNo,
 		&p.CheckoutURL, &p.Status, &paidAt, &refundedAt, &p.RefundReason, &p.GatewayRefundID,
+		&p.RefundIdempotencyKey, &refundRequestedAt,
 		&expiresAt, &createdAt, &updatedAt,
 	)
 	if err != nil {
@@ -1519,6 +2162,7 @@ func scanFamilyAIPack(row pgx.Row) (*FamilyAIPack, error) {
 	p.RemainingTokens = max(p.TotalTokens-p.UsedTokens, 0)
 	p.PaidAt = formatOptionalRFC3339(paidAt)
 	p.RefundedAt = formatOptionalRFC3339(refundedAt)
+	p.RefundRequestedAt = formatOptionalRFC3339(refundRequestedAt)
 	p.ExpiresAt = formatRFC3339(expiresAt)
 	p.CreatedAt = formatRFC3339(createdAt)
 	p.UpdatedAt = formatRFC3339(updatedAt)
@@ -1632,6 +2276,259 @@ func (r *BillingRepository) ActivateFamilyAIPack(ctx context.Context, in Activat
 		return nil, apierror.Internal("激活家庭 AI 加量包失败")
 	}
 	return p, nil
+}
+
+// CancelFamilyAIPack 仅允许家长对归属当前学校与自身的 pending 家庭 AI 加量包执行条件原子取消，
+// 防止与异步支付成功 Webhook 产生竞态覆写。
+func (r *BillingRepository) CancelFamilyAIPack(ctx context.Context, schoolID, parentUserID, packID string) (*FamilyAIPack, error) {
+	if r == nil || r.pool == nil {
+		return nil, apierror.Internal("数据库未就绪，无法取消家庭 AI 加量包订单")
+	}
+	sid := strings.TrimSpace(schoolID)
+	parentID := strings.TrimSpace(parentUserID)
+	pid := strings.TrimSpace(packID)
+
+	p, err := scanFamilyAIPack(r.pool.QueryRow(ctx,
+		`UPDATE family_ai_packs
+		 SET status = 'cancelled',
+		     updated_at = NOW()
+		 WHERE id = $1 AND school_id = $2 AND parent_user_id = $3 AND status = 'pending'
+		 RETURNING `+familyAIPackSelectColumns,
+		pid, sid, parentID,
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		existing, gErr := r.GetFamilyAIPackByID(ctx, sid, parentID, pid)
+		if gErr != nil {
+			return nil, gErr
+		}
+		if existing == nil {
+			return nil, apierror.NotFound("ORDER_NOT_FOUND", "家庭 AI 加量包订单不存在")
+		}
+		switch existing.Status {
+		case "active":
+			return nil, apierror.Conflict("ORDER_CANCEL_NOT_ALLOWED", "该家庭 AI 加量包订单已支付生效，无法取消")
+		case "cancelled":
+			return nil, apierror.Conflict("ORDER_CANCEL_NOT_ALLOWED", "该家庭 AI 加量包订单已取消")
+		default:
+			return nil, apierror.Conflict("ORDER_CANCEL_NOT_ALLOWED", "仅待支付状态的家庭 AI 加量包订单允许取消")
+		}
+	}
+	if err != nil {
+		return nil, apierror.Internal("取消家庭 AI 加量包订单失败")
+	}
+	return p, nil
+}
+
+// BeginFamilyAIPackRefund 两阶段退款阶段一（预锁定冻结）：
+// 在事务内执行 FOR UPDATE 锁定家庭 AI 加量包，严格校验 status = 'active'、used_tokens = 0、
+// 无活跃 family_ai_pack_reservations 与退款窗口，原子推进至 refund_pending 并持久化
+// 确定性 refund_idempotency_key 与 refund_requested_at，随即提交释放行锁。
+func (r *BillingRepository) BeginFamilyAIPackRefund(ctx context.Context, in BeginFamilyAIPackRefundInput) (*FamilyAIPack, error) {
+	if r == nil || r.pool == nil {
+		return nil, apierror.Internal("数据库未就绪，无法锁定家庭 AI 加量包退款")
+	}
+	sid := strings.TrimSpace(in.SchoolID)
+	parentID := strings.TrimSpace(in.ParentUserID)
+	packID := strings.TrimSpace(in.PackID)
+	now := in.RequestedAt.UTC()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, apierror.Internal("开启家庭 AI 加量包退款预锁定事务失败")
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var lockedID, orderNo, status, existingIdemKey string
+	var usedTokens int64
+	var paidAt *time.Time
+	err = tx.QueryRow(ctx,
+		`SELECT id, order_no, status, used_tokens, paid_at, refund_idempotency_key
+		 FROM family_ai_packs
+		 WHERE school_id = $1 AND parent_user_id = $2 AND id = $3
+		 FOR UPDATE`,
+		sid, parentID, packID,
+	).Scan(&lockedID, &orderNo, &status, &usedTokens, &paidAt, &existingIdemKey)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "家庭 AI 加量包记录不存在")
+	}
+	if err != nil {
+		return nil, apierror.Internal("锁定家庭 AI 加量包失败")
+	}
+	switch status {
+	case "refunded":
+		return nil, apierror.Conflict("ORDER_ALREADY_REFUNDED", "该家庭 AI 加量包已完成退款")
+	case "refund_pending":
+		return nil, apierror.Conflict("FAMILY_PACK_REFUND_IN_PROGRESS", "该家庭 AI 加量包退款正在处理中，请勿重复提交")
+	case "active":
+	default:
+		return nil, apierror.Conflict("FAMILY_PACK_REFUND_NOT_ALLOWED", "仅已生效的家庭 AI 加量包可申请原路退款")
+	}
+	if usedTokens > 0 {
+		return nil, apierror.Conflict("FAMILY_PACK_ALREADY_USED", "该家庭 AI 加量包已开始消耗额度，不支持原路退款")
+	}
+	if in.RefundWindow > 0 && paidAt != nil && now.Sub(paidAt.UTC()) > in.RefundWindow {
+		windowDays := int(in.RefundWindow / (24 * time.Hour))
+		if windowDays <= 0 {
+			windowDays = 7
+		}
+		return nil, apierror.Conflict("REFUND_WINDOW_EXPIRED", fmt.Sprintf("已超过 %d 天退款窗口，无法自助退款", windowDays))
+	}
+
+	var hasActiveReservation bool
+	err = tx.QueryRow(ctx,
+		`SELECT EXISTS (
+			SELECT 1
+			FROM family_ai_pack_reservations res
+			WHERE res.school_id = $1
+			  AND res.expires_at > $3
+			  AND (
+			    res.user_id = $2
+			    OR EXISTS (
+			      SELECT 1
+			      FROM parent_student_links psl
+			      WHERE psl.parent_user_id = $2
+			        AND psl.student_user_id = res.user_id
+			    )
+			  )
+		)`,
+		sid, parentID, now,
+	).Scan(&hasActiveReservation)
+	if err != nil {
+		return nil, apierror.Internal("校验家庭 AI 加量包在途预占失败")
+	}
+	if hasActiveReservation {
+		return nil, apierror.Conflict("FAMILY_PACK_REFUND_NOT_ALLOWED", "当前存在进行中的 AI 对话额度预占，请稍后再申请原路退款")
+	}
+
+	idemKey := strings.TrimSpace(existingIdemKey)
+	if idemKey == "" {
+		idemKey = strings.TrimSpace(in.RefundIdempotencyKey)
+	}
+	if idemKey == "" {
+		idemKey = "rfnd_fpk_" + strings.TrimSpace(orderNo)
+	}
+
+	p, err := scanFamilyAIPack(tx.QueryRow(ctx,
+		`UPDATE family_ai_packs
+		 SET status = 'refund_pending',
+		     refund_reason = $4,
+		     refund_idempotency_key = $5,
+		     refund_requested_at = $6,
+		     updated_at = NOW()
+		 WHERE school_id = $1 AND parent_user_id = $2 AND id = $3 AND status = 'active' AND used_tokens = 0
+		 RETURNING `+familyAIPackSelectColumns,
+		sid, parentID, packID, strings.TrimSpace(in.RefundReason), idemKey, now,
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, apierror.Conflict("FAMILY_PACK_REFUND_NOT_ALLOWED", "仅未消耗额度且处于生效中的家庭 AI 加量包支持原路退款")
+	}
+	if err != nil {
+		return nil, apierror.Internal("冻结家庭 AI 加量包进入退款处理态失败")
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, apierror.Internal("提交家庭 AI 加量包退款预锁定事务失败")
+	}
+	return p, nil
+}
+
+// CompleteFamilyAIPackRefund 两阶段退款阶段三（终态提交）：
+// 将处于 refund_pending 的家庭 AI 加量包原子推进至 refunded 并写入 gateway_refund_id。
+func (r *BillingRepository) CompleteFamilyAIPackRefund(ctx context.Context, in RefundFamilyAIPackInput) (*FamilyAIPack, error) {
+	if r == nil || r.pool == nil {
+		return nil, apierror.Internal("数据库未就绪，无法提交家庭 AI 加量包退款终态")
+	}
+	sid := strings.TrimSpace(in.SchoolID)
+	parentID := strings.TrimSpace(in.ParentUserID)
+	packID := strings.TrimSpace(in.PackID)
+	now := in.RefundedAt.UTC()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+
+	p, err := scanFamilyAIPack(r.pool.QueryRow(ctx,
+		`UPDATE family_ai_packs
+		 SET status = 'refunded',
+		     refunded_at = $4,
+		     refund_reason = CASE WHEN $5 <> '' THEN $5 ELSE refund_reason END,
+		     gateway_refund_id = CASE WHEN $6 <> '' THEN $6 ELSE gateway_refund_id END,
+		     updated_at = NOW()
+		 WHERE school_id = $1 AND parent_user_id = $2 AND id = $3 AND status = 'refund_pending'
+		 RETURNING `+familyAIPackSelectColumns,
+		sid, parentID, packID, now, strings.TrimSpace(in.RefundReason), strings.TrimSpace(in.GatewayRefundID),
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		existing, gErr := r.GetFamilyAIPackByID(ctx, sid, parentID, packID)
+		if gErr == nil && existing != nil && existing.Status == "refunded" {
+			return existing, nil
+		}
+		return nil, apierror.Conflict("FAMILY_PACK_REFUND_NOT_ALLOWED", "家庭 AI 加量包不存在或当前不处于退款处理中状态")
+	}
+	if err != nil {
+		return nil, apierror.Internal("提交家庭 AI 加量包退款终态失败")
+	}
+	return p, nil
+}
+
+// RollbackFamilyAIPackRefundPending 两阶段退款补偿回滚：
+// 当支付网关明确返回不可重试业务拒绝（如 4xx）时，将 refund_pending 原子恢复为 active。
+func (r *BillingRepository) RollbackFamilyAIPackRefundPending(ctx context.Context, schoolID, parentUserID, packID string) (*FamilyAIPack, error) {
+	if r == nil || r.pool == nil {
+		return nil, apierror.Internal("数据库未就绪，无法回滚家庭 AI 加量包退款状态")
+	}
+	p, err := scanFamilyAIPack(r.pool.QueryRow(ctx,
+		`UPDATE family_ai_packs
+		 SET status = 'active',
+		     refund_reason = '',
+		     refund_idempotency_key = '',
+		     refund_requested_at = NULL,
+		     updated_at = NOW()
+		 WHERE school_id = $1 AND parent_user_id = $2 AND id = $3 AND status = 'refund_pending'
+		 RETURNING `+familyAIPackSelectColumns,
+		strings.TrimSpace(schoolID), strings.TrimSpace(parentUserID), strings.TrimSpace(packID),
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, apierror.Internal("回滚家庭 AI 加量包退款状态失败")
+	}
+	return p, nil
+}
+
+// ListStaleRefundPendingFamilyAIPacks 扫描超过阈值仍停留在 refund_pending 的家庭 AI 加量包，供后台定时补偿任务收敛。
+func (r *BillingRepository) ListStaleRefundPendingFamilyAIPacks(ctx context.Context, olderThan time.Time, limit int) ([]FamilyAIPack, error) {
+	if r == nil || r.pool == nil {
+		return []FamilyAIPack{}, nil
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := r.pool.Query(ctx,
+		`SELECT `+familyAIPackSelectColumns+`
+		 FROM family_ai_packs
+		 WHERE status = 'refund_pending'
+		   AND (refund_requested_at IS NULL OR refund_requested_at <= $1)
+		 ORDER BY refund_requested_at ASC NULLS FIRST
+		 LIMIT $2`,
+		olderThan.UTC(), limit,
+	)
+	if err != nil {
+		return nil, apierror.Internal("扫描超时待收敛家庭 AI 加量包失败")
+	}
+	defer rows.Close()
+
+	res := make([]FamilyAIPack, 0)
+	for rows.Next() {
+		p, err := scanFamilyAIPack(rows)
+		if err != nil {
+			return nil, apierror.Internal("解析待收敛家庭 AI 加量包失败")
+		}
+		res = append(res, *p)
+	}
+	return res, nil
 }
 
 func (r *BillingRepository) RefundFamilyAIPack(ctx context.Context, in RefundFamilyAIPackInput) (*FamilyAIPack, error) {
@@ -2047,10 +2944,20 @@ func (r *BillingRepository) ListParentFamilyAIPacks(ctx context.Context, schoolI
 		limit = 30
 	}
 	rows, err := r.pool.Query(ctx,
-		`SELECT `+familyAIPackSelectColumns+`
-		 FROM family_ai_packs
-		 WHERE school_id = $1 AND parent_user_id = $2
-		 ORDER BY created_at DESC
+		`SELECT fap.id, fap.school_id, fap.parent_user_id, fap.student_user_id,
+		        NULLIF(BTRIM(COALESCE(stu.display_name, '')), '') AS student_name,
+		        fap.order_no, fap.pack_code, fap.pack_name,
+		        fap.total_tokens, fap.used_tokens, fap.price_cents, fap.currency,
+		        fap.payment_provider, fap.provider_trade_no, fap.checkout_url, fap.status,
+		        fap.paid_at, fap.refunded_at, fap.refund_reason, fap.gateway_refund_id,
+		        fap.refund_idempotency_key, fap.refund_requested_at,
+		        fap.expires_at, fap.created_at, fap.updated_at
+		 FROM family_ai_packs fap
+		 LEFT JOIN users stu
+		   ON stu.id = fap.student_user_id
+		  AND stu.school_id = fap.school_id
+		 WHERE fap.school_id = $1 AND fap.parent_user_id = $2
+		 ORDER BY fap.created_at DESC
 		 LIMIT $3`,
 		strings.TrimSpace(schoolID), strings.TrimSpace(parentUserID), limit,
 	)
@@ -2061,11 +2968,29 @@ func (r *BillingRepository) ListParentFamilyAIPacks(ctx context.Context, schoolI
 
 	res := make([]FamilyAIPack, 0)
 	for rows.Next() {
-		p, err := scanFamilyAIPack(rows)
+		var p FamilyAIPack
+		var paidAt, refundedAt, refundRequestedAt *time.Time
+		var expiresAt, createdAt, updatedAt time.Time
+		err := rows.Scan(
+			&p.ID, &p.SchoolID, &p.ParentUserID, &p.StudentUserID, &p.StudentName,
+			&p.OrderNo, &p.PackCode, &p.PackName,
+			&p.TotalTokens, &p.UsedTokens, &p.PriceCents, &p.Currency,
+			&p.PaymentProvider, &p.ProviderTradeNo, &p.CheckoutURL, &p.Status,
+			&paidAt, &refundedAt, &p.RefundReason, &p.GatewayRefundID,
+			&p.RefundIdempotencyKey, &refundRequestedAt,
+			&expiresAt, &createdAt, &updatedAt,
+		)
 		if err != nil {
 			return nil, apierror.Internal("解析家庭 AI 加量包记录失败")
 		}
-		res = append(res, *p)
+		p.RemainingTokens = max(p.TotalTokens-p.UsedTokens, 0)
+		p.PaidAt = formatOptionalRFC3339(paidAt)
+		p.RefundedAt = formatOptionalRFC3339(refundedAt)
+		p.RefundRequestedAt = formatOptionalRFC3339(refundRequestedAt)
+		p.ExpiresAt = formatRFC3339(expiresAt)
+		p.CreatedAt = formatRFC3339(createdAt)
+		p.UpdatedAt = formatRFC3339(updatedAt)
+		res = append(res, p)
 	}
 	return res, nil
 }

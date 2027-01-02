@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -160,19 +161,19 @@ type ParentConferenceSlotView struct {
 
 // ParentConferenceMyBooking 为家长本人当前学生的预约详情。
 type ParentConferenceMyBooking struct {
-	ID            string `json:"id"`
-	EventID       string `json:"eventId"`
-	SlotID        string `json:"slotId"`
-	StudentID     string `json:"studentId"`
-	StartAt       string `json:"startAt"`
-	EndAt         string `json:"endAt"`
-	StartTime     string `json:"startTime"`
-	EndTime       string `json:"endTime"`
-	Note          string `json:"note"`
-	Status        string `json:"status"`
-	CanModify     bool   `json:"canModify"`
-	CreatedAt     string `json:"createdAt"`
-	UpdatedAt     string `json:"updatedAt"`
+	ID        string `json:"id"`
+	EventID   string `json:"eventId"`
+	SlotID    string `json:"slotId"`
+	StudentID string `json:"studentId"`
+	StartAt   string `json:"startAt"`
+	EndAt     string `json:"endAt"`
+	StartTime string `json:"startTime"`
+	EndTime   string `json:"endTime"`
+	Note      string `json:"note"`
+	Status    string `json:"status"`
+	CanModify bool   `json:"canModify"`
+	CreatedAt string `json:"createdAt"`
+	UpdatedAt string `json:"updatedAt"`
 }
 
 // ParentConferenceEventView 为家长端可见的活动卡片与分档列表。
@@ -282,38 +283,6 @@ func (r *ParentConferenceRepository) ListClassLinkedParentStudents(
 		pairs = append(pairs, pair)
 	}
 	return pairs, rows.Err()
-}
-
-// ListClassLinkedParentIDs 返回某班级所有在籍学生关联的家长用户 ID（去重）。
-func (r *ParentConferenceRepository) ListClassLinkedParentIDs(ctx context.Context, schoolID, classID string) ([]string, error) {
-	if err := RequirePool(r.pool); err != nil {
-		return nil, err
-	}
-	rows, err := r.pool.Query(
-		ctx,
-		`SELECT DISTINCT psl.parent_user_id
-		 FROM class_enrollments ce
-		 JOIN users stu ON stu.id = ce.student_user_id AND stu.school_id = $1
-		 JOIN parent_student_links psl ON psl.student_user_id = ce.student_user_id
-		 JOIN users u ON u.id = psl.parent_user_id AND u.school_id = $1 AND u.status = 'active'
-		 WHERE ce.class_id = $2
-		 ORDER BY psl.parent_user_id ASC`,
-		schoolID, classID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	ids := make([]string, 0)
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
 }
 
 // IsParentLinkedToStudentInClass 校验家长与学生在同校绑定且学生位于目标班级。
@@ -1184,13 +1153,13 @@ func (r *ParentConferenceRepository) RescheduleBookingAtomic(
 
 	err := WithTxInternal(ctx, r.pool, "failed to begin reschedule transaction", "failed to commit reschedule transaction", func(tx pgx.Tx) error {
 		var (
-			eventID        string
-			oldSlotID      string
-			studentUserID  string
-			ownerParentID  string
-			currentNote    string
-			bookingStatus  string
-			createdAt      time.Time
+			eventID       string
+			oldSlotID     string
+			studentUserID string
+			ownerParentID string
+			currentNote   string
+			bookingStatus string
+			createdAt     time.Time
 		)
 		err := tx.QueryRow(
 			ctx,
@@ -1587,10 +1556,5 @@ func mapBookingPGError(err error) error {
 }
 
 func containsString(list []string, target string) bool {
-	for _, s := range list {
-		if s == target {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(list, target)
 }

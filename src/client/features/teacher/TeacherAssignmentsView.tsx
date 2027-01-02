@@ -19,6 +19,7 @@ import {
   BellRing,
   BookMarked,
   BookmarkPlus,
+  CalendarClock,
   CalendarDays,
   ChevronDown,
   ClipboardCheck,
@@ -45,6 +46,7 @@ import {
 import type {
   AssignmentItem,
   AssignmentQuestionAnalyticsResponse,
+  ClassStudentSummary,
   LessonPlanToAssignmentDraft,
   QuestionAnalyticsItem,
   RemediationLessonContext,
@@ -65,11 +67,11 @@ import {
   isOfflineQueuedError,
   listAssignmentSubmissions,
   listClassAssignments,
+  listClassStudents,
   listCommentTemplatesApi,
   listSubmissionVersions,
   loadClientAISettings,
   releaseAssignmentGrades,
-  remindMissingSubmissions,
   requestAIGradeSuggestion,
   restoreRecycleBinItem,
   returnSubmissionForRevision,
@@ -193,6 +195,8 @@ export {
   formatAssignmentProgressBadge,
   formatDateTimeLocalInput,
   formatGradingVersionTriggerLabel,
+  formatRemindMissingReceipt,
+  groupRemindMissingCandidates,
   hasAnyQuestionScoreEntry,
   isAssignmentDraftDirty,
   normalizeQuestionOptionAnalytics,
@@ -210,10 +214,21 @@ const LazyPrintableWorksheetDialog = lazy(() =>
     default: m.PrintableWorksheetDialog,
   })),
 );
+const LazyAssignmentExtensionsPanel = lazy(() =>
+  import("./AssignmentExtensionsDialog").then((m) => ({
+    default: m.AssignmentExtensionsPanel,
+  })),
+);
 
 const LazyPaperScanArchiveDialog = lazy(() =>
   import("./PaperScanArchiveDialog").then((m) => ({
     default: m.PaperScanArchiveDialog,
+  })),
+);
+
+const LazyRemindMissingDialog = lazy(() =>
+  import("./TeacherRemindMissingDialog").then((m) => ({
+    default: m.TeacherRemindMissingDialog,
   })),
 );
 
@@ -884,9 +899,12 @@ export function TeacherAssignmentsView({
 
   // Delete Assignment AlertDialog
   const [deleteTarget, setDeleteTarget] = useState<AssignmentItem | null>(null);
+  const [remindTarget, setRemindTarget] = useState<AssignmentItem | null>(null);
 
   // Split-Screen Red-Pen Grading State (high-frequency inputs isolated in RedPenGradingPanel)
   const [gradingAssignment, setGradingAssignment] = useState<AssignmentItem | null>(null);
+  const [detailWorkspaceTab, setDetailWorkspaceTab] = useState<"grading" | "extensions">("grading");
+  const [classStudentsForExt, setClassStudentsForExt] = useState<ClassStudentSummary[]>([]);
   const [submissions, setSubmissions] = useState<SubmissionItem[]>([]);
   const [loadingSubs, setLoadingSubs] = useState(false);
   const [subFilter, setSubFilter] = useState<"all" | "pending" | "graded">("all");
@@ -1070,6 +1088,74 @@ export function TeacherAssignmentsView({
     () => (activeQuestionIndex >= 0 ? assignmentQuestions[activeQuestionIndex] ?? null : null),
     [activeQuestionIndex, assignmentQuestions],
   );
+
+  useEffect(() => {
+    setDetailWorkspaceTab("grading");
+  }, [gradingAssignment?.id]);
+
+  useEffect(() => {
+    if (detailWorkspaceTab !== "extensions" || !activeClass?.id) return;
+    let cancelled = false;
+    void listClassStudents(activeClass.id)
+      .then((res) => {
+        if (!cancelled) {
+          setClassStudentsForExt(res.students ?? []);
+        }
+      })
+      .catch(() => {
+        // Fallback to submission roster if class student list fails
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [detailWorkspaceTab, activeClass?.id]);
+
+  const extensionRosterStudents = useMemo(() => {
+    const subByStudent = new Map<string, SubmissionItem>();
+    for (const sub of submissions) {
+      subByStudent.set(sub.studentUserId, sub);
+    }
+    const merged = new Map<
+      string,
+      {
+        studentId: string;
+        studentNo?: string;
+        displayName: string;
+        displayNameEn?: string;
+        submissionStatus?: string;
+        isLate?: boolean;
+        latePenaltyApplied?: number;
+        score?: number | null;
+      }
+    >();
+    for (const st of classStudentsForExt) {
+      const sub = subByStudent.get(st.studentId);
+      merged.set(st.studentId, {
+        studentId: st.studentId,
+        studentNo: st.studentNo,
+        displayName: st.displayName,
+        displayNameEn: st.displayNameEn,
+        submissionStatus: sub?.status ?? "pending",
+        isLate: sub?.isLate,
+        latePenaltyApplied: sub?.latePenaltyApplied,
+        score: sub?.score ?? null,
+      });
+    }
+    for (const sub of submissions) {
+      if (!merged.has(sub.studentUserId)) {
+        merged.set(sub.studentUserId, {
+          studentId: sub.studentUserId,
+          displayName: sub.studentName || sub.studentUserId,
+          displayNameEn: sub.studentNameEn,
+          submissionStatus: sub.status,
+          isLate: sub.isLate,
+          latePenaltyApplied: sub.latePenaltyApplied,
+          score: sub.score ?? null,
+        });
+      }
+    }
+    return Array.from(merged.values());
+  }, [classStudentsForExt, submissions]);
 
   const blindLabelMap = useMemo(() => buildBlindStudentLabelMap(submissions), [submissions]);
 
@@ -1612,14 +1698,9 @@ export function TeacherAssignmentsView({
   }, []);
 
   const handleRemindMissing = useCallback(
-    async (asg: AssignmentItem) => {
+    (asg: AssignmentItem) => {
       if (!guardWrite("一键催交未交作业")) return;
-      try {
-        const res = await remindMissingSubmissions(asg.id);
-        toast.success(`已向 ${res.remindedCount ?? 0} 位未交学生发送温和提醒`);
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : "催交失败");
-      }
+      setRemindTarget(asg);
     },
     [guardWrite],
   );
@@ -2581,6 +2662,21 @@ export function TeacherAssignmentsView({
               </Button>
             </div>
 
+            <Button
+              type="button"
+              size="sm"
+              variant={detailWorkspaceTab === "extensions" ? "default" : "outline"}
+              aria-pressed={detailWorkspaceTab === "extensions"}
+              data-testid="assignment-extensions-tab-btn"
+              onClick={() =>
+                setDetailWorkspaceTab((prev) => (prev === "extensions" ? "grading" : "extensions"))
+              }
+              className="h-8 gap-1.5 text-xs"
+            >
+              <CalendarClock className="size-3.5" />
+              <span>{detailWorkspaceTab === "extensions" ? "返回红笔批改" : "个性化延期"}</span>
+            </Button>
+
             {/* 匿名盲评开关 */}
             <Button
               type="button"
@@ -2647,8 +2743,39 @@ export function TeacherAssignmentsView({
           </div>
         </Paper>
 
-        {/* 响应式条件单挂载：仅挂载桌面可拖拽分屏或移动端纵向堆叠之一，避免双倍 DOM 与重复评论请求 */}
-        {isDesktopSplit ? (
+        {/* 主工作区：个性化延期管理视图 或 响应式条件单挂载红笔批改分屏 */}
+        {detailWorkspaceTab === "extensions" ? (
+          <ErrorBoundary
+            scope={`teacher-assignment-extensions-${gradingAssignment.id}`}
+            variant="section"
+            title="个性化延期工作区加载失败"
+            description="请点击重试或切换回红笔批改。"
+            resetKeys={[gradingAssignment.id, detailWorkspaceTab]}
+          >
+            <Suspense
+              fallback={<AssignmentLazyOverlayFallback label="正在加载个性化延期管理工作区..." />}
+            >
+              <LazyAssignmentExtensionsPanel
+                assignment={{
+                  id: gradingAssignment.id,
+                  titleZh: gradingAssignment.titleZh,
+                  titleEn: gradingAssignment.titleEn,
+                  dueAt: gradingAssignment.dueAt,
+                  publishAt: gradingAssignment.publishAt,
+                  latePolicy: gradingAssignment.latePolicy,
+                  lateDeductPercent: gradingAssignment.lateDeductPercent,
+                }}
+                students={extensionRosterStudents}
+                readOnly={isSubstituteReadOnly}
+                onChanged={() => {
+                  void listAssignmentSubmissions(gradingAssignment.id).then((res) => {
+                    setSubmissions(res.submissions ?? []);
+                  });
+                }}
+              />
+            </Suspense>
+          </ErrorBoundary>
+        ) : isDesktopSplit ? (
           <ResizablePanelGroup orientation="horizontal" className="min-h-[540px] gap-2">
             <ResizablePanel defaultSize={58} minSize={38}>
               {leftPane}
@@ -3475,6 +3602,30 @@ export function TeacherAssignmentsView({
                 if (!nextOpen) setShareTarget(null);
               }}
               target={shareTarget}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      ) : null}
+
+      {/* 定向催交宽居中确认弹窗 */}
+      {!isSubstituteReadOnly && remindTarget ? (
+        <ErrorBoundary
+          scope="teacher-assignments-remind-missing"
+          variant="section"
+          title="定向催交弹窗加载失败"
+          description="请关闭后重试打开。"
+          resetKeys={[remindTarget.id]}
+        >
+          <Suspense
+            fallback={<AssignmentLazyOverlayFallback label="正在按需加载定向催交确认弹窗..." />}
+          >
+            <LazyRemindMissingDialog
+              open={Boolean(remindTarget)}
+              onOpenChange={(nextOpen) => {
+                if (!nextOpen) setRemindTarget(null);
+              }}
+              assignment={remindTarget}
+              classId={remindTarget.classId || activeClass?.id || selectedClassId}
             />
           </Suspense>
         </ErrorBoundary>

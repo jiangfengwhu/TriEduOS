@@ -8,15 +8,6 @@ export type K12Stage = "elementary" | "middle" | "high";
 
 export type AIProviderId = "openai" | "gemini" | "anthropic" | "custom" | "mock";
 
-export interface AIProviderCapabilities {
-  chat: boolean;
-  streaming: boolean;
-  systemPrompt: boolean;
-  maxContextTokens: number;
-  toolCalling?: boolean;
-  structuredOutput?: boolean;
-}
-
 export interface AIToolParameterSchema {
   type: "object";
   properties?: Record<string, Record<string, unknown>>;
@@ -517,6 +508,11 @@ export interface AssignmentItem {
   questions?: AssignmentQuestion[];
   rubric?: AssignmentRubricItem[];
   dueAt: string;
+  effectiveDueAt?: string;
+  originalDueAt?: string;
+  isExtended?: boolean;
+  extensionReason?: string | null;
+  waiveLatePenalty?: boolean;
   publishAt?: string | null;
   isScheduled?: boolean;
   timeLimitMinutes?: number | null;
@@ -1111,6 +1107,7 @@ export interface RemindMissingSubmissionsResponse {
   notifiedParents: number;
   skippedWithoutParent: number;
   alreadyRemindedCount: number;
+  skippedExtendedCount?: number;
   remindedCount?: number;
   remindedStudentIds?: string[];
 }
@@ -1330,8 +1327,64 @@ export interface GradebookAssignmentSummary {
   submittedCount: number;
   returnedCount?: number;
   excusedCount?: number;
+  extendedCount?: number;
   targetStudentCount?: number;
   completionRate: number;
+}
+
+export interface AssignmentExtensionItem {
+  id: string;
+  assignmentId: string;
+  studentId: string;
+  studentNo?: string;
+  displayName: string;
+  displayNameEn: string;
+  extendedDueAt: string;
+  waiveLatePenalty: boolean;
+  reason: string;
+  grantedBy: string;
+  grantedByName?: string;
+  submissionStatus: SubmissionStatus;
+  isLate: boolean;
+  latePenaltyApplied: number;
+  submittedAt?: string | null;
+  score: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AssignmentExtensionsResponse {
+  assignmentId: string;
+  classId: string;
+  titleZh: string;
+  titleEn: string;
+  dueAt: string;
+  publishAt?: string | null;
+  latePolicy?: AssignmentLatePolicy;
+  lateWindowMinutes?: number;
+  lateDeductPercent?: number;
+  extensions: AssignmentExtensionItem[];
+}
+
+export interface UpsertAssignmentExtensionsPayload {
+  studentIds: string[];
+  extendedDueAt: string;
+  waiveLatePenalty?: boolean;
+  reason?: string;
+  recalculateSubmitted?: boolean;
+  allowEarlierThanDueAt?: boolean;
+}
+
+export interface UpsertAssignmentExtensionsResponse extends AssignmentExtensionsResponse {
+  updatedCount: number;
+  recalculatedCount: number;
+  recalculatedStudentIds: string[];
+  restoredPenaltyTotal: number;
+}
+
+export interface RevokeAssignmentExtensionsResponse extends AssignmentExtensionsResponse {
+  revokedCount: number;
+  preservedGradedCount: number;
 }
 
 export interface GradebookStudentRow {
@@ -1357,6 +1410,12 @@ export interface GradebookStudentRow {
       submittedAt?: string | null;
       returnedAt?: string | null;
       revisionCount?: number;
+      isExtended?: boolean;
+      effectiveDueAt?: string | null;
+      originalDueAt?: string | null;
+      extensionReason?: string | null;
+      waiveLatePenalty?: boolean;
+      isOverdue?: boolean;
     }
   >;
   averageScore: number | null;
@@ -1824,9 +1883,45 @@ export interface TimetableDateOverride {
   reason: string;
   lessonPlanId?: string | null;
   handoverNote?: string;
+  handoverStatus?: "pending" | "accepted" | "declined" | string;
+  handoverRespondedAt?: string | null;
+  postClassProgress?: string;
+  postClassHomework?: string;
+  postClassNotes?: string;
+  feedbackSubmittedAt?: string | null;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface SwapTimetableDateOverrideLeg {
+  classId?: string;
+  baseSlotId?: string;
+  overrideId?: string;
+  overrideDate: string;
+}
+
+export interface SwapTimetableDateOverridesRequest {
+  slotA: SwapTimetableDateOverrideLeg;
+  slotB: SwapTimetableDateOverrideLeg;
+  reason?: string;
+  handoverNote?: string;
+}
+
+export interface SwapTimetableDateOverridesResponse {
+  overrides: TimetableDateOverride[];
+  swapped: boolean;
+}
+
+export interface RespondTimetableHandoverRequest {
+  status: "accepted" | "declined";
+  declineReason?: string;
+}
+
+export interface SubmitTimetableHandoverFeedbackRequest {
+  postClassProgress: string;
+  postClassHomework?: string;
+  postClassNotes?: string;
 }
 
 export interface CreateTimetableOverrideRequest {
@@ -1970,6 +2065,7 @@ export interface TimetableHandoverPackResponse {
   recentAssignments: HandoverAssignmentItem[];
   mistakesSummary: HandoverMistakesSummary;
   canAccessClassroomToday: boolean;
+  isAssignedSubstitute?: boolean;
   generatedAt: string;
 }
 
@@ -2394,6 +2490,7 @@ export interface CreateMistakeRequest {
 export interface UpdateMistakeRequest {
   textbookId?: string | null;
   chapterId?: string | null;
+  sourcePage?: number | null;
   imageKey?: string | null;
   subject?: string;
   knowledgePoint?: string;
@@ -2757,6 +2854,11 @@ export interface ParentChildAssignmentItem {
   titleEn: string;
   assignmentType: "homework" | "quiz";
   dueAt: string;
+  effectiveDueAt?: string;
+  originalDueAt?: string;
+  isExtended?: boolean;
+  extensionReason?: string | null;
+  waiveLatePenalty?: boolean;
   maxScore: number;
   status: "draft" | "published" | "closed";
   latePolicy?: AssignmentLatePolicy;
@@ -2831,95 +2933,6 @@ export interface ParentTimelineEvent {
   teacherName?: string;
   teacherNameEn?: string;
   encouragement?: ParentEncouragementSummary;
-}
-
-export interface ParentUnifiedFeedChildItem {
-  studentId: string;
-  displayName: string;
-  displayNameEn: string;
-  relationship: "mother" | "father" | "guardian";
-  className: string;
-  classNameEn: string;
-  attendanceSummary: {
-    total: number;
-    present: number;
-    late: number;
-    absent: number;
-    excused: number;
-    rate: number;
-  };
-  assignmentSummary: {
-    total: number;
-    completed: number;
-    graded: number;
-    pending: number;
-    returned: number;
-    averageScore: number | null;
-  };
-}
-
-export interface ParentUnifiedFeedTodoItem {
-  id: string;
-  studentId: string;
-  childName: string;
-  childNameEn: string;
-  classId: string;
-  className: string;
-  classNameEn: string;
-  courseId: string;
-  courseNameZh: string;
-  courseNameEn: string;
-  titleZh: string;
-  titleEn: string;
-  assignmentType: string;
-  dueAt: string;
-  maxScore: number;
-  submissionStatus: "pending" | "returned";
-  isOverdue: boolean;
-  isDueToday: boolean;
-  latePolicy?: AssignmentLatePolicy;
-  lateCutoffAt?: string | null;
-  lateDeductPercent?: number;
-}
-
-export interface ParentUnifiedFeedAttendanceSummary {
-  studentId: string;
-  childName: string;
-  childNameEn: string;
-  className: string;
-  classNameEn: string;
-  total: number;
-  present: number;
-  late: number;
-  absent: number;
-  excused: number;
-  rate: number;
-  absenceCount?: number;
-  excusedDays?: number;
-  unexcusedCount?: number;
-  effectiveTotal?: number;
-}
-
-export interface ParentUnifiedFeedResponse {
-  children: ParentUnifiedFeedChildItem[];
-  todayTodoAssignments: ParentUnifiedFeedTodoItem[];
-  attendanceSummaries: ParentUnifiedFeedAttendanceSummary[];
-  announcements: AnnouncementItem[];
-  timeline: ParentTimelineEvent[];
-  todayDateKey?: string;
-  summary: {
-    childCount: number;
-    pendingAssignments: number;
-    dueTodayAssignments: number;
-    overdueAssignments: number;
-    returnedAssignments: number;
-    attendanceRate: number;
-    absentCount: number;
-    lateCount: number;
-    unreadAnnouncements: number;
-    lowScoreCount: number;
-    gradeThreshold: number;
-  };
 }
 
 export interface ParentChildHubResponse {
@@ -3566,6 +3579,8 @@ export interface NotificationListResponse {
   total: number;
 }
 
+export type WeeklyEmailSummaryFrequency = "off" | "weekly";
+
 export interface NotificationPreferences {
   userId: string;
   enableGradeAlerts: boolean;
@@ -3575,12 +3590,15 @@ export interface NotificationPreferences {
   enableAttendanceAlerts: boolean;
   enableMessageAlerts: boolean;
   enableAgentAlerts: boolean;
+  enableWeeklyEmailSummary?: boolean;
+  weeklyEmailFrequency?: WeeklyEmailSummaryFrequency;
   quietHoursStart: string | null;
   quietHoursEnd: string | null;
   updatedAt: string;
 }
 
 export interface UpdateNotificationPreferencesRequest {
+  studentId?: string;
   enableGradeAlerts?: boolean;
   gradeThreshold?: number;
   enableAssignmentAlerts?: boolean;
@@ -3588,8 +3606,44 @@ export interface UpdateNotificationPreferencesRequest {
   enableAttendanceAlerts?: boolean;
   enableMessageAlerts?: boolean;
   enableAgentAlerts?: boolean;
+  enableWeeklyEmailSummary?: boolean;
+  weeklyEmailFrequency?: WeeklyEmailSummaryFrequency;
   quietHoursStart?: string | null;
   quietHoursEnd?: string | null;
+}
+
+export interface ParentWeeklyEmailSummaryPreview {
+  subject: string;
+  periodLabel: string;
+  locale: string;
+  childName: string;
+  schoolName: string;
+  summary: string;
+  highlights: string[];
+  attentionItems: string[];
+  parentTips: string[];
+  attendanceRate?: number;
+  completedAssignments?: number;
+  totalAssignments?: number;
+  reportUrl: string;
+  reportId?: string | null;
+  isSample: boolean;
+}
+
+export interface ParentWeeklyEmailSummaryPreviewResponse {
+  mailConfigured: boolean;
+  recipientEmail: string;
+  maskedEmail: string;
+  hasValidEmail: boolean;
+  subscriptionEnabled: boolean;
+  frequency: WeeklyEmailSummaryFrequency;
+  preview: ParentWeeklyEmailSummaryPreview;
+}
+
+export interface SendTestParentWeeklyEmailSummaryResponse {
+  sent: boolean;
+  maskedEmail: string;
+  subject: string;
 }
 
 // -------------------- Loop 10: BYOD Textbook Documents, Courseware Parsing & Annotations --------------------
@@ -4001,6 +4055,64 @@ export interface AgentRunDetailResponse {
   steps: AgentRunStepItem[];
   pendingActions: AgentPendingActionItem[];
   lastSeq: number;
+}
+
+export interface AgentRunSteeredEvent {
+  steerId: string;
+  runId: string;
+  message: string;
+  step?: number;
+  injectedAt: string;
+}
+
+export interface AgentSteerRunRequest {
+  message: string;
+}
+
+export interface AgentSteerRunResponse {
+  runId: string;
+  sessionId?: string;
+  steerId?: string;
+  status: "buffered" | "terminal";
+  runStatus: string;
+  message?: string;
+  bufferedCount?: number;
+}
+
+export interface AgentSessionQueueItem {
+  id: string;
+  sessionId: string;
+  message: string;
+  attachments?: ChatImageAttachmentPayload[];
+  attachmentCount?: number;
+  locale?: Locale;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgentSessionQueueDispatchedRun {
+  itemId: string;
+  run: AgentRunItem;
+  dispatchedAt: string;
+}
+
+export interface AgentSessionQueueResponse {
+  sessionId: string;
+  maxSize: number;
+  items: AgentSessionQueueItem[];
+  dispatchedRun?: AgentSessionQueueDispatchedRun;
+}
+
+export interface EnqueueAgentSessionMessageRequest extends AIRequestProviderConfig {
+  studentId?: string | null;
+  message: string;
+  imageDataUrl?: string;
+  attachments?: ChatImageAttachmentPayload[];
+  locale?: Locale;
+  allowFallback?: boolean;
+  maxSteps?: number;
+  timeoutSeconds?: number;
+  agentContext?: AgentContextPayload;
 }
 
 export interface AgentSessionDetailResponse {

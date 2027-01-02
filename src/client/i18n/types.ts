@@ -3,7 +3,6 @@ import type { ApiErrorCode } from "../../shared/error-codes";
 export type { Locale } from "../../shared/types";
 
 export type I18nNamespace = "core" | "auth" | "errors" | "teacher" | "student" | "parent";
-export type CoreI18nNamespace = "core" | "errors";
 export type LazyI18nNamespace = "auth" | "teacher" | "student" | "parent";
 export type RoleI18nNamespace = "teacher" | "student" | "parent";
 export type NamespaceDictionary = Record<string, string>;
@@ -83,6 +82,15 @@ export interface TranslationDictionary {
     bootstrapLockedSandboxBtn: string;
     bootstrapAdminHintToggle: string;
     bootstrapLockedDesc: string;
+    bootstrapLockedStatusBadge: string;
+    bootstrapMailReadyBadge: string;
+    bootstrapMailMissingBadge: string;
+    bootstrapRecheckBtn: string;
+    bootstrapRecheckingBtn: string;
+    bootstrapStillLockedHint: string;
+    bootstrapRecheckFailedHint: string;
+    bootstrapMailGuideReady: string;
+    bootstrapMailGuideMissing: string;
     bootstrapTokenHint: string;
     bootstrapTitle: string;
     bootstrapSubtitle: string;

@@ -53,6 +53,7 @@ import type {
   SchoolTeacherOption,
   StudentProfile360Response,
   StudentProfile360ScoreItem,
+  UserRole,
 } from "@shared/types";
 import { useI18n } from "@/i18n/context";
 import {
@@ -63,6 +64,7 @@ import {
   createClass,
   createClassStudyGroup,
   exportClassStudentsCsv,
+  extractSeatLimitErrorDetails,
   fetchClassInviteCode,
   fetchStudentProfile360Api,
   importClassStudents,
@@ -72,6 +74,7 @@ import {
   listClassStudyGroups,
   listClassTeachers,
   listSchoolTeachers,
+  openSchoolBillingCenter,
   removeClassStudent,
   removeClassTeacher,
   resetClassStudentPassword,
@@ -86,9 +89,11 @@ import {
   type ClassStudentClaimCodeItem,
   type ClassTeacherRole,
   type ClassTeacherSummary,
+  type SeatLimitErrorDetails,
 } from "@/api";
 import { generateQrSvgData } from "@/lib/qrcode";
 import {
+  buildClassInviteUrl,
   buildParentBindUrl,
   buildParentLinksCsv,
   buildStudentClaimUrl,
@@ -127,6 +132,7 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -184,6 +190,7 @@ import {
   BehaviorLogEncouragementBadge,
   StudentProfile360LoopbackCard,
 } from "./StudentProfile360LoopbackCard";
+import { SeatLimitUpgradeDialog } from "./SeatLimitUpgradeDialog";
 import { TermReportCardDrawer } from "./TermReportCardDrawer";
 import {
   useWorkspaceUrlSubView,
@@ -284,7 +291,9 @@ export interface TeacherClassesViewProps {
   selectedClassId: string;
   onSelectClassId: (classId: string) => void;
   currentUserId?: string;
+  currentUserRole?: UserRole;
   onNavigateTab?: (tab: TeacherTabId) => void;
+  onOpenSchoolBilling?: () => void;
   onCreateTargetedAssignment?: (draft: LessonPlanToAssignmentDraft) => void;
   onMessageStudent?: (studentId: string, classId?: string, parentId?: string) => void;
   onRefreshWorkspace?: () => void;
@@ -856,7 +865,9 @@ export function TeacherClassesView({
   selectedClassId,
   onSelectClassId,
   currentUserId,
+  currentUserRole,
   onNavigateTab,
+  onOpenSchoolBilling,
   onCreateTargetedAssignment,
   onMessageStudent,
   onRefreshWorkspace,
@@ -866,8 +877,12 @@ export function TeacherClassesView({
   pendingEntityFocus,
   onClearEntityFocus,
 }: TeacherClassesViewProps) {
-  const { locale } = useI18n();
+  const { t, locale } = useI18n();
   const { guardWrite } = useRoleSandboxWriteGuard("教师");
+  const [seatLimitPrompt, setSeatLimitPrompt] = useState<{
+    details: SeatLimitErrorDetails;
+    actionContext: string;
+  } | null>(null);
   const [statusFilter, setStatusFilter] = useState<ClassStatusFilter>("active");
   const [classes, setClasses] = useState<ClassLifecycleSummary[]>(
     initialClasses.map((c) => ({ ...c })),
@@ -901,6 +916,7 @@ export function TeacherClassesView({
   const [credentialsTab, setCredentialsTab] = useState<"invite" | "cards" | "parent-links">("invite");
   const [inviteCode, setInviteCode] = useState("");
   const [inviteEnabled, setInviteEnabled] = useState(true);
+  const [inviteQrDialogOpen, setInviteQrDialogOpen] = useState(false);
   const [loadingInvite, setLoadingInvite] = useState(false);
   const [inviteError, setInviteError] = useState<string | null>(null);
   const inviteRequest = useLatestAsyncRequest();
@@ -1741,6 +1757,16 @@ export function TeacherClassesView({
       await loadRoster(activeClass.id);
       onRefreshWorkspace?.();
     } catch (err) {
+      const seatDetails = extractSeatLimitErrorDetails(err, t);
+      if (seatDetails) {
+        setSeatLimitPrompt({
+          details: seatDetails,
+          actionContext: activeClass
+            ? `班级「${activeClass.className}」学生花名册批量导入（本次 ${parsedImport.items.length} 人）`
+            : `班级学生花名册批量导入（本次 ${parsedImport.items.length} 人）`,
+        });
+        return;
+      }
       toast.error(err instanceof Error ? err.message : "导入学生失败");
     } finally {
       setImportingStudents(false);
@@ -2033,14 +2059,22 @@ export function TeacherClassesView({
     }
   };
 
+  const effectiveInviteCode = (inviteCode || activeClass?.inviteCode || "").trim().toUpperCase();
+
+  const inviteShareUrl = useMemo(() => {
+    if (!effectiveInviteCode) return "";
+    const origin = typeof window !== "undefined" ? window.location.origin : "";
+    return buildClassInviteUrl(origin, effectiveInviteCode);
+  }, [effectiveInviteCode]);
+
   const qrData = useMemo(() => {
-    if (!inviteCode) return null;
+    if (!inviteShareUrl) return null;
     try {
-      return generateQrSvgData(inviteCode, 2);
+      return generateQrSvgData(inviteShareUrl, 2);
     } catch {
       return null;
     }
-  }, [inviteCode]);
+  }, [inviteShareUrl]);
 
   return (
     <div className="flex flex-col gap-6">
@@ -2651,23 +2685,32 @@ export function TeacherClassesView({
                   <div className="flex flex-wrap items-center justify-between gap-4 rounded-sm border border-line-soft bg-paper/75 p-4">
                     <div className="flex items-center gap-4">
                       {qrData ? (
-                        <div className="shrink-0 rounded-sm border border-line-soft bg-paper p-2">
+                        <button
+                          type="button"
+                          data-testid="class-invite-qr-preview"
+                          onClick={() => setInviteQrDialogOpen(true)}
+                          className="shrink-0 cursor-pointer rounded-sm border border-line-soft bg-paper p-2 transition-colors hover:border-ink-you focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
+                          title="点击放大投影班级入班二维码"
+                          aria-label={`放大查看班级邀请链接二维码 ${effectiveInviteCode}`}
+                        >
                           <svg
                             viewBox={`0 0 ${qrData.size} ${qrData.size}`}
                             className="size-24 text-ink"
                             role="img"
-                            aria-label={`班级邀请码二维码 ${inviteCode}`}
+                            aria-label={`班级邀请链接二维码 ${effectiveInviteCode}`}
                           >
                             <path d={qrData.pathD} fill="currentColor" />
                           </svg>
-                        </div>
+                        </button>
                       ) : (
                         <div className="flex size-24 shrink-0 items-center justify-center rounded-sm border border-dashed border-line-soft text-ink-muted">
                           <QrCode className="size-8" />
                         </div>
                       )}
                       <div className="space-y-1.5">
-                        <p className="text-xs text-ink-muted">当前班级入班码（供学生自主加入与认领）</p>
+                        <p className="text-xs text-ink-muted">
+                          当前班级入班码（扫码或打开邀请链接直达学生入班确认）
+                        </p>
                         {inviteError && !loadingInvite ? (
                           <WorkbenchErrorState
                             compact
@@ -2701,13 +2744,40 @@ export function TeacherClassesView({
                       <Button
                         type="button"
                         size="sm"
-                        variant="outline"
-                        disabled={loadingInvite || Boolean(inviteError) || !(inviteCode || activeClass.inviteCode)}
+                        variant="default"
+                        data-testid="copy-class-invite-link-btn"
+                        disabled={loadingInvite || Boolean(inviteError) || !inviteShareUrl}
                         onClick={() => {
-                          const code = inviteCode || activeClass.inviteCode || "";
-                          if (!code) return;
+                          if (!inviteShareUrl) return;
                           if (navigator.clipboard) {
-                            void navigator.clipboard.writeText(code);
+                            void navigator.clipboard.writeText(inviteShareUrl);
+                            toast.success("已复制班级邀请链接");
+                          }
+                        }}
+                      >
+                        <Link2 className="size-3.5" />
+                        <span>复制邀请链接</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        data-testid="expand-class-invite-qr-btn"
+                        disabled={loadingInvite || Boolean(inviteError) || !qrData}
+                        onClick={() => setInviteQrDialogOpen(true)}
+                      >
+                        <QrCode className="size-3.5" />
+                        <span>放大二维码</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={loadingInvite || Boolean(inviteError) || !effectiveInviteCode}
+                        onClick={() => {
+                          if (!effectiveInviteCode) return;
+                          if (navigator.clipboard) {
+                            void navigator.clipboard.writeText(effectiveInviteCode);
                             toast.success("已复制班级邀请码");
                           }
                         }}
@@ -4048,6 +4118,112 @@ export function TeacherClassesView({
           </ScrollCueContainer>
         </Paper>
       </WorkspacePageView>
+
+      {/* 居中放大班级邀请二维码投影弹窗 */}
+      <Dialog open={inviteQrDialogOpen} onOpenChange={setInviteQrDialogOpen}>
+        <DialogContent className="sm:max-w-lg" data-testid="class-invite-qr-dialog">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 font-hand text-xl">
+              <QrCode className="size-5 text-ink-you" />
+              <span>课堂入班二维码投影 · {activeClass?.className ?? "当前班级"}</span>
+            </DialogTitle>
+            <DialogDescription>
+              学生使用手机或平板扫码，即可直接打开入班确认弹窗；未登录学生完成登录后将自动衔接加入班级。
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="flex flex-col items-center gap-4 py-2">
+            {qrData ? (
+              <div className="rounded-md border border-line-soft bg-paper p-4">
+                <svg
+                  viewBox={`0 0 ${qrData.size} ${qrData.size}`}
+                  className="size-60 text-ink sm:size-64"
+                  role="img"
+                  aria-label={`课堂投影班级邀请二维码 ${effectiveInviteCode}`}
+                >
+                  <path d={qrData.pathD} fill="currentColor" />
+                </svg>
+              </div>
+            ) : null}
+
+            <div className="w-full space-y-2 text-center">
+              <p className="text-xs text-ink-muted">班级邀请码</p>
+              <p
+                className="font-mono text-3xl font-bold tracking-widest text-ink-you"
+                data-testid="class-invite-qr-dialog-code"
+              >
+                {effectiveInviteCode || "—"}
+              </p>
+              {inviteShareUrl ? (
+                <div
+                  className="break-all rounded-sm border border-line-soft bg-paper-soft/70 px-3 py-2 font-mono text-xs text-ink-soft"
+                  data-testid="class-invite-qr-dialog-url"
+                >
+                  {inviteShareUrl}
+                </div>
+              ) : null}
+            </div>
+          </div>
+
+          <DialogFooter className="flex-wrap gap-2 sm:justify-between">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                data-testid="class-invite-qr-dialog-copy-link-btn"
+                disabled={!inviteShareUrl}
+                onClick={() => {
+                  if (!inviteShareUrl) return;
+                  if (navigator.clipboard) {
+                    void navigator.clipboard.writeText(inviteShareUrl);
+                    toast.success("已复制班级邀请链接");
+                  }
+                }}
+              >
+                <Link2 className="size-4" />
+                <span>复制邀请链接</span>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={!effectiveInviteCode}
+                onClick={() => {
+                  if (!effectiveInviteCode) return;
+                  if (navigator.clipboard) {
+                    void navigator.clipboard.writeText(effectiveInviteCode);
+                    toast.success("已复制班级邀请码");
+                  }
+                }}
+              >
+                <Copy className="size-4" />
+                <span>复制邀请码</span>
+              </Button>
+            </div>
+            <Button type="button" size="sm" variant="outline" onClick={() => setInviteQrDialogOpen(false)}>
+              关闭
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <SeatLimitUpgradeDialog
+        open={seatLimitPrompt !== null}
+        onOpenChange={(open) => {
+          if (!open) setSeatLimitPrompt(null);
+        }}
+        details={seatLimitPrompt?.details ?? null}
+        userRole={currentUserRole ?? "teacher"}
+        actionContext={seatLimitPrompt?.actionContext}
+        onNavigateToBilling={() => {
+          setImportOpen(false);
+          if (onOpenSchoolBilling) {
+            onOpenSchoolBilling();
+          } else {
+            openSchoolBillingCenter("plans");
+          }
+        }}
+      />
     </div>
   );
 }

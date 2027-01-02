@@ -155,9 +155,11 @@ describe("教师端「作业与成绩」5 项真实 UX 缺陷回归测试", () =
       const gradebookSrc = readTeacherFile("TeacherGradebookView.tsx");
 
       expect(gradebookSrc).toContain(
-        'className="sticky right-0 z-10 min-w-24 border-l border-line-soft bg-paper text-right font-bold',
+        'className="min-w-24 border-l border-line-soft bg-paper text-right font-bold sm:sticky sm:right-0 sm:z-10',
       );
-      expect(gradebookSrc).toContain("sticky right-0 z-10 border-l border-line-soft bg-paper text-right font-mono font-bold");
+      expect(gradebookSrc).toContain(
+        "border-l border-line-soft bg-paper text-right font-mono font-bold tabular-nums text-ink sm:sticky sm:right-0 sm:z-10",
+      );
       expect(gradebookSrc).toContain('<IndexCard seed="gradebook-dist-card" rules="none" hole className="h-full">');
       expect(gradebookSrc).toContain('<IndexCard seed="gradebook-weak-card" rules="none" hole className="h-full">');
     });

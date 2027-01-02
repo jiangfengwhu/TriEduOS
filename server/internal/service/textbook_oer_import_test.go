@@ -44,7 +44,7 @@ func (f *recordingOERTx) Exec(_ context.Context, sql string, arguments ...any) (
 
 func makeSyntheticTalRecords(n int) []map[string]any {
 	records := make([]map[string]any, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		records[i] = map[string]any{
 			"problem":      fmt.Sprintf("已知方程 x + %d = %d，求 x 的值。", i, 2*i+1),
 			"options":      []any{"A. 1", "B. 2", "C. 3", "D. 4"},
@@ -210,9 +210,9 @@ func TestBuildOERQuestionInsertRow_DefaultsAndNilSlices(t *testing.T) {
 
 func TestBulkInsertOERQuestions_BatchBoundaries(t *testing.T) {
 	cases := []struct {
-		name           string
-		count          int
-		expectedCalls  int
+		name            string
+		count           int
+		expectedCalls   int
 		expectedBatches []int
 	}{
 		{name: "Zero", count: 0, expectedCalls: 0, expectedBatches: nil},

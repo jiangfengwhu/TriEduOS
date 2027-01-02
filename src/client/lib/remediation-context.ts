@@ -1,8 +1,5 @@
 import type {
-  AssignmentQuestion,
   AssignmentQuestionAnalyticsResponse,
-  ClassFrequentMistakeItem,
-  ClassMistakesAnalyticsResponse,
   Locale,
   QuestionAnalyticsItem,
   RemediationLessonContext,
@@ -138,51 +135,4 @@ export function formatRemediationAdditionalContext(
     });
   }
   return lines.join("\n").trim();
-}
-
-/**
- * 智能识别高频错题对应的题目类型与选项，避免全部硬编码为 short-answer。
- */
-export function inferQuestionTypeFromMistake(
-  mistake: ClassFrequentMistakeItem,
-): { type: AssignmentQuestion["type"]; options?: string[] } {
-  const text = mistake.questionText || "";
-  const answer = (mistake.correctAnswer || "").trim();
-
-  // 判断题特征
-  if (
-    /^(判断|对错|正确|错误|true|false)/i.test(text) ||
-    /^(对|错|正确|错误|T|F|true|false)$/i.test(answer)
-  ) {
-    return {
-      type: "true_false",
-      options: ["正确", "错误"],
-    };
-  }
-
-  // 选择题选项提取（例如 "A. xxx B. xxx C. xxx D. xxx" 或换行选项）
-  const optionMatches = text.match(/(?:^|[\s\n])([A-F])[.、．:：\s]+([^\nA-F]+)/g);
-  if (optionMatches && optionMatches.length >= 2) {
-    const options = optionMatches.map((m) => m.trim());
-    const isMulti = /^[A-F]{2,}$/i.test(answer.replace(/[\s,，、]/g, "")) || /多选/.test(text);
-    return {
-      type: isMulti ? "multiple_choice" : "single_choice",
-      options,
-    };
-  }
-
-  // 解答题/计算题/证明题特征
-  if (/(计算|求证|证明|解答|画图|应用题|写出.*过程)/.test(text) || mistake.difficulty === "hard") {
-    return { type: "problem-solving" };
-  }
-
-  return { type: "short-answer" };
-}
-
-export interface BuildClassMistakesAssignmentDraftOptions {
-  analytics: ClassMistakesAnalyticsResponse;
-  mistakes: ClassFrequentMistakeItem[];
-  audience: "class" | "unmastered";
-  locale: Locale;
-  titlePrefix?: string;
 }

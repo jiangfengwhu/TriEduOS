@@ -12,6 +12,7 @@ import {
 import {
   AlertTriangle,
   BookMarked,
+  BookOpen,
   Camera,
   CheckCircle2,
   ChevronDown,
@@ -41,12 +42,18 @@ import type {
   MistakePreviousFsrsSnapshot,
   MistakeReviewDayCount,
   MistakeReviewStats,
+  TextbookChapterNode,
 } from "@shared/types";
 import { useI18n } from "@/i18n/context";
+import { matchMistakeSubjectTool } from "@/features/subject-tools/mistake-tool-matcher";
+import type { BuiltinSubjectToolId } from "@/features/subject-tools/types";
 import {
   ApiError,
   createStudentMistake,
   deleteStudentMistake,
+  fetchTextbookDetail,
+  fetchTextbooks,
+  fetchWorkbenchTextbooks,
   generateStudentMistakePractice,
   getActiveProviderRequestConfig,
   getStudentMistakeReviewStats,
@@ -123,7 +130,12 @@ import {
   useRoleSandboxWriteGuard,
   WorkbenchSectionSkeleton,
 } from "@/features/shared/workbench-primitives";
-import type { MistakeNavigationFilter, StudentTabId, TutorLaunchContext } from "./shared";
+import type {
+  MistakeNavigationFilter,
+  StudentTabId,
+  TextbookFocusTarget,
+  TutorLaunchContext,
+} from "./shared";
 import {
   useGlobalAssistantExamLocked,
   useRegisterAssistantContext,
@@ -374,6 +386,11 @@ export interface StudentMistakesViewProps {
   onClearEntityFocus?: () => void;
   onLaunchTutor?: (ctx: TutorLaunchContext) => void;
   onNavigateTab?: (tab: StudentTabId) => void;
+  onOpenTextbook?: (target: TextbookFocusTarget) => void;
+  onOpenSubjectTool?: (
+    toolId: BuiltinSubjectToolId,
+    context?: { subject?: string; title?: string },
+  ) => void;
   onRefreshHub?: () => void;
 }
 
@@ -405,10 +422,99 @@ interface InlineMistakeDraft {
   errorReason: string;
   difficulty: MistakeDifficulty;
   notes: string;
+  textbookId: string;
+  chapterId: string;
+  sourcePage: string;
   autoDetectedHint: string | null;
   showPhotoCropper: boolean;
   showAdvancedFields: boolean;
   subjectTouched?: boolean;
+}
+
+interface TextbookSelectOption {
+  id: string;
+  title: string;
+}
+
+interface ChapterSelectOption {
+  id: string;
+  label: string;
+  startPage?: number | null;
+}
+
+const NONE_SELECT_VALUE = "__none__";
+
+export function flattenTextbookChapterOptions(
+  nodes: TextbookChapterNode[] | undefined,
+  depth = 0,
+): ChapterSelectOption[] {
+  if (!nodes || nodes.length === 0) return [];
+  const result: ChapterSelectOption[] = [];
+  for (const node of nodes) {
+    const prefix = depth > 0 ? "　".repeat(depth) : "";
+    const codePart = node.code?.trim() ? `${node.code.trim()} ` : "";
+    const titlePart = node.titleZh?.trim() || node.titleEn?.trim() || node.id;
+    const pagePart =
+      typeof node.startPage === "number" && node.startPage > 0 ? ` (第${node.startPage}页)` : "";
+    result.push({
+      id: node.id,
+      label: `${prefix}${codePart}${titlePart}${pagePart}`,
+      startPage: node.startPage ?? null,
+    });
+    if (node.children && node.children.length > 0) {
+      result.push(...flattenTextbookChapterOptions(node.children, depth + 1));
+    }
+  }
+  return result;
+}
+
+export function parseOptionalPositivePage(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  return parsed;
+}
+
+export function formatMistakeTextbookSourceLabel(
+  item: Pick<
+    MistakeNotebookItem,
+    | "textbookId"
+    | "chapterId"
+    | "sourcePage"
+    | "textbookTitle"
+    | "textbookTitleEn"
+    | "chapterTitle"
+    | "chapterTitleEn"
+  >,
+  locale: Locale = "zh-CN",
+): string | null {
+  const tbTitle =
+    (locale === "en" ? item.textbookTitleEn || item.textbookTitle : item.textbookTitle || item.textbookTitleEn)?.trim() ||
+    "";
+  const chTitle =
+    (locale === "en" ? item.chapterTitleEn || item.chapterTitle : item.chapterTitle || item.chapterTitleEn)?.trim() ||
+    "";
+  const pageNum =
+    typeof item.sourcePage === "number" && Number.isFinite(item.sourcePage) && item.sourcePage > 0
+      ? Math.floor(item.sourcePage)
+      : null;
+
+  const parts: string[] = [];
+  if (tbTitle) {
+    parts.push(tbTitle);
+  } else if (item.textbookId) {
+    parts.push(locale === "en" ? "Linked Textbook" : "已关联教材");
+  }
+  if (chTitle) {
+    parts.push(chTitle);
+  } else if (item.chapterId) {
+    parts.push(locale === "en" ? "Linked Chapter" : "已关联章节");
+  }
+  if (pageNum) {
+    parts.push(locale === "en" ? `p. ${pageNum}` : `第 ${pageNum} 页`);
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 const DIFFICULTY_CYCLE: MistakeDifficulty[] = ["easy", "medium", "hard"];
@@ -533,6 +639,17 @@ export interface MistakeCatalogCardProps {
   effectiveExamLocked: boolean;
   isExamLocked?: boolean;
   hasLaunchTutor: boolean;
+  hasOpenTextbook?: boolean;
+  hasOpenSubjectTool?: boolean;
+  textbookOptions?: TextbookSelectOption[];
+  chaptersByTextbookId?: Record<string, ChapterSelectOption[]>;
+  onEnsureTextbookOptions?: () => void;
+  onEnsureTextbookChapters?: (textbookId: string) => void;
+  onOpenTextbook?: (target: TextbookFocusTarget) => void;
+  onOpenSubjectTool?: (
+    toolId: BuiltinSubjectToolId,
+    context?: { subject?: string; title?: string },
+  ) => void;
   guardWrite: (actionLabel: string) => boolean;
   onItemUpdated: (updated: MistakeNotebookItem) => void;
   onCycleDifficulty: (item: MistakeNotebookItem) => void;
@@ -574,6 +691,14 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
   effectiveExamLocked,
   isExamLocked,
   hasLaunchTutor,
+  hasOpenTextbook = false,
+  hasOpenSubjectTool = false,
+  textbookOptions = [],
+  chaptersByTextbookId = {},
+  onEnsureTextbookOptions,
+  onEnsureTextbookChapters,
+  onOpenTextbook,
+  onOpenSubjectTool,
   guardWrite,
   onItemUpdated,
   onCycleDifficulty,
@@ -612,7 +737,7 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
   const cancelInlineNoteRef = useRef(false);
   const savingInlineNoteRef = useRef(false);
 
-  // 原位完整编辑态（8 字段）：点击菜单「编辑详情」在当前卡片内直接展开，不滚回顶部
+  // 原位完整编辑态：点击菜单「编辑详情」在当前卡片内直接展开，不滚回顶部
   const [fullEditOpen, setFullEditOpen] = useState(false);
   const [savingFullEdit, setSavingFullEdit] = useState(false);
   const [fullEditDraft, setFullEditDraft] = useState<{
@@ -624,6 +749,9 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
     correctAnswer: string;
     errorReason: string;
     notes: string;
+    textbookId: string;
+    chapterId: string;
+    sourcePage: string;
   }>({
     subject: item.subject,
     difficulty: item.difficulty,
@@ -633,12 +761,17 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
     correctAnswer: item.correctAnswer,
     errorReason: item.errorReason,
     notes: item.notes,
+    textbookId: item.textbookId ?? "",
+    chapterId: item.chapterId ?? "",
+    sourcePage:
+      typeof item.sourcePage === "number" && item.sourcePage > 0 ? String(item.sourcePage) : "",
   });
 
   const startFullEdit = () => {
     setInlineKpEditing(false);
     setInlineErrorReasonEditing(false);
     setInlineNoteEditing(false);
+    const nextTextbookId = item.textbookId ?? "";
     setFullEditDraft({
       subject: item.subject || "数学",
       difficulty: item.difficulty || "medium",
@@ -648,7 +781,15 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
       correctAnswer: item.correctAnswer || "",
       errorReason: item.errorReason || "",
       notes: item.notes || "",
+      textbookId: nextTextbookId,
+      chapterId: item.chapterId ?? "",
+      sourcePage:
+        typeof item.sourcePage === "number" && item.sourcePage > 0 ? String(item.sourcePage) : "",
     });
+    onEnsureTextbookOptions?.();
+    if (nextTextbookId) {
+      onEnsureTextbookChapters?.(nextTextbookId);
+    }
     setFullEditOpen(true);
   };
 
@@ -668,6 +809,11 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
 
     const subject = fullEditDraft.subject.trim() || "数学";
     const knowledgePoint = fullEditDraft.knowledgePoint.trim() || `${subject}易错点`;
+    const nextTextbookId = fullEditDraft.textbookId.trim() || null;
+    const nextChapterId = nextTextbookId ? fullEditDraft.chapterId.trim() || null : null;
+    const nextSourcePage = nextTextbookId
+      ? parseOptionalPositivePage(fullEditDraft.sourcePage)
+      : null;
     setSavingFullEdit(true);
     try {
       const res = await updateStudentMistake(item.id, {
@@ -679,6 +825,9 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
         correctAnswer: fullEditDraft.correctAnswer.trim(),
         errorReason: fullEditDraft.errorReason.trim(),
         notes: fullEditDraft.notes.trim(),
+        textbookId: nextTextbookId,
+        chapterId: nextChapterId,
+        sourcePage: nextSourcePage,
       });
       onItemUpdated(res.mistake);
       onAfterFullEdit?.();
@@ -827,6 +976,39 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
     }
   };
 
+  const textbookSourceLabel = formatMistakeTextbookSourceLabel(item, locale);
+  const canJumpToTextbook = Boolean(
+    hasOpenTextbook &&
+      onOpenTextbook &&
+      (item.textbookId || item.chapterId || (typeof item.sourcePage === "number" && item.sourcePage > 0)),
+  );
+  const matchedSubjectTool = useMemo(
+    () =>
+      matchMistakeSubjectTool({
+        subject: item.subject,
+        knowledgePoint: item.knowledgePoint,
+      }),
+    [item.knowledgePoint, item.subject],
+  );
+  const canOpenSubjectTool = Boolean(
+    !effectiveExamLocked &&
+      hasOpenSubjectTool &&
+      onOpenSubjectTool &&
+      matchedSubjectTool,
+  );
+  const handleJumpToTextbook = () => {
+    if (!canJumpToTextbook || !onOpenTextbook) return;
+    onOpenTextbook({
+      textbookId: item.textbookId ?? undefined,
+      chapterId: item.chapterId ?? undefined,
+      pageNumber: item.sourcePage ?? undefined,
+      entityLabel: textbookSourceLabel ?? item.knowledgePoint,
+    });
+  };
+  const fullEditChapterOptions = fullEditDraft.textbookId
+    ? chaptersByTextbookId[fullEditDraft.textbookId] ?? []
+    : [];
+
   return (
     <div
       data-testid={`mistake-catalog-card-${item.id}`}
@@ -891,6 +1073,28 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
                 <Edit3 className="size-3 shrink-0 text-ink-muted opacity-0 transition-opacity group-hover:opacity-100" />
               </button>
             )}
+            {textbookSourceLabel ? (
+              canJumpToTextbook ? (
+                <button
+                  type="button"
+                  data-testid={`mistake-textbook-source-${item.id}`}
+                  title="点击在应用内翻回教材原页"
+                  onClick={handleJumpToTextbook}
+                  className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-sm border border-ink-you/30 bg-ink-you/8 px-2 py-0.5 text-left text-xs font-medium text-ink-you transition-colors hover:border-ink-you/60 hover:bg-ink-you/15 focus-visible:ring-2 focus-visible:ring-ink-you focus-visible:outline-none"
+                >
+                  <BookOpen className="size-3 shrink-0" />
+                  <span className="truncate">{textbookSourceLabel}</span>
+                </button>
+              ) : (
+                <span
+                  data-testid={`mistake-textbook-source-${item.id}`}
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-sm border border-line-soft bg-paper-shade/60 px-2 py-0.5 text-xs text-ink-soft"
+                >
+                  <BookOpen className="size-3 shrink-0 text-ink-you" />
+                  <span className="truncate">{textbookSourceLabel}</span>
+                </span>
+              )
+            ) : null}
           </div>
           <Stamp
             text={getMistakeMasteryStampText(item.masteryStatus, locale)}
@@ -1089,6 +1293,124 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
                   className="text-xs"
                   placeholder="写下避坑提醒与复习反思..."
                 />
+              </div>
+
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <div className="space-y-1">
+                  <Label
+                    htmlFor={`card-edit-textbook-${item.id}`}
+                    className="text-xs text-ink-muted"
+                  >
+                    关联教材
+                  </Label>
+                  <Select
+                    value={fullEditDraft.textbookId || NONE_SELECT_VALUE}
+                    disabled={savingFullEdit}
+                    onValueChange={(v) => {
+                      const nextTb = v === NONE_SELECT_VALUE ? "" : v;
+                      setFullEditDraft((prev) => ({
+                        ...prev,
+                        textbookId: nextTb,
+                        chapterId: "",
+                        sourcePage: nextTb ? prev.sourcePage : "",
+                      }));
+                      if (nextTb) {
+                        onEnsureTextbookChapters?.(nextTb);
+                      }
+                    }}
+                  >
+                    <SelectTrigger
+                      id={`card-edit-textbook-${item.id}`}
+                      data-testid={`mistake-card-edit-textbook-${item.id}`}
+                      className="h-8 text-xs"
+                      aria-label="关联教材"
+                    >
+                      <SelectValue placeholder="未关联教材" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={NONE_SELECT_VALUE}>未关联教材</SelectItem>
+                      {textbookOptions.map((tb) => (
+                        <SelectItem key={tb.id} value={tb.id}>
+                          {tb.title}
+                        </SelectItem>
+                      ))}
+                      {fullEditDraft.textbookId &&
+                      !textbookOptions.some((tb) => tb.id === fullEditDraft.textbookId) ? (
+                        <SelectItem value={fullEditDraft.textbookId}>
+                          {item.textbookTitle || fullEditDraft.textbookId}
+                        </SelectItem>
+                      ) : null}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label
+                    htmlFor={`card-edit-chapter-${item.id}`}
+                    className="text-xs text-ink-muted"
+                  >
+                    关联章节
+                  </Label>
+                  <Select
+                    value={fullEditDraft.chapterId || NONE_SELECT_VALUE}
+                    disabled={savingFullEdit || !fullEditDraft.textbookId}
+                    onValueChange={(v) => {
+                      const nextCh = v === NONE_SELECT_VALUE ? "" : v;
+                      const matched = fullEditChapterOptions.find((c) => c.id === nextCh);
+                      setFullEditDraft((prev) => ({
+                        ...prev,
+                        chapterId: nextCh,
+                        sourcePage:
+                          !prev.sourcePage.trim() && matched?.startPage && matched.startPage > 0
+                            ? String(matched.startPage)
+                            : prev.sourcePage,
+                      }));
+                    }}
+                  >
+                    <SelectTrigger
+                      id={`card-edit-chapter-${item.id}`}
+                      data-testid={`mistake-card-edit-chapter-${item.id}`}
+                      className="h-8 text-xs"
+                      aria-label="关联章节"
+                    >
+                      <SelectValue placeholder="未关联章节" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={NONE_SELECT_VALUE}>未关联章节</SelectItem>
+                      {fullEditChapterOptions.map((ch) => (
+                        <SelectItem key={ch.id} value={ch.id}>
+                          {ch.label}
+                        </SelectItem>
+                      ))}
+                      {fullEditDraft.chapterId &&
+                      !fullEditChapterOptions.some((ch) => ch.id === fullEditDraft.chapterId) ? (
+                        <SelectItem value={fullEditDraft.chapterId}>
+                          {item.chapterTitle || fullEditDraft.chapterId}
+                        </SelectItem>
+                      ) : null}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label
+                    htmlFor={`card-edit-source-page-${item.id}`}
+                    className="text-xs text-ink-muted"
+                  >
+                    教材原页码
+                  </Label>
+                  <Input
+                    id={`card-edit-source-page-${item.id}`}
+                    type="number"
+                    min={1}
+                    data-testid={`mistake-card-edit-source-page-${item.id}`}
+                    value={fullEditDraft.sourcePage}
+                    disabled={savingFullEdit || !fullEditDraft.textbookId}
+                    onChange={(e) =>
+                      setFullEditDraft((prev) => ({ ...prev, sourcePage: e.target.value }))
+                    }
+                    className="h-8 text-xs"
+                    placeholder="如：42（留空清除）"
+                  />
+                </div>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-1">
@@ -1573,6 +1895,36 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
               <CheckCircle2 className="size-3.5" />
               <span>{item.masteryStatus === "mastered" ? "重温" : "标为掌握"}</span>
             </button>
+            {canJumpToTextbook ? (
+              <button
+                type="button"
+                data-testid={`mistake-open-textbook-btn-${item.id}`}
+                title="在应用内直接翻回对应教材原页"
+                className={LIGHTWEIGHT_CARD_ACTION_OUTLINE_CLASS}
+                onClick={handleJumpToTextbook}
+              >
+                <BookOpen className="size-3.5 text-ink-you" />
+                <span>翻回教材原页</span>
+              </button>
+            ) : null}
+            {canOpenSubjectTool && matchedSubjectTool ? (
+              <button
+                type="button"
+                data-testid={`mistake-open-subject-tool-btn-${item.id}`}
+                data-subject-tool-id={matchedSubjectTool.toolId}
+                title={`在站内居中工作台打开「${matchedSubjectTool.toolLabel}」验算本题`}
+                className={LIGHTWEIGHT_CARD_ACTION_OUTLINE_CLASS}
+                onClick={() =>
+                  onOpenSubjectTool?.(matchedSubjectTool.toolId, {
+                    subject: item.subject,
+                    title: matchedSubjectTool.modalTitle,
+                  })
+                }
+              >
+                <Wrench className="size-3.5 text-ink-you" />
+                <span>{matchedSubjectTool.buttonLabel}</span>
+              </button>
+            ) : null}
           </div>
 
           <div className="relative">
@@ -1989,6 +2341,8 @@ export function StudentMistakesView({
   pendingEntityFocus,
   onClearEntityFocus,
   onLaunchTutor,
+  onOpenTextbook,
+  onOpenSubjectTool,
   onRefreshHub,
 }: StudentMistakesViewProps) {
   const { locale } = useI18n();
@@ -2007,11 +2361,22 @@ export function StudentMistakesView({
   const [subjectFilter, setSubjectFilter] = useState("all");
   const [knowledgePointFilter, setKnowledgePointFilter] = useState("");
   const [activeKnowledgeNodeId, setActiveKnowledgeNodeId] = useState<string | null>(null);
+  const [textbookFilter, setTextbookFilter] = useState("all");
+  const [chapterFilter, setChapterFilter] = useState("all");
+  const [activeChapterLabel, setActiveChapterLabel] = useState("");
   const [masteryFilter, setMasteryFilter] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const isSearchPending = searchQuery !== deferredSearchQuery;
   const [visibleCount, setVisibleCount] = useState(CATALOG_PAGE_SIZE);
+
+  // Lazy textbook/chapter catalog for inline draft & full-edit forms
+  const [catalogTextbooks, setCatalogTextbooks] = useState<TextbookSelectOption[]>([]);
+  const [chaptersByTextbookId, setChaptersByTextbookId] = useState<
+    Record<string, ChapterSelectOption[]>
+  >({});
+  const textbooksLoadedRef = useRef(false);
+  const loadedChapterTbIdsRef = useRef<Set<string>>(new Set());
 
   // FlipCard review state
   const [flipped, setFlipped] = useState(false);
@@ -2039,6 +2404,68 @@ export function StudentMistakesView({
   onLaunchTutorRef.current = onLaunchTutor;
   const stableOnLaunchTutor = useCallback((ctx: TutorLaunchContext) => {
     onLaunchTutorRef.current?.(ctx);
+  }, []);
+
+  const onOpenTextbookRef = useRef(onOpenTextbook);
+  onOpenTextbookRef.current = onOpenTextbook;
+  const stableOnOpenTextbook = useCallback((target: TextbookFocusTarget) => {
+    onOpenTextbookRef.current?.(target);
+  }, []);
+
+  const onOpenSubjectToolRef = useRef(onOpenSubjectTool);
+  onOpenSubjectToolRef.current = onOpenSubjectTool;
+  const stableOnOpenSubjectTool = useCallback(
+    (
+      toolId: BuiltinSubjectToolId,
+      context?: { subject?: string; title?: string },
+    ) => {
+      onOpenSubjectToolRef.current?.(toolId, context);
+    },
+    [],
+  );
+
+  const ensureTextbookOptionsLoaded = useCallback(() => {
+    if (textbooksLoadedRef.current) return;
+    textbooksLoadedRef.current = true;
+    void fetchWorkbenchTextbooks()
+      .then((res) => {
+        const items = res.items ?? [];
+        if (items.length > 0) {
+          setCatalogTextbooks(
+            items.map((item) => ({
+              id: item.textbook.id,
+              title: item.textbook.titleZh || item.textbook.titleEn || item.textbook.id,
+            })),
+          );
+          return;
+        }
+        return fetchTextbooks().then((cat) => {
+          const list = cat.textbooks ?? [];
+          setCatalogTextbooks(
+            list.map((tb) => ({
+              id: tb.id,
+              title: tb.titleZh || tb.titleEn || tb.id,
+            })),
+          );
+        });
+      })
+      .catch(() => {
+        textbooksLoadedRef.current = false;
+      });
+  }, []);
+
+  const ensureTextbookChaptersLoaded = useCallback((tbId: string) => {
+    const trimmed = tbId.trim();
+    if (!trimmed || loadedChapterTbIdsRef.current.has(trimmed)) return;
+    loadedChapterTbIdsRef.current.add(trimmed);
+    void fetchTextbookDetail(trimmed)
+      .then((res) => {
+        const flat = flattenTextbookChapterOptions(res.chapters);
+        setChaptersByTextbookId((prev) => ({ ...prev, [trimmed]: flat }));
+      })
+      .catch(() => {
+        loadedChapterTbIdsRef.current.delete(trimmed);
+      });
   }, []);
 
   const onRefreshHubRef = useRef(onRefreshHub);
@@ -2111,15 +2538,23 @@ export function StudentMistakesView({
     if (!filter) return;
     const nextSubject = filter.subject?.trim();
     const nextKnowledgePoint = filter.knowledgePoint?.trim();
+    const nextTextbookId = filter.textbookId?.trim();
+    const nextChapterId = filter.chapterId?.trim();
     setSubjectFilter(nextSubject || "all");
     setKnowledgePointFilter(nextKnowledgePoint ?? "");
     setActiveKnowledgeNodeId(filter.nodeId?.trim() || null);
+    setTextbookFilter(nextTextbookId || "all");
+    setChapterFilter(nextChapterId || "all");
+    setActiveChapterLabel(filter.chapterTitle?.trim() || "");
     setMasteryFilter("all");
     setSearchQuery("");
   }, []);
 
   const handleClearAllFilters = useCallback(() => {
     setSubjectFilter("all");
+    setTextbookFilter("all");
+    setChapterFilter("all");
+    setActiveChapterLabel("");
     setMasteryFilter("all");
     setSearchQuery("");
     setKnowledgePointFilter("");
@@ -2193,6 +2628,15 @@ export function StudentMistakesView({
     const nextCorrectAns = readStr("correctAnswer") || readStr("answer");
     const nextErrorReason = readStr("errorReason") || readStr("reason");
     const nextNotes = readStr("notes") || readStr("reflection") || readStr("summary");
+    const nextTextbookId = readStr("textbookId");
+    const nextChapterId = readStr("chapterId");
+    const rawPage = params.sourcePage ?? params.pageNumber;
+    const nextSourcePage =
+      typeof rawPage === "number" && Number.isFinite(rawPage) && rawPage > 0
+        ? String(Math.floor(rawPage))
+        : typeof rawPage === "string" && rawPage.trim()
+          ? rawPage.trim()
+          : "";
     const rawDifficulty = readStr("difficulty");
     const nextDifficulty: MistakeDifficulty =
       rawDifficulty === "easy" || rawDifficulty === "medium" || rawDifficulty === "hard"
@@ -2204,6 +2648,10 @@ export function StudentMistakesView({
     setRecognizingPhoto(false);
     setPhotoStatusNote(null);
     setPhotoGuardNotice(null);
+    ensureTextbookOptionsLoaded();
+    if (nextTextbookId) {
+      ensureTextbookChaptersLoaded(nextTextbookId);
+    }
     setMode("catalog");
     setInlineDraft({
       editingId: null,
@@ -2215,6 +2663,9 @@ export function StudentMistakesView({
       errorReason: nextErrorReason,
       difficulty: nextDifficulty,
       notes: nextNotes,
+      textbookId: nextTextbookId,
+      chapterId: nextChapterId,
+      sourcePage: nextSourcePage,
       autoDetectedHint: null,
       showPhotoCropper: false,
       showAdvancedFields: Boolean(nextStudentAns || nextCorrectAns),
@@ -2222,7 +2673,12 @@ export function StudentMistakesView({
     });
     setInlineDraftScrollNonce((n) => n + 1);
     onClearPendingPrefill?.();
-  }, [pendingAgentPrefill, onClearPendingPrefill]);
+  }, [
+    ensureTextbookChaptersLoaded,
+    ensureTextbookOptionsLoaded,
+    onClearPendingPrefill,
+    pendingAgentPrefill,
+  ]);
 
   // 消费来自 Agent 的错题本子页签与实体聚焦
   const lastConsumedFocusNonceRef = useRef<number | null>(null);
@@ -2248,6 +2704,16 @@ export function StudentMistakesView({
   }, [pendingEntityFocus, loading, mistakes, onClearEntityFocus]);
 
   const activeReviewCard = dueQueue[0] ?? null;
+  const activeReviewMatchedTool = useMemo(
+    () =>
+      activeReviewCard
+        ? matchMistakeSubjectTool({
+            subject: activeReviewCard.subject,
+            knowledgePoint: activeReviewCard.knowledgePoint,
+          })
+        : null,
+    [activeReviewCard],
+  );
 
   useEffect(() => {
     cardShownAtRef.current = Date.now();
@@ -2412,6 +2878,7 @@ export function StudentMistakesView({
         inferred && (inferred.subject || inferred.knowledgePoint)
           ? [inferred.subject, inferred.knowledgePoint].filter(Boolean).join(" · ")
           : null;
+      ensureTextbookOptionsLoaded();
       setMode("catalog");
       setInlineDraft({
         editingId: null,
@@ -2423,6 +2890,9 @@ export function StudentMistakesView({
         errorReason: "",
         difficulty: "medium",
         notes: "",
+        textbookId: "",
+        chapterId: "",
+        sourcePage: "",
         autoDetectedHint: detected,
         showPhotoCropper: openPhoto && !effectiveExamLocked,
         showAdvancedFields: false,
@@ -2430,7 +2900,7 @@ export function StudentMistakesView({
       });
       setInlineDraftScrollNonce((n) => n + 1);
     },
-    [effectiveExamLocked],
+    [effectiveExamLocked, ensureTextbookOptionsLoaded],
   );
 
   const handleSaveInlineDraft = async () => {
@@ -2446,6 +2916,11 @@ export function StudentMistakesView({
     if (!guardWrite(isEditing ? "编辑错题笔记" : "新增错题")) return;
     setSavingInlineDraft(true);
     try {
+      const nextTextbookId = inlineDraft.textbookId.trim() || null;
+      const nextChapterId = nextTextbookId ? inlineDraft.chapterId.trim() || null : null;
+      const nextSourcePage = nextTextbookId
+        ? parseOptionalPositivePage(inlineDraft.sourcePage)
+        : null;
       const payload = {
         subject: inlineDraft.subject.trim() || "数学",
         knowledgePoint,
@@ -2455,6 +2930,9 @@ export function StudentMistakesView({
         errorReason: inlineDraft.errorReason.trim(),
         difficulty: inlineDraft.difficulty,
         notes: inlineDraft.notes.trim(),
+        textbookId: nextTextbookId,
+        chapterId: nextChapterId,
+        sourcePage: nextSourcePage,
       };
       if (inlineDraft.editingId) {
         const targetId = inlineDraft.editingId;
@@ -2930,23 +3408,100 @@ export function StudentMistakesView({
     return [subjectFilter, ...subjects];
   }, [subjectFilter, subjects]);
 
+  const prevMergedTextbookOptionsRef = useRef<TextbookSelectOption[]>([]);
+  const mergedTextbookOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const tb of catalogTextbooks) {
+      map.set(tb.id, tb.title);
+    }
+    for (const m of mistakes) {
+      if (m.textbookId && !map.has(m.textbookId)) {
+        map.set(
+          m.textbookId,
+          (locale === "en" ? m.textbookTitleEn || m.textbookTitle : m.textbookTitle || m.textbookTitleEn)?.trim() ||
+            m.textbookId,
+        );
+      }
+    }
+    const next = Array.from(map.entries()).map(([id, title]) => ({ id, title }));
+    const prev = prevMergedTextbookOptionsRef.current;
+    if (
+      prev.length === next.length &&
+      prev.every((item, i) => item.id === next[i]?.id && item.title === next[i]?.title)
+    ) {
+      return prev;
+    }
+    prevMergedTextbookOptionsRef.current = next;
+    return next;
+  }, [catalogTextbooks, locale, mistakes]);
+
+  const filterChapterOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    if (textbookFilter !== "all") {
+      for (const ch of chaptersByTextbookId[textbookFilter] ?? []) {
+        map.set(ch.id, ch.label);
+      }
+    }
+    for (const m of mistakes) {
+      if (!m.chapterId) continue;
+      if (textbookFilter !== "all" && m.textbookId !== textbookFilter) continue;
+      if (!map.has(m.chapterId)) {
+        map.set(
+          m.chapterId,
+          (locale === "en" ? m.chapterTitleEn || m.chapterTitle : m.chapterTitle || m.chapterTitleEn)?.trim() ||
+            m.chapterId,
+        );
+      }
+    }
+    if (chapterFilter !== "all" && !map.has(chapterFilter)) {
+      map.set(chapterFilter, activeChapterLabel || chapterFilter);
+    }
+    return Array.from(map.entries()).map(([id, label]) => ({ id, label }));
+  }, [activeChapterLabel, chapterFilter, chaptersByTextbookId, locale, mistakes, textbookFilter]);
+
   const filteredMistakes = useMemo(() => {
     const q = deferredSearchQuery.trim().toLowerCase();
+    const isKnowledgeChapterUnion = Boolean(
+      activeKnowledgeNodeId && chapterFilter !== "all" && knowledgePointFilter.trim(),
+    );
     return mistakes.filter((m) => {
-      if (subjectFilter !== "all" && !matchesBilingualSubject(m.subject, subjectFilter)) return false;
-      if (knowledgePointFilter && !matchesKnowledgePointFilter(m.knowledgePoint, knowledgePointFilter)) {
-        return false;
+      if (isKnowledgeChapterUnion) {
+        const chapterMatched = Boolean(m.chapterId && m.chapterId === chapterFilter);
+        const kpMatched =
+          (subjectFilter === "all" || matchesBilingualSubject(m.subject, subjectFilter)) &&
+          matchesKnowledgePointFilter(m.knowledgePoint, knowledgePointFilter);
+        if (!chapterMatched && !kpMatched) return false;
+      } else {
+        if (subjectFilter !== "all" && !matchesBilingualSubject(m.subject, subjectFilter)) return false;
+        if (knowledgePointFilter && !matchesKnowledgePointFilter(m.knowledgePoint, knowledgePointFilter)) {
+          return false;
+        }
+        if (textbookFilter !== "all" && m.textbookId !== textbookFilter) return false;
+        if (chapterFilter !== "all" && m.chapterId !== chapterFilter) return false;
       }
       if (masteryFilter !== "all" && m.masteryStatus !== masteryFilter) return false;
       if (q) {
-        const hay = `${m.subject} ${m.knowledgePoint} ${m.questionText} ${m.errorReason}`.toLowerCase();
+        const hay = `${m.subject} ${m.knowledgePoint} ${m.questionText} ${m.errorReason} ${m.textbookTitle ?? ""} ${m.chapterTitle ?? ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [deferredSearchQuery, knowledgePointFilter, masteryFilter, mistakes, subjectFilter]);
+  }, [
+    activeKnowledgeNodeId,
+    chapterFilter,
+    deferredSearchQuery,
+    knowledgePointFilter,
+    masteryFilter,
+    mistakes,
+    subjectFilter,
+    textbookFilter,
+  ]);
 
-  const hasKnowledgeFilterContext = Boolean(knowledgePointFilter.trim()) || Boolean(activeKnowledgeNodeId);
+  const hasKnowledgeFilterContext =
+    Boolean(knowledgePointFilter.trim()) ||
+    Boolean(activeKnowledgeNodeId) ||
+    textbookFilter !== "all" ||
+    chapterFilter !== "all";
   const hasAnyActiveFilter =
     subjectFilter !== "all" ||
     masteryFilter !== "all" ||
@@ -2955,7 +3510,14 @@ export function StudentMistakesView({
 
   useEffect(() => {
     setVisibleCount(CATALOG_PAGE_SIZE);
-  }, [deferredSearchQuery, knowledgePointFilter, subjectFilter, masteryFilter]);
+  }, [
+    chapterFilter,
+    deferredSearchQuery,
+    knowledgePointFilter,
+    masteryFilter,
+    subjectFilter,
+    textbookFilter,
+  ]);
 
   const visibleMistakes = useMemo(
     () => filteredMistakes.slice(0, visibleCount),
@@ -3449,6 +4011,117 @@ export function StudentMistakesView({
                     />
                   </div>
 
+                  {/* 教材、章节与原页码绑定（主工作区内联表单） */}
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                    <div className="space-y-1">
+                      <Label htmlFor="inline-draft-textbook" className="text-xs text-ink-muted">
+                        关联教材（可选）
+                      </Label>
+                      <Select
+                        value={inlineDraft.textbookId || NONE_SELECT_VALUE}
+                        onValueChange={(v) => {
+                          const nextTb = v === NONE_SELECT_VALUE ? "" : v;
+                          setInlineDraft((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  textbookId: nextTb,
+                                  chapterId: "",
+                                  sourcePage: nextTb ? prev.sourcePage : "",
+                                }
+                              : prev,
+                          );
+                          if (nextTb) {
+                            ensureTextbookChaptersLoaded(nextTb);
+                          }
+                        }}
+                      >
+                        <SelectTrigger
+                          id="inline-draft-textbook"
+                          data-testid="inline-draft-textbook-select"
+                          className="h-8 text-xs"
+                          aria-label="草稿关联教材"
+                        >
+                          <SelectValue placeholder="不关联教材" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value={NONE_SELECT_VALUE}>不关联教材</SelectItem>
+                          {mergedTextbookOptions.map((tb) => (
+                            <SelectItem key={tb.id} value={tb.id}>
+                              {tb.title}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="inline-draft-chapter" className="text-xs text-ink-muted">
+                        关联章节（可选）
+                      </Label>
+                      <Select
+                        value={inlineDraft.chapterId || NONE_SELECT_VALUE}
+                        disabled={!inlineDraft.textbookId}
+                        onValueChange={(v) => {
+                          const nextCh = v === NONE_SELECT_VALUE ? "" : v;
+                          const matched = (
+                            chaptersByTextbookId[inlineDraft.textbookId] ?? []
+                          ).find((c) => c.id === nextCh);
+                          setInlineDraft((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  chapterId: nextCh,
+                                  sourcePage:
+                                    !prev.sourcePage.trim() &&
+                                    matched?.startPage &&
+                                    matched.startPage > 0
+                                      ? String(matched.startPage)
+                                      : prev.sourcePage,
+                                }
+                              : prev,
+                          );
+                        }}
+                      >
+                        <SelectTrigger
+                          id="inline-draft-chapter"
+                          data-testid="inline-draft-chapter-select"
+                          className="h-8 text-xs"
+                          aria-label="草稿关联章节"
+                        >
+                          <SelectValue placeholder="先选择教材" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value={NONE_SELECT_VALUE}>不指定章节</SelectItem>
+                          {(chaptersByTextbookId[inlineDraft.textbookId] ?? []).map((ch) => (
+                            <SelectItem key={ch.id} value={ch.id}>
+                              {ch.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="inline-draft-source-page" className="text-xs text-ink-muted">
+                        教材原页码（可选）
+                      </Label>
+                      <Input
+                        id="inline-draft-source-page"
+                        type="number"
+                        min={1}
+                        disabled={!inlineDraft.textbookId}
+                        data-testid="inline-draft-source-page-input"
+                        value={inlineDraft.sourcePage}
+                        onChange={(e) =>
+                          setInlineDraft((prev) =>
+                            prev ? { ...prev, sourcePage: e.target.value } : prev,
+                          )
+                        }
+                        className="h-8 text-xs"
+                        placeholder="如：42"
+                      />
+                    </div>
+                  </div>
+
                   {/* 可折叠：补充作答、正解与 AI 错因诊断 */}
                   <div className="space-y-2.5 rounded-sm border border-line-soft bg-paper-shade/30 p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3627,10 +4300,23 @@ export function StudentMistakesView({
                 >
                   <div className="flex flex-wrap items-center gap-2">
                     <BookMarked className="size-3.5 shrink-0 text-ink-you" />
-                    <span className="font-medium text-ink-muted">当前知识点筛选：</span>
+                    <span className="font-medium text-ink-muted">当前筛选：</span>
                     {subjectFilter !== "all" ? (
                       <Badge variant="outline" className="text-xs">
                         {subjectFilter}
+                      </Badge>
+                    ) : null}
+                    {textbookFilter !== "all" ? (
+                      <Badge variant="outline" className="text-xs">
+                        {mergedTextbookOptions.find((tb) => tb.id === textbookFilter)?.title ||
+                          textbookFilter}
+                      </Badge>
+                    ) : null}
+                    {chapterFilter !== "all" ? (
+                      <Badge variant="secondary" className="text-xs">
+                        {filterChapterOptions.find((ch) => ch.id === chapterFilter)?.label ||
+                          activeChapterLabel ||
+                          chapterFilter}
                       </Badge>
                     ) : null}
                     {knowledgePointFilter ? (
@@ -3655,7 +4341,7 @@ export function StudentMistakesView({
               ) : null}
 
               <CollapsibleContent className="mt-3">
-                <Paper stock="slip" seed="mistakes-filter-bar" className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-3">
+                <Paper stock="slip" seed="mistakes-filter-bar" className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-5">
                   <div className="space-y-1">
                     <Label>按学科</Label>
                     <Select value={subjectFilter} onValueChange={setSubjectFilter}>
@@ -3667,6 +4353,58 @@ export function StudentMistakesView({
                         {subjectSelectOptions.map((sub) => (
                           <SelectItem key={sub} value={sub}>
                             {sub}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <Label>按教材</Label>
+                    <Select
+                      value={textbookFilter}
+                      onValueChange={(v) => {
+                        setActiveKnowledgeNodeId(null);
+                        setTextbookFilter(v);
+                        setChapterFilter("all");
+                        setActiveChapterLabel("");
+                        if (v !== "all") {
+                          ensureTextbookChaptersLoaded(v);
+                        }
+                      }}
+                    >
+                      <SelectTrigger data-testid="mistakes-filter-textbook-select">
+                        <SelectValue placeholder="全部教材" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">全部教材</SelectItem>
+                        {mergedTextbookOptions.map((tb) => (
+                          <SelectItem key={tb.id} value={tb.id}>
+                            {tb.title}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <Label>按章节</Label>
+                    <Select
+                      value={chapterFilter}
+                      onValueChange={(v) => {
+                        setActiveKnowledgeNodeId(null);
+                        setChapterFilter(v);
+                        setActiveChapterLabel("");
+                      }}
+                    >
+                      <SelectTrigger data-testid="mistakes-filter-chapter-select">
+                        <SelectValue placeholder="全部章节" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">全部章节</SelectItem>
+                        {filterChapterOptions.map((ch) => (
+                          <SelectItem key={ch.id} value={ch.id}>
+                            {ch.label}
                           </SelectItem>
                         ))}
                       </SelectContent>
@@ -3758,6 +4496,14 @@ export function StudentMistakesView({
                       effectiveExamLocked={effectiveExamLocked}
                       isExamLocked={isExamLocked}
                       hasLaunchTutor={Boolean(onLaunchTutor)}
+                      hasOpenTextbook={Boolean(onOpenTextbook)}
+                      hasOpenSubjectTool={Boolean(onOpenSubjectTool)}
+                      textbookOptions={mergedTextbookOptions}
+                      chaptersByTextbookId={chaptersByTextbookId}
+                      onEnsureTextbookOptions={ensureTextbookOptionsLoaded}
+                      onEnsureTextbookChapters={ensureTextbookChaptersLoaded}
+                      onOpenTextbook={stableOnOpenTextbook}
+                      onOpenSubjectTool={stableOnOpenSubjectTool}
                       guardWrite={stableGuardWrite}
                       onItemUpdated={handleCardItemUpdated}
                       onCycleDifficulty={handleCycleInlineDifficulty}
@@ -3930,7 +4676,27 @@ export function StudentMistakesView({
                         <Badge variant="outline">{activeReviewCard.subject}</Badge>
                         <Badge variant="secondary">{activeReviewCard.knowledgePoint}</Badge>
                       </div>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {!effectiveExamLocked && onOpenSubjectTool && activeReviewMatchedTool ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            data-testid="review-front-open-subject-tool"
+                            data-subject-tool-id={activeReviewMatchedTool.toolId}
+                            title={`在站内居中工作台打开「${activeReviewMatchedTool.toolLabel}」验算本题`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenSubjectTool(activeReviewMatchedTool.toolId, {
+                                subject: activeReviewCard.subject,
+                                title: activeReviewMatchedTool.modalTitle,
+                              });
+                            }}
+                          >
+                            <Wrench className="size-3.5 text-ink-you" />
+                            <span>{activeReviewMatchedTool.buttonLabel}</span>
+                          </Button>
+                        ) : null}
                         {onLaunchTutor ? (
                           <Button
                             type="button"
@@ -3995,8 +4761,28 @@ export function StudentMistakesView({
                       <span className="font-hand text-base font-bold text-ink-you">
                         标准解析与个人反思
                       </span>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <Badge variant="outline">{activeReviewCard.knowledgePoint}</Badge>
+                        {!effectiveExamLocked && onOpenSubjectTool && activeReviewMatchedTool ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            data-testid="review-back-open-subject-tool"
+                            data-subject-tool-id={activeReviewMatchedTool.toolId}
+                            title={`在站内居中工作台打开「${activeReviewMatchedTool.toolLabel}」验算本题`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenSubjectTool(activeReviewMatchedTool.toolId, {
+                                subject: activeReviewCard.subject,
+                                title: activeReviewMatchedTool.modalTitle,
+                              });
+                            }}
+                          >
+                            <Wrench className="size-3.5 text-ink-you" />
+                            <span>{activeReviewMatchedTool.buttonLabel}</span>
+                          </Button>
+                        ) : null}
                         {onLaunchTutor ? (
                           <Button
                             type="button"
@@ -4132,6 +4918,7 @@ export function StudentMistakesView({
                   isExamLocked={effectiveExamLocked}
                   onNavigateMistakes={applyMistakeNavigationFilter}
                   onLaunchTutor={onLaunchTutor}
+                  onOpenTextbook={stableOnOpenTextbook}
                   onFocusContextChange={setKnowledgeFocusContext}
                 />
               </Suspense>

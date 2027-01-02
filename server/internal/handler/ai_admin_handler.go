@@ -8,21 +8,45 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/middleware"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
+)
+
+const (
+	defaultBillingWebhookIPRateLimit       = 30
+	defaultBillingWebhookProviderRateLimit = 120
+	defaultBillingWebhookRateWindow        = time.Minute
 )
 
 // AIAdminHandler exposes school-isolated AI cost analytics and quota policy management APIs for administrators.
 type AIAdminHandler struct {
 	baseHandler
-	svc        *service.AIMeteringService
-	billingSvc *service.BillingService
+	svc                    *service.AIMeteringService
+	billingSvc             *service.BillingService
+	webhookIPLimiter       *middleware.BoundedRateLimiter
+	webhookProviderLimiter *middleware.BoundedRateLimiter
 }
 
 func NewAIAdminHandler(svc *service.AIMeteringService, authenticator *auth.Authenticator, isProd bool) *AIAdminHandler {
 	return &AIAdminHandler{
-		baseHandler: newBaseHandler(authenticator, isProd),
-		svc:         svc,
+		baseHandler:            newBaseHandler(authenticator, isProd),
+		svc:                    svc,
+		webhookIPLimiter:       middleware.NewBoundedRateLimiter(defaultBillingWebhookIPRateLimit, defaultBillingWebhookRateWindow, middleware.DefaultMaxRateLimitEntries),
+		webhookProviderLimiter: middleware.NewBoundedRateLimiter(defaultBillingWebhookProviderRateLimit, defaultBillingWebhookRateWindow, middleware.DefaultMaxRateLimitEntries),
+	}
+}
+
+// SetWebhookRateLimiters 允许测试或外部装配自定义支付回调限流器（按客户端 IP 与 provider 维度）。
+func (h *AIAdminHandler) SetWebhookRateLimiters(ipLimiter, providerLimiter *middleware.BoundedRateLimiter) {
+	if h == nil {
+		return
+	}
+	if ipLimiter != nil {
+		h.webhookIPLimiter = ipLimiter
+	}
+	if providerLimiter != nil {
+		h.webhookProviderLimiter = providerLimiter
 	}
 }
 
@@ -81,8 +105,20 @@ func (h *AIAdminHandler) RegisterRoutes(api *gin.RouterGroup) {
 		pf.POST("/corporate-orders/:id/reject-proof", h.rejectPlatformFinanceCorporateProof)
 	}
 
-	// 可插拔支付通道签名回调（HMAC 签名校验）
-	api.POST("/billing/webhook/:provider", h.handlePaymentWebhook)
+	// 可插拔支付通道签名回调（按客户端 IP + provider 维度限流，防高频探测与重放）
+	api.POST("/billing/webhook/:provider", h.paymentWebhookRateLimitMiddleware(), h.handlePaymentWebhook)
+}
+
+func (h *AIAdminHandler) paymentWebhookRateLimitMiddleware() gin.HandlerFunc {
+	return middleware.RateLimitMiddleware(middleware.RateLimitConfig{
+		Scope:         "billing-webhook",
+		IPLimiter:     h.webhookIPLimiter,
+		TargetLimiter: h.webhookProviderLimiter,
+		TargetKey: func(c *gin.Context) string {
+			return strings.ToLower(strings.TrimSpace(c.Param("provider")))
+		},
+		Message: "支付回调请求过于频繁，请稍后再试",
+	})
 }
 
 func parseOptionalTimeOrDate(raw string, endOfDay bool) (*time.Time, error) {
@@ -447,6 +483,15 @@ func (h *AIAdminHandler) upsertInvoiceProfile(c *gin.Context) {
 	h.writeJSON(c, http.StatusOK, gin.H{"invoiceProfile": profile}, err)
 }
 
+func firstNonEmptyHeader(c *gin.Context, keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(c.GetHeader(k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 func (h *AIAdminHandler) handlePaymentWebhook(c *gin.Context) {
 	if !h.requireBillingSvc(c) {
 		return
@@ -454,6 +499,12 @@ func (h *AIAdminHandler) handlePaymentWebhook(c *gin.Context) {
 	var in service.PaymentWebhookInput
 	if !h.bindJSON(c, &in, false) {
 		return
+	}
+	if strings.TrimSpace(in.Signature) == "" {
+		in.Signature = firstNonEmptyHeader(c, "Stripe-Signature", "X-Webhook-Signature")
+	}
+	if strings.TrimSpace(in.Timestamp) == "" {
+		in.Timestamp = firstNonEmptyHeader(c, "X-Webhook-Timestamp")
 	}
 	res, err := h.billingSvc.HandlePaymentWebhook(c.Request.Context(), strings.TrimSpace(c.Param("provider")), in)
 	h.writeJSON(c, http.StatusOK, res, err)

@@ -39,8 +39,13 @@ import type {
   ParameterSliderItem,
   SubjectToolContextProps,
 } from "../../types";
+import { computeNiceStep } from "../shared/math-expression-core";
 import {
   compileGraphExpression,
+  compileRelationExpression,
+  computeInequalityFillPolygons,
+  computeMarchingSquaresSegments,
+  computeTangentAndNormal,
   evaluateScientificExpression,
   extractFreeParameters,
   findCurveIntersections,
@@ -50,6 +55,17 @@ import {
   numericalIntegral,
   type FeaturePoint,
 } from "./math-engine";
+import {
+  fitRegression,
+  type RegressionModelType,
+  type ScatterPoint,
+} from "./stats-matrix-engine";
+import {
+  DataTableRegressionPanel,
+  MathSoftKeyboard,
+  MatrixCalculatorPanel,
+  ProbabilityDistributionPanel,
+} from "./MathToolsPanels";
 
 const SVG_WIDTH = 680;
 const SVG_HEIGHT = 360;
@@ -77,16 +93,6 @@ function formatCoord(v: number): string {
   const clean = Math.abs(v) < 1e-6 ? 0 : v;
   const rounded = Math.round(clean * 1000) / 1000;
   return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(3).replace(/0+$/, "").replace(/\.$/, "");
-}
-
-function computeNiceStep(span: number): number {
-  const rough = span / 8;
-  const pow = Math.pow(10, Math.floor(Math.log10(Math.max(rough, 1e-6))));
-  const norm = rough / pow;
-  if (norm < 1.5) return pow;
-  if (norm < 3.5) return 2 * pow;
-  if (norm < 7.5) return 5 * pow;
-  return 10 * pow;
 }
 
 const SCI_KEYPAD_ROWS: readonly (readonly { label: string; token: string }[])[] = [
@@ -154,9 +160,36 @@ export function FunctionGrapherPlugin({
   const [selectedFeatureId, setSelectedFeatureId] = useState<string | null>(null);
   const [hoverMathPos, setHoverMathPos] = useState<{ x: number; y: number } | null>(null);
   const [showSciCalc, setShowSciCalc] = useState(true);
+  const [activeToolTab, setActiveToolTab] = useState<"scicalc" | "table" | "prob" | "matrix">("scicalc");
   const [calcInput, setCalcInput] = useState("sin(pi/6) + nCr(5,2)");
   const [calcError, setCalcError] = useState<string | null>(null);
   const [lastAns, setLastAns] = useState(0);
+
+  // 动态切线/法线探索状态
+  const [tangentEnabled, setTangentEnabled] = useState(false);
+  const [tangentCurveId, setTangentCurveId] = useState<string>("");
+  const [tangentX0, setTangentX0] = useState(1);
+  const [draggingTangent, setDraggingTangent] = useState(false);
+
+  // 散点数据表与统计回归状态
+  const [scatterPoints, setScatterPoints] = useState<ScatterPoint[]>([
+    { id: "sp-1", x: -2, y: 1.2 },
+    { id: "sp-2", x: -1, y: 2.1 },
+    { id: "sp-3", x: 0, y: 2.9 },
+    { id: "sp-4", x: 1, y: 4.1 },
+    { id: "sp-5", x: 2, y: 5.2 },
+    { id: "sp-6", x: 3, y: 5.9 },
+  ]);
+  const [showScatterOnCanvas, setShowScatterOnCanvas] = useState(false);
+  const [regressionModel, setRegressionModel] = useState<RegressionModelType | null>(null);
+
+  // 追踪当前焦点输入框（供站内数学符号软键盘直接插入）
+  const activeInputTargetRef = useRef<
+    | { kind: "curve"; curveId: string; field: "expression" | "expressionY"; el: HTMLInputElement }
+    | { kind: "calc"; el: HTMLInputElement }
+    | null
+  >(null);
+
   const [dragOrigin, setDragOrigin] = useState<{
     clientX: number;
     clientY: number;
@@ -186,7 +219,7 @@ export function FunctionGrapherPlugin({
         exprs.push(c.expressionY);
       }
     }
-    return extractFreeParameters(exprs, ["x", "t", "theta", "ans"]);
+    return extractFreeParameters(exprs, ["x", "y", "t", "theta", "ans"]);
   }, [state.coordinateMode, state.curves]);
 
   const activeParameters: ParameterSliderItem[] = useMemo(() => {
@@ -280,44 +313,30 @@ export function FunctionGrapherPlugin({
     return { xs, ys };
   }, [state.viewport]);
 
-  // 编译与采样每条曲线（及可选导数曲线）
+  // 编译与采样每条曲线（支持显式函数、分段函数、隐函数 Marching Squares 与不等式可行域着色）
   const renderedCurves = useMemo(() => {
     const xSpan = state.viewport.xMax - state.viewport.xMin;
     const ySpan = state.viewport.yMax - state.viewport.yMin;
     const jumpLimit = ySpan * 2.5;
 
     return state.curves.map((curve) => {
-      const compiledMain = compileGraphExpression(curve.expression);
-      if (!compiledMain.ok) {
-        return {
-          curve,
-          error: compiledMain.error,
-          paths: [] as string[],
-          derivativePaths: [] as string[],
-          evalCartesian: null as ((x: number) => number) | null,
-        };
-      }
+      const emptyResult = (error: string | null) => ({
+        curve,
+        error,
+        relationKind: "explicit" as "explicit" | "piecewise" | "implicit" | "inequality",
+        isStrictBoundary: false,
+        paths: [] as string[],
+        fillPolygons: [] as string[],
+        derivativePaths: [] as string[],
+        evalCartesian: null as ((x: number) => number) | null,
+      });
 
       if (state.coordinateMode === "parametric") {
+        const compiledMain = compileGraphExpression(curve.expression);
+        if (!compiledMain.ok) return emptyResult(compiledMain.error);
         const compiledY = compileGraphExpression(curve.expressionY || "sin(t)");
-        if (!compiledY.ok) {
-          return {
-            curve,
-            error: `y(t): ${compiledY.error}`,
-            paths: [] as string[],
-            derivativePaths: [] as string[],
-            evalCartesian: null as ((x: number) => number) | null,
-          };
-        }
-        if (!curve.visible) {
-          return {
-            curve,
-            error: null as string | null,
-            paths: [] as string[],
-            derivativePaths: [] as string[],
-            evalCartesian: null as ((x: number) => number) | null,
-          };
-        }
+        if (!compiledY.ok) return emptyResult(`y(t): ${compiledY.error}`);
+        if (!curve.visible) return emptyResult(null);
         const tMin = curve.tMin ?? 0;
         const tMax = curve.tMax ?? Number((2 * Math.PI).toFixed(3));
         const samples = 320;
@@ -335,25 +354,13 @@ export function FunctionGrapherPlugin({
           seg.push(`${seg.length === 0 ? "M" : "L"}${toSvgX(x).toFixed(1)},${toSvgY(y).toFixed(1)}`);
         }
         if (seg.length > 1) paths.push(seg.join(" "));
-        return {
-          curve,
-          error: null as string | null,
-          paths,
-          derivativePaths: [] as string[],
-          evalCartesian: null as ((x: number) => number) | null,
-        };
+        return { ...emptyResult(null), paths };
       }
 
       if (state.coordinateMode === "polar") {
-        if (!curve.visible) {
-          return {
-            curve,
-            error: null as string | null,
-            paths: [] as string[],
-            derivativePaths: [] as string[],
-            evalCartesian: null as ((x: number) => number) | null,
-          };
-        }
+        const compiledMain = compileGraphExpression(curve.expression);
+        if (!compiledMain.ok) return emptyResult(compiledMain.error);
+        if (!curve.visible) return emptyResult(null);
         const tMin = curve.tMin ?? 0;
         const tMax = curve.tMax ?? Number((2 * Math.PI).toFixed(3));
         const samples = 360;
@@ -372,23 +379,65 @@ export function FunctionGrapherPlugin({
           seg.push(`${seg.length === 0 ? "M" : "L"}${toSvgX(x).toFixed(1)},${toSvgY(y).toFixed(1)}`);
         }
         if (seg.length > 1) paths.push(seg.join(" "));
+        return { ...emptyResult(null), paths };
+      }
+
+      // 直角坐标：统一支持显式 y=f(x)、分段函数 {cond: expr}、隐函数 F(x,y)=G(x,y) 与不等式
+      const compiledRel = compileRelationExpression(curve.expression);
+      if (!compiledRel.ok) return emptyResult(compiledRel.error);
+
+      if (compiledRel.kind === "implicit" || compiledRel.kind === "inequality") {
+        if (!curve.visible) {
+          return {
+            ...emptyResult(null),
+            relationKind: compiledRel.kind,
+            isStrictBoundary: compiledRel.kind === "inequality" ? compiledRel.isStrict : false,
+          };
+        }
+        const evalDiff = (x: number, y: number) =>
+          compiledRel.evaluateDiff({ ...paramVars, x, y });
+        const segs = computeMarchingSquaresSegments(evalDiff, state.viewport, 64, 44);
+        const contourPath = segs
+          .map(
+            (s) =>
+              `M${toSvgX(s.x1).toFixed(1)},${toSvgY(s.y1).toFixed(1)}L${toSvgX(s.x2).toFixed(1)},${toSvgY(s.y2).toFixed(1)}`,
+          )
+          .join(" ");
+
+        const fillPolygons: string[] = [];
+        if (compiledRel.kind === "inequality") {
+          const polys = computeInequalityFillPolygons(
+            evalDiff,
+            compiledRel.operator,
+            state.viewport,
+            48,
+            34,
+          );
+          for (const poly of polys) {
+            fillPolygons.push(
+              poly.map((p) => `${toSvgX(p.x).toFixed(1)},${toSvgY(p.y).toFixed(1)}`).join(" "),
+            );
+          }
+        }
+
         return {
           curve,
           error: null as string | null,
-          paths,
+          relationKind: compiledRel.kind,
+          isStrictBoundary: compiledRel.kind === "inequality" ? compiledRel.isStrict : false,
+          paths: contourPath ? [contourPath] : [],
+          fillPolygons,
           derivativePaths: [] as string[],
           evalCartesian: null as ((x: number) => number) | null,
         };
       }
 
-      // 直角坐标 y = f(x)
-      const evalCartesian = (x: number) => compiledMain.evaluate({ ...paramVars, x });
+      // 显式函数 y = f(x) 或分段函数
+      const evalCartesian = (x: number) => compiledRel.evaluate({ ...paramVars, x });
       if (!curve.visible) {
         return {
-          curve,
-          error: null as string | null,
-          paths: [] as string[],
-          derivativePaths: [] as string[],
+          ...emptyResult(null),
+          relationKind: compiledRel.kind,
           evalCartesian,
         };
       }
@@ -443,12 +492,47 @@ export function FunctionGrapherPlugin({
       return {
         curve,
         error: null as string | null,
+        relationKind: compiledRel.kind,
+        isStrictBoundary: false,
         paths,
+        fillPolygons: [] as string[],
         derivativePaths,
         evalCartesian,
       };
     });
   }, [paramVars, state.coordinateMode, state.curves, state.viewport, toSvgX, toSvgY]);
+
+  // 动态切线/法线求解
+  const tangentInfo = useMemo(() => {
+    if (!tangentEnabled || state.coordinateMode !== "cartesian") return null;
+    const explicitCurves = renderedCurves.filter((rc) => rc.curve.visible && rc.evalCartesian !== null);
+    const target =
+      explicitCurves.find((rc) => rc.curve.id === tangentCurveId) ?? explicitCurves[0] ?? null;
+    if (!target || !target.evalCartesian) return null;
+    const info = computeTangentAndNormal(target.evalCartesian, tangentX0);
+    if (!info) return null;
+    return { info, curve: target.curve };
+  }, [renderedCurves, state.coordinateMode, tangentCurveId, tangentEnabled, tangentX0]);
+
+  // 统计回归结果与拟合曲线路径
+  const regressionResult = useMemo(() => {
+    if (!regressionModel) return null;
+    return fitRegression(regressionModel, scatterPoints);
+  }, [regressionModel, scatterPoints]);
+
+  const regressionPath = useMemo(() => {
+    if (!showScatterOnCanvas || !regressionResult || !regressionResult.ok) return "";
+    const samples = 180;
+    const xSpan = state.viewport.xMax - state.viewport.xMin;
+    const seg: string[] = [];
+    for (let i = 0; i <= samples; i += 1) {
+      const x = state.viewport.xMin + (i / samples) * xSpan;
+      const y = regressionResult.evaluate(x);
+      if (!Number.isFinite(y) || Math.abs(y) > 1e5) continue;
+      seg.push(`${seg.length === 0 ? "M" : "L"}${toSvgX(x).toFixed(1)},${toSvgY(y).toFixed(1)}`);
+    }
+    return seg.join(" ");
+  }, [regressionResult, showScatterOnCanvas, state.viewport, toSvgX, toSvgY]);
 
   // 自动标定关键特征点（零点、局部极值、多函数交点）
   const featurePoints = useMemo<FeaturePoint[]>(() => {
@@ -698,6 +782,11 @@ export function FunctionGrapherPlugin({
     if (!mathPos) return;
     setHoverMathPos(mathPos);
 
+    if (draggingTangent) {
+      setTangentX0(Number(mathPos.x.toFixed(2)));
+      return;
+    }
+
     if (!dragOrigin) return;
     const dxPx = e.clientX - dragOrigin.clientX;
     const dyPx = e.clientY - dragOrigin.clientY;
@@ -716,6 +805,67 @@ export function FunctionGrapherPlugin({
 
   const handlePointerUp = () => {
     setDragOrigin(null);
+    setDraggingTangent(false);
+  };
+
+  const handleSoftKeyInsert = useCallback(
+    (snippet: string) => {
+      if (isReadonly) return;
+      const target = activeInputTargetRef.current;
+      if (target && target.kind === "calc") {
+        const el = target.el;
+        const start = el.selectionStart ?? calcInput.length;
+        const end = el.selectionEnd ?? calcInput.length;
+        const nextVal = `${calcInput.slice(0, start)}${snippet}${calcInput.slice(end)}`;
+        setCalcInput(nextVal);
+        return;
+      }
+      if (target && target.kind === "curve") {
+        const el = target.el;
+        updateState((prev) => ({
+          ...prev,
+          curves: prev.curves.map((c) => {
+            if (c.id !== target.curveId) return c;
+            const current =
+              target.field === "expressionY" ? (c.expressionY ?? "") : c.expression;
+            const start = el.selectionStart ?? current.length;
+            const end = el.selectionEnd ?? current.length;
+            const nextVal = `${current.slice(0, start)}${snippet}${current.slice(end)}`;
+            return target.field === "expressionY"
+              ? { ...c, expressionY: nextVal }
+              : { ...c, expression: nextVal };
+          }),
+        }));
+        return;
+      }
+      // 兜底：插入到第一条曲线表达式末尾
+      if (state.curves.length > 0) {
+        const firstId = state.curves[0].id;
+        updateState((prev) => ({
+          ...prev,
+          curves: prev.curves.map((c) =>
+            c.id === firstId ? { ...c, expression: `${c.expression}${snippet}` } : c,
+          ),
+        }));
+      }
+    },
+    [calcInput, isReadonly, state.curves, updateState],
+  );
+
+  const handleInsertQuickPreset = (expression: string, label: string) => {
+    if (isReadonly) return;
+    if (state.coordinateMode !== "cartesian") {
+      handleSwitchCoordMode("cartesian");
+    }
+    const nextColor = COLOR_ORDER[state.curves.length % COLOR_ORDER.length];
+    updateState((prev) => ({
+      ...prev,
+      coordinateMode: "cartesian",
+      curves:
+        prev.curves.length >= 8
+          ? [...prev.curves.slice(0, 7), { id: `q-${Date.now()}`, expression, color: nextColor, visible: true, label }]
+          : [...prev.curves, { id: `q-${Date.now()}`, expression, color: nextColor, visible: true, label }],
+    }));
   };
 
   const handleEvaluateCalc = () => {
@@ -955,9 +1105,22 @@ export function FunctionGrapherPlugin({
                   />
                 ) : null}
 
-                {/* 函数曲线与一阶导数虚线 */}
-                {renderedCurves.map(({ curve, paths, derivativePaths }) => (
+                {/* 不等式可行域半透明着色与曲线/隐函数/一阶导数 */}
+                {renderedCurves.map(({ curve, paths, fillPolygons, derivativePaths, isStrictBoundary }) => (
                   <g key={curve.id}>
+                    {fillPolygons.length > 0 ? (
+                      <g data-testid={`fg-inequality-fill-${curve.id}`}>
+                        {fillPolygons.map((pts, i) => (
+                          <polygon
+                            key={`f-${i}`}
+                            points={pts}
+                            fill={CURVE_COLOR_VARS[curve.color]}
+                            fillOpacity={0.2}
+                            stroke="none"
+                          />
+                        ))}
+                      </g>
+                    ) : null}
                     {paths.map((d, i) => (
                       <path
                         key={`c-${i}`}
@@ -966,6 +1129,7 @@ export function FunctionGrapherPlugin({
                         stroke={CURVE_COLOR_VARS[curve.color]}
                         strokeWidth={2.2}
                         strokeLinecap="round"
+                        strokeDasharray={isStrictBoundary ? "6 4" : undefined}
                       />
                     ))}
                     {derivativePaths.map((d, i) => (
@@ -981,6 +1145,94 @@ export function FunctionGrapherPlugin({
                     ))}
                   </g>
                 ))}
+
+                {/* 散点数据与统计回归拟合曲线 */}
+                {showScatterOnCanvas ? (
+                  <g data-testid="fg-scatter-layer">
+                    {regressionPath ? (
+                      <path
+                        d={regressionPath}
+                        fill="none"
+                        stroke="var(--ll-marker, #d96b38)"
+                        strokeWidth={2.2}
+                        strokeDasharray="7 3"
+                        data-testid="fg-regression-curve"
+                      />
+                    ) : null}
+                    {scatterPoints.map((pt) => {
+                      const sx = toSvgX(pt.x);
+                      const sy = toSvgY(pt.y);
+                      if (sx < -10 || sx > SVG_WIDTH + 10 || sy < -10 || sy > SVG_HEIGHT + 10) return null;
+                      return (
+                        <circle
+                          key={pt.id}
+                          cx={sx}
+                          cy={sy}
+                          r={4.2}
+                          fill="var(--ll-marker, #d96b38)"
+                          stroke="var(--ll-paper, #f7f4ec)"
+                          strokeWidth={1.4}
+                        />
+                      );
+                    })}
+                  </g>
+                ) : null}
+
+                {/* 动态切线与法线及可拖动切点手柄 */}
+                {tangentInfo ? (() => {
+                  const { info } = tangentInfo;
+                  const tY1 = info.evaluateTangent(state.viewport.xMin);
+                  const tY2 = info.evaluateTangent(state.viewport.xMax);
+                  const px = toSvgX(info.x0);
+                  const py = toSvgY(info.y0);
+                  return (
+                    <g data-testid="fg-tangent-layer">
+                      <line
+                        x1={toSvgX(state.viewport.xMin)}
+                        y1={toSvgY(tY1)}
+                        x2={toSvgX(state.viewport.xMax)}
+                        y2={toSvgY(tY2)}
+                        stroke="var(--ll-marker, #d96b38)"
+                        strokeWidth={1.9}
+                      />
+                      {info.evaluateNormal ? (
+                        <line
+                          x1={toSvgX(state.viewport.xMin)}
+                          y1={toSvgY(info.evaluateNormal(state.viewport.xMin))}
+                          x2={toSvgX(state.viewport.xMax)}
+                          y2={toSvgY(info.evaluateNormal(state.viewport.xMax))}
+                          stroke="var(--ll-green, #2f7d4d)"
+                          strokeWidth={1.5}
+                          strokeDasharray="5 4"
+                        />
+                      ) : (
+                        <line
+                          x1={px}
+                          y1={0}
+                          x2={px}
+                          y2={SVG_HEIGHT}
+                          stroke="var(--ll-green, #2f7d4d)"
+                          strokeWidth={1.5}
+                          strokeDasharray="5 4"
+                        />
+                      )}
+                      <circle
+                        cx={px}
+                        cy={py}
+                        r={6.5}
+                        fill="var(--ll-marker, #d96b38)"
+                        stroke="var(--ll-paper, #f7f4ec)"
+                        strokeWidth={2}
+                        className="cursor-ew-resize"
+                        data-testid="fg-tangent-handle"
+                        onPointerDown={(ev) => {
+                          ev.stopPropagation();
+                          setDraggingTangent(true);
+                        }}
+                      />
+                    </g>
+                  );
+                })() : null}
 
                 {/* 自动标定特征点（零点/极值/交点） */}
                 {featurePoints.map((pt) => {
@@ -1066,10 +1318,10 @@ export function FunctionGrapherPlugin({
         }
         controls={
           <>
-            {/* 左栏：函数表达式列表 */}
-            <Paper stock="paper" seed="fg-expressions" className="space-y-2.5 p-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-ink">函数与方程列表</span>
+            {/* 左栏：函数表达式列表（含隐函数/不等式/分段快捷模板与站内软键盘） */}
+            <Paper stock="paper" rules="none" seed="fg-expressions" className="space-y-2.5 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-ink">函数、隐函数与不等式列表</span>
                 {!isReadonly ? (
                   <Button
                     type="button"
@@ -1085,8 +1337,37 @@ export function FunctionGrapherPlugin({
                 ) : null}
               </div>
 
+              {!isReadonly && state.coordinateMode === "cartesian" ? (
+                <div className="flex flex-wrap items-center gap-1" data-testid="fg-quick-templates">
+                  <span className="text-xs text-ink-muted">快捷插入：</span>
+                  {(
+                    [
+                      { label: "圆", expr: "x^2 + y^2 = 9" },
+                      { label: "椭圆", expr: "x^2/9 + y^2/4 = 1" },
+                      { label: "双曲线", expr: "x^2 - y^2 = 4" },
+                      { label: "不等式 ≤", expr: "y <= -x^2 + 4" },
+                      { label: "线性不等式 >", expr: "x + 2y > 2" },
+                      { label: "分段函数", expr: "{x < 0: -x, x >= 0: x^2}" },
+                    ] as const
+                  ).map((tpl) => (
+                    <Button
+                      key={tpl.label}
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => handleInsertQuickPreset(tpl.expr, tpl.label)}
+                      className="h-6 border border-line-soft px-1.5 font-mono text-xs"
+                    >
+                      +{tpl.label}
+                    </Button>
+                  ))}
+                </div>
+              ) : null}
+
+              <MathSoftKeyboard onInsert={handleSoftKeyInsert} disabled={isReadonly} />
+
               <div className="space-y-2">
-                {renderedCurves.map(({ curve, error }, idx) => (
+                {renderedCurves.map(({ curve, error, relationKind }, idx) => (
                   <div
                     key={curve.id}
                     data-testid={`fg-curve-row-${idx}`}
@@ -1115,13 +1396,27 @@ export function FunctionGrapherPlugin({
                           ? "r(θ)="
                           : state.coordinateMode === "parametric"
                             ? "x(t)="
-                            : "y="}
+                            : relationKind === "implicit"
+                              ? "隐式"
+                              : relationKind === "inequality"
+                                ? "区域"
+                                : relationKind === "piecewise"
+                                  ? "分段"
+                                  : "y="}
                       </span>
                       <Input
                         value={curve.expression}
                         readOnly={isReadonly}
                         aria-label={`曲线 ${idx + 1} 表达式`}
                         data-testid={`fg-expr-input-${idx}`}
+                        onFocus={(e) => {
+                          activeInputTargetRef.current = {
+                            kind: "curve",
+                            curveId: curve.id,
+                            field: "expression",
+                            el: e.currentTarget,
+                          };
+                        }}
                         onChange={(e) => {
                           const val = e.target.value;
                           updateState((prev) => ({
@@ -1176,6 +1471,14 @@ export function FunctionGrapherPlugin({
                           value={curve.expressionY ?? ""}
                           readOnly={isReadonly}
                           aria-label={`曲线 ${idx + 1} y(t) 表达式`}
+                          onFocus={(e) => {
+                            activeInputTargetRef.current = {
+                              kind: "curve",
+                              curveId: curve.id,
+                              field: "expressionY",
+                              el: e.currentTarget,
+                            };
+                          }}
                           onChange={(e) => {
                             const val = e.target.value;
                             updateState((prev) => ({
@@ -1297,9 +1600,77 @@ export function FunctionGrapherPlugin({
                 </Paper>
               ) : null}
 
+              {/* 动态切线与法线探索面板 */}
+              {state.coordinateMode === "cartesian" ? (
+                <Paper stock="paper" rules="none" seed="fg-tangent" className="space-y-2 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-ink">动态切线与法线探索</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={tangentEnabled ? "secondary" : "outline"}
+                      data-testid="fg-tangent-toggle-btn"
+                      onClick={() => setTangentEnabled((v) => !v)}
+                      className="h-6 px-2 text-xs"
+                    >
+                      {tangentEnabled ? "已开启切线/法线" : "开启切线/法线"}
+                    </Button>
+                  </div>
+                  {tangentEnabled ? (
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          aria-label="选择切线曲线"
+                          value={tangentCurveId || state.curves[0]?.id || ""}
+                          onChange={(e) => setTangentCurveId(e.target.value)}
+                          className="h-7 rounded-sm border border-line-soft bg-paper px-1.5 text-xs text-ink"
+                        >
+                          {renderedCurves
+                            .filter((rc) => rc.evalCartesian !== null)
+                            .map((rc, idx) => (
+                              <option key={rc.curve.id} value={rc.curve.id}>
+                                {rc.curve.label || `曲线 ${idx + 1}`}
+                              </option>
+                            ))}
+                        </select>
+                        <span className="font-mono text-xs text-ink-soft tabular-nums">
+                          切点 x₀ = {formatCoord(tangentX0)}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="拖动切点 x0"
+                        data-testid="fg-tangent-slider"
+                        min={state.viewport.xMin}
+                        max={state.viewport.xMax}
+                        step={0.05}
+                        value={tangentX0}
+                        onChange={(e) => setTangentX0(Number(e.target.value))}
+                        className="w-full accent-ink-you"
+                      />
+                      {tangentInfo ? (
+                        <div
+                          data-testid="fg-tangent-readout"
+                          className="space-y-0.5 rounded-sm border border-line-soft bg-paper-shade/45 px-2.5 py-1.5 font-mono text-xs text-ink tabular-nums"
+                        >
+                          <div>
+                            切点 ({formatCoord(tangentInfo.info.x0)}, {formatCoord(tangentInfo.info.y0)}) ·
+                            斜率 f&apos;(x₀) = {formatCoord(tangentInfo.info.slope)}
+                          </div>
+                          <div className="font-bold">切线：{tangentInfo.info.tangentEquation}</div>
+                          <div className="text-ink-muted">法线：{tangentInfo.info.normalEquation}</div>
+                        </div>
+                      ) : (
+                        <div className="text-xs text-ink-muted">当前 x₀ 处函数未定义或不可导</div>
+                      )}
+                    </div>
+                  ) : null}
+                </Paper>
+              ) : null}
+
               {/* 定积分阴影可视化面板 */}
               {state.coordinateMode === "cartesian" ? (
-                <Paper stock="paper" seed="fg-integral" className="space-y-2 p-3">
+                <Paper stock="paper" rules="none" seed="fg-integral" className="space-y-2 p-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold text-ink">定积分面积可视化 ∫ f(x)dx</span>
                     <Button
@@ -1389,137 +1760,192 @@ export function FunctionGrapherPlugin({
         }
       />
 
-      {/* 科学计算器面板 */}
+      {/* 底部扩展工具区：科学计算器 / 数据表与回归 / 概率分布 / 矩阵计算器 */}
       {showSciCalc ? (
-        <div ref={sciCalcRef}>
-        <Paper
-          stock="paper"
-          rules="none"
-          seed="fg-scientific-calculator"
-          data-testid="fg-scicalc-panel"
-          className="space-y-2.5 p-3.5"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
-              <Calculator className="size-4 text-ink-you" />
-              <h5 className="font-hand text-base font-bold text-ink">科学计算器</h5>
-            </div>
-            <div className="flex items-center gap-1.5" role="group" aria-label="角度弧度切换">
+        <div ref={sciCalcRef} className="space-y-2.5">
+          <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="高级数学工具面板">
+            {(
+              [
+                { id: "scicalc", label: "科学计算器" },
+                { id: "table", label: "数据表与统计回归" },
+                { id: "prob", label: "概率分布 N/B" },
+                { id: "matrix", label: "矩阵计算器" },
+              ] as const
+            ).map((tab) => (
               <Button
+                key={tab.id}
                 type="button"
                 size="sm"
-                variant={state.angleMode === "deg" ? "secondary" : "outline"}
-                aria-pressed={state.angleMode === "deg"}
-                data-testid="fg-calc-mode-deg"
-                onClick={() => updateState((prev) => ({ ...prev, angleMode: "deg" }))}
-                className="h-6 px-2 font-mono text-xs"
+                role="tab"
+                aria-selected={activeToolTab === tab.id}
+                variant={activeToolTab === tab.id ? "secondary" : "outline"}
+                data-testid={`fg-tab-${tab.id}`}
+                onClick={() => setActiveToolTab(tab.id)}
+                className="h-7 px-2.5 text-xs"
               >
-                DEG 角度
+                {tab.label}
               </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant={state.angleMode === "rad" ? "secondary" : "outline"}
-                aria-pressed={state.angleMode === "rad"}
-                data-testid="fg-calc-mode-rad"
-                onClick={() => updateState((prev) => ({ ...prev, angleMode: "rad" }))}
-                className="h-6 px-2 font-mono text-xs"
-              >
-                RAD 弧度
-              </Button>
-            </div>
+            ))}
           </div>
 
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-            <div className="space-y-2">
+          {activeToolTab === "scicalc" ? (
+          <Paper
+            stock="paper"
+            rules="none"
+            seed="fg-scientific-calculator"
+            data-testid="fg-scicalc-panel"
+            className="space-y-2.5 p-3.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
-                <Input
-                  value={calcInput}
-                  onChange={(e) => setCalcInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      handleEvaluateCalc();
-                    }
-                  }}
-                  placeholder="输入表达式，如 sin(30)、5!、nCr(6,2)、sqrt(2)"
-                  aria-label="科学计算器输入框"
-                  data-testid="fg-calc-input"
-                  className="h-8 flex-1 font-mono text-xs"
-                />
+                <Calculator className="size-4 text-ink-you" />
+                <h5 className="font-hand text-base font-bold text-ink">科学计算器</h5>
+              </div>
+              <div className="flex items-center gap-1.5" role="group" aria-label="角度弧度切换">
                 <Button
                   type="button"
                   size="sm"
-                  data-testid="fg-calc-eval-btn"
-                  onClick={handleEvaluateCalc}
-                  className="h-8 px-3 font-mono text-xs"
+                  variant={state.angleMode === "deg" ? "secondary" : "outline"}
+                  aria-pressed={state.angleMode === "deg"}
+                  data-testid="fg-calc-mode-deg"
+                  onClick={() => updateState((prev) => ({ ...prev, angleMode: "deg" }))}
+                  className="h-6 px-2 font-mono text-xs"
                 >
-                  =
+                  DEG 角度
                 </Button>
                 <Button
                   type="button"
                   size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    setCalcInput("");
-                    setCalcError(null);
-                  }}
-                  className="h-8 px-2 text-xs"
+                  variant={state.angleMode === "rad" ? "secondary" : "outline"}
+                  aria-pressed={state.angleMode === "rad"}
+                  data-testid="fg-calc-mode-rad"
+                  onClick={() => updateState((prev) => ({ ...prev, angleMode: "rad" }))}
+                  className="h-6 px-2 font-mono text-xs"
                 >
-                  AC
+                  RAD 弧度
                 </Button>
               </div>
-              {calcError ? (
-                <div className="text-xs text-red" data-testid="fg-calc-error">
-                  {calcError}
-                </div>
-              ) : null}
+            </div>
 
-              <div className="grid grid-cols-5 gap-1">
-                {SCI_KEYPAD_ROWS.flat().map((btn) => (
+            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+              <div className="space-y-2">
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    value={calcInput}
+                    onFocus={(e) => {
+                      activeInputTargetRef.current = { kind: "calc", el: e.currentTarget };
+                    }}
+                    onChange={(e) => setCalcInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        handleEvaluateCalc();
+                      }
+                    }}
+                    placeholder="输入表达式，如 sin(30)、5!、nCr(6,2)、sum(k,1,5,k^2)"
+                    aria-label="科学计算器输入框"
+                    data-testid="fg-calc-input"
+                    className="h-8 flex-1 font-mono text-xs"
+                  />
                   <Button
-                    key={btn.label}
+                    type="button"
+                    size="sm"
+                    data-testid="fg-calc-eval-btn"
+                    onClick={handleEvaluateCalc}
+                    className="h-8 px-3 font-mono text-xs"
+                  >
+                    =
+                  </Button>
+                  <Button
                     type="button"
                     size="sm"
                     variant="outline"
-                    onClick={() => setCalcInput((prev) => `${prev}${btn.token}`)}
-                    className="h-7 px-1 font-mono text-xs"
+                    onClick={() => {
+                      setCalcInput("");
+                      setCalcError(null);
+                    }}
+                    className="h-8 px-2 text-xs"
                   >
-                    {btn.label}
+                    AC
                   </Button>
-                ))}
-              </div>
-            </div>
+                </div>
+                {calcError ? (
+                  <div className="text-xs text-red" data-testid="fg-calc-error">
+                    {calcError}
+                  </div>
+                ) : null}
 
-            <div className="space-y-1.5 rounded-sm border border-line-soft bg-paper/75 p-2.5">
-              <div className="flex items-center justify-between text-xs text-ink-muted">
-                <span>计算历史（点击回填）</span>
-                <span className="font-mono">Ans = {formatCoord(lastAns)}</span>
-              </div>
-              {state.calcHistory.length === 0 ? (
-                <p className="py-4 text-center text-xs text-ink-muted">
-                  点击「=」或按 Enter 计算，结果将自动记录于此
-                </p>
-              ) : (
-                <div className="max-h-44 space-y-1 overflow-y-auto" data-testid="fg-calc-history">
-                  {state.calcHistory.map((item, idx) => (
-                    <button
-                      key={`${item.expression}-${idx}`}
+                <div className="grid grid-cols-5 gap-1">
+                  {SCI_KEYPAD_ROWS.flat().map((btn) => (
+                    <Button
+                      key={btn.label}
                       type="button"
-                      onClick={() => setCalcInput(item.expression)}
-                      className="flex w-full items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/40 px-2 py-1 text-left font-mono text-xs hover:border-ink-you"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setCalcInput((prev) => `${prev}${btn.token}`)}
+                      className="h-7 px-1 font-mono text-xs"
                     >
-                      <span className="truncate text-ink-soft">{item.expression}</span>
-                      <span className="shrink-0 font-bold text-ink tabular-nums">
-                        = {item.result}
-                      </span>
-                    </button>
+                      {btn.label}
+                    </Button>
                   ))}
                 </div>
-              )}
+              </div>
+
+              <div className="space-y-1.5 rounded-sm border border-line-soft bg-paper/75 p-2.5">
+                <div className="flex items-center justify-between text-xs text-ink-muted">
+                  <span>计算历史（点击回填）</span>
+                  <span className="font-mono">Ans = {formatCoord(lastAns)}</span>
+                </div>
+                {state.calcHistory.length === 0 ? (
+                  <p className="py-4 text-center text-xs text-ink-muted">
+                    点击「=」或按 Enter 计算，结果将自动记录于此
+                  </p>
+                ) : (
+                  <div className="max-h-44 space-y-1 overflow-y-auto" data-testid="fg-calc-history">
+                    {state.calcHistory.map((item, idx) => (
+                      <button
+                        key={`${item.expression}-${idx}`}
+                        type="button"
+                        onClick={() => setCalcInput(item.expression)}
+                        className="flex w-full items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/40 px-2 py-1 text-left font-mono text-xs hover:border-ink-you"
+                      >
+                        <span className="truncate text-ink-soft">{item.expression}</span>
+                        <span className="shrink-0 font-bold text-ink tabular-nums">
+                          = {item.result}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
-        </Paper>
+          </Paper>
+          ) : null}
+
+          {activeToolTab === "table" ? (
+            <DataTableRegressionPanel
+              curves={renderedCurves.map((rc, idx) => ({
+                id: rc.curve.id,
+                label: rc.curve.label || `曲线 ${idx + 1}: ${rc.curve.expression}`,
+                evalCartesian: rc.evalCartesian,
+              }))}
+              scatterPoints={scatterPoints}
+              onChangeScatterPoints={setScatterPoints}
+              showScatter={showScatterOnCanvas}
+              onToggleScatter={() => setShowScatterOnCanvas((v) => !v)}
+              regressionModel={regressionModel}
+              onSelectRegressionModel={(m) => {
+                setRegressionModel(m);
+                if (m) setShowScatterOnCanvas(true);
+              }}
+              regressionResult={regressionResult}
+              isReadonly={isReadonly}
+            />
+          ) : null}
+
+          {activeToolTab === "prob" ? <ProbabilityDistributionPanel /> : null}
+
+          {activeToolTab === "matrix" ? <MatrixCalculatorPanel /> : null}
         </div>
       ) : null}
     </div>

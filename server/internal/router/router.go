@@ -256,6 +256,7 @@ func New(deps Dependencies) *gin.Engine {
 	parentConferenceSvc := service.NewParentConferenceService(parentConferenceRepo, classRepo, ttRepo)
 	parentConferenceSvc.SetTrustedMeetingDomains(deps.Config.EffectiveTrustedConferenceDomains())
 	parentConferenceSvc.SetErrorRecorder(obsSvc)
+	parentConferenceSvc.SetAuditService(auditSvc)
 	if deps.OnParentConferenceReady != nil {
 		deps.OnParentConferenceReady(parentConferenceSvc)
 	}
@@ -446,6 +447,8 @@ func New(deps Dependencies) *gin.Engine {
 	idempotencyMW := middleware.IdempotencyMiddleware(idempotencyStore, middleware.DefaultIdempotencyTTL)
 
 	commHandler := handler.NewCommunicationHandler(commSvc, deps.Authenticator, isProd)
+	commSvc.SetMailer(mailer)
+	commSvc.SetAppBaseURL(deps.Config.ResetPasswordBaseURL())
 	commHandler.SetAuditService(auditSvc)
 	commHandler.SetIdempotencyMiddleware(idempotencyMW)
 	if deps.BatchSendRateLimiter != nil {
@@ -528,6 +531,8 @@ func New(deps Dependencies) *gin.Engine {
 		weeklyReportScheduler.SetItemTimeout(deps.Config.WeeklyReportItemTimeout)
 	}
 	weeklyReportScheduler.SetErrorRecorder(obsSvc)
+	weeklyReportScheduler.SetMailer(mailer)
+	weeklyReportScheduler.SetAppBaseURL(deps.Config.ResetPasswordBaseURL())
 	weeklyReportScheduler.SetQuotaChecker(func(ctx context.Context, user *auth.AuthUser, _ string) error {
 		if user == nil {
 			return nil

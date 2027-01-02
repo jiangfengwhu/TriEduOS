@@ -226,6 +226,7 @@ export interface FamilyAIPackRecord {
   schoolId: string;
   parentUserId: string;
   studentUserId?: string | null;
+  studentName?: string | null;
   orderNo: string;
   packCode: string;
   packName: string;
@@ -237,7 +238,7 @@ export interface FamilyAIPackRecord {
   paymentProvider: string;
   providerTradeNo?: string;
   checkoutUrl?: string;
-  status: "pending" | "active" | "exhausted" | "expired" | "refunded";
+  status: "pending" | "active" | "exhausted" | "expired" | "refund_pending" | "refunded" | "cancelled";
   paidAt?: string | null;
   expiresAt: string;
   refundedAt?: string | null;

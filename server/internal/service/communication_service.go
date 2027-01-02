@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/mail"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
@@ -87,6 +88,8 @@ type CommunicationService struct {
 	voiceTranscriptionSvc *VoiceTranscriptionService
 	batchStore            teacherBatchStore
 	attachmentFinder      attachmentBindingFinder
+	mailer                mail.Mailer
+	appBaseURL            string
 
 	errorRecorderMu sync.RWMutex
 	errorRecorder   observability.ErrorRecorder
@@ -212,6 +215,7 @@ func (s *CommunicationService) GetNotificationPreferences(ctx context.Context, u
 }
 
 type UpdateNotificationPreferencesInput struct {
+	StudentID                *string `json:"studentId,omitempty"`
 	EnableGradeAlerts        *bool   `json:"enableGradeAlerts"`
 	GradeThreshold           *int    `json:"gradeThreshold"`
 	EnableAssignmentAlerts   *bool   `json:"enableAssignmentAlerts"`
@@ -219,8 +223,22 @@ type UpdateNotificationPreferencesInput struct {
 	EnableAttendanceAlerts   *bool   `json:"enableAttendanceAlerts"`
 	EnableMessageAlerts      *bool   `json:"enableMessageAlerts"`
 	EnableAgentAlerts        *bool   `json:"enableAgentAlerts"`
+	EnableWeeklyEmailSummary *bool   `json:"enableWeeklyEmailSummary"`
+	WeeklyEmailFrequency     *string `json:"weeklyEmailFrequency"`
 	QuietHoursStart          *string `json:"quietHoursStart"`
 	QuietHoursEnd            *string `json:"quietHoursEnd"`
+}
+
+func (s *CommunicationService) SetMailer(m mail.Mailer) {
+	if s != nil {
+		s.mailer = m
+	}
+}
+
+func (s *CommunicationService) SetAppBaseURL(baseURL string) {
+	if s != nil {
+		s.appBaseURL = strings.TrimSpace(baseURL)
+	}
 }
 
 func (s *CommunicationService) UpdateNotificationPreferences(
@@ -278,7 +296,102 @@ func (s *CommunicationService) UpdateNotificationPreferences(
 	if in.EnableAgentAlerts != nil {
 		cur.EnableAgentAlerts = *in.EnableAgentAlerts
 	}
-	return s.repo.UpsertNotificationPreferences(ctx, cur)
+	targetStudentID := ""
+	if in.StudentID != nil {
+		targetStudentID = strings.TrimSpace(*in.StudentID)
+	}
+	hasWeeklyEmailUpdate := in.WeeklyEmailFrequency != nil || in.EnableWeeklyEmailSummary != nil
+	hasAccountFieldUpdate := in.GradeThreshold != nil ||
+		in.QuietHoursStart != nil ||
+		in.QuietHoursEnd != nil ||
+		in.EnableGradeAlerts != nil ||
+		in.EnableAssignmentAlerts != nil ||
+		in.EnableAnnouncementAlerts != nil ||
+		in.EnableAttendanceAlerts != nil ||
+		in.EnableMessageAlerts != nil ||
+		in.EnableAgentAlerts != nil
+
+	if targetStudentID != "" && hasWeeklyEmailUpdate {
+		if err := s.ensureParentLinked(ctx, user, targetStudentID); err != nil {
+			return repository.NotificationPreferences{}, err
+		}
+		childEnabled, childFreq, err := s.repo.GetParentChildWeeklyEmailSubscription(ctx, user.ID, targetStudentID)
+		if err != nil {
+			return repository.NotificationPreferences{}, err
+		}
+		if in.WeeklyEmailFrequency != nil {
+			freq := strings.ToLower(strings.TrimSpace(*in.WeeklyEmailFrequency))
+			if freq != "off" && freq != "weekly" {
+				return repository.NotificationPreferences{}, apierror.BadRequest("VALIDATION_ERROR", "weeklyEmailFrequency must be either 'off' or 'weekly'")
+			}
+			childFreq = freq
+			if in.EnableWeeklyEmailSummary == nil {
+				childEnabled = freq == "weekly"
+			}
+		}
+		if in.EnableWeeklyEmailSummary != nil {
+			childEnabled = *in.EnableWeeklyEmailSummary
+			if in.WeeklyEmailFrequency == nil {
+				if childEnabled {
+					childFreq = "weekly"
+				} else {
+					childFreq = "off"
+				}
+			} else if !childEnabled {
+				childFreq = "off"
+			} else if childFreq == "off" {
+				return repository.NotificationPreferences{}, apierror.BadRequest("VALIDATION_ERROR", "weeklyEmailFrequency must be 'weekly' when enableWeeklyEmailSummary is true")
+			}
+		}
+		savedEnabled, savedFreq, err := s.repo.UpsertParentChildWeeklyEmailSubscription(ctx, user.ID, targetStudentID, childEnabled, childFreq)
+		if err != nil {
+			return repository.NotificationPreferences{}, err
+		}
+		if hasAccountFieldUpdate {
+			cur, err = s.repo.UpsertNotificationPreferences(ctx, cur)
+			if err != nil {
+				return repository.NotificationPreferences{}, err
+			}
+		}
+		cur.EnableWeeklyEmailSummary = savedEnabled
+		cur.WeeklyEmailFrequency = savedFreq
+		return cur, nil
+	}
+
+	if in.WeeklyEmailFrequency != nil {
+		freq := strings.ToLower(strings.TrimSpace(*in.WeeklyEmailFrequency))
+		if freq != "off" && freq != "weekly" {
+			return repository.NotificationPreferences{}, apierror.BadRequest("VALIDATION_ERROR", "weeklyEmailFrequency must be either 'off' or 'weekly'")
+		}
+		cur.WeeklyEmailFrequency = freq
+		if in.EnableWeeklyEmailSummary == nil {
+			cur.EnableWeeklyEmailSummary = freq == "weekly"
+		}
+	}
+	if in.EnableWeeklyEmailSummary != nil {
+		cur.EnableWeeklyEmailSummary = *in.EnableWeeklyEmailSummary
+		if in.WeeklyEmailFrequency == nil {
+			if cur.EnableWeeklyEmailSummary {
+				cur.WeeklyEmailFrequency = "weekly"
+			} else {
+				cur.WeeklyEmailFrequency = "off"
+			}
+		} else if !cur.EnableWeeklyEmailSummary {
+			cur.WeeklyEmailFrequency = "off"
+		} else if cur.WeeklyEmailFrequency == "off" {
+			return repository.NotificationPreferences{}, apierror.BadRequest("VALIDATION_ERROR", "weeklyEmailFrequency must be 'weekly' when enableWeeklyEmailSummary is true")
+		}
+	}
+	saved, err := s.repo.UpsertNotificationPreferences(ctx, cur)
+	if err != nil {
+		return repository.NotificationPreferences{}, err
+	}
+	if hasWeeklyEmailUpdate && user.Role == "parent" {
+		if syncErr := s.repo.SyncParentChildWeeklyEmailSubscriptions(ctx, user.ID, saved.EnableWeeklyEmailSummary, saved.WeeklyEmailFrequency); syncErr != nil {
+			return repository.NotificationPreferences{}, syncErr
+		}
+	}
+	return saved, nil
 }
 
 // ==================== Announcements ====================
@@ -1866,7 +1979,39 @@ func (s *CommunicationService) SendDirectMessage(ctx context.Context, sender *au
 		return repository.HomeSchoolThreadMessage{}, apierror.Forbidden("FORBIDDEN", "Not authorized to message this user")
 	}
 
-	return s.repo.InsertMessage(ctx, sender, nil, studentIDPtr, recipientID, subject, body, nil, nil, nil, nil)
+	msg, err := s.repo.InsertMessage(ctx, sender, nil, studentIDPtr, recipientID, subject, body, nil, nil, nil, nil)
+	if err != nil {
+		return repository.HomeSchoolThreadMessage{}, err
+	}
+	if recipient.Role == "student" && s.repo.Pool() != nil {
+		msgID := msg.ID
+		senderNameEn := strings.TrimSpace(sender.DisplayNameEn)
+		if senderNameEn == "" {
+			senderNameEn = sender.DisplayName
+		}
+		notifTitle := subject
+		if notifTitle == "" {
+			notifTitle = "教师通知：" + sender.DisplayName
+		}
+		notifTitleEn := subject
+		if notifTitleEn == "" {
+			notifTitleEn = "Teacher Notice: " + senderNameEn
+		}
+		repository.DispatchNotifications(ctx, s.repo.Pool(), []repository.NotificationInput{{
+			SchoolID:       sender.SchoolID,
+			UserID:         recipientID,
+			Role:           "student",
+			Category:       "assignment",
+			Severity:       "info",
+			Title:          notifTitle,
+			TitleEn:        notifTitleEn,
+			Body:           body,
+			BodyEn:         body,
+			TargetView:     "assignments",
+			TargetEntityID: &msgID,
+		}})
+	}
+	return msg, nil
 }
 
 func (s *CommunicationService) isTeacherOfStudentInSchool(ctx context.Context, schoolID, teacherID, studentID string) (bool, error) {
@@ -1965,6 +2110,321 @@ func (s *CommunicationService) ListWeeklyReports(ctx context.Context, parent *au
 	}
 	s.repo.BackfillWeeklyReportsSubjectBreakdown(ctx, reports)
 	return reports, nil
+}
+
+type ParentWeeklyEmailSummaryPreview struct {
+	Subject              string   `json:"subject"`
+	PeriodLabel          string   `json:"periodLabel"`
+	Locale               string   `json:"locale"`
+	ChildName            string   `json:"childName"`
+	SchoolName           string   `json:"schoolName"`
+	Summary              string   `json:"summary"`
+	Highlights           []string `json:"highlights"`
+	AttentionItems       []string `json:"attentionItems"`
+	ParentTips           []string `json:"parentTips"`
+	AttendanceRate       *int     `json:"attendanceRate,omitempty"`
+	CompletedAssignments *int     `json:"completedAssignments,omitempty"`
+	TotalAssignments     *int     `json:"totalAssignments,omitempty"`
+	ReportURL            string   `json:"reportUrl"`
+	ReportID             *string  `json:"reportId,omitempty"`
+	IsSample             bool     `json:"isSample"`
+}
+
+type ParentWeeklyEmailSummaryPreviewResponse struct {
+	MailConfigured      bool                            `json:"mailConfigured"`
+	RecipientEmail      string                          `json:"recipientEmail"`
+	MaskedEmail         string                          `json:"maskedEmail"`
+	HasValidEmail       bool                            `json:"hasValidEmail"`
+	SubscriptionEnabled bool                            `json:"subscriptionEnabled"`
+	Frequency           string                          `json:"frequency"`
+	Preview             ParentWeeklyEmailSummaryPreview `json:"preview"`
+}
+
+type SendTestParentWeeklyEmailSummaryResponse struct {
+	Sent        bool   `json:"sent"`
+	MaskedEmail string `json:"maskedEmail"`
+	Subject     string `json:"subject"`
+}
+
+func extractMetricInt(snapshot map[string]any, key string) *int {
+	if snapshot == nil {
+		return nil
+	}
+	raw, ok := snapshot[key]
+	if !ok || raw == nil {
+		return nil
+	}
+	switch v := raw.(type) {
+	case int:
+		val := v
+		return &val
+	case int64:
+		val := int(v)
+		return &val
+	case float64:
+		val := int(v + 0.5)
+		return &val
+	default:
+		return nil
+	}
+}
+
+func (s *CommunicationService) buildParentWeeklySummaryEmailParams(
+	ctx context.Context,
+	parent *auth.AuthUser,
+	studentID string,
+	isTest bool,
+) (mail.ParentWeeklySummaryEmailParams, ParentWeeklyEmailSummaryPreview, error) {
+	locale := "zh-CN"
+	if parent != nil && strings.EqualFold(strings.TrimSpace(parent.PreferredLocale), "en") {
+		locale = "en"
+	}
+	isEnglish := locale == "en"
+
+	var (
+		childName    string
+		childNameEn  string
+		schoolName   string
+		schoolNameEn string
+	)
+	if pool := s.repo.Pool(); pool != nil {
+		_ = pool.QueryRow(
+			ctx,
+			`SELECT u.display_name, COALESCE(u.display_name_en, ''), sch.name, COALESCE(sch.name_en, '')
+			 FROM users u
+			 JOIN schools sch ON sch.id = u.school_id
+			 WHERE u.id = $1 AND u.school_id = $2
+			 LIMIT 1`,
+			studentID, parent.SchoolID,
+		).Scan(&childName, &childNameEn, &schoolName, &schoolNameEn)
+	}
+	resolvedChild := strings.TrimSpace(childName)
+	resolvedSchool := strings.TrimSpace(schoolName)
+	resolvedParent := strings.TrimSpace(parent.DisplayName)
+	if isEnglish {
+		if strings.TrimSpace(childNameEn) != "" {
+			resolvedChild = strings.TrimSpace(childNameEn)
+		}
+		if strings.TrimSpace(schoolNameEn) != "" {
+			resolvedSchool = strings.TrimSpace(schoolNameEn)
+		}
+		if strings.TrimSpace(parent.DisplayNameEn) != "" {
+			resolvedParent = strings.TrimSpace(parent.DisplayNameEn)
+		}
+	}
+
+	reports, err := s.repo.ListWeeklyReports(ctx, parent.ID, studentID)
+	if err != nil {
+		return mail.ParentWeeklySummaryEmailParams{}, ParentWeeklyEmailSummaryPreview{}, err
+	}
+
+	weekStart, weekEnd := ComputeWeeklyReportWindow(time.Now().UTC())
+	isSample := true
+	var (
+		reportIDPtr          *string
+		summary              string
+		highlights           []string
+		attention            []string
+		tips                 []string
+		attendanceRate       *int
+		completedAssignments *int
+		totalAssignments     *int
+	)
+
+	if len(reports) > 0 {
+		latest := reports[0]
+		isSample = false
+		rid := latest.ID
+		reportIDPtr = &rid
+		if strings.TrimSpace(latest.WeekStart) != "" {
+			weekStart = strings.TrimSpace(latest.WeekStart)
+		}
+		if strings.TrimSpace(latest.WeekEnd) != "" {
+			weekEnd = strings.TrimSpace(latest.WeekEnd)
+		}
+		summary = strings.TrimSpace(latest.Summary)
+		highlights = latest.Highlights
+		attention = latest.WeakPoints
+		tips = latest.ParentTips
+		attendanceRate = extractMetricInt(latest.MetricsSnapshot, "attendanceRate")
+		completedAssignments = extractMetricInt(latest.MetricsSnapshot, "completedAssignments")
+		totalAssignments = extractMetricInt(latest.MetricsSnapshot, "totalAssignments")
+	} else if isEnglish {
+		summary = "This preview shows how your child's weekly learning summary email will appear once the scheduled weekly growth report is generated."
+		highlights = []string{
+			"Attendance and classroom participation highlights for the week",
+			"Completed homework progress and positive teacher feedback",
+		}
+		attention = []string{
+			"Upcoming or pending assignments and key concepts to review gently",
+		}
+		tips = []string{
+			"Spend 10–15 minutes this weekend celebrating one concrete effort from the week",
+		}
+	} else {
+		summary = "当前暂无已生成的成长周报，以下为您展示每周邮件摘要的默认排版预览。开启订阅后，系统将在周报自动生成后向您的邮箱发送孩子本周的真实学情摘要。"
+		highlights = []string{
+			"本周出勤表现与课堂互动亮点将在此清晰呈现",
+			"已完成作业进展与老师的正向鼓励反馈",
+		}
+		attention = []string{
+			"临期或待完成作业提醒，以及需要轻量化巩固的薄弱知识点",
+		}
+		tips = []string{
+			"周末花 10 分钟先肯定孩子本周的一个具体进步，再一起梳理下周小计划",
+		}
+	}
+
+	ridStr := ""
+	if reportIDPtr != nil {
+		ridStr = *reportIDPtr
+	}
+	reportURL := mail.BuildParentWeeklyReportURL(s.appBaseURL, studentID, ridStr)
+	params := mail.ParentWeeklySummaryEmailParams{
+		To:                   strings.TrimSpace(parent.Email),
+		ParentName:           resolvedParent,
+		ChildName:            resolvedChild,
+		SchoolName:           resolvedSchool,
+		WeekStart:            weekStart,
+		WeekEnd:              weekEnd,
+		Locale:               locale,
+		Summary:              summary,
+		Highlights:           highlights,
+		AttentionItems:       attention,
+		ParentTips:           tips,
+		AttendanceRate:       attendanceRate,
+		CompletedAssignments: completedAssignments,
+		TotalAssignments:     totalAssignments,
+		ReportURL:            reportURL,
+		IsTest:               isTest,
+	}
+	msg := mail.BuildParentWeeklySummaryMessage(params)
+
+	periodLabel := weekStart
+	if weekEnd != "" && weekEnd != weekStart {
+		periodLabel = weekStart + " ~ " + weekEnd
+	}
+	if highlights == nil {
+		highlights = make([]string, 0)
+	}
+	if attention == nil {
+		attention = make([]string, 0)
+	}
+	if tips == nil {
+		tips = make([]string, 0)
+	}
+
+	preview := ParentWeeklyEmailSummaryPreview{
+		Subject:              msg.Subject,
+		PeriodLabel:          periodLabel,
+		Locale:               locale,
+		ChildName:            resolvedChild,
+		SchoolName:           resolvedSchool,
+		Summary:              summary,
+		Highlights:           highlights,
+		AttentionItems:       attention,
+		ParentTips:           tips,
+		AttendanceRate:       attendanceRate,
+		CompletedAssignments: completedAssignments,
+		TotalAssignments:     totalAssignments,
+		ReportURL:            reportURL,
+		ReportID:             reportIDPtr,
+		IsSample:             isSample,
+	}
+	return params, preview, nil
+}
+
+func (s *CommunicationService) GetParentWeeklyEmailSummaryPreview(
+	ctx context.Context,
+	parent *auth.AuthUser,
+	studentID string,
+) (ParentWeeklyEmailSummaryPreviewResponse, error) {
+	if err := s.ensureParentLinked(ctx, parent, studentID); err != nil {
+		return ParentWeeklyEmailSummaryPreviewResponse{}, err
+	}
+	subEnabled, subFreq, err := s.repo.GetParentChildWeeklyEmailSubscription(ctx, parent.ID, studentID)
+	if err != nil {
+		return ParentWeeklyEmailSummaryPreviewResponse{}, err
+	}
+	_, preview, err := s.buildParentWeeklySummaryEmailParams(ctx, parent, studentID, false)
+	if err != nil {
+		return ParentWeeklyEmailSummaryPreviewResponse{}, err
+	}
+	email := strings.TrimSpace(parent.Email)
+	hasValid := mail.IsDeliverableParentEmail(email)
+	masked := ""
+	if hasValid {
+		masked = mail.MaskEmail(email)
+	}
+	mailConfigured := s.mailer != nil && s.mailer.IsConfigured()
+	return ParentWeeklyEmailSummaryPreviewResponse{
+		MailConfigured:      mailConfigured,
+		RecipientEmail:      email,
+		MaskedEmail:         masked,
+		HasValidEmail:       hasValid,
+		SubscriptionEnabled: subEnabled && subFreq == "weekly",
+		Frequency:           subFreq,
+		Preview:             preview,
+	}, nil
+}
+
+func (s *CommunicationService) SendTestParentWeeklyEmailSummary(
+	ctx context.Context,
+	parent *auth.AuthUser,
+	studentID string,
+) (SendTestParentWeeklyEmailSummaryResponse, error) {
+	if err := s.ensureParentLinked(ctx, parent, studentID); err != nil {
+		return SendTestParentWeeklyEmailSummaryResponse{}, err
+	}
+	_, isDemoUser := auth.DemoUserIDs[parent.ID]
+	if parent.IsDemo || parent.IsSandbox || isDemoUser {
+		return SendTestParentWeeklyEmailSummaryResponse{}, apierror.Forbidden("DEMO_EMAIL_FORBIDDEN", "演示或沙盒账号暂不支持发送真实测试邮件")
+	}
+	if s.mailer == nil || !s.mailer.IsConfigured() {
+		return SendTestParentWeeklyEmailSummaryResponse{}, apierror.ServiceUnavailable("MAIL_NOT_CONFIGURED", "学校尚未启用邮件通道，请联系管理员配置 SMTP 或 Resend 邮件服务")
+	}
+	email := strings.TrimSpace(parent.Email)
+	if !mail.IsDeliverableParentEmail(email) {
+		return SendTestParentWeeklyEmailSummaryResponse{}, apierror.BadRequest("EMAIL_NOT_BOUND", "当前账号尚未绑定有效邮箱，请先在账号设置中补全邮箱")
+	}
+
+	params, _, err := s.buildParentWeeklySummaryEmailParams(ctx, parent, studentID, true)
+	if err != nil {
+		return SendTestParentWeeklyEmailSummaryResponse{}, err
+	}
+	msg := mail.BuildParentWeeklySummaryMessage(params)
+	sendCtx, cancel := context.WithTimeout(ctx, defaultWeeklyReportEmailTimeout)
+	defer cancel()
+	if err := s.mailer.Send(sendCtx, msg); err != nil {
+		slog.WarnContext(ctx, "parent_weekly_email_summary_test_send_failed",
+			slog.String("school_id", parent.SchoolID),
+			slog.String("parent_id", parent.ID),
+			slog.String("student_id", studentID),
+			slog.String("email", mail.MaskEmail(email)),
+			slog.String("provider", s.mailer.Provider()),
+			slog.String("error", err.Error()),
+		)
+		if rec := s.getErrorRecorder(); rec != nil {
+			rec.RecordBackendError(ctx, observability.ServerErrorRecord{
+				SchoolID:   parent.SchoolID,
+				ErrorType:  "parent_weekly_email_summary_test_failed",
+				Message:    err.Error(),
+				Route:      "/api/parent/children/:studentId/weekly-email-summary/test",
+				Role:       parent.Role,
+				HTTPStatus: 502,
+				Metadata: map[string]any{
+					"provider": s.mailer.Provider(),
+					"email":    mail.MaskEmail(email),
+				},
+			})
+		}
+		return SendTestParentWeeklyEmailSummaryResponse{}, apierror.Internal("测试邮件发送失败，请稍后重试或联系学校管理员检查邮件网关配置")
+	}
+	return SendTestParentWeeklyEmailSummaryResponse{
+		Sent:        true,
+		MaskedEmail: mail.MaskEmail(email),
+		Subject:     msg.Subject,
+	}, nil
 }
 
 const (
@@ -2565,16 +3025,18 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 				        s.status, s.score, s.feedback,
 				        s.voice_feedback_key, s.voice_feedback_mime, s.voice_feedback_duration_sec,
 				        s.ai_suggested_score, s.ai_feedback_json,
-				        s.submitted_at, s.graded_at, COALESCE(s.grade_release_status, 'released'), COALESCE(s.is_late, FALSE)
+				        s.submitted_at, s.graded_at, COALESCE(s.grade_release_status, 'released'), COALESCE(s.is_late, FALSE),
+				        ado.extended_due_at, COALESCE(ado.waive_late_penalty, TRUE), COALESCE(ado.reason, '')
 				 FROM assignments a
 				 JOIN grades_classes gc ON gc.id = a.class_id
 				 LEFT JOIN subjects_courses sc ON sc.id = a.course_id
 				 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = $1
+				 LEFT JOIN assignment_due_overrides ado ON ado.assignment_id = a.id AND ado.student_user_id = $1
 				 WHERE a.class_id = ANY($2) AND a.deleted_at IS NULL AND a.status != 'draft'
 				   AND (a.publish_at IS NULL OR a.publish_at <= NOW())
 				   AND (COALESCE(NULLIF(BTRIM(a.target_student_ids_json), ''), '[]') = '[]'
 				        OR COALESCE(NULLIF(BTRIM(a.target_student_ids_json), ''), '[]')::jsonb ? $1)
-				 ORDER BY a.due_at DESC LIMIT 40`,
+				 ORDER BY COALESCE(ado.extended_due_at, a.due_at) DESC LIMIT 40`,
 				studentID, classIDs,
 			)
 			if err == nil {
@@ -2586,9 +3048,10 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 						cnzh, cnen, subStatus, feedback, voiceKey, voiceMime, aiFBJSON *string
 						voiceDuration                                                  *int
 						score, aiSuggested                                             *float64
-						subAt, gradAt                                                                         *time.Time
+						subAt, gradAt, extendedDueAt                                                          *time.Time
 						gradeReleaseStatus                                                                    *string
-						isLateFlag                                                                            bool
+						isLateFlag, waiveLatePenalty                                                          bool
+						extensionReason                                                                       string
 					)
 					if asgRows.Scan(
 						&id, &cid, &courseID, &tzh, &ten, &atype, &dueAt, &maxScore, &status,
@@ -2596,6 +3059,7 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 						&cname, &cnameEn, &cnzh, &cnen,
 						&subStatus, &score, &feedback, &voiceKey, &voiceMime, &voiceDuration, &aiSuggested, &aiFBJSON, &subAt, &gradAt,
 						&gradeReleaseStatus, &isLateFlag,
+						&extendedDueAt, &waiveLatePenalty, &extensionReason,
 					) == nil {
 						rawSt := "pending"
 						if subStatus != nil && *subStatus != "" {
@@ -2640,12 +3104,25 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 						if cnen != nil && *cnen != "" {
 							courseNameEn = *cnen
 						}
-						policyMeta := ComputeAssignmentLatePolicyMeta(dueAt, latePolicy, lateWindowMinutes, lateDeductPercent, targetIDsJSON)
-						localAsgs = append(localAsgs, map[string]any{
+						var overrideRec *repository.AssignmentDueOverrideRecord
+						if extendedDueAt != nil {
+							overrideRec = &repository.AssignmentDueOverrideRecord{
+								ExtendedDueAt:    *extendedDueAt,
+								WaiveLatePenalty: waiveLatePenalty,
+								Reason:           extensionReason,
+							}
+						}
+						effDue := ResolveEffectiveDueDate(dueAt, overrideRec)
+						policyMeta := ComputeAssignmentLatePolicyMeta(effDue.EffectiveDueAt, latePolicy, lateWindowMinutes, lateDeductPercent, targetIDsJSON)
+						asgMap := map[string]any{
 							"id": id, "classId": cid, "className": cname, "classNameEn": cnameEn,
 							"courseId": courseID, "courseNameZh": courseNameZh, "courseNameEn": courseNameEn,
 							"titleZh": tzh, "titleEn": ten, "assignmentType": atype,
-							"dueAt": repository.FormatISO(dueAt), "maxScore": maxScore, "status": status,
+							"dueAt":          repository.FormatISO(effDue.EffectiveDueAt),
+							"effectiveDueAt": repository.FormatISO(effDue.EffectiveDueAt),
+							"originalDueAt":  repository.FormatISO(effDue.OriginalDueAt),
+							"isExtended":     effDue.IsExtended,
+							"maxScore":       maxScore, "status": status,
 							"latePolicy": policyMeta.LatePolicy, "lateWindowMinutes": policyMeta.LateWindowMinutes,
 							"lateDeductPercent": policyMeta.LateDeductPercent, "lateCutoffAt": policyMeta.LateCutoffAt,
 							"isTargeted":       policyMeta.IsTargeted,
@@ -2655,7 +3132,12 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 							"gradePendingRelease": gradePendingRelease,
 							"aiSuggestedScore":    aiSuggested, "aiFeedback": aiFB,
 							"submittedAt": repository.FormatISOPtr(subAt), "gradedAt": repository.FormatISOPtr(gradAt),
-						})
+						}
+						if effDue.IsExtended {
+							asgMap["extensionReason"] = effDue.Reason
+							asgMap["waiveLatePenalty"] = effDue.WaiveLatePenalty
+						}
+						localAsgs = append(localAsgs, asgMap)
 					}
 				}
 				asgRows.Close()
@@ -3397,12 +3879,14 @@ func (s *CommunicationService) GetUnifiedParentFeed(ctx context.Context, parent 
 				        gc.class_name, gc.class_name_en,
 				        sc.name_zh, sc.name_en,
 				        s.status, s.score, s.feedback, s.submitted_at, s.graded_at,
-				        COALESCE(s.grade_release_status, 'released'), COALESCE(s.is_late, FALSE)
+				        COALESCE(s.grade_release_status, 'released'), COALESCE(s.is_late, FALSE),
+				        ado.extended_due_at, COALESCE(ado.waive_late_penalty, TRUE), COALESCE(ado.reason, '')
 				 FROM class_enrollments ce
 				 JOIN assignments a ON a.class_id = ce.class_id
 				 JOIN grades_classes gc ON gc.id = a.class_id
 				 LEFT JOIN subjects_courses sc ON sc.id = a.course_id
 				 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = ce.student_user_id
+				 LEFT JOIN assignment_due_overrides ado ON ado.assignment_id = a.id AND ado.student_user_id = ce.student_user_id
 				 WHERE ce.student_user_id = ANY($1)
 				   AND a.class_id = ANY($2)
 				   AND a.deleted_at IS NULL
@@ -3410,7 +3894,7 @@ func (s *CommunicationService) GetUnifiedParentFeed(ctx context.Context, parent 
 				   AND (a.publish_at IS NULL OR a.publish_at <= NOW())
 				   AND (COALESCE(NULLIF(BTRIM(a.target_student_ids_json), ''), '[]') = '[]'
 				        OR COALESCE(NULLIF(BTRIM(a.target_student_ids_json), ''), '[]')::jsonb ? ce.student_user_id)
-				 ORDER BY a.due_at DESC
+				 ORDER BY COALESCE(ado.extended_due_at, a.due_at) DESC
 				 LIMIT 120`,
 				studentIDs, allClassIDs,
 			)
@@ -3423,9 +3907,10 @@ func (s *CommunicationService) GetUnifiedParentFeed(ctx context.Context, parent 
 						maxScore, lateWindowMinutes, lateDeductPercent                                             int
 						cnzh, cnen, subStatus, feedback                                                            *string
 						score                                                                                      *float64
-						subAt, gradAt                                                                              *time.Time
+						subAt, gradAt, extendedDueAt                                                               *time.Time
 						gradeReleaseStatus                                                                         *string
-						isLateFlag                                                                                 bool
+						isLateFlag, waiveLatePenalty                                                               bool
+						extensionReason                                                                            string
 					)
 					if asgRows.Scan(
 						&sid, &id, &cid, &courseID, &tzh, &ten, &atype, &dueAt, &maxScore, &status,
@@ -3433,6 +3918,7 @@ func (s *CommunicationService) GetUnifiedParentFeed(ctx context.Context, parent 
 						&cname, &cnameEn, &cnzh, &cnen,
 						&subStatus, &score, &feedback, &subAt, &gradAt,
 						&gradeReleaseStatus, &isLateFlag,
+						&extendedDueAt, &waiveLatePenalty, &extensionReason,
 					) != nil {
 						continue
 					}
@@ -3488,6 +3974,16 @@ func (s *CommunicationService) GetUnifiedParentFeed(ctx context.Context, parent 
 					if cnen != nil && *cnen != "" {
 						courseNameEn = *cnen
 					}
+					var overrideRec *repository.AssignmentDueOverrideRecord
+					if extendedDueAt != nil {
+						overrideRec = &repository.AssignmentDueOverrideRecord{
+							ExtendedDueAt:    *extendedDueAt,
+							WaiveLatePenalty: waiveLatePenalty,
+							Reason:           extensionReason,
+						}
+					}
+					effDue := ResolveEffectiveDueDate(dueAt, overrideRec)
+					dueAt = effDue.EffectiveDueAt
 					policyMeta := ComputeAssignmentLatePolicyMeta(dueAt, latePolicy, lateWindowMinutes, lateDeductPercent, targetIDsJSON)
 
 					if st == "pending" || st == "returned" {

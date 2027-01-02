@@ -122,7 +122,66 @@ func TestSuggestFallbackPayload(t *testing.T) {
 	if p := SuggestFallbackPayload("物理", "欧姆定律串联分压"); p == nil || p.ToolID != ToolCircuitLab {
 		t.Fatalf("期望欧姆定律命中 circuit-lab，实际=%+v", p)
 	}
+	if p := SuggestFallbackPayload("数学", "微积分求导数和切线斜率"); p == nil || p.ToolID != ToolMathFunctionGrapher {
+		t.Fatalf("期望微积分命中 math-function-grapher，实际=%+v", p)
+	}
+	if p := SuggestFallbackPayload("物理", "平抛运动和斜面受力分析"); p == nil || p.ToolID != ToolPhysicsMechanicsLab {
+		t.Fatalf("期望平抛运动命中 physics-mechanics-lab，实际=%+v", p)
+	}
+	if p := SuggestFallbackPayload("物理", "凸透镜成像与光的折射"); p == nil || p.ToolID != ToolPhysicsOpticsLab {
+		t.Fatalf("期望凸透镜成像命中 physics-optics-lab，实际=%+v", p)
+	}
+	if p := SuggestFallbackPayload("物理", "洛伦兹力与理想气体热力学"); p == nil || p.ToolID != ToolPhysicsEMThermoLab {
+		t.Fatalf("期望电磁热力学命中 physics-em-thermo-lab，实际=%+v", p)
+	}
+	if p := SuggestFallbackPayload("化学", "酸碱滴定曲线与VSEPR分子构型"); p == nil || p.ToolID != ToolChemistrySolutionLab {
+		t.Fatalf("期望酸碱滴定命中 chemistry-solution-lab，实际=%+v", p)
+	}
+	if p := SuggestFallbackPayload("生物", "孟德尔遗传旁氏表与DNA双螺旋"); p == nil || p.ToolID != ToolBiologyLab {
+		t.Fatalf("期望遗传学命中 biology-lab，实际=%+v", p)
+	}
+	if p := SuggestFallbackPayload("地理", "等高线地形剖面与时区换算"); p == nil || p.ToolID != ToolGeographyAstronomyLab {
+		t.Fatalf("期望等高线命中 geography-astronomy-lab，实际=%+v", p)
+	}
 	if p := SuggestFallbackPayload("英语", "完形填空怎么做"); p != nil {
 		t.Fatalf("期望英语完形填空不误触发理科学科教具，实际=%+v", p)
+	}
+}
+
+func TestAllTenToolsRegisteredAndAliasNormalized(t *testing.T) {
+	ids := AllowedToolIDs()
+	if len(ids) != 10 {
+		t.Fatalf("期望注册 10 款全学科教具，实际=%d (%v)", len(ids), ids)
+	}
+	for _, id := range ids {
+		p, err := ValidateAndSanitize(RenderInput{ToolID: id})
+		if err != nil {
+			t.Fatalf("教具 %q 校验失败: %v", id, err)
+		}
+		if p.ToolID != id || p.Title == "" || p.Subject == "" {
+			t.Fatalf("教具 %q 默认载荷不完整: %+v", id, p)
+		}
+	}
+
+	// 兼容旧别名 function-grapher -> math-function-grapher
+	aliasPayload, err := ValidateAndSanitize(RenderInput{
+		ToolID: "function-grapher",
+		InitialState: map[string]any{
+			"showDerivative": true,
+			"curves": []any{
+				map[string]any{"expression": "sin(x) + x^2", "color": "ink-you"},
+				map[string]any{"expression": "eval(alert(1))", "color": "red"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("期望别名 function-grapher 自动归一化，实际错误: %v", err)
+	}
+	if aliasPayload.ToolID != ToolMathFunctionGrapher {
+		t.Fatalf("期望归一化后 ToolID=%q，实际=%q", ToolMathFunctionGrapher, aliasPayload.ToolID)
+	}
+	curves, _ := aliasPayload.InitialState["curves"].([]map[string]any)
+	if len(curves) != 1 || curves[0]["expression"] != "sin(x) + x^2" {
+		t.Fatalf("期望仅保留 1 条安全曲线表达式，实际=%+v", curves)
 	}
 }

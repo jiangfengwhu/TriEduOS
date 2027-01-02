@@ -29,6 +29,23 @@ export type DynamicGeoObject =
   | { id: string; kind: "translated"; sourceId: string; fromId: string; toId: string; label?: string }
   | { id: string; kind: "rotated"; sourceId: string; centerId: string; angleDeg: number; label?: string }
   | { id: string; kind: "reflected"; sourceId: string; axisLineId: string; label?: string }
+  | { id: string; kind: "dilated"; sourceId: string; centerId: string; scale: number; label?: string }
+  | { id: string; kind: "tangent-line"; pointId: string; circleId: string; index: 0 | 1; label?: string }
+  | { id: string; kind: "arc-sector"; centerId: string; startPointId: string; endPointId: string; isSector?: boolean; label?: string; color?: string }
+  | { id: string; kind: "vector"; fromId: string; toId: string; label?: string; color?: string }
+  | { id: string; kind: "vector-op"; op: "add" | "sub" | "dot"; vec1Id: string; vec2Id: string; originId?: string; label?: string; color?: string }
+  | {
+      id: string;
+      kind: "conic";
+      conicType: "ellipse" | "hyperbola" | "parabola";
+      focus1Id: string;
+      focus2Id?: string;
+      directrixLineId?: string;
+      pointOnConicId?: string;
+      semiMajorA?: number;
+      label?: string;
+      color?: string;
+    }
   | { id: string; kind: "measure-distance"; p1Id: string; p2Id: string; label?: string }
   | { id: string; kind: "measure-angle"; p1Id: string; vertexId: string; p3Id: string; label?: string }
   | { id: string; kind: "measure-polygon"; polygonId: string; label?: string };
@@ -51,10 +68,49 @@ export interface LineEquation {
 export type SolvedGeometryValue =
   | { type: "point"; point: GeoPoint2D }
   | { type: "segment"; p1: GeoPoint2D; p2: GeoPoint2D; line: LineEquation; length: number }
-  | { type: "line"; line: LineEquation }
+  | { type: "line"; line: LineEquation; tangentPoint?: GeoPoint2D }
   | { type: "ray"; origin: GeoPoint2D; through: GeoPoint2D; line: LineEquation }
   | { type: "circle"; center: GeoPoint2D; radius: number }
   | { type: "polygon"; points: GeoPoint2D[]; perimeter: number; area: number }
+  | {
+      type: "arc-sector";
+      center: GeoPoint2D;
+      radius: number;
+      startAngleRad: number;
+      endAngleRad: number;
+      sweepAngleRad: number;
+      arcLength: number;
+      sectorArea: number;
+      isSector: boolean;
+      startPoint: GeoPoint2D;
+      endPoint: GeoPoint2D;
+    }
+  | {
+      type: "vector";
+      from: GeoPoint2D;
+      to: GeoPoint2D;
+      dx: number;
+      dy: number;
+      magnitude: number;
+      angleDeg: number;
+    }
+  | {
+      type: "measure-scalar";
+      value: number;
+      anchor: GeoPoint2D;
+    }
+  | {
+      type: "conic";
+      conicType: "ellipse" | "hyperbola" | "parabola";
+      foci: GeoPoint2D[];
+      center: GeoPoint2D;
+      a: number;
+      b: number;
+      c: number;
+      eccentricity: number;
+      branches: GeoPoint2D[][];
+      directrices: LineEquation[];
+    }
   | { type: "measure-distance"; p1: GeoPoint2D; p2: GeoPoint2D; distance: number }
   | { type: "measure-angle"; p1: GeoPoint2D; vertex: GeoPoint2D; p3: GeoPoint2D; angleDeg: number }
   | { type: "measure-polygon"; centroid: GeoPoint2D; perimeter: number; area: number };
@@ -183,6 +239,48 @@ export function reflectPointAcrossLine(p: GeoPoint2D, line: LineEquation): GeoPo
   };
 }
 
+export function dilatePoint(p: GeoPoint2D, center: GeoPoint2D, scale: number): GeoPoint2D {
+  return {
+    x: center.x + scale * (p.x - center.x),
+    y: center.y + scale * (p.y - center.y),
+  };
+}
+
+/**
+ * 过点 P 向圆 (center, radius) 作切线，返回 0、1 或 2 条切线及切点。
+ */
+export function circleTangentsFromPoint(
+  point: GeoPoint2D,
+  center: GeoPoint2D,
+  radius: number,
+): Array<{ tangentPoint: GeoPoint2D; line: LineEquation }> {
+  if (radius < EPS) return [];
+  const dx = point.x - center.x;
+  const dy = point.y - center.y;
+  const d = Math.hypot(dx, dy);
+  if (d < radius - 1e-6) return [];
+
+  // 点在圆上：唯一一条切线（垂直于半径）
+  if (Math.abs(d - radius) <= 1e-6) {
+    const line = makeLineFromPointAndDir(point, -dy, dx);
+    return line ? [{ tangentPoint: point, line }] : [];
+  }
+
+  // 点在圆外：2 条切线
+  const baseAngle = Math.atan2(dy, dx);
+  const alpha = Math.acos(Math.min(1, Math.max(-1, radius / d)));
+  const out: Array<{ tangentPoint: GeoPoint2D; line: LineEquation }> = [];
+  for (const ang of [baseAngle + alpha, baseAngle - alpha]) {
+    const tp: GeoPoint2D = {
+      x: center.x + radius * Math.cos(ang),
+      y: center.y + radius * Math.sin(ang),
+    };
+    const line = makeLineFromTwoPoints(point, tp);
+    if (line) out.push({ tangentPoint: tp, line });
+  }
+  return out;
+}
+
 export function angleDeg3Pts(p1: GeoPoint2D, vertex: GeoPoint2D, p3: GeoPoint2D): number {
   const v1x = p1.x - vertex.x;
   const v1y = p1.y - vertex.y;
@@ -233,6 +331,7 @@ function getLine(byId: Map<string, SolvedGeoEntry>, id: string): LineEquation | 
 function transformSolvedValue(
   source: SolvedGeometryValue,
   mapPoint: (p: GeoPoint2D) => GeoPoint2D,
+  radiusScale = 1,
 ): SolvedGeometryValue | null {
   switch (source.type) {
     case "point":
@@ -256,8 +355,10 @@ function transformSolvedValue(
       const line = makeLineFromTwoPoints(origin, through);
       return line ? { type: "ray", origin, through, line } : null;
     }
-    case "circle":
-      return { type: "circle", center: mapPoint(source.center), radius: source.radius };
+    case "circle": {
+      const r = source.radius * Math.abs(radiusScale);
+      return r > EPS ? { type: "circle", center: mapPoint(source.center), radius: r } : null;
+    }
     case "polygon": {
       const points = source.points.map(mapPoint);
       return {
@@ -265,6 +366,21 @@ function transformSolvedValue(
         points,
         perimeter: polygonPerimeter(points),
         area: polygonArea(points),
+      };
+    }
+    case "vector": {
+      const from = mapPoint(source.from);
+      const to = mapPoint(source.to);
+      const dx = to.x - from.x;
+      const dy = to.y - from.y;
+      return {
+        type: "vector",
+        from,
+        to,
+        dx,
+        dy,
+        magnitude: Math.hypot(dx, dy),
+        angleDeg: (Math.atan2(dy, dx) * 180) / Math.PI,
       };
     }
     default:
@@ -490,6 +606,281 @@ export function solveGeometryScene(scene: DynamicGeometryScene): SolvedGeometryS
         break;
       }
 
+      case "dilated": {
+        const src = byId.get(obj.sourceId);
+        const center = getPoint(byId, obj.centerId);
+        if (src?.defined && src.value && center && Number.isFinite(obj.scale) && Math.abs(obj.scale) > EPS) {
+          value = transformSolvedValue(
+            src.value,
+            (p) => dilatePoint(p, center, obj.scale),
+            obj.scale,
+          );
+        }
+        break;
+      }
+
+      case "tangent-line": {
+        const pt = getPoint(byId, obj.pointId);
+        const circ = byId.get(obj.circleId);
+        if (pt && circ?.defined && circ.value?.type === "circle") {
+          const tangents = circleTangentsFromPoint(pt, circ.value.center, circ.value.radius);
+          const chosen = tangents[obj.index];
+          if (chosen) {
+            value = { type: "line", line: chosen.line, tangentPoint: chosen.tangentPoint };
+          }
+        }
+        break;
+      }
+
+      case "arc-sector": {
+        const center = getPoint(byId, obj.centerId);
+        const pStart = getPoint(byId, obj.startPointId);
+        const pEnd = getPoint(byId, obj.endPointId);
+        if (center && pStart && pEnd) {
+          const radius = distance2D(center, pStart);
+          if (radius > EPS) {
+            const startAngleRad = Math.atan2(pStart.y - center.y, pStart.x - center.x);
+            const endAngleRad = Math.atan2(pEnd.y - center.y, pEnd.x - center.x);
+            let sweep = endAngleRad - startAngleRad;
+            while (sweep < 0) sweep += 2 * Math.PI;
+            while (sweep >= 2 * Math.PI) sweep -= 2 * Math.PI;
+            if (sweep < EPS) sweep = 2 * Math.PI;
+            const endPoint: GeoPoint2D = {
+              x: center.x + radius * Math.cos(endAngleRad),
+              y: center.y + radius * Math.sin(endAngleRad),
+            };
+            value = {
+              type: "arc-sector",
+              center,
+              radius,
+              startAngleRad,
+              endAngleRad,
+              sweepAngleRad: sweep,
+              arcLength: radius * sweep,
+              sectorArea: 0.5 * radius * radius * sweep,
+              isSector: obj.isSector ?? true,
+              startPoint: pStart,
+              endPoint,
+            };
+          }
+        }
+        break;
+      }
+
+      case "vector": {
+        const from = getPoint(byId, obj.fromId);
+        const to = getPoint(byId, obj.toId);
+        if (from && to) {
+          const dx = to.x - from.x;
+          const dy = to.y - from.y;
+          value = {
+            type: "vector",
+            from,
+            to,
+            dx,
+            dy,
+            magnitude: Math.hypot(dx, dy),
+            angleDeg: (Math.atan2(dy, dx) * 180) / Math.PI,
+          };
+        }
+        break;
+      }
+
+      case "vector-op": {
+        const v1 = byId.get(obj.vec1Id);
+        const v2 = byId.get(obj.vec2Id);
+        if (
+          v1?.defined &&
+          v2?.defined &&
+          v1.value?.type === "vector" &&
+          v2.value?.type === "vector"
+        ) {
+          if (obj.op === "dot") {
+            const dot = v1.value.dx * v2.value.dx + v1.value.dy * v2.value.dy;
+            value = {
+              type: "measure-scalar",
+              value: dot,
+              anchor: {
+                x: (v1.value.from.x + v2.value.to.x) / 2,
+                y: (v1.value.from.y + v2.value.to.y) / 2,
+              },
+            };
+          } else {
+            const origin = (obj.originId ? getPoint(byId, obj.originId) : null) ?? v1.value.from;
+            const dx = obj.op === "add" ? v1.value.dx + v2.value.dx : v1.value.dx - v2.value.dx;
+            const dy = obj.op === "add" ? v1.value.dy + v2.value.dy : v1.value.dy - v2.value.dy;
+            const to = { x: origin.x + dx, y: origin.y + dy };
+            value = {
+              type: "vector",
+              from: origin,
+              to,
+              dx,
+              dy,
+              magnitude: Math.hypot(dx, dy),
+              angleDeg: (Math.atan2(dy, dx) * 180) / Math.PI,
+            };
+          }
+        }
+        break;
+      }
+
+      case "conic": {
+        const f1 = getPoint(byId, obj.focus1Id);
+        if (!f1) break;
+        if (obj.conicType === "parabola") {
+          const dirLine = obj.directrixLineId ? getLine(byId, obj.directrixLineId) : null;
+          if (!dirLine) break;
+          // 焦点到准线的有向距离
+          const signedD = dirLine.a * f1.x + dirLine.b * f1.y + dirLine.c;
+          const p = Math.abs(signedD);
+          if (p < EPS) break;
+          const sgn = signedD >= 0 ? 1 : -1;
+          // 从准线指向焦点的单位法向量
+          const nx = sgn * dirLine.a;
+          const ny = sgn * dirLine.b;
+          // 沿准线的单位切向量
+          const tx = -ny;
+          const ty = nx;
+          const vertex: GeoPoint2D = {
+            x: f1.x - (p / 2) * nx,
+            y: f1.y - (p / 2) * ny,
+          };
+          const pts: GeoPoint2D[] = [];
+          const tMax = Math.max(8, p * 4);
+          const steps = 96;
+          for (let i = -steps; i <= steps; i += 1) {
+            const u = (i / steps) * tMax;
+            const v = (u * u) / (2 * p);
+            pts.push({
+              x: vertex.x + u * tx + v * nx,
+              y: vertex.y + u * ty + v * ny,
+            });
+          }
+          value = {
+            type: "conic",
+            conicType: "parabola",
+            foci: [f1],
+            center: vertex,
+            a: p / 2,
+            b: p,
+            c: p / 2,
+            eccentricity: 1,
+            branches: [pts],
+            directrices: [dirLine],
+          };
+        } else {
+          const f2 = obj.focus2Id ? getPoint(byId, obj.focus2Id) : null;
+          if (!f2) break;
+          const center: GeoPoint2D = { x: (f1.x + f2.x) / 2, y: (f1.y + f2.y) / 2 };
+          const dx = f2.x - f1.x;
+          const dy = f2.y - f1.y;
+          const c = Math.hypot(dx, dy) / 2;
+          const ux = c > EPS ? dx / (2 * c) : 1;
+          const uy = c > EPS ? dy / (2 * c) : 0;
+          const vx = -uy;
+          const vy = ux;
+          const pOn = obj.pointOnConicId ? getPoint(byId, obj.pointOnConicId) : null;
+
+          if (obj.conicType === "ellipse") {
+            const a = pOn
+              ? (distance2D(pOn, f1) + distance2D(pOn, f2)) / 2
+              : (obj.semiMajorA ?? c + 1.5);
+            if (a <= c + 1e-4) break;
+            const b = Math.sqrt(a * a - c * c);
+            const pts: GeoPoint2D[] = [];
+            const steps = 128;
+            for (let i = 0; i <= steps; i += 1) {
+              const t = (i / steps) * 2 * Math.PI;
+              const lx = a * Math.cos(t);
+              const ly = b * Math.sin(t);
+              pts.push({
+                x: center.x + lx * ux + ly * vx,
+                y: center.y + lx * uy + ly * vy,
+              });
+            }
+            const directrices: LineEquation[] = [];
+            if (c > EPS) {
+              const dDist = (a * a) / c;
+              const d1 = makeLineFromPointAndDir(
+                { x: center.x + dDist * ux, y: center.y + dDist * uy },
+                vx,
+                vy,
+              );
+              const d2 = makeLineFromPointAndDir(
+                { x: center.x - dDist * ux, y: center.y - dDist * uy },
+                vx,
+                vy,
+              );
+              if (d1) directrices.push(d1);
+              if (d2) directrices.push(d2);
+            }
+            value = {
+              type: "conic",
+              conicType: "ellipse",
+              foci: [f1, f2],
+              center,
+              a,
+              b,
+              c,
+              eccentricity: c / a,
+              branches: [pts],
+              directrices,
+            };
+          } else {
+            // 双曲线
+            const a = pOn
+              ? Math.abs(distance2D(pOn, f1) - distance2D(pOn, f2)) / 2
+              : (obj.semiMajorA ?? Math.max(0.5, c * 0.6));
+            if (a <= EPS || a >= c - 1e-4) break;
+            const b = Math.sqrt(c * c - a * a);
+            const branchPos: GeoPoint2D[] = [];
+            const branchNeg: GeoPoint2D[] = [];
+            const steps = 72;
+            const tMax = 2.2;
+            for (let i = -steps; i <= steps; i += 1) {
+              const t = (i / steps) * tMax;
+              const lx = a * Math.cosh(t);
+              const ly = b * Math.sinh(t);
+              branchPos.push({
+                x: center.x + lx * ux + ly * vx,
+                y: center.y + lx * uy + ly * vy,
+              });
+              branchNeg.push({
+                x: center.x - lx * ux + ly * vx,
+                y: center.y - lx * uy + ly * vy,
+              });
+            }
+            const directrices: LineEquation[] = [];
+            const dDist = (a * a) / c;
+            const d1 = makeLineFromPointAndDir(
+              { x: center.x + dDist * ux, y: center.y + dDist * uy },
+              vx,
+              vy,
+            );
+            const d2 = makeLineFromPointAndDir(
+              { x: center.x - dDist * ux, y: center.y - dDist * uy },
+              vx,
+              vy,
+            );
+            if (d1) directrices.push(d1);
+            if (d2) directrices.push(d2);
+            value = {
+              type: "conic",
+              conicType: "hyperbola",
+              foci: [f1, f2],
+              center,
+              a,
+              b,
+              c,
+              eccentricity: c / a,
+              branches: [branchPos, branchNeg],
+              directrices,
+            };
+          }
+        }
+        break;
+      }
+
       case "measure-distance": {
         const p1 = getPoint(byId, obj.p1Id);
         const p2 = getPoint(byId, obj.p2Id);
@@ -613,6 +1004,88 @@ export function createPythagoreanPresetScene(): DynamicGeometryScene {
       { id: "sAB", kind: "segment", p1Id: "A", p2Id: "B", showLength: true, label: "c" },
       { id: "angC", kind: "measure-angle", p1Id: "B", vertexId: "C", p3Id: "A", label: "∠C" },
       { id: "mPoly", kind: "measure-polygon", polygonId: "tri", label: "Rt△ABC" },
+    ],
+  };
+}
+
+/**
+ * 经典 K12 预设：三角形重心 G、垂心 H、外心 O 与欧拉线共线探究（恒有 GH = 2·OG）。
+ */
+export function createEulerLinePresetScene(): DynamicGeometryScene {
+  return {
+    objects: [
+      { id: "A", kind: "free-point", x: -4, y: -2, label: "A" },
+      { id: "B", kind: "free-point", x: 4.5, y: -2, label: "B" },
+      { id: "C", kind: "free-point", x: 1.5, y: 3.6, label: "C" },
+      { id: "tri", kind: "polygon", pointIds: ["A", "B", "C"], label: "△ABC", showMetrics: true },
+      { id: "sAB", kind: "segment", p1Id: "A", p2Id: "B" },
+      { id: "sBC", kind: "segment", p1Id: "B", p2Id: "C" },
+      { id: "sCA", kind: "segment", p1Id: "C", p2Id: "A" },
+      // 中点与中线 -> 重心 G
+      { id: "Mab", kind: "midpoint", p1Id: "A", p2Id: "B", label: "M₁" },
+      { id: "Mbc", kind: "midpoint", p1Id: "B", p2Id: "C", label: "M₂" },
+      { id: "medC", kind: "line", p1Id: "C", p2Id: "Mab", dashed: true, label: "中线 CM₁" },
+      { id: "medA", kind: "line", p1Id: "A", p2Id: "Mbc", dashed: true, label: "中线 AM₂" },
+      { id: "G", kind: "intersection", obj1Id: "medC", obj2Id: "medA", index: 0, label: "重心 G" },
+      // 高线 -> 垂心 H
+      { id: "altC", kind: "perpendicular-line", pointId: "C", lineId: "sAB", label: "高线 hC" },
+      { id: "altA", kind: "perpendicular-line", pointId: "A", lineId: "sBC", label: "高线 hA" },
+      { id: "H", kind: "intersection", obj1Id: "altC", obj2Id: "altA", index: 0, label: "垂心 H" },
+      // 中垂线 -> 外心 O
+      { id: "pbAB", kind: "perpendicular-bisector", p1Id: "A", p2Id: "B", label: "AB 中垂线" },
+      { id: "pbBC", kind: "perpendicular-bisector", p1Id: "B", p2Id: "C", label: "BC 中垂线" },
+      { id: "O", kind: "intersection", obj1Id: "pbAB", obj2Id: "pbBC", index: 0, label: "外心 O" },
+      // 欧拉线与距离比度量
+      { id: "eulerLine", kind: "line", p1Id: "O", p2Id: "H", label: "欧拉线 O-G-H" },
+      { id: "mOG", kind: "measure-distance", p1Id: "O", p2Id: "G", label: "OG" },
+      { id: "mGH", kind: "measure-distance", p1Id: "G", p2Id: "H", label: "GH (恒=2·OG)" },
+    ],
+  };
+}
+
+/**
+ * 经典 K12 预设：椭圆定义与焦点轨迹探究（|PF₁| + |PF₂| = 2a）。
+ */
+export function createEllipseLocusPresetScene(): DynamicGeometryScene {
+  return {
+    objects: [
+      { id: "F1", kind: "free-point", x: -3, y: 0, label: "F₁" },
+      { id: "F2", kind: "free-point", x: 3, y: 0, label: "F₂" },
+      { id: "P", kind: "free-point", x: 2.2, y: 2.4, label: "动点 P" },
+      {
+        id: "ellipse",
+        kind: "conic",
+        conicType: "ellipse",
+        focus1Id: "F1",
+        focus2Id: "F2",
+        pointOnConicId: "P",
+        label: "椭圆",
+      },
+      { id: "sPF1", kind: "segment", p1Id: "P", p2Id: "F1", showLength: true, label: "|PF₁|" },
+      { id: "sPF2", kind: "segment", p1Id: "P", p2Id: "F2", showLength: true, label: "|PF₂|" },
+      { id: "mPF1", kind: "measure-distance", p1Id: "P", p2Id: "F1", label: "|PF₁|" },
+      { id: "mPF2", kind: "measure-distance", p1Id: "P", p2Id: "F2", label: "|PF₂|" },
+    ],
+  };
+}
+
+/**
+ * 经典 K12 预设：向量平行四边形法则（u + v、u - v 与点积 u · v）。
+ */
+export function createVectorParallelogramPresetScene(): DynamicGeometryScene {
+  return {
+    objects: [
+      { id: "O", kind: "free-point", x: -2, y: -1.5, label: "O" },
+      { id: "A", kind: "free-point", x: 2.5, y: -0.5, label: "A" },
+      { id: "B", kind: "free-point", x: -0.5, y: 2.5, label: "B" },
+      { id: "vecU", kind: "vector", fromId: "O", toId: "A", label: "u" },
+      { id: "vecV", kind: "vector", fromId: "O", toId: "B", label: "v" },
+      { id: "vecSum", kind: "vector-op", op: "add", vec1Id: "vecU", vec2Id: "vecV", originId: "O", label: "u + v" },
+      { id: "vecDiff", kind: "vector-op", op: "sub", vec1Id: "vecU", vec2Id: "vecV", originId: "B", label: "u - v" },
+      { id: "vecDot", kind: "vector-op", op: "dot", vec1Id: "vecU", vec2Id: "vecV", label: "u · v" },
+      { id: "A_tr", kind: "translated", sourceId: "A", fromId: "O", toId: "B", label: "C" },
+      { id: "edgeAC", kind: "segment", p1Id: "A", p2Id: "A_tr" },
+      { id: "edgeBC", kind: "segment", p1Id: "B", p2Id: "A_tr" },
     ],
   };
 }

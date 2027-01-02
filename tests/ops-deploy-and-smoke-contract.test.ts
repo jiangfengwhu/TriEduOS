@@ -577,6 +577,90 @@ describe("运维部署、安全头、告警闭环与新版三端 19 入口冒烟
       expect(idemRes.status).toBe(0);
       expect(readFileSync(logFile, "utf8").trim()).toBe("");
     });
+
+    it("发布后冷启动与邮件就绪探针输出四项摘要，且严格门禁开关可按需阻断", () => {
+      const workDir = createTempDir("trieduos-cold-start-gate-");
+      const binDir = join(workDir, "bin");
+      mkdirSync(binDir, { recursive: true });
+
+      // 构造桩 curl：仅拦截 /api/schools/onboarding-status 与 /api/auth/recovery-status
+      const fakeCurl = join(binDir, "curl");
+      makeExecutableScript(
+        fakeCurl,
+        `url="\${@: -1}"
+if [[ "\${url}" == *"/api/schools/onboarding-status" ]]; then
+  printf '%s' "\${MOCK_ONBOARDING_JSON}"
+  exit 0
+fi
+if [[ "\${url}" == *"/api/auth/recovery-status" ]]; then
+  printf '%s' "\${MOCK_RECOVERY_JSON}"
+  exit 0
+fi
+exit 22`,
+      );
+
+      const runGate = (extraEnv: Record<string, string>) => {
+        const script = `
+set -euo pipefail
+source <(sed '/^mkdir -p "\${APP_DIR}"/,$d' "${DEPLOY_SCRIPT}")
+check_onboarding_cold_start_gate
+`;
+        return spawnSync("bash", ["-c", script], {
+          cwd: ROOT,
+          env: {
+            ...process.env,
+            PATH: `${binDir}:${process.env.PATH || ""}`,
+            HEALTH_URL: "http://127.0.0.1:8787/api/health",
+            ...extraEnv,
+          },
+          encoding: "utf8",
+        });
+      };
+
+      const lockedEnv = {
+        MOCK_ONBOARDING_JSON:
+          '{"initialized":false,"requiresBootstrapToken":true,"bootstrapEnabled":false,"mailConfigured":false}',
+        MOCK_RECOVERY_JSON: '{"emailResetEnabled":false,"demoLoginEnabled":false,"sandboxTourEnabled":true}',
+      };
+
+      // 默认非严格模式：输出完整摘要与告警但不阻断
+      const warnRes = runGate(lockedEnv);
+      expect(warnRes.status, warnRes.stderr + warnRes.stdout).toBe(0);
+      expect(warnRes.stdout).toContain(
+        "initialized=false, bootstrapEnabled=false, mailConfigured=false, emailResetEnabled=false",
+      );
+      expect(warnRes.stdout).toContain("SCHOOL_BOOTSTRAP_TOKEN");
+      expect(warnRes.stdout).toContain("MAIL_PROVIDER");
+
+      // 开启严格冷启动门禁：建校锁定时阻断
+      const strictOnboardingRes = runGate({
+        ...lockedEnv,
+        STRICT_ONBOARDING_GATE: "1",
+      });
+      expect(strictOnboardingRes.status).toBe(1);
+      expect(strictOnboardingRes.stdout).toContain("STRICT_ONBOARDING_GATE=1");
+
+      // 开启严格邮件门禁：邮件未就绪时阻断
+      const strictMailRes = runGate({
+        ...lockedEnv,
+        STRICT_MAIL_GATE: "1",
+      });
+      expect(strictMailRes.status).toBe(1);
+      expect(strictMailRes.stdout).toContain("STRICT_MAIL_GATE=1");
+
+      // 两者均就绪时，双严格门禁放行
+      const readyRes = runGate({
+        MOCK_ONBOARDING_JSON:
+          '{"initialized":false,"requiresBootstrapToken":true,"bootstrapEnabled":true,"mailConfigured":true}',
+        MOCK_RECOVERY_JSON: '{"emailResetEnabled":true,"demoLoginEnabled":false,"sandboxTourEnabled":true}',
+        STRICT_ONBOARDING_GATE: "1",
+        STRICT_MAIL_GATE: "1",
+      });
+      expect(readyRes.status, readyRes.stderr + readyRes.stdout).toBe(0);
+      expect(readyRes.stdout).toContain(
+        "initialized=false, bootstrapEnabled=true, mailConfigured=true, emailResetEnabled=true",
+      );
+    });
   });
 
   describe("5. GitHub Actions 工作流一致性契约", () => {
@@ -607,6 +691,11 @@ describe("运维部署、安全头、告警闭环与新版三端 19 入口冒烟
       expect(deploy).toContain("EXPECTED_RELEASE_VERSION");
       expect(deploy).toContain("Verify Live Release Version & Cold-Start Onboarding Gate");
       expect(deploy).toContain("/api/schools/onboarding-status");
+      expect(deploy).toContain("/api/auth/recovery-status");
+      expect(deploy).toContain("STRICT_ONBOARDING_GATE");
+      expect(deploy).toContain("STRICT_MAIL_GATE");
+      expect(deploy).toContain("emailResetEnabled");
+      expect(deploy).toContain("GITHUB_STEP_SUMMARY");
 
       const envTemplate = readFileSync(resolve(ROOT, "deploy/baremetal/trieduos.env.example"), "utf8");
       expect(envTemplate).toContain("SCHOOL_BOOTSTRAP_TOKEN=");
@@ -621,6 +710,9 @@ describe("运维部署、安全头、告警闭环与新版三端 19 入口冒烟
       expect(deploySh).toContain("EXPECTED_RELEASE_VERSION");
       expect(deploySh).toContain("check_onboarding_cold_start_gate");
       expect(deploySh).toContain("/api/schools/onboarding-status");
+      expect(deploySh).toContain("/api/auth/recovery-status");
+      expect(deploySh).toContain("STRICT_ONBOARDING_GATE");
+      expect(deploySh).toContain("STRICT_MAIL_GATE");
 
       const monitor = readFileSync(MONITOR_WORKFLOW, "utf8");
       expect(monitor).toContain("Hourly Read-Only 19-Entry Availability Smoke Monitor");

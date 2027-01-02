@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
@@ -29,6 +29,21 @@ const CJK_REGEX = /[\u4e00-\u9fff]/;
 
 function readClient(relPath: string): string {
   return readFileSync(resolve(CLIENT_ROOT, relPath), "utf8");
+}
+
+function collectClientSourceText(dir: string, excludedDir: string): string {
+  const chunks: string[] = [];
+  for (const entry of readdirSync(dir)) {
+    const fullPath = join(dir, entry);
+    const st = statSync(fullPath);
+    if (st.isDirectory()) {
+      if (fullPath === excludedDir) continue;
+      chunks.push(collectClientSourceText(fullPath, excludedDir));
+    } else if (/\.(ts|tsx)$/.test(entry)) {
+      chunks.push(readFileSync(fullPath, "utf8"));
+    }
+  }
+  return chunks.join("\n");
 }
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -106,6 +121,48 @@ describe("Role-Based Lazy i18n Architecture & Desk Paper Tray Norm", () => {
           expect(CJK_REGEX.test(v), `${name}/en.ts key "${k}" contains CJK: ${v}`).toBe(false);
         }
       }
+    });
+
+    it("all 4 role namespaces contain zero unreferenced dead keys in src/client", () => {
+      const namespacesDir = resolve(CLIENT_ROOT, "i18n/namespaces");
+      const allClientSrc = collectClientSourceText(CLIENT_ROOT, namespacesDir);
+
+      // Explicit whitelist for dynamic template `tn(...)` prefixes:
+      // - recycle.type.* -> TeacherRecycleBinPanel.tsx
+      // - trc.status.* -> TermReportCardDrawer.tsx
+      // - conf.preset.* -> TeacherConferencePanel.tsx
+      const dynamicKeyPrefixes: Record<string, readonly string[]> = {
+        auth: [],
+        parent: [],
+        student: [],
+        teacher: ["recycle.type.", "trc.status.", "conf.preset."],
+      };
+
+      const namespaces: Array<[string, Record<string, string>]> = [
+        ["auth", authZh],
+        ["parent", parentZh],
+        ["student", studentZh],
+        ["teacher", teacherZh],
+      ];
+
+      const unreferenced: string[] = [];
+      for (const [ns, dict] of namespaces) {
+        const allowedPrefixes = dynamicKeyPrefixes[ns] ?? [];
+        for (const key of Object.keys(dict)) {
+          const isLiterallyReferenced =
+            allClientSrc.includes(`"${key}"`) ||
+            allClientSrc.includes(`'${key}'`) ||
+            allClientSrc.includes(`\`${key}\``);
+          if (isLiterallyReferenced) continue;
+          if (allowedPrefixes.some((prefix) => key.startsWith(prefix))) continue;
+          unreferenced.push(`${ns}:${key}`);
+        }
+      }
+
+      expect(
+        unreferenced,
+        `Found unreferenced role i18n keys: ${unreferenced.join(", ")}`,
+      ).toEqual([]);
     });
   });
 

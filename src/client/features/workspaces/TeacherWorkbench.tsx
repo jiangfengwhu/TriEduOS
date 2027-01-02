@@ -12,6 +12,7 @@ import {
   MessageSquare,
   Plus,
   School,
+  ShieldCheck,
   Sparkles,
   Trash2,
 } from "lucide-react";
@@ -45,6 +46,14 @@ import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store"
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import type { ShellCommandGroup } from "@/features/shell/AppShell";
 import { TeacherOverviewView } from "@/features/teacher/TeacherOverviewView";
+import {
+  OPEN_SCHOOL_BILLING_EVENT,
+  type SchoolBillingTargetSubTab,
+} from "@/lib/errors";
+import type {
+  GovernanceSubView,
+  SystemSettingsNavigationTarget,
+} from "@/features/teacher/TeacherSystemSettingsView";
 import type { RecycleBinFilterType } from "@/features/teacher/TeacherRecycleBinPanel";
 import {
   ClassContextBar,
@@ -54,10 +63,7 @@ import {
 import { shouldRefreshOnAgentActionUpdate } from "@/features/shared/workbench-primitives";
 import { parseHandoverEntityId } from "@/features/teacher/SubstituteHandoverPackSheet";
 import { SubstituteAccessGuardPanel } from "@/features/teacher/SubstituteAccessGuardPanel";
-import {
-  getSubjectTagLabel,
-  listSubjectToolPlugins,
-} from "@/features/subject-tools/registry";
+import { buildSubjectToolCommands } from "@/features/subject-tools/command-palette";
 import type { SubjectToolId } from "@/features/subject-tools/types";
 
 const TeacherAttendanceTimetableView = lazy(() =>
@@ -103,6 +109,11 @@ const TeacherMessagesView = lazy(() =>
 const TeacherSystemSettingsView = lazy(() =>
   import("@/features/teacher/TeacherSystemSettingsView").then((m) => ({
     default: m.TeacherSystemSettingsView,
+  })),
+);
+const TutorReviewGuardrailWorkspace = lazy(() =>
+  import("@/features/tutor-review/TutorReviewGuardrailWorkspace").then((m) => ({
+    default: m.TutorReviewGuardrailWorkspace,
   })),
 );
 
@@ -301,64 +312,21 @@ function TeacherViewFallback() {
   );
 }
 
-const SUBJECT_TOOL_COMMAND_ALIASES: Record<string, string[]> = {
-  "periodic-table": ["Ptable", "ptable", "元素周期表", "化学元素表", "摩尔质量"],
-  "math-function-grapher": ["Desmos", "desmos", "函数图像", "函数绘图", "科学计算器"],
-  "geometry-function-board": ["GeoGebra", "geogebra", "ggb", "几何画板", "动态几何"],
-  "circuit-lab": ["PhET", "phet", "电路仿真", "交直流电路", "示波器", "物理仿真"],
-  "physics-mechanics-lab": ["PhET", "phet", "力学仿真", "斜面", "单摆", "抛体", "物理仿真"],
-  "physics-optics-lab": ["PhET", "phet", "光学仿真", "透镜成像", "折射", "物理仿真"],
-  "chemistry-solution-lab": ["PhET", "phet", "化学仿真", "酸碱滴定", "溶液浓度"],
-};
-
 /**
  * 构建教师端全局命令面板（⌘K）的「内置学科工具与仿真实验」快捷命令分组，
- * 支持按 Ptable / Desmos / GeoGebra / PhET 及中英文学科别名检索并直达站内学科工具。
+ * 支持按 Ptable / Desmos / GeoGebra / PhET 及全学科中英文别名检索并直达全部 10 款站内学科工具。
  */
 export function buildTeacherSubjectToolCommands(options: {
   subject?: string | null;
   onOpenSubjectTool: (toolId: SubjectToolId) => void;
 }): ShellCommandGroup {
-  const plugins = listSubjectToolPlugins({
+  return buildSubjectToolCommands({
     role: "teacher",
     subject: options.subject,
-  });
-
-  return {
-    id: "teacher-subject-tools",
+    onOpenSubjectTool: options.onOpenSubjectTool,
+    groupId: "teacher-subject-tools",
     heading: "内置学科工具与仿真实验",
-    items: plugins.map((plugin) => {
-      const Icon = plugin.icon;
-      const primarySubjectLabel = plugin.subjects[0]
-        ? getSubjectTagLabel(plugin.subjects[0])
-        : "学科";
-      const extraAliases = SUBJECT_TOOL_COMMAND_ALIASES[plugin.id] ?? [];
-      const keywords = Array.from(
-        new Set([
-          ...plugin.keywords,
-          ...extraAliases,
-          ...plugin.subjects.map((tag) => getSubjectTagLabel(tag)),
-          "课堂工具箱",
-          "学科工具",
-          "教具",
-          "toolbox",
-          "subject tool",
-        ]),
-      );
-
-      return {
-        id: `action-subject-tool-${plugin.id}`,
-        label: plugin.name,
-        description: plugin.description,
-        keywords,
-        icon: <Icon className="size-4" />,
-        shortcut: primarySubjectLabel,
-        onSelect: () => {
-          options.onOpenSubjectTool(plugin.id);
-        },
-      };
-    }),
-  };
+  });
 }
 
 export interface TeacherWorkbenchProps {
@@ -429,6 +397,36 @@ export function TeacherWorkbench({
   const [activeSubjectToolId, setActiveSubjectToolId] = useState<SubjectToolId | null>(null);
   const [recycleBinOpen, setRecycleBinOpen] = useState(false);
   const [recycleBinFilter, setRecycleBinFilter] = useState<RecycleBinFilterType>("all");
+  const [tutorReviewOpen, setTutorReviewOpen] = useState(false);
+  const [pendingSystemTarget, setPendingSystemTarget] =
+    useState<SystemSettingsNavigationTarget | null>(null);
+  const systemNavigationNonceRef = useRef(0);
+
+  const handleOpenSchoolBilling = useCallback(
+    (subTab: GovernanceSubView = "plans") => {
+      if (!isAdmin) return;
+      systemNavigationNonceRef.current += 1;
+      setPendingSystemTarget({
+        tab: "governance",
+        governanceSubTab: subTab,
+        nonce: systemNavigationNonceRef.current,
+      });
+      onSelectTab("system");
+    },
+    [isAdmin, onSelectTab],
+  );
+
+  useEffect(() => {
+    if (!isAdmin || typeof window === "undefined") return;
+    const onOpenBillingEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{ subTab?: SchoolBillingTargetSubTab }>).detail;
+      handleOpenSchoolBilling(detail?.subTab === "expansions" ? "expansions" : "plans");
+    };
+    window.addEventListener(OPEN_SCHOOL_BILLING_EVENT, onOpenBillingEvent);
+    return () => {
+      window.removeEventListener(OPEN_SCHOOL_BILLING_EVENT, onOpenBillingEvent);
+    };
+  }, [handleOpenSchoolBilling, isAdmin]);
 
   const handleOpenSubjectToolFromCommand = useCallback((toolId: SubjectToolId) => {
     setToolkitSheetOpen(false);
@@ -831,6 +829,17 @@ export function TeacherWorkbench({
           handleOpenRecycleBin("all");
         },
       },
+      {
+        id: "action-tutor-review-guardrail",
+        label: "打开 AI 伴学审计与安全护栏",
+        description: "只读审阅班级学生 AI 助教对话、7 日卡点汇总并签收安全护栏告警",
+        keywords: ["tutor", "review", "guardrail", "safety", "ai", "伴学", "审计", "护栏", "安全", "告警"],
+        icon: <ShieldCheck className="size-4 text-ink-you" />,
+        shortcut: "护栏审计",
+        onSelect: () => {
+          setTutorReviewOpen(true);
+        },
+      },
     ];
 
     const filteredQuickActions = rawQuickActionItems.filter((item) =>
@@ -1018,19 +1027,34 @@ export function TeacherWorkbench({
             onSelectClassId={setSelectedClassId}
             middle={assignmentsGradebookSwitcher}
             extra={
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                data-testid="teacher-toolkit-trigger"
-                className="min-h-9 gap-1.5 px-2.5 text-xs sm:min-h-0 sm:h-8"
-                aria-label="课堂工具箱"
-                onClick={() => setToolkitSheetOpen(true)}
-              >
-                <Sparkles className="size-3.5 shrink-0" />
-                <span className="hidden sm:inline">课堂工具箱</span>
-                <span className="sm:hidden">工具</span>
-              </Button>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="teacher-tutor-review-trigger"
+                  className="min-h-9 gap-1.5 px-2.5 text-xs sm:min-h-0 sm:h-8"
+                  aria-label="AI 伴学审计与安全护栏"
+                  onClick={() => setTutorReviewOpen(true)}
+                >
+                  <ShieldCheck className="size-3.5 shrink-0 text-blue" />
+                  <span className="hidden sm:inline">AI 伴学审计</span>
+                  <span className="sm:hidden">审计</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  data-testid="teacher-toolkit-trigger"
+                  className="min-h-9 gap-1.5 px-2.5 text-xs sm:min-h-0 sm:h-8"
+                  aria-label="课堂工具箱"
+                  onClick={() => setToolkitSheetOpen(true)}
+                >
+                  <Sparkles className="size-3.5 shrink-0" />
+                  <span className="hidden sm:inline">课堂工具箱</span>
+                  <span className="sm:hidden">工具</span>
+                </Button>
+              </div>
             }
           />
         </div>
@@ -1055,7 +1079,9 @@ export function TeacherWorkbench({
             selectedClassId={effectiveClassId}
             onSelectClassId={setSelectedClassId}
             currentUserId={currentUserId}
+            currentUserRole={workspace?.currentUser?.role}
             onNavigateTab={handleNavigateTab}
+            onOpenSchoolBilling={isAdmin ? () => handleOpenSchoolBilling("plans") : undefined}
             onRefreshWorkspace={onRefreshWorkspace}
             initialSearchQuery={pendingStudentSearch}
             initialAction={pendingClassesAction}
@@ -1220,6 +1246,8 @@ export function TeacherWorkbench({
           <TeacherSystemSettingsView
             userId={currentUserId || "teacher-local"}
             userRole={workspace?.currentUser?.role ?? "teacher"}
+            pendingNavigationTarget={pendingSystemTarget}
+            onClearNavigationTarget={() => setPendingSystemTarget(null)}
           />
         ) : (
           <TeacherOverviewView
@@ -1272,6 +1300,41 @@ export function TeacherWorkbench({
             active={recycleBinOpen}
             canPurgeExpired={isAdmin}
             onRestored={onRefreshWorkspace}
+          />
+        </Suspense>
+      </WorkspacePageView>
+
+      {/* 全局唯一 AI 伴学审计与安全护栏主工作区二级视图 */}
+      <WorkspacePageView
+        open={tutorReviewOpen}
+        onClose={() => setTutorReviewOpen(false)}
+        subviewId="tutor-review"
+        testId="teacher-tutor-review-workspace"
+        breadcrumbLabel="AI 伴学审计与护栏"
+        title="AI 伴学审计与安全护栏"
+        description="只读审阅授课班级学生的 AI 助教对话记录、高频卡点知识点，并及时签收安全护栏告警。"
+        icon={<ShieldCheck className="size-5 text-blue" />}
+      >
+        <Suspense fallback={<TeacherViewFallback />}>
+          <TutorReviewGuardrailWorkspace
+            role="teacher"
+            classes={classes}
+            selectedClassId={effectiveClassId}
+            onSelectClassId={setSelectedClassId}
+            onDraftRemedialLesson={(ctx) => {
+              setTutorReviewOpen(false);
+              handleDeliverRemediationContext({
+                topic: `${ctx.subject} · ${ctx.knowledgePoint} 补救教案`,
+                subject: ctx.subject,
+                classId: effectiveClassId || undefined,
+                knowledgePoints: [ctx.knowledgePoint],
+                sourceLabel: ctx.sourceHint,
+              });
+            }}
+            onOpenDirectMessages={(ctx) => {
+              setTutorReviewOpen(false);
+              handleOpenDirectMessageForStudent(ctx.studentId, effectiveClassId || undefined);
+            }}
           />
         </Suspense>
       </WorkspacePageView>

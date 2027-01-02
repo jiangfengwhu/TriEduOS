@@ -11,75 +11,77 @@ import (
 )
 
 const (
-	DefaultListenAddr            = ":8787"
-	DefaultAppEnv                = "development"
-	DefaultAppDomain             = "eduos.297782.xyz"
-	DefaultDatabaseURL           = "postgres://trieduos:trieduos@127.0.0.1:5432/trieduos?sslmode=disable"
-	DefaultDBMaxConns            = int32(20)
-	DefaultDBMinConns            = int32(2)
-	DefaultDBMaxConnLifetime     = 30 * time.Minute
-	DefaultDBMaxConnIdleTime     = 5 * time.Minute
-	DefaultDBHealthCheckPeriod   = 1 * time.Minute
-	DefaultMigrationsDir         = "server/migrations"
-	DefaultStorageDir            = "data/storage"
-	DefaultStaticDir             = "dist/client"
-	DefaultJWTSecret             = "trieduos-dev-jwt-secret-change-in-production"
-	MinProductionJWTSecretBytes  = 32
-	DefaultSessionCookieName     = "trieduos_session"
-	DefaultAIDefaultProvider     = "openai"
-	DefaultOpenAIBaseURL         = "https://api.openai.com/v1"
-	DefaultOpenAIModel           = "gpt-4o-mini"
-	DefaultGeminiBaseURL         = "https://generativelanguage.googleapis.com/v1beta"
-	DefaultGeminiModel           = "gemini-2.0-flash"
-	DefaultAnthropicBaseURL      = "https://api.anthropic.com/v1"
-	DefaultAnthropicModel        = "claude-3-5-sonnet-latest"
-	DefaultCustomAIModel         = "gpt-4o-mini"
-	DefaultMailFromName          = "TriEduOS"
-	DefaultMailSMTPPort          = 587
-	DefaultMailResendBaseURL     = "https://api.resend.com"
-	DefaultMailTimeout           = 8 * time.Second
-	MinMailTimeout               = 5 * time.Second
-	MaxMailTimeout               = 10 * time.Second
-	DefaultObsEventRetentionDays = 30
-	DefaultObsGroupRetentionDays = 90
-	DefaultObsCleanupInterval    = 6 * time.Hour
-	DefaultObsCleanupBatchSize          = 500
-	DefaultObsCleanupBudget             = 30 * time.Second
-	DefaultObsAlertCooldown             = 15 * time.Minute
-	DefaultObsAlert5xxWindow            = 5 * time.Minute
-	DefaultObsAlert5xxThreshold         = 20
-	DefaultObsAlertClientWindow         = 5 * time.Minute
-	DefaultObsAlertClientThreshold      = 10
-	DefaultObsAlertDropThreshold        = int64(10)
-	DefaultObsAlertHTTPTimeout          = 5 * time.Second
-	DefaultAssignmentAutoRemindInterval   = 1 * time.Minute
-	DefaultAgentWorkflowScanInterval      = 30 * time.Second
-	DefaultWeeklyReportWorkerConcurrency  = 6
-	DefaultWeeklyReportItemTimeout        = 18 * time.Second
-	DefaultAIDemoDailyTokenLimit        = int64(20000)
-	DefaultAIDemoRPMLimit               = 10
-	DefaultAIDemoTPMLimit               = int64(8000)
-	DefaultAIDemoMaxConcurrent          = 2
-	DefaultVoiceTranscriptionModel      = "whisper-1"
-	DefaultVoiceTranscriptionTimeout    = 25 * time.Second
-	DefaultBillingStripeAPIBaseURL      = "https://api.stripe.com"
-	DefaultBillingAlipayGatewayURL      = "https://openapi.alipay.com/gateway.do"
-	DefaultBillingRefundWindowDays      = 7
+	DefaultListenAddr                    = ":8787"
+	DefaultAppEnv                        = "development"
+	DefaultAppDomain                     = "eduos.297782.xyz"
+	DefaultDatabaseURL                   = "postgres://trieduos:trieduos@127.0.0.1:5432/trieduos?sslmode=disable"
+	DefaultDBMaxConns                    = int32(20)
+	DefaultDBMinConns                    = int32(2)
+	DefaultDBMaxConnLifetime             = 30 * time.Minute
+	DefaultDBMaxConnIdleTime             = 5 * time.Minute
+	DefaultDBHealthCheckPeriod           = 1 * time.Minute
+	DefaultMigrationsDir                 = "server/migrations"
+	DefaultStorageDir                    = "data/storage"
+	DefaultStaticDir                     = "dist/client"
+	DefaultJWTSecret                     = "trieduos-dev-jwt-secret-change-in-production"
+	MinProductionJWTSecretBytes          = 32
+	DefaultSessionCookieName             = "trieduos_session"
+	DefaultAIDefaultProvider             = "openai"
+	DefaultOpenAIBaseURL                 = "https://api.openai.com/v1"
+	DefaultOpenAIModel                   = "gpt-4o-mini"
+	DefaultGeminiBaseURL                 = "https://generativelanguage.googleapis.com/v1beta"
+	DefaultGeminiModel                   = "gemini-2.0-flash"
+	DefaultAnthropicBaseURL              = "https://api.anthropic.com/v1"
+	DefaultAnthropicModel                = "claude-3-5-sonnet-latest"
+	DefaultCustomAIModel                 = "gpt-4o-mini"
+	DefaultMailFromName                  = "TriEduOS"
+	DefaultMailSMTPPort                  = 587
+	DefaultMailResendBaseURL             = "https://api.resend.com"
+	DefaultMailTimeout                   = 8 * time.Second
+	MinMailTimeout                       = 5 * time.Second
+	MaxMailTimeout                       = 10 * time.Second
+	DefaultObsEventRetentionDays         = 30
+	DefaultObsGroupRetentionDays         = 90
+	DefaultObsCleanupInterval            = 6 * time.Hour
+	DefaultObsCleanupBatchSize           = 500
+	DefaultObsCleanupBudget              = 30 * time.Second
+	DefaultObsAlertCooldown              = 15 * time.Minute
+	DefaultObsAlert5xxWindow             = 5 * time.Minute
+	DefaultObsAlert5xxThreshold          = 20
+	DefaultObsAlertClientWindow          = 5 * time.Minute
+	DefaultObsAlertClientThreshold       = 10
+	DefaultObsAlertDropThreshold         = int64(10)
+	DefaultObsAlertHTTPTimeout           = 5 * time.Second
+	DefaultAssignmentAutoRemindInterval  = 1 * time.Minute
+	DefaultAgentWorkflowScanInterval     = 30 * time.Second
+	DefaultWeeklyReportWorkerConcurrency = 6
+	DefaultWeeklyReportItemTimeout       = 18 * time.Second
+	DefaultAIDemoDailyTokenLimit         = int64(20000)
+	DefaultAIDemoRPMLimit                = 10
+	DefaultAIDemoTPMLimit                = int64(8000)
+	DefaultAIDemoMaxConcurrent           = 2
+	DefaultVoiceTranscriptionModel       = "whisper-1"
+	DefaultVoiceTranscriptionTimeout     = 25 * time.Second
+	DefaultBillingStripeAPIBaseURL       = "https://api.stripe.com"
+	DefaultBillingAlipayGatewayURL       = "https://openapi.alipay.com/gateway.do"
+	DefaultBillingRefundWindowDays       = 7
+	DefaultBillingWebhookTolerance       = 5 * time.Minute
 )
 
 // BillingConfig holds pluggable payment gateway and refund policy configuration.
 type BillingConfig struct {
-	Provider                   string
-	AllowSandboxGateway        bool
-	ReturnBaseURL              string
-	WebhookSecret              string
-	StripeSecretKey            string
-	StripeWebhookSecret        string
-	StripeAPIBaseURL           string
-	AlipayAppID                string
-	AlipayPrivateKey           string
-	AlipayPublicKey            string
-	AlipayGatewayURL           string
+	Provider                     string
+	AllowSandboxGateway          bool
+	ReturnBaseURL                string
+	WebhookSecret                string
+	WebhookTolerance             time.Duration
+	StripeSecretKey              string
+	StripeWebhookSecret          string
+	StripeAPIBaseURL             string
+	AlipayAppID                  string
+	AlipayPrivateKey             string
+	AlipayPublicKey              string
+	AlipayGatewayURL             string
 	SchoolRefundWindowDays       int
 	FamilyPackRefundWindowDays   int
 	PlatformFinanceEmails        []string
@@ -139,17 +141,17 @@ type AIConfig struct {
 	DefaultProvider       string
 	SettingsEncryptionKey string
 	OpenAIAPIKey          string
-	OpenAIBaseURL    string
-	OpenAIModel      string
-	GeminiAPIKey     string
-	GeminiBaseURL    string
-	GeminiModel      string
-	AnthropicAPIKey  string
-	AnthropicBaseURL string
-	AnthropicModel   string
-	CustomAIAPIKey   string
-	CustomAIBaseURL  string
-	CustomAIModel    string
+	OpenAIBaseURL         string
+	OpenAIModel           string
+	GeminiAPIKey          string
+	GeminiBaseURL         string
+	GeminiModel           string
+	AnthropicAPIKey       string
+	AnthropicBaseURL      string
+	AnthropicModel        string
+	CustomAIAPIKey        string
+	CustomAIBaseURL       string
+	CustomAIModel         string
 	// 演示账号 AI 治理隔离配置（默认低配额，可选强制 Mock 降级）
 	DemoForceMock       bool
 	DemoDailyTokenLimit int64
@@ -198,48 +200,48 @@ type ObservabilityAlertConfig struct {
 
 // Config holds runtime configuration for the Go + Gin TriEduOS server.
 type Config struct {
-	ListenAddr            string
-	AppEnv                string
-	GinMode               string
-	AppDomain             string
-	DatabaseURL           string
-	DBMaxConns            int32
-	DBMinConns            int32
-	DBMaxConnLifetime     time.Duration
-	DBMaxConnIdleTime     time.Duration
-	DBHealthCheckPeriod   time.Duration
-	MigrationsDir         string
-	StorageDir            string
-	StaticDir             string
-	JWTSecret             string
-	SessionCookieName     string
-	SchoolBootstrapToken  string
-	EnableDemoLogin       bool
-	EnableSandboxTour     bool
-	TrustedProxies           []string
-	CORSAllowOrigins         []string
-	TrustedConferenceDomains []string
-	TrustedCheckoutDomains   []string
-	CSPFrameSrcDomains       []string
-	LogLevel                 string
-	ObsEventRetentionDays int
-	ObsGroupRetentionDays int
-	ObsCleanupInterval    time.Duration
-	ObsCleanupBatchSize          int
-	ObsCleanupBudget             time.Duration
-	ObsAllowSystemScope          bool
-	ObsSystemAdminEmails         []string
-	ObsSystemAdminUserIDs        []string
-	ObsAlert                     ObservabilityAlertConfig
+	ListenAddr                    string
+	AppEnv                        string
+	GinMode                       string
+	AppDomain                     string
+	DatabaseURL                   string
+	DBMaxConns                    int32
+	DBMinConns                    int32
+	DBMaxConnLifetime             time.Duration
+	DBMaxConnIdleTime             time.Duration
+	DBHealthCheckPeriod           time.Duration
+	MigrationsDir                 string
+	StorageDir                    string
+	StaticDir                     string
+	JWTSecret                     string
+	SessionCookieName             string
+	SchoolBootstrapToken          string
+	EnableDemoLogin               bool
+	EnableSandboxTour             bool
+	TrustedProxies                []string
+	CORSAllowOrigins              []string
+	TrustedConferenceDomains      []string
+	TrustedCheckoutDomains        []string
+	CSPFrameSrcDomains            []string
+	LogLevel                      string
+	ObsEventRetentionDays         int
+	ObsGroupRetentionDays         int
+	ObsCleanupInterval            time.Duration
+	ObsCleanupBatchSize           int
+	ObsCleanupBudget              time.Duration
+	ObsAllowSystemScope           bool
+	ObsSystemAdminEmails          []string
+	ObsSystemAdminUserIDs         []string
+	ObsAlert                      ObservabilityAlertConfig
 	AssignmentAutoRemindInterval  time.Duration
 	AgentWorkflowScanInterval     time.Duration
 	WeeklyReportWorkerConcurrency int
 	WeeklyReportItemTimeout       time.Duration
-	AI                           AIConfig
-	VoiceTranscription           VoiceTranscriptionConfig
-	Mail                         MailConfig
-	OAuth                        OAuthConfig
-	Billing                      BillingConfig
+	AI                            AIConfig
+	VoiceTranscription            VoiceTranscriptionConfig
+	Mail                          MailConfig
+	OAuth                         OAuthConfig
+	Billing                       BillingConfig
 }
 
 // Load reads configuration from environment variables with sensible defaults.
@@ -286,22 +288,22 @@ func Load() Config {
 		DefaultProvider:       firstNonEmpty(os.Getenv("AI_DEFAULT_PROVIDER"), DefaultAIDefaultProvider),
 		SettingsEncryptionKey: strings.TrimSpace(os.Getenv("AI_SETTINGS_ENCRYPTION_KEY")),
 		OpenAIAPIKey:          strings.TrimSpace(os.Getenv("OPENAI_API_KEY")),
-		OpenAIBaseURL:    firstNonEmpty(os.Getenv("OPENAI_BASE_URL"), DefaultOpenAIBaseURL),
-		OpenAIModel:      firstNonEmpty(os.Getenv("OPENAI_MODEL"), DefaultOpenAIModel),
-		GeminiAPIKey:     strings.TrimSpace(os.Getenv("GEMINI_API_KEY")),
-		GeminiBaseURL:    firstNonEmpty(os.Getenv("GEMINI_BASE_URL"), DefaultGeminiBaseURL),
-		GeminiModel:      firstNonEmpty(os.Getenv("GEMINI_MODEL"), DefaultGeminiModel),
-		AnthropicAPIKey:  strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")),
-		AnthropicBaseURL: firstNonEmpty(os.Getenv("ANTHROPIC_BASE_URL"), DefaultAnthropicBaseURL),
-		AnthropicModel:   firstNonEmpty(os.Getenv("ANTHROPIC_MODEL"), DefaultAnthropicModel),
-		CustomAIAPIKey:      strings.TrimSpace(os.Getenv("CUSTOM_AI_API_KEY")),
-		CustomAIBaseURL:     strings.TrimSpace(os.Getenv("CUSTOM_AI_BASE_URL")),
-		CustomAIModel:       firstNonEmpty(os.Getenv("CUSTOM_AI_MODEL"), DefaultCustomAIModel),
-		DemoForceMock:       parseBool(os.Getenv("AI_DEMO_FORCE_MOCK"), false),
-		DemoDailyTokenLimit: parsePositiveInt64(os.Getenv("AI_DEMO_DAILY_TOKEN_LIMIT"), DefaultAIDemoDailyTokenLimit),
-		DemoRPMLimit:        int(parsePositiveInt32(os.Getenv("AI_DEMO_RPM_LIMIT"), int32(DefaultAIDemoRPMLimit))),
-		DemoTPMLimit:        parsePositiveInt64(os.Getenv("AI_DEMO_TPM_LIMIT"), DefaultAIDemoTPMLimit),
-		DemoMaxConcurrent:   int(parsePositiveInt32(os.Getenv("AI_DEMO_MAX_CONCURRENT"), int32(DefaultAIDemoMaxConcurrent))),
+		OpenAIBaseURL:         firstNonEmpty(os.Getenv("OPENAI_BASE_URL"), DefaultOpenAIBaseURL),
+		OpenAIModel:           firstNonEmpty(os.Getenv("OPENAI_MODEL"), DefaultOpenAIModel),
+		GeminiAPIKey:          strings.TrimSpace(os.Getenv("GEMINI_API_KEY")),
+		GeminiBaseURL:         firstNonEmpty(os.Getenv("GEMINI_BASE_URL"), DefaultGeminiBaseURL),
+		GeminiModel:           firstNonEmpty(os.Getenv("GEMINI_MODEL"), DefaultGeminiModel),
+		AnthropicAPIKey:       strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")),
+		AnthropicBaseURL:      firstNonEmpty(os.Getenv("ANTHROPIC_BASE_URL"), DefaultAnthropicBaseURL),
+		AnthropicModel:        firstNonEmpty(os.Getenv("ANTHROPIC_MODEL"), DefaultAnthropicModel),
+		CustomAIAPIKey:        strings.TrimSpace(os.Getenv("CUSTOM_AI_API_KEY")),
+		CustomAIBaseURL:       strings.TrimSpace(os.Getenv("CUSTOM_AI_BASE_URL")),
+		CustomAIModel:         firstNonEmpty(os.Getenv("CUSTOM_AI_MODEL"), DefaultCustomAIModel),
+		DemoForceMock:         parseBool(os.Getenv("AI_DEMO_FORCE_MOCK"), false),
+		DemoDailyTokenLimit:   parsePositiveInt64(os.Getenv("AI_DEMO_DAILY_TOKEN_LIMIT"), DefaultAIDemoDailyTokenLimit),
+		DemoRPMLimit:          int(parsePositiveInt32(os.Getenv("AI_DEMO_RPM_LIMIT"), int32(DefaultAIDemoRPMLimit))),
+		DemoTPMLimit:          parsePositiveInt64(os.Getenv("AI_DEMO_TPM_LIMIT"), DefaultAIDemoTPMLimit),
+		DemoMaxConcurrent:     int(parsePositiveInt32(os.Getenv("AI_DEMO_MAX_CONCURRENT"), int32(DefaultAIDemoMaxConcurrent))),
 	}
 
 	mailProvider := strings.ToLower(strings.TrimSpace(os.Getenv("MAIL_PROVIDER")))
@@ -412,17 +414,18 @@ func Load() Config {
 
 	billingReturnBase := firstNonEmpty(os.Getenv("BILLING_RETURN_BASE_URL"), normalizeBaseURL(mailCfg.AppBaseURL, appDomain))
 	billingCfg := BillingConfig{
-		Provider:                   strings.ToLower(strings.TrimSpace(os.Getenv("BILLING_PAYMENT_PROVIDER"))),
-		AllowSandboxGateway:        parseBool(os.Getenv("BILLING_ALLOW_SANDBOX_GATEWAY"), !isProd),
-		ReturnBaseURL:              billingReturnBase,
-		WebhookSecret:              strings.TrimSpace(os.Getenv("BILLING_WEBHOOK_SECRET")),
-		StripeSecretKey:            strings.TrimSpace(os.Getenv("STRIPE_SECRET_KEY")),
-		StripeWebhookSecret:        strings.TrimSpace(os.Getenv("STRIPE_WEBHOOK_SECRET")),
-		StripeAPIBaseURL:           firstNonEmpty(os.Getenv("STRIPE_API_BASE_URL"), DefaultBillingStripeAPIBaseURL),
-		AlipayAppID:                strings.TrimSpace(os.Getenv("ALIPAY_APP_ID")),
-		AlipayPrivateKey:           strings.TrimSpace(os.Getenv("ALIPAY_PRIVATE_KEY")),
-		AlipayPublicKey:            strings.TrimSpace(os.Getenv("ALIPAY_PUBLIC_KEY")),
-		AlipayGatewayURL:           firstNonEmpty(os.Getenv("ALIPAY_GATEWAY_URL"), DefaultBillingAlipayGatewayURL),
+		Provider:                     strings.ToLower(strings.TrimSpace(os.Getenv("BILLING_PAYMENT_PROVIDER"))),
+		AllowSandboxGateway:          parseBool(os.Getenv("BILLING_ALLOW_SANDBOX_GATEWAY"), !isProd),
+		ReturnBaseURL:                billingReturnBase,
+		WebhookSecret:                strings.TrimSpace(os.Getenv("BILLING_WEBHOOK_SECRET")),
+		WebhookTolerance:             parsePositiveDurationWithWarn("BILLING_WEBHOOK_TOLERANCE", os.Getenv("BILLING_WEBHOOK_TOLERANCE"), DefaultBillingWebhookTolerance),
+		StripeSecretKey:              strings.TrimSpace(os.Getenv("STRIPE_SECRET_KEY")),
+		StripeWebhookSecret:          strings.TrimSpace(os.Getenv("STRIPE_WEBHOOK_SECRET")),
+		StripeAPIBaseURL:             firstNonEmpty(os.Getenv("STRIPE_API_BASE_URL"), DefaultBillingStripeAPIBaseURL),
+		AlipayAppID:                  strings.TrimSpace(os.Getenv("ALIPAY_APP_ID")),
+		AlipayPrivateKey:             strings.TrimSpace(os.Getenv("ALIPAY_PRIVATE_KEY")),
+		AlipayPublicKey:              strings.TrimSpace(os.Getenv("ALIPAY_PUBLIC_KEY")),
+		AlipayGatewayURL:             firstNonEmpty(os.Getenv("ALIPAY_GATEWAY_URL"), DefaultBillingAlipayGatewayURL),
 		SchoolRefundWindowDays:       parsePositiveIntWithWarn("BILLING_SCHOOL_REFUND_WINDOW_DAYS", os.Getenv("BILLING_SCHOOL_REFUND_WINDOW_DAYS"), DefaultBillingRefundWindowDays),
 		FamilyPackRefundWindowDays:   parsePositiveIntWithWarn("BILLING_FAMILY_PACK_REFUND_WINDOW_DAYS", os.Getenv("BILLING_FAMILY_PACK_REFUND_WINDOW_DAYS"), DefaultBillingRefundWindowDays),
 		PlatformFinanceEmails:        parseCSV(os.Getenv("BILLING_PLATFORM_FINANCE_EMAILS")),
@@ -431,48 +434,48 @@ func Load() Config {
 	}
 
 	return Config{
-		ListenAddr:            listenAddr,
-		AppEnv:                appEnv,
-		GinMode:               ginMode,
-		AppDomain:             appDomain,
-		DatabaseURL:           databaseURL,
-		DBMaxConns:            dbMaxConns,
-		DBMinConns:            dbMinConns,
-		DBMaxConnLifetime:     dbMaxConnLifetime,
-		DBMaxConnIdleTime:     dbMaxConnIdleTime,
-		DBHealthCheckPeriod:   dbHealthCheckPeriod,
-		MigrationsDir:         migrationsDir,
-		StorageDir:            storageDir,
-		StaticDir:             staticDir,
-		JWTSecret:             jwtSecret,
-		SessionCookieName:     sessionCookieName,
-		SchoolBootstrapToken:  schoolBootstrapToken,
-		EnableDemoLogin:       enableDemoLogin,
-		EnableSandboxTour:     enableSandboxTour,
-		TrustedProxies:           trustedProxies,
-		CORSAllowOrigins:         corsOrigins,
-		TrustedConferenceDomains: trustedConferenceDomains,
-		TrustedCheckoutDomains:   trustedCheckoutDomains,
-		CSPFrameSrcDomains:       cspFrameSrcDomains,
-		LogLevel:                 logLevel,
-		ObsEventRetentionDays: obsEventRetentionDays,
-		ObsGroupRetentionDays: obsGroupRetentionDays,
-		ObsCleanupInterval:    obsCleanupInterval,
-		ObsCleanupBatchSize:          obsCleanupBatchSize,
-		ObsCleanupBudget:             obsCleanupBudget,
-		ObsAllowSystemScope:          obsAllowSystemScope,
-		ObsSystemAdminEmails:         obsSystemAdminEmails,
-		ObsSystemAdminUserIDs:        obsSystemAdminUserIDs,
-		ObsAlert:                     obsAlertCfg,
+		ListenAddr:                    listenAddr,
+		AppEnv:                        appEnv,
+		GinMode:                       ginMode,
+		AppDomain:                     appDomain,
+		DatabaseURL:                   databaseURL,
+		DBMaxConns:                    dbMaxConns,
+		DBMinConns:                    dbMinConns,
+		DBMaxConnLifetime:             dbMaxConnLifetime,
+		DBMaxConnIdleTime:             dbMaxConnIdleTime,
+		DBHealthCheckPeriod:           dbHealthCheckPeriod,
+		MigrationsDir:                 migrationsDir,
+		StorageDir:                    storageDir,
+		StaticDir:                     staticDir,
+		JWTSecret:                     jwtSecret,
+		SessionCookieName:             sessionCookieName,
+		SchoolBootstrapToken:          schoolBootstrapToken,
+		EnableDemoLogin:               enableDemoLogin,
+		EnableSandboxTour:             enableSandboxTour,
+		TrustedProxies:                trustedProxies,
+		CORSAllowOrigins:              corsOrigins,
+		TrustedConferenceDomains:      trustedConferenceDomains,
+		TrustedCheckoutDomains:        trustedCheckoutDomains,
+		CSPFrameSrcDomains:            cspFrameSrcDomains,
+		LogLevel:                      logLevel,
+		ObsEventRetentionDays:         obsEventRetentionDays,
+		ObsGroupRetentionDays:         obsGroupRetentionDays,
+		ObsCleanupInterval:            obsCleanupInterval,
+		ObsCleanupBatchSize:           obsCleanupBatchSize,
+		ObsCleanupBudget:              obsCleanupBudget,
+		ObsAllowSystemScope:           obsAllowSystemScope,
+		ObsSystemAdminEmails:          obsSystemAdminEmails,
+		ObsSystemAdminUserIDs:         obsSystemAdminUserIDs,
+		ObsAlert:                      obsAlertCfg,
 		AssignmentAutoRemindInterval:  assignmentAutoRemindInterval,
 		AgentWorkflowScanInterval:     agentWorkflowScanInterval,
 		WeeklyReportWorkerConcurrency: weeklyReportWorkerConcurrency,
 		WeeklyReportItemTimeout:       weeklyReportItemTimeout,
-		AI:                           aiCfg,
-		VoiceTranscription:           voiceCfg,
-		Mail:                         mailCfg,
-		OAuth:                        oauthCfg,
-		Billing:                      billingCfg,
+		AI:                            aiCfg,
+		VoiceTranscription:            voiceCfg,
+		Mail:                          mailCfg,
+		OAuth:                         oauthCfg,
+		Billing:                       billingCfg,
 	}
 }
 
@@ -576,7 +579,7 @@ func normalizeSingleTrustedDomain(raw string) string {
 	if s == "localhost" || strings.HasSuffix(s, ".localhost") || strings.HasSuffix(s, ".local") || strings.HasSuffix(s, ".internal") {
 		return ""
 	}
-	for _, label := range strings.Split(s, ".") {
+	for label := range strings.SplitSeq(s, ".") {
 		if label == "" || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
 			return ""
 		}

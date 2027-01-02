@@ -751,28 +751,34 @@ func (r *TimetableRepository) ListValidSchoolTeacherIDs(ctx context.Context, sch
 
 // TimetableDateOverride represents a single-date temporary substitute, reschedule, or cancellation.
 type TimetableDateOverride struct {
-	ID            string  `json:"id"`
-	SchoolID      string  `json:"schoolId"`
-	ClassID       string  `json:"classId"`
-	ClassName     string  `json:"className,omitempty"`
-	ClassNameEn   string  `json:"classNameEn,omitempty"`
-	BaseSlotID    *string `json:"baseSlotId,omitempty"`
-	OverrideDate  string  `json:"overrideDate"`
-	OverrideType  string  `json:"overrideType"`
-	TeacherUserID string  `json:"teacherUserId"`
-	TeacherName   string  `json:"teacherName,omitempty"`
-	TeacherNameEn string  `json:"teacherNameEn,omitempty"`
-	PeriodLabel   string  `json:"periodLabel"`
-	StartTime     string  `json:"startTime"`
-	EndTime       string  `json:"endTime"`
-	Subject       string  `json:"subject"`
-	Room          string  `json:"room"`
-	Reason        string  `json:"reason"`
-	LessonPlanID  *string `json:"lessonPlanId,omitempty"`
-	HandoverNote  string  `json:"handoverNote,omitempty"`
-	CreatedBy     string  `json:"createdBy"`
-	CreatedAt     string  `json:"createdAt"`
-	UpdatedAt     string  `json:"updatedAt"`
+	ID                  string  `json:"id"`
+	SchoolID            string  `json:"schoolId"`
+	ClassID             string  `json:"classId"`
+	ClassName           string  `json:"className,omitempty"`
+	ClassNameEn         string  `json:"classNameEn,omitempty"`
+	BaseSlotID          *string `json:"baseSlotId,omitempty"`
+	OverrideDate        string  `json:"overrideDate"`
+	OverrideType        string  `json:"overrideType"`
+	TeacherUserID       string  `json:"teacherUserId"`
+	TeacherName         string  `json:"teacherName,omitempty"`
+	TeacherNameEn       string  `json:"teacherNameEn,omitempty"`
+	PeriodLabel         string  `json:"periodLabel"`
+	StartTime           string  `json:"startTime"`
+	EndTime             string  `json:"endTime"`
+	Subject             string  `json:"subject"`
+	Room                string  `json:"room"`
+	Reason              string  `json:"reason"`
+	LessonPlanID        *string `json:"lessonPlanId,omitempty"`
+	HandoverNote        string  `json:"handoverNote,omitempty"`
+	HandoverStatus      string  `json:"handoverStatus,omitempty"`
+	HandoverRespondedAt *string `json:"handoverRespondedAt,omitempty"`
+	PostClassProgress   string  `json:"postClassProgress,omitempty"`
+	PostClassHomework   string  `json:"postClassHomework,omitempty"`
+	PostClassNotes      string  `json:"postClassNotes,omitempty"`
+	FeedbackSubmittedAt *string `json:"feedbackSubmittedAt,omitempty"`
+	CreatedBy           string  `json:"createdBy"`
+	CreatedAt           string  `json:"createdAt"`
+	UpdatedAt           string  `json:"updatedAt"`
 }
 
 type TimetableDateOverrideInsert struct {
@@ -801,6 +807,9 @@ SELECT o.id, o.school_id, o.class_id,
        COALESCE(o.teacher_user_id, ''), COALESCE(u.display_name, ''), COALESCE(u.display_name_en, ''),
        o.period_label, o.start_time, o.end_time, o.subject, o.room, o.reason,
        o.lesson_plan_id, COALESCE(o.handover_note, ''),
+       COALESCE(o.handover_status, 'pending'), o.handover_responded_at,
+       COALESCE(o.post_class_progress, ''), COALESCE(o.post_class_homework, ''), COALESCE(o.post_class_notes, ''),
+       o.feedback_submitted_at,
        o.created_by, o.created_at, o.updated_at
 FROM timetable_date_overrides o
 LEFT JOIN grades_classes gc ON gc.id = o.class_id
@@ -808,9 +817,11 @@ LEFT JOIN users u ON u.id = o.teacher_user_id`
 
 func scanTimetableDateOverride(row pgx.Row) (*TimetableDateOverride, error) {
 	var (
-		ov        TimetableDateOverride
-		createdAt time.Time
-		updatedAt time.Time
+		ov                  TimetableDateOverride
+		handoverRespondedAt *time.Time
+		feedbackSubmittedAt *time.Time
+		createdAt           time.Time
+		updatedAt           time.Time
 	)
 	err := row.Scan(
 		&ov.ID, &ov.SchoolID, &ov.ClassID,
@@ -819,11 +830,16 @@ func scanTimetableDateOverride(row pgx.Row) (*TimetableDateOverride, error) {
 		&ov.TeacherUserID, &ov.TeacherName, &ov.TeacherNameEn,
 		&ov.PeriodLabel, &ov.StartTime, &ov.EndTime, &ov.Subject, &ov.Room, &ov.Reason,
 		&ov.LessonPlanID, &ov.HandoverNote,
+		&ov.HandoverStatus, &handoverRespondedAt,
+		&ov.PostClassProgress, &ov.PostClassHomework, &ov.PostClassNotes,
+		&feedbackSubmittedAt,
 		&ov.CreatedBy, &createdAt, &updatedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
+	ov.HandoverRespondedAt = FormatISOPtr(handoverRespondedAt)
+	ov.FeedbackSubmittedAt = FormatISOPtr(feedbackSubmittedAt)
 	ov.CreatedAt = FormatISO(createdAt)
 	ov.UpdatedAt = FormatISO(updatedAt)
 	return &ov, nil
@@ -991,6 +1007,229 @@ func (r *TimetableRepository) DeleteDateOverride(ctx context.Context, overrideID
 	}
 	_, err := r.pool.Exec(ctx, `DELETE FROM timetable_date_overrides WHERE id = $1`, overrideID)
 	return err
+}
+
+// RespondDateOverrideHandover updates substitute acceptance status (accepted/declined) and timestamp.
+func (r *TimetableRepository) RespondDateOverrideHandover(
+	ctx context.Context,
+	schoolID, overrideID, status string,
+	now time.Time,
+) (*TimetableDateOverride, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	ts := now.UTC()
+	tag, err := r.pool.Exec(
+		ctx,
+		`UPDATE timetable_date_overrides
+		 SET handover_status = $1,
+		     handover_responded_at = $2,
+		     updated_at = $2
+		 WHERE id = $3 AND school_id = $4 AND override_type = 'substitute'`,
+		status, ts, strings.TrimSpace(overrideID), strings.TrimSpace(schoolID),
+	)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, nil
+	}
+	return r.FindDateOverrideByID(ctx, overrideID)
+}
+
+// SubmitDateOverrideFeedback persists post-class progress, homework, and classroom notes from the substitute teacher.
+func (r *TimetableRepository) SubmitDateOverrideFeedback(
+	ctx context.Context,
+	schoolID, overrideID, progress, homework, notes string,
+	now time.Time,
+) (*TimetableDateOverride, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	ts := now.UTC()
+	tag, err := r.pool.Exec(
+		ctx,
+		`UPDATE timetable_date_overrides
+		 SET post_class_progress = $1,
+		     post_class_homework = $2,
+		     post_class_notes = $3,
+		     feedback_submitted_at = $4,
+		     updated_at = $4
+		 WHERE id = $5 AND school_id = $6 AND override_type = 'substitute'`,
+		progress, homework, notes, ts, strings.TrimSpace(overrideID), strings.TrimSpace(schoolID),
+	)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, nil
+	}
+	return r.FindDateOverrideByID(ctx, overrideID)
+}
+
+// ListSchoolAdminUserIDs returns active admin user IDs for a school so declined substitute requests can be reassigned.
+func (r *TimetableRepository) ListSchoolAdminUserIDs(ctx context.Context, schoolID string) ([]string, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT id FROM users WHERE school_id = $1 AND role = 'admin' AND status = 'active'`,
+		strings.TrimSpace(schoolID),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// SwapDateOverridesTx atomically locks the school timetable, loads the effective schedules for dateA and dateB,
+// validates 3D conflicts via buildFn, replaces any superseded overrides, and inserts a paired set of reschedule overrides.
+func (r *TimetableRepository) SwapDateOverridesTx(
+	ctx context.Context,
+	schoolID, dateA, dateB, dayOfWeekA, dayOfWeekB string,
+	now time.Time,
+	buildFn func(
+		baseA, baseB []TimetableSlot,
+		overridesA, overridesB []TimetableDateOverride,
+	) (TimetableDateOverrideInsert, TimetableDateOverrideInsert, []string, error),
+) (*TimetableDateOverride, *TimetableDateOverride, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, nil, err
+	}
+
+	var insertA, insertB TimetableDateOverrideInsert
+	err := WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, "timetable:"+schoolID); err != nil {
+			return err
+		}
+
+		loadDaySlots := func(dayOfWeek string) ([]TimetableSlot, error) {
+			rows, qErr := tx.Query(
+				ctx,
+				timetableJoinSelect+` WHERE ts.school_id = $1 AND ts.day_of_week = $2 ORDER BY ts.start_time ASC`,
+				schoolID, dayOfWeek,
+			)
+			if qErr != nil {
+				return nil, qErr
+			}
+			defer rows.Close()
+			list := make([]TimetableSlot, 0)
+			for rows.Next() {
+				s, sErr := scanTimetableSlotWithJoins(rows)
+				if sErr != nil {
+					return nil, sErr
+				}
+				list = append(list, *s)
+			}
+			return list, rows.Err()
+		}
+
+		loadDateOverrides := func(ovDate string) ([]TimetableDateOverride, error) {
+			rows, qErr := tx.Query(
+				ctx,
+				timetableOverrideJoinSelect+` WHERE o.school_id = $1 AND o.override_date = $2 ORDER BY o.start_time ASC, o.created_at ASC`,
+				schoolID, ovDate,
+			)
+			if qErr != nil {
+				return nil, qErr
+			}
+			defer rows.Close()
+			list := make([]TimetableDateOverride, 0)
+			for rows.Next() {
+				ov, sErr := scanTimetableDateOverride(rows)
+				if sErr != nil {
+					return nil, sErr
+				}
+				list = append(list, *ov)
+			}
+			return list, rows.Err()
+		}
+
+		baseA, err := loadDaySlots(dayOfWeekA)
+		if err != nil {
+			return err
+		}
+		var baseB []TimetableSlot
+		if dayOfWeekB == dayOfWeekA {
+			baseB = baseA
+		} else {
+			baseB, err = loadDaySlots(dayOfWeekB)
+			if err != nil {
+				return err
+			}
+		}
+
+		overridesA, err := loadDateOverrides(dateA)
+		if err != nil {
+			return err
+		}
+		var overridesB []TimetableDateOverride
+		if dateB == dateA {
+			overridesB = overridesA
+		} else {
+			overridesB, err = loadDateOverrides(dateB)
+			if err != nil {
+				return err
+			}
+		}
+
+		var replaceIDs []string
+		insertA, insertB, replaceIDs, err = buildFn(baseA, baseB, overridesA, overridesB)
+		if err != nil {
+			return err
+		}
+
+		if len(replaceIDs) > 0 {
+			if _, err := tx.Exec(
+				ctx,
+				`DELETE FROM timetable_date_overrides WHERE school_id = $1 AND id = ANY($2::text[])`,
+				schoolID, replaceIDs,
+			); err != nil {
+				return err
+			}
+		}
+
+		ts := now.UTC()
+		for _, in := range []TimetableDateOverrideInsert{insertA, insertB} {
+			if _, err := tx.Exec(
+				ctx,
+				`INSERT INTO timetable_date_overrides (
+					id, school_id, class_id, base_slot_id, override_date, override_type,
+					teacher_user_id, period_label, start_time, end_time, subject, room, reason,
+					lesson_plan_id, handover_note, created_by, created_at, updated_at
+				) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+				in.ID, in.SchoolID, in.ClassID, in.BaseSlotID, in.OverrideDate, in.OverrideType,
+				in.TeacherUserID, in.PeriodLabel, in.StartTime, in.EndTime, in.Subject, in.Room, in.Reason,
+				in.LessonPlanID, in.HandoverNote, in.CreatedBy, ts, ts,
+			); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	outA, err := r.FindDateOverrideByID(ctx, insertA.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	outB, err := r.FindDateOverrideByID(ctx, insertB.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return outA, outB, nil
 }
 
 // LessonPlanOverrideValidationInput 封装排课覆盖绑定教案时的归属与班级校验参数。

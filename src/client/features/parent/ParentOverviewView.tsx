@@ -23,7 +23,6 @@ import {
   Printer,
   RefreshCw,
   RotateCcw,
-  ShoppingBag,
   Sparkles,
 } from "lucide-react";
 import type {
@@ -37,11 +36,9 @@ import type {
 } from "@shared/types";
 import {
   buildStorageDownloadUrl,
-  fetchMyFamilyAIPacks,
   sendParentEncouragement,
 } from "@/api";
 import { useI18n } from "@/core";
-import { requestOpenFamilyAIPackDialog } from "@/features/agent/FamilyAIPackDialog";
 import { useGlobalAssistantActions } from "@/features/agent/GlobalAssistantContext";
 import { PrintableWorksheetDialog } from "@/features/shared/PrintableWorksheetDialog";
 import {
@@ -173,9 +170,6 @@ export function ParentOverviewView({
   const [showCompletedAssignments, setShowCompletedAssignments] = useState(false);
   const [textbooksDrawerOpen, setTextbooksDrawerOpen] = useState(false);
   const [textbooksSubjectHint, setTextbooksSubjectHint] = useState<string | null>(null);
-  const [familyAIPackRemainingTokens, setFamilyAIPackRemainingTokens] = useState<number | null>(
-    null,
-  );
   const [worksheetDialogOpen, setWorksheetDialogOpen] = useState(false);
   const [loadingChildMistakes, setLoadingChildMistakes] = useState(false);
   const [childMistakeItems, setChildMistakeItems] = useState<PrintWorksheetItemSnapshot[]>([]);
@@ -207,24 +201,6 @@ export function ParentOverviewView({
     };
   }, [activeChild.studentId, setViewContext]);
 
-  useEffect(() => {
-    let cancelled = false;
-    fetchMyFamilyAIPacks()
-      .then((res) => {
-        if (cancelled) return;
-        const remaining = (res.packs ?? [])
-          .filter((pack) => pack.status === "active")
-          .reduce((sum, pack) => sum + Math.max(0, pack.remainingTokens ?? 0), 0);
-        setFamilyAIPackRemainingTokens(remaining);
-      })
-      .catch(() => {
-        // 离线或未开通时保持轻量默认提示
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeChild.studentId]);
-
   const scopedHub = useMemo(
     () => scopeParentHubForChild(hub, activeChild.studentId),
     [activeChild.studentId, hub],
@@ -243,8 +219,9 @@ export function ParentOverviewView({
   const parentCalendarItems = useMemo<CalendarAssignmentItem[]>(() => {
     const items = scopedHub?.assignments ?? [];
     return items
-      .filter((a) => Boolean(a.dueAt))
+      .filter((a) => Boolean(a.effectiveDueAt || a.dueAt))
       .map((a) => {
+        const effectiveDue = a.effectiveDueAt || a.dueAt;
         const isCompleted = a.submissionStatus === "submitted" || a.submissionStatus === "graded";
         const statusMap: Record<string, { zh: string; en: string }> = {
           pending: { zh: "待完成", en: "Pending" },
@@ -259,7 +236,7 @@ export function ParentOverviewView({
           titleEn: a.titleEn,
           subject: a.className || "学科",
           className: a.className,
-          dueAt: a.dueAt,
+          dueAt: effectiveDue,
           status: a.submissionStatus,
           statusLabelZh: labels.zh,
           statusLabelEn: labels.en,
@@ -617,42 +594,25 @@ export function ParentOverviewView({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              data-testid="parent-overview-ai-quota-badge"
-              className="h-8 gap-1.5 rounded-full border-line-soft bg-paper-shade/50 px-3 text-xs text-ink print:hidden"
-              onClick={() => requestOpenFamilyAIPackDialog({ studentId: activeChild.studentId })}
-            >
-              <ShoppingBag className="size-3.5 text-ink-you" />
-              <span className="ll-num tabular-nums">
-                {familyAIPackRemainingTokens !== null && familyAIPackRemainingTokens > 0
-                  ? `家庭 AI 余额 ${familyAIPackRemainingTokens.toLocaleString()}`
-                  : "家庭 AI 额度与加量包"}
-              </span>
-            </Button>
-            <div className="hidden items-center gap-2.5 sm:flex">
-              <Seal
-                variant="scallop"
-                text="温暖"
-                tone="green"
-                textColor="paper"
-                size={44}
-                seed="parent-overview-seal"
-                decorative
-              />
-              <Stamp
-                text="温暖陪伴"
-                shape="rect"
-                ink="green"
-                w={88}
-                h={30}
-                tilt={-2}
-                seed="parent-overview-stamp"
-              />
-            </div>
+          <div className="hidden items-center gap-2.5 sm:flex">
+            <Seal
+              variant="scallop"
+              text="温暖"
+              tone="green"
+              textColor="paper"
+              size={44}
+              seed="parent-overview-seal"
+              decorative
+            />
+            <Stamp
+              text="温暖陪伴"
+              shape="rect"
+              ink="green"
+              w={88}
+              h={30}
+              tilt={-2}
+              seed="parent-overview-stamp"
+            />
           </div>
         </div>
       </Paper>
@@ -1054,8 +1014,25 @@ export function ParentOverviewView({
                                   <p className="font-hand text-sm font-bold text-ink">
                                     {asg.titleZh || asg.titleEn}
                                   </p>
-                                  <p className="ll-num text-xs tabular-nums text-ink-muted">
-                                    截止：{formatShortMonthDayTime(asg.dueAt, "近期")}
+                                  <p className="ll-num flex flex-wrap items-center gap-1.5 text-xs tabular-nums text-ink-muted">
+                                    <span>
+                                      截止：{formatShortMonthDayTime(asg.effectiveDueAt || asg.dueAt, "近期")}
+                                    </span>
+                                    {asg.isExtended ? (
+                                      <Badge
+                                        variant="outline"
+                                        disableInk
+                                        data-testid={`parent-assignment-extended-badge-${asg.id}`}
+                                        className="border-ink-you/50 bg-ink-you/10 px-1.5 py-0 text-xs text-ink-you"
+                                        title={
+                                          asg.originalDueAt
+                                            ? `原截止：${formatShortMonthDayTime(asg.originalDueAt)}${asg.extensionReason ? ` · ${asg.extensionReason}` : ""}`
+                                            : asg.extensionReason || "老师已延期"
+                                        }
+                                      >
+                                        已延期
+                                      </Badge>
+                                    ) : null}
                                   </p>
                                 </div>
                                 <div className="flex shrink-0 flex-wrap items-center gap-1.5 print:hidden">
@@ -1162,8 +1139,25 @@ export function ParentOverviewView({
                                     <p className="font-hand text-sm font-bold text-ink">
                                       {asg.titleZh || asg.titleEn}
                                     </p>
-                                    <p className="ll-num text-xs tabular-nums text-ink-muted">
-                                      截止：{formatShortMonthDayTime(asg.dueAt, "近期")}
+                                    <p className="ll-num flex flex-wrap items-center gap-1.5 text-xs tabular-nums text-ink-muted">
+                                      <span>
+                                        截止：{formatShortMonthDayTime(asg.effectiveDueAt || asg.dueAt, "近期")}
+                                      </span>
+                                      {asg.isExtended ? (
+                                        <Badge
+                                          variant="outline"
+                                          disableInk
+                                          data-testid={`parent-assignment-returned-extended-badge-${asg.id}`}
+                                          className="border-ink-you/50 bg-ink-you/10 px-1.5 py-0 text-xs text-ink-you"
+                                          title={
+                                            asg.originalDueAt
+                                              ? `原截止：${formatShortMonthDayTime(asg.originalDueAt)}${asg.extensionReason ? ` · ${asg.extensionReason}` : ""}`
+                                              : asg.extensionReason || "老师已延期"
+                                          }
+                                        >
+                                          已延期
+                                        </Badge>
+                                      ) : null}
                                     </p>
                                   </div>
                                   <div className="flex shrink-0 flex-wrap items-center gap-1.5 print:hidden">
