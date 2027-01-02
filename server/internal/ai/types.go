@@ -110,7 +110,6 @@ type MultiStepConfig struct {
 type SystemMessageKind string
 
 const (
-	SystemKindNone                   SystemMessageKind = ""
 	SystemKindAuthoritativeGuardrail SystemMessageKind = "authoritative_guardrail"
 	SystemKindWorkspaceContext       SystemMessageKind = "workspace_context"
 	SystemKindCustomInstructions     SystemMessageKind = "custom_instructions"

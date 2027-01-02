@@ -401,16 +401,6 @@ func (s *WeeklyReportSchedulerService) SetAppBaseURL(baseURL string) {
 	}
 }
 
-func (s *WeeklyReportSchedulerService) SetEmailTimeout(d time.Duration) {
-	if s == nil {
-		return
-	}
-	if d <= 0 {
-		d = defaultWeeklyReportEmailTimeout
-	}
-	s.emailTimeout = d
-}
-
 func (s *WeeklyReportSchedulerService) effectiveEmailTimeout() time.Duration {
 	if s == nil || s.emailTimeout <= 0 {
 		return defaultWeeklyReportEmailTimeout
@@ -438,39 +428,6 @@ func (s *WeeklyReportSchedulerService) SetItemTimeout(d time.Duration) {
 		d = defaultWeeklyReportItemTimeout
 	}
 	s.itemTimeout = d
-}
-
-// SetBatchLimit configures the maximum number of candidates processed in a single RunOnce sweep.
-func (s *WeeklyReportSchedulerService) SetBatchLimit(limit int) {
-	if s == nil {
-		return
-	}
-	if limit <= 0 {
-		limit = defaultWeeklyReportBatchLimit
-	}
-	s.batchLimit = limit
-}
-
-// SetFailureCooldown configures how long a failed candidate is skipped before retry in subsequent sweeps.
-func (s *WeeklyReportSchedulerService) SetFailureCooldown(d time.Duration) {
-	if s == nil {
-		return
-	}
-	if d <= 0 {
-		d = defaultWeeklyReportFailureCooldown
-	}
-	s.failureCooldown = d
-}
-
-// SetRunBudget configures the outer timeout budget for each scheduled RunOnce tick in StartLoop.
-func (s *WeeklyReportSchedulerService) SetRunBudget(d time.Duration) {
-	if s == nil {
-		return
-	}
-	if d <= 0 {
-		d = defaultWeeklyReportRunBudget
-	}
-	s.runBudget = d
 }
 
 func (s *WeeklyReportSchedulerService) effectiveBatchLimit() int {

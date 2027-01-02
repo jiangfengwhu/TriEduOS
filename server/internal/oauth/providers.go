@@ -22,11 +22,10 @@ const (
 )
 
 var (
-	ErrProviderDisabled = errors.New("oauth provider is not configured")
-	ErrNonceMismatch    = errors.New("oidc id_token nonce mismatch")
-	ErrExchangeFailed   = errors.New("oauth token exchange failed")
-	ErrUserInfoFailed   = errors.New("oauth userinfo fetch failed")
-	ErrSubjectMissing   = errors.New("oauth provider response missing subject")
+	ErrNonceMismatch  = errors.New("oidc id_token nonce mismatch")
+	ErrExchangeFailed = errors.New("oauth token exchange failed")
+	ErrUserInfoFailed = errors.New("oauth userinfo fetch failed")
+	ErrSubjectMissing = errors.New("oauth provider response missing subject")
 )
 
 // Registry manages configured OIDC/OAuth2 providers in deterministic display order.

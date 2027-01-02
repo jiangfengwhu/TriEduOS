@@ -88,28 +88,6 @@ func (s *RuntimeService) markRunTerminal(runID string, status string) {
 	delete(s.runSteerBuffers, trimmedID)
 }
 
-func (s *RuntimeService) lookupTerminalRunStatus(runID string) (string, bool) {
-	if s == nil || strings.TrimSpace(runID) == "" {
-		return "", false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.terminalRunStatuses == nil {
-		return "", false
-	}
-	st, ok := s.terminalRunStatuses[strings.TrimSpace(runID)]
-	return st, ok
-}
-
-func (s *RuntimeService) clearRunTerminalStatus(runID string) {
-	if s == nil || strings.TrimSpace(runID) == "" {
-		return
-	}
-	s.mu.Lock()
-	delete(s.terminalRunStatuses, strings.TrimSpace(runID))
-	s.mu.Unlock()
-}
-
 func (s *RuntimeService) consumeRunSteerMessages(runID string) []pendingSteerMessage {
 	if s == nil || strings.TrimSpace(runID) == "" {
 		return nil

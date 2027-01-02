@@ -220,10 +220,6 @@ func (r *runEventRing) append(ev RunDeltaStreamEvent, size int) (oversized bool)
 	return oversized
 }
 
-func (r *runEventRing) replayAfter(afterSeq uint64) []RunDeltaStreamEvent {
-	return r.replayAfterWithStatus(afterSeq).Events
-}
-
 func (r *runEventRing) replayAfterWithStatus(afterSeq uint64) ReplayEventsResult {
 	if r == nil {
 		return ReplayEventsResult{

@@ -284,38 +284,6 @@ func (r *ParentConferenceRepository) ListClassLinkedParentStudents(
 	return pairs, rows.Err()
 }
 
-// ListClassLinkedParentIDs 返回某班级所有在籍学生关联的家长用户 ID（去重）。
-func (r *ParentConferenceRepository) ListClassLinkedParentIDs(ctx context.Context, schoolID, classID string) ([]string, error) {
-	if err := RequirePool(r.pool); err != nil {
-		return nil, err
-	}
-	rows, err := r.pool.Query(
-		ctx,
-		`SELECT DISTINCT psl.parent_user_id
-		 FROM class_enrollments ce
-		 JOIN users stu ON stu.id = ce.student_user_id AND stu.school_id = $1
-		 JOIN parent_student_links psl ON psl.student_user_id = ce.student_user_id
-		 JOIN users u ON u.id = psl.parent_user_id AND u.school_id = $1 AND u.status = 'active'
-		 WHERE ce.class_id = $2
-		 ORDER BY psl.parent_user_id ASC`,
-		schoolID, classID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	ids := make([]string, 0)
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
-}
-
 // IsParentLinkedToStudentInClass 校验家长与学生在同校绑定且学生位于目标班级。
 func (r *ParentConferenceRepository) IsParentLinkedToStudentInClass(
 	ctx context.Context,

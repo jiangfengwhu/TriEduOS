@@ -528,27 +528,6 @@ func (r *MistakeRepository) GetReviewLogByID(ctx context.Context, logID string) 
 	return &row, nil
 }
 
-func (r *MistakeRepository) GetLatestReviewLogIDForMistake(ctx context.Context, mistakeID, studentID string) (string, error) {
-	if err := RequirePool(r.pool); err != nil {
-		return "", err
-	}
-	var latestID string
-	err := r.pool.QueryRow(
-		ctx,
-		`SELECT id FROM mistake_review_logs
-		 WHERE mistake_id = $1 AND student_user_id = $2
-		 ORDER BY reviewed_at DESC, id DESC LIMIT 1`,
-		mistakeID, studentID,
-	).Scan(&latestID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", nil
-		}
-		return "", apierror.Internal("Failed to load latest review log")
-	}
-	return latestID, nil
-}
-
 // ComputeReviewStreakDays computes consecutive review days ending today (or yesterday if today has 0)
 // in now's location.
 func ComputeReviewStreakDays(dayCounts map[string]int, now time.Time) int {
