@@ -39,7 +39,12 @@ var toolEditableFieldWhitelist = map[string][]string{
 	"collect_questions_to_bank":       {"subjectCode", "difficulty", "gradeLevel", "knowledgePoints"},
 	"create_teacher_comment_template": {"category", "content", "isPinned"},
 	"update_class_gradebook_weights":  {"weights", "missingCategoryPolicy"},
-	"create_timetable_date_override":  {"overrideDate", "overrideType", "startTime", "endTime", "subject", "room", "reason"},
+	"create_timetable_date_override":       {"overrideDate", "overrideType", "startTime", "endTime", "subject", "room", "reason", "handoverNote"},
+	"grant_assignment_extensions":          {"studentIds", "extendedDueAt", "waiveLatePenalty", "reason", "recalculateSubmitted"},
+	"revoke_assignment_extensions":         {"studentIds"},
+	"swap_timetable_date_overrides":        {"slotA", "slotB", "reason"},
+	"respond_timetable_override_handover":  {"status", "declineReason"},
+	"submit_timetable_override_feedback":   {"postClassProgress", "postClassHomework", "postClassNotes"},
 	"award_class_behavior":            {"studentUserIds", "labelZh", "category", "delta", "comment", "notifyParents"},
 	"send_batch_parent_messages":      {"subjectTemplate", "bodyTemplate"},
 	"release_assignment_grades":       {"releaseNote"},
@@ -126,6 +131,16 @@ var fieldLabels = map[string]string{
 	"notify":                "是否通知学生",
 	"entityType":            "教学资产类型",
 	"restoreNote":           "恢复说明备注",
+	"extendedDueAt":         "延期后截止时间",
+	"waiveLatePenalty":      "免除逾期扣分",
+	"recalculateSubmitted":  "重算已交逾期记录",
+	"handoverNote":          "代课交接备注",
+	"slotA":                 "互换节次 A",
+	"slotB":                 "互换节次 B",
+	"declineReason":         "拒单原因",
+	"postClassProgress":     "课后教学进度",
+	"postClassHomework":     "课后作业布置",
+	"postClassNotes":        "课堂情况备注",
 }
 
 type fieldUIMetadata struct {
@@ -418,6 +433,41 @@ var fieldUIMetaMap = map[string]fieldUIMetadata{
 		LabelEn: "Restore Note", Widget: "textarea", Group: "details",
 		Placeholder: "可选，填写恢复教学资产的原因说明", PlaceholderEn: "Optional note for restoring asset",
 	},
+	"extendedDueAt": {
+		LabelEn: "Extended Due Date & Time", Widget: "datetime", Group: "schedule",
+	},
+	"waiveLatePenalty": {
+		LabelEn: "Waive Late Penalty", Widget: "boolean", Group: "details",
+	},
+	"recalculateSubmitted": {
+		LabelEn: "Recalculate Submitted Late Records", Widget: "boolean", Group: "details",
+	},
+	"handoverNote": {
+		LabelEn: "Handover Note", Widget: "textarea", Group: "content",
+		Placeholder: "可选，填写代课交接进度与注意事项", PlaceholderEn: "Optional handover note for substitute teacher",
+	},
+	"slotA": {
+		LabelEn: "Swap Slot A", Widget: "json", Group: "schedule",
+	},
+	"slotB": {
+		LabelEn: "Swap Slot B", Widget: "json", Group: "schedule",
+	},
+	"declineReason": {
+		LabelEn: "Decline Reason", Widget: "textarea", Group: "content",
+		Placeholder: "拒单时建议说明原因，便于教务尽快改派", PlaceholderEn: "Optional reason for declining substitute handover",
+	},
+	"postClassProgress": {
+		LabelEn: "Post-Class Progress", Widget: "textarea", Group: "content",
+		Placeholder: "请填写本节实际完成的教学进度", PlaceholderEn: "Enter teaching progress completed in class",
+	},
+	"postClassHomework": {
+		LabelEn: "Post-Class Homework", Widget: "textarea", Group: "content",
+		Placeholder: "可选，填写本节布置的作业内容", PlaceholderEn: "Optional homework assigned in class",
+	},
+	"postClassNotes": {
+		LabelEn: "Classroom Notes", Widget: "textarea", Group: "details",
+		Placeholder: "可选，填写学生课堂表现与需要跟进事项", PlaceholderEn: "Optional classroom notes for the original teacher",
+	},
 }
 
 var fieldEnumLabelsMap = map[string]map[string]LocalizedOptionLabel{
@@ -440,6 +490,8 @@ var fieldEnumLabelsMap = map[string]map[string]LocalizedOptionLabel{
 		"draft":     {Zh: "草稿", En: "Draft"},
 		"published": {Zh: "立即发布", En: "Published"},
 		"closed":    {Zh: "已截止", En: "Closed"},
+		"accepted":  {Zh: "确认接单", En: "Accept"},
+		"declined":  {Zh: "婉拒代课", En: "Decline"},
 	},
 	"decision": {
 		"approved": {Zh: "批准", En: "Approve"},
@@ -555,7 +607,12 @@ var toolWorkspaceRefreshDomains = map[string][]string{
 	"record_class_attendance":         {"attendance", "leaves"},
 	"review_leave_request":            {"attendance", "leaves"},
 	"create_parent_leave_request":     {"attendance", "leaves"},
-	"create_timetable_date_override":  {"attendance", "leaves"},
+	"create_timetable_date_override":      {"attendance", "leaves"},
+	"grant_assignment_extensions":         {"assignments", "gradebook"},
+	"revoke_assignment_extensions":        {"assignments", "gradebook"},
+	"swap_timetable_date_overrides":       {"attendance", "leaves"},
+	"respond_timetable_override_handover": {"attendance", "leaves"},
+	"submit_timetable_override_feedback":  {"attendance", "leaves"},
 	"send_home_school_message":        {"messages"},
 	"send_batch_parent_messages":      {"messages"},
 	"list_and_ack_notifications":      {"notifications"},
@@ -673,6 +730,30 @@ func BuildEditableFields(tool *ToolDefinition) []EditableField {
 			ef.LabelEn = "Return Reason"
 			ef.Placeholder = "可选，填写退回订正的具体原因"
 			ef.PlaceholderEn = "Optional reason for returning the submission"
+		} else if tool.Name == "grant_assignment_extensions" && name == "studentIds" {
+			ef.Label = "延期学生列表"
+			ef.LabelEn = "Students to Extend"
+		} else if tool.Name == "grant_assignment_extensions" && name == "reason" {
+			ef.Label = "延期原因"
+			ef.LabelEn = "Extension Reason"
+			ef.Placeholder = "可选，填写个性化延期原因（如病假、竞赛外出）"
+			ef.PlaceholderEn = "Optional reason for due date extension"
+		} else if tool.Name == "revoke_assignment_extensions" && name == "studentIds" {
+			ef.Label = "撤销延期学生列表"
+			ef.LabelEn = "Students to Revoke"
+		} else if tool.Name == "create_timetable_date_override" && name == "reason" {
+			ef.Label = "调代课原因"
+			ef.LabelEn = "Override Reason"
+			ef.Placeholder = "可选，填写临时调课、代课或停课原因"
+			ef.PlaceholderEn = "Optional reason for timetable override"
+		} else if tool.Name == "swap_timetable_date_overrides" && name == "reason" {
+			ef.Label = "调课互换原因"
+			ef.LabelEn = "Swap Reason"
+			ef.Placeholder = "可选，填写双师互换调课原因"
+			ef.PlaceholderEn = "Optional reason for swapping timetable slots"
+		} else if tool.Name == "respond_timetable_override_handover" && name == "status" {
+			ef.Label = "交接回执"
+			ef.LabelEn = "Handover Response"
 		}
 		if ef.Widget == "" {
 			switch ef.Type {
@@ -859,6 +940,27 @@ func BuildImpactSummary(tool *ToolDefinition, args map[string]any, effectiveRisk
 		label := formatRecycleEntityTypeLabel(strArg(args, "entityType"))
 		id := fallbackText(strArg(args, "id"), "指定条目")
 		return fmt.Sprintf("%s将从教学资产回收站恢复%s记录（%s），使其重新在工作区可见，确认前不会写入数据库。", riskTag, label, id)
+	case "grant_assignment_extensions":
+		aid := fallbackText(strArg(args, "assignmentId"), "指定作业")
+		count := len(strSliceArg(args, "studentIds"))
+		extDue := fallbackText(strArg(args, "extendedDueAt"), "指定时间")
+		return fmt.Sprintf("%s将为作业 %s 下 %d 名学生延长个人截止时间至 %s 并发送温和通知，确认前不会落库。", riskTag, aid, count, extDue)
+	case "revoke_assignment_extensions":
+		aid := fallbackText(strArg(args, "assignmentId"), "指定作业")
+		count := len(strSliceArg(args, "studentIds"))
+		return fmt.Sprintf("%s将撤销作业 %s 下 %d 名学生的个人延期设置并恢复全局截止时间（不会改写已评分成绩），确认前不会落库。", riskTag, aid, count)
+	case "swap_timetable_date_overrides":
+		return fmt.Sprintf("%s将在单事务内原子互换两节已排课程并写入成对临时调课记录及通知师生家长，确认前不会落库。", riskTag)
+	case "respond_timetable_override_handover":
+		ovID := fallbackText(strArg(args, "overrideId"), "指定代课记录")
+		st := "确认接单"
+		if strings.EqualFold(strArg(args, "status"), "declined") {
+			st = "婉拒代课"
+		}
+		return fmt.Sprintf("%s将对代课记录 %s 提交「%s」交接回执并通知原任课教师，确认前不会落库。", riskTag, ovID, st)
+	case "submit_timetable_override_feedback":
+		ovID := fallbackText(strArg(args, "overrideId"), "指定代课记录")
+		return fmt.Sprintf("%s将为代课记录 %s 提交课后教学进度与作业反馈并通知原任课教师，确认前不会落库。", riskTag, ovID)
 	default:
 		return fmt.Sprintf("%s将执行工具 %s 并修改业务数据，请核对参数后确认执行。", riskTag, tool.Name)
 	}

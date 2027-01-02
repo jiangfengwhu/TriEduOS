@@ -688,14 +688,29 @@ export function StudentLearningHubCard(props: AgentCardRendererProps) {
             <div className="space-y-1.5">
               {pendingAssignments.map((asg, idx) => {
                 const act = parseSingleEmbeddedAction(asg.action);
+                const isExtended = asg.isExtended === true;
+                const effectiveDueAt = strVal(asg, "effectiveDueAt") || strVal(asg, "dueAt", "近期");
+                const originalDueAt = strVal(asg, "originalDueAt");
+                const extensionReason = strVal(asg, "extensionReason");
                 return (
                   <div
                     key={strVal(asg, "id", `hub-asg-${idx}`)}
                     className="flex items-center justify-between gap-2 rounded-sm bg-paper px-2.5 py-1.5 text-xs"
                   >
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate font-medium text-ink">{strVal(asg, "titleZh", "待完成作业")}</p>
-                      <p className="text-ink-muted">截止 {strVal(asg, "dueAt", "近期")}</p>
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="truncate font-medium text-ink">{strVal(asg, "titleZh", "待完成作业")}</p>
+                        {isExtended ? <Badge variant="secondary">已延期</Badge> : null}
+                      </div>
+                      <p className="text-ink-muted">
+                        {isExtended ? `已延期至 ${effectiveDueAt}` : `截止 ${effectiveDueAt}`}
+                        {isExtended && originalDueAt && originalDueAt !== effectiveDueAt
+                          ? `（原截止 ${originalDueAt}）`
+                          : ""}
+                      </p>
+                      {isExtended && extensionReason ? (
+                        <p className="truncate text-ink-muted">说明：{extensionReason}</p>
+                      ) : null}
                     </div>
                     {act ? (
                       <CardActionButton

@@ -219,8 +219,8 @@ func TestContract_AllConfirmableWriteToolsDeclareRefreshDomains(t *testing.T) {
 		"id":                    "asg_1",
 	}
 
-	if len(toolEditableFieldWhitelist) != 24 {
-		t.Fatalf("expected 24 tools in toolEditableFieldWhitelist, got %d", len(toolEditableFieldWhitelist))
+	if len(toolEditableFieldWhitelist) != 29 {
+		t.Fatalf("expected 29 tools in toolEditableFieldWhitelist, got %d", len(toolEditableFieldWhitelist))
 	}
 	if len(toolWorkspacePrefillTargets) != 12 {
 		t.Fatalf("expected 12 tools in toolWorkspacePrefillTargets, got %d", len(toolWorkspacePrefillTargets))

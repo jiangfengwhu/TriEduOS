@@ -224,9 +224,29 @@ export function AssignmentGradingListCard(props: AgentCardRendererProps) {
               {submissions.map((sub, idx) => {
                 const subActions = parseEmbeddedActions(sub.actions);
                 const status = strVal(sub, "status", "pending");
+                const isExtended = sub.isExtended === true;
+                const effectiveDueAt = strVal(sub, "effectiveDueAt");
+                const originalDueAt = strVal(sub, "originalDueAt");
+                const waiveLatePenalty = sub.waiveLatePenalty === true;
+                const extensionReason = strVal(sub, "extensionReason");
                 return (
                   <TableRow key={strVal(sub, "submissionId", `sub-${idx}`)}>
-                    <TableCell className="font-medium">{strVal(sub, "studentName", "学生")}</TableCell>
+                    <TableCell className="font-medium">
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span>{strVal(sub, "studentName", "学生")}</span>
+                          {isExtended ? <Badge variant="secondary">已延期</Badge> : null}
+                          {isExtended && waiveLatePenalty ? <Badge variant="outline">免逾期扣分</Badge> : null}
+                        </div>
+                        {isExtended && effectiveDueAt ? (
+                          <p className="text-xs font-normal text-ink-muted">
+                            生效截止 {effectiveDueAt}
+                            {originalDueAt && originalDueAt !== effectiveDueAt ? `（原截止 ${originalDueAt}）` : ""}
+                            {extensionReason ? ` · ${extensionReason}` : ""}
+                          </p>
+                        ) : null}
+                      </div>
+                    </TableCell>
                     <TableCell>
                       <Badge variant={status === "graded" ? "default" : status === "pending" ? "destructive" : "secondary"}>
                         {status}
@@ -908,6 +928,11 @@ export function ClassAssignmentListCard(props: AgentCardRendererProps) {
             const submitPct = totalStu > 0 ? Math.round((submitted / totalStu) * 100) : 0;
             const maxScore = numVal(asg, "maxScore", 100);
             const hasScore = asg.score !== null && asg.score !== undefined && asg.score !== "";
+            const isExtended = asg.isExtended === true;
+            const effectiveDueAt = strVal(asg, "effectiveDueAt") || strVal(asg, "dueAt", "未设截止时间");
+            const originalDueAt = strVal(asg, "originalDueAt");
+            const waiveLatePenalty = asg.waiveLatePenalty === true;
+            const extensionReason = strVal(asg, "extensionReason");
 
             return (
               <div
@@ -922,11 +947,21 @@ export function ClassAssignmentListCard(props: AgentCardRendererProps) {
                       <Badge variant="outline">
                         {strVal(asg, "assignmentType") === "quiz" ? "随堂测验" : "课后作业"}
                       </Badge>
+                      {isExtended ? <Badge variant="secondary">已延期</Badge> : null}
+                      {isExtended && waiveLatePenalty ? <Badge variant="outline">免逾期扣分</Badge> : null}
                     </div>
                     <p className="text-xs text-ink-muted">
-                      截止 {strVal(asg, "dueAt", "未设截止时间")} · 满分 {maxScore}
+                      {isExtended ? `已延期至 ${effectiveDueAt}` : `截止 ${effectiveDueAt}`}
+                      {isExtended && originalDueAt && originalDueAt !== effectiveDueAt
+                        ? `（原截止 ${originalDueAt}）`
+                        : ""}
+                      {" · 满分 "}
+                      {maxScore}
                       {isStudent && hasScore ? ` · 得分 ${String(asg.score)}/${maxScore}` : ""}
                     </p>
+                    {isExtended && extensionReason ? (
+                      <p className="text-xs text-ink-muted">延期说明：{extensionReason}</p>
+                    ) : null}
                   </div>
                   {itemActions.length > 0 ? (
                     <div className="flex flex-wrap gap-1.5">

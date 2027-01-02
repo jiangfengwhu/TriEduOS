@@ -1212,6 +1212,21 @@ func BuildAssignmentGradingPayload(
 			"submittedAt":   s["submittedAt"],
 			"revisionCount": mapInt(s, "revisionCount"),
 		}
+		if effDue := mapStr(s, "effectiveDueAt"); effDue != "" {
+			entry["effectiveDueAt"] = effDue
+		}
+		if origDue := mapStr(s, "originalDueAt"); origDue != "" {
+			entry["originalDueAt"] = origDue
+		}
+		if isExt, ok := s["isExtended"].(bool); ok {
+			entry["isExtended"] = isExt
+		}
+		if waive, ok := s["waiveLatePenalty"].(bool); ok {
+			entry["waiveLatePenalty"] = waive
+		}
+		if extReason := textutil.TruncateRunes(mapStr(s, "extensionReason"), 200); extReason != "" {
+			entry["extensionReason"] = extReason
+		}
 		if aiScore, ok := toFloat64(s["aiSuggestedScore"]); ok {
 			entry["aiSuggestedScore"] = aiScore
 		}
@@ -2013,6 +2028,8 @@ func BuildTimetableOverridesPayload(
 	cancelCount, adjustCount := 0, 0
 	payloadOverrides := make([]map[string]any, 0, min(len(overrides), maxPayloadTimetableOverrides))
 
+	isTeacherOrAdmin := userRole == "teacher" || userRole == "admin"
+
 	for i, ov := range overrides {
 		if strings.EqualFold(ov.OverrideType, "cancel") || strings.EqualFold(ov.OverrideType, "cancelled") {
 			cancelCount++
@@ -2022,24 +2039,49 @@ func BuildTimetableOverridesPayload(
 		if i >= maxPayloadTimetableOverrides {
 			continue
 		}
-		payloadOverrides = append(payloadOverrides, map[string]any{
-			"id":           ov.ID,
-			"classId":      ov.ClassID,
-			"className":    strings.TrimSpace(ov.ClassName),
-			"overrideDate": ov.OverrideDate,
-			"overrideType": ov.OverrideType,
-			"typeLabel":    formatOverrideTypeLabel(ov.OverrideType),
-			"periodLabel":  strings.TrimSpace(ov.PeriodLabel),
-			"startTime":    strings.TrimSpace(ov.StartTime),
-			"endTime":      strings.TrimSpace(ov.EndTime),
-			"subject":      strings.TrimSpace(ov.Subject),
-			"teacherName":  strings.TrimSpace(ov.TeacherName),
-			"room":         strings.TrimSpace(ov.Room),
-			"reason":       textutil.TruncateRunes(strings.TrimSpace(ov.Reason), 100),
-		})
+		ovEntry := map[string]any{
+			"id":             ov.ID,
+			"classId":        ov.ClassID,
+			"className":      strings.TrimSpace(ov.ClassName),
+			"overrideDate":   ov.OverrideDate,
+			"overrideType":   ov.OverrideType,
+			"typeLabel":      formatOverrideTypeLabel(ov.OverrideType),
+			"periodLabel":    strings.TrimSpace(ov.PeriodLabel),
+			"startTime":      strings.TrimSpace(ov.StartTime),
+			"endTime":        strings.TrimSpace(ov.EndTime),
+			"subject":        strings.TrimSpace(ov.Subject),
+			"teacherName":    strings.TrimSpace(ov.TeacherName),
+			"room":           strings.TrimSpace(ov.Room),
+			"reason":         textutil.TruncateRunes(strings.TrimSpace(ov.Reason), 100),
+			"handoverStatus": strings.TrimSpace(ov.HandoverStatus),
+			"handoverNote":   textutil.TruncateRunes(strings.TrimSpace(ov.HandoverNote), 200),
+		}
+		if ov.HandoverRespondedAt != nil && strings.TrimSpace(*ov.HandoverRespondedAt) != "" {
+			ovEntry["handoverRespondedAt"] = strings.TrimSpace(*ov.HandoverRespondedAt)
+		}
+		if strings.TrimSpace(ov.PostClassProgress) != "" {
+			ovEntry["postClassProgress"] = textutil.TruncateRunes(strings.TrimSpace(ov.PostClassProgress), 200)
+		}
+		if ov.LessonPlanID != nil && strings.TrimSpace(*ov.LessonPlanID) != "" {
+			ovEntry["lessonPlanId"] = strings.TrimSpace(*ov.LessonPlanID)
+		}
+		if isTeacherOrAdmin && strings.EqualFold(ov.OverrideType, "substitute") && ov.ID != "" {
+			ovEntry["actions"] = []ResultCardAction{
+				{
+					ID:      "view-handover-pack-" + ov.ID,
+					Label:   "查看交接包",
+					Kind:    "invoke_tool",
+					Variant: "secondary",
+					Payload: map[string]any{
+						"toolName": "get_timetable_override_handover_pack",
+						"args":     map[string]any{"overrideId": ov.ID},
+					},
+				},
+			}
+		}
+		payloadOverrides = append(payloadOverrides, ovEntry)
 	}
 
-	isTeacherOrAdmin := userRole == "teacher" || userRole == "admin"
 	actions := make([]ResultCardAction, 0, 2)
 	if userRole == "parent" && scopeID != "" {
 		actions = append(actions,
@@ -2797,19 +2839,33 @@ func BuildClassAssignmentListPayload(
 		totalStudents := mapInt(a, "totalStudents")
 		missingCount := max(totalStudents-submittedCount, 0)
 
+		dueAt := mapStr(a, "dueAt")
+		effectiveDueAt := fallbackText(mapStr(a, "effectiveDueAt"), dueAt)
+		isExtended, _ := a["isExtended"].(bool)
 		entry := map[string]any{
 			"id":               id,
 			"classId":          cid,
 			"titleZh":          title,
 			"assignmentType":   fallbackText(mapStr(a, "assignmentType"), "homework"),
 			"status":           status,
-			"dueAt":            mapStr(a, "dueAt"),
+			"dueAt":            dueAt,
+			"effectiveDueAt":   effectiveDueAt,
+			"isExtended":       isExtended,
 			"maxScore":         mapInt(a, "maxScore"),
 			"submittedCount":   submittedCount,
 			"gradedCount":      gradedCount,
 			"totalStudents":    totalStudents,
 			"submissionStatus": subStatus,
 			"score":            a["score"],
+		}
+		if origDue := mapStr(a, "originalDueAt"); origDue != "" {
+			entry["originalDueAt"] = origDue
+		}
+		if waive, ok := a["waiveLatePenalty"].(bool); ok {
+			entry["waiveLatePenalty"] = waive
+		}
+		if extReason := textutil.TruncateRunes(mapStr(a, "extensionReason"), 200); extReason != "" {
+			entry["extensionReason"] = extReason
 		}
 
 		if isTeacherOrAdmin && id != "" {
@@ -3089,14 +3145,28 @@ func BuildStudentLearningHubPayload(
 		a := pendingAsgs[i]
 		id := mapStr(a, "id")
 		cid := mapStr(a, "classId")
+		dueAt := mapStr(a, "dueAt")
+		effectiveDueAt := fallbackText(mapStr(a, "effectiveDueAt"), dueAt)
+		isExtended, _ := a["isExtended"].(bool)
 		entry := map[string]any{
 			"id":               id,
 			"classId":          cid,
 			"titleZh":          fallbackText(mapStr(a, "titleZh"), "待完成作业"),
-			"dueAt":            mapStr(a, "dueAt"),
+			"dueAt":            dueAt,
+			"effectiveDueAt":   effectiveDueAt,
+			"isExtended":       isExtended,
 			"submissionStatus": fallbackText(mapStr(a, "submissionStatus"), "pending"),
 			"assignmentType":   fallbackText(mapStr(a, "assignmentType"), "homework"),
 			"maxScore":         mapInt(a, "maxScore"),
+		}
+		if origDue := mapStr(a, "originalDueAt"); origDue != "" {
+			entry["originalDueAt"] = origDue
+		}
+		if waive, ok := a["waiveLatePenalty"].(bool); ok {
+			entry["waiveLatePenalty"] = waive
+		}
+		if extReason := textutil.TruncateRunes(mapStr(a, "extensionReason"), 200); extReason != "" {
+			entry["extensionReason"] = extReason
 		}
 		if id != "" {
 			entry["action"] = ResultCardAction{

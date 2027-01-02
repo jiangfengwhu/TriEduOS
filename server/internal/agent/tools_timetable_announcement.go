@@ -21,6 +21,10 @@ func TimetableAnnouncementTools() []*ToolDefinition {
 		getTimetableTool(),
 		listTimetableOverridesTool(),
 		createTimetableDateOverrideTool(),
+		swapTimetableDateOverridesTool(),
+		getTimetableOverrideHandoverPackTool(),
+		respondTimetableOverrideHandoverTool(),
+		submitTimetableOverrideFeedbackTool(),
 		getChildTimetableOverridesTool(),
 		getAnnouncementDetailTool(),
 		acknowledgeParentAnnouncementTool(),
@@ -1010,6 +1014,19 @@ func acknowledgeParentAnnouncementTool() *ToolDefinition {
 	}
 }
 
+func formatHandoverStatusLabel(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "accepted":
+		return "已接单"
+	case "declined":
+		return "已拒单"
+	case "pending":
+		return "待接单"
+	default:
+		return ""
+	}
+}
+
 func mapTimetableOverrideToCardItem(ov repository.TimetableDateOverride) ResultCardItem {
 	typeLabel := formatOverrideTypeLabel(ov.OverrideType)
 	timeSpan := strings.TrimSpace(ov.StartTime)
@@ -1026,7 +1043,7 @@ func mapTimetableOverrideToCardItem(ov repository.TimetableDateOverride) ResultC
 	if strings.TrimSpace(ov.Subject) != "" {
 		titleParts = append(titleParts, strings.TrimSpace(ov.Subject))
 	}
-	subParts := make([]string, 0, 4)
+	subParts := make([]string, 0, 6)
 	if strings.TrimSpace(ov.ClassName) != "" {
 		subParts = append(subParts, strings.TrimSpace(ov.ClassName))
 	}
@@ -1036,22 +1053,40 @@ func mapTimetableOverrideToCardItem(ov repository.TimetableDateOverride) ResultC
 	if strings.TrimSpace(ov.Room) != "" {
 		subParts = append(subParts, "教室："+strings.TrimSpace(ov.Room))
 	}
+	if hsLabel := formatHandoverStatusLabel(ov.HandoverStatus); hsLabel != "" {
+		subParts = append(subParts, "交接："+hsLabel)
+	}
+	if strings.TrimSpace(ov.HandoverNote) != "" {
+		subParts = append(subParts, "备注："+textutil.TruncateRunes(strings.TrimSpace(ov.HandoverNote), 80))
+	}
 	if strings.TrimSpace(ov.Reason) != "" {
 		subParts = append(subParts, "说明："+textutil.TruncateRunes(strings.TrimSpace(ov.Reason), 80))
+	}
+	meta := map[string]any{
+		"classId":        ov.ClassID,
+		"baseSlotId":     ov.BaseSlotID,
+		"overrideDate":   ov.OverrideDate,
+		"overrideType":   ov.OverrideType,
+		"subject":        ov.Subject,
+		"room":           ov.Room,
+		"handoverStatus": strings.TrimSpace(ov.HandoverStatus),
+		"handoverNote":   strings.TrimSpace(ov.HandoverNote),
+	}
+	if ov.HandoverRespondedAt != nil && strings.TrimSpace(*ov.HandoverRespondedAt) != "" {
+		meta["handoverRespondedAt"] = strings.TrimSpace(*ov.HandoverRespondedAt)
+	}
+	if strings.TrimSpace(ov.PostClassProgress) != "" {
+		meta["postClassProgress"] = textutil.TruncateRunes(strings.TrimSpace(ov.PostClassProgress), 200)
+	}
+	if ov.LessonPlanID != nil && strings.TrimSpace(*ov.LessonPlanID) != "" {
+		meta["lessonPlanId"] = strings.TrimSpace(*ov.LessonPlanID)
 	}
 	return ResultCardItem{
 		ID:       ov.ID,
 		Title:    strings.Join(titleParts, " · "),
 		Subtitle: strings.Join(subParts, " · "),
 		Badge:    typeLabel,
-		Meta: map[string]any{
-			"classId":      ov.ClassID,
-			"baseSlotId":   ov.BaseSlotID,
-			"overrideDate": ov.OverrideDate,
-			"overrideType": ov.OverrideType,
-			"subject":      ov.Subject,
-			"room":         ov.Room,
-		},
+		Meta:     meta,
 	}
 }
 
@@ -1195,6 +1230,8 @@ func createTimetableDateOverrideTool() *ToolDefinition {
 				"subject":       {Type: "string", MaxLength: new(80), Description: "课程科目（停课或指定 baseSlotId 时可省略）"},
 				"room":          {Type: "string", MaxLength: new(64), Description: "可选，教室名称"},
 				"reason":        {Type: "string", MaxLength: new(300), Description: "可选，调代课或停课原因说明"},
+				"handoverNote":  {Type: "string", MaxLength: new(500), Description: "可选，代课交接备注（如本节进度、重点提醒）"},
+				"lessonPlanId":  {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "可选，关联的教案 ID（供代课教师在交接包中查看）"},
 			},
 		},
 		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
@@ -1367,6 +1404,14 @@ func createTimetableDateOverrideTool() *ToolDefinition {
 					Badge:    "说明",
 				})
 			}
+			if handoverNote := strArg(args, "handoverNote"); handoverNote != "" {
+				items = append(items, ResultCardItem{
+					ID:       "override_handover_note",
+					Title:    "代课交接备注",
+					Subtitle: textutil.TruncateRunes(handoverNote, 200),
+					Badge:    "交接",
+				})
+			}
 			for idx, cm := range conflictMsgs {
 				items = append(items, ResultCardItem{
 					ID:       fmt.Sprintf("conflict_%d", idx+1),
@@ -1403,6 +1448,8 @@ func createTimetableDateOverrideTool() *ToolDefinition {
 				Subject:       strArg(args, "subject"),
 				Room:          strArg(args, "room"),
 				Reason:        strArg(args, "reason"),
+				HandoverNote:  strArg(args, "handoverNote"),
+				LessonPlanID:  strArg(args, "lessonPlanId"),
 			})
 			if err != nil {
 				return ToolHandlerResult{}, err
@@ -1566,6 +1613,594 @@ func getAnnouncementDetailTool() *ToolDefinition {
 					ClassID:    classIDStr,
 					ToolName:   "get_announcement_detail",
 				}},
+			}, nil
+		},
+	}
+}
+
+func parseSwapSideArg(args map[string]any, key string) service.SwapDateOverrideSide {
+	raw, ok := args[key].(map[string]any)
+	if !ok || raw == nil {
+		return service.SwapDateOverrideSide{}
+	}
+	return service.SwapDateOverrideSide{
+		ClassID:      mapStr(raw, "classId"),
+		OverrideDate: mapStr(raw, "overrideDate"),
+		BaseSlotID:   mapStr(raw, "baseSlotId"),
+		OverrideID:   mapStr(raw, "overrideId"),
+	}
+}
+
+func swapSideSchema() *JSONSchema {
+	return &JSONSchema{
+		Type:                 "object",
+		AdditionalProperties: new(false),
+		Required:             []string{"overrideDate"},
+		Properties: map[string]*JSONSchema{
+			"classId":      {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "可选，该节次所属班级 ID"},
+			"overrideDate": {Type: "string", Pattern: `^\d{4}-\d{2}-\d{2}$`, Description: "该节次所在日期（YYYY-MM-DD）"},
+			"baseSlotId":   {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "原周课表节次 ID（与 overrideId 至少填一项）"},
+			"overrideId":   {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "已有单日覆盖记录 ID（与 baseSlotId 至少填一项）"},
+		},
+	}
+}
+
+func swapTimetableDateOverridesTool() *ToolDefinition {
+	return &ToolDefinition{
+		Name:                 "swap_timetable_date_overrides",
+		Description:          "【高风险】在单事务内原子互换两节已排课程（支持同日或跨日双师互换调课），自动排除原节次进行三维冲突检测并写入成对临时调课记录，避免分步调课触发时段冲突。需人工二次确认。",
+		Category:             CategoryTimetableAnnouncement,
+		AllowedRoles:         []string{"teacher", "admin"},
+		RiskLevel:            RiskHighRisk,
+		RequiresConfirmation: true,
+		InputSchema: JSONSchema{
+			Type:                 "object",
+			AdditionalProperties: new(false),
+			Required:             []string{"slotA", "slotB"},
+			Properties: map[string]*JSONSchema{
+				"slotA":  swapSideSchema(),
+				"slotB":  swapSideSchema(),
+				"reason": {Type: "string", MaxLength: new(300), Description: "可选，双师互换调课原因说明"},
+			},
+		},
+		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
+			sideA := parseSwapSideArg(args, "slotA")
+			sideB := parseSwapSideArg(args, "slotB")
+			if (sideA.BaseSlotID == "" && sideA.OverrideID == "") || (sideB.BaseSlotID == "" && sideB.OverrideID == "") {
+				return NewGuardError(http.StatusBadRequest, "VALIDATION_ERROR", "Both slotA and slotB must specify baseSlotId or overrideId")
+			}
+			if sideA.OverrideDate == sideB.OverrideDate &&
+				((sideA.BaseSlotID != "" && sideA.BaseSlotID == sideB.BaseSlotID) ||
+					(sideA.OverrideID != "" && sideA.OverrideID == sideB.OverrideID)) {
+				return NewGuardError(http.StatusBadRequest, "VALIDATION_ERROR", "Cannot swap a timetable slot with itself")
+			}
+			classIDs := make([]string, 0, 2)
+			if sideA.ClassID != "" {
+				classIDs = append(classIDs, sideA.ClassID)
+			}
+			if sideB.ClassID != "" && sideB.ClassID != sideA.ClassID {
+				classIDs = append(classIDs, sideB.ClassID)
+			}
+			if len(classIDs) > 0 {
+				return AssertTeacherOwnsClasses(ctx, execCtx, classIDs)
+			}
+			return nil
+		},
+		BuildConfirmationPreview: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ConfirmationPreview, error) {
+			sideA := parseSwapSideArg(args, "slotA")
+			sideB := parseSwapSideArg(args, "slotB")
+			reason := fallbackText(strArg(args, "reason"), "双师互换调课")
+
+			describeSide := func(label string, side service.SwapDateOverrideSide) string {
+				dateText := fallbackText(side.OverrideDate, "待定日期")
+				refID := fallbackText(side.BaseSlotID, fallbackText(side.OverrideID, "待定节次"))
+				classText := fallbackText(side.ClassID, "待定班级")
+				if execCtx != nil && execCtx.Services != nil && execCtx.Services.TimetableSvc != nil && execCtx.User != nil && side.ClassID != "" && side.BaseSlotID != "" {
+					if slots, err := execCtx.Services.TimetableSvc.ListClassTimetable(ctx, execCtx.User, side.ClassID); err == nil {
+						for _, s := range slots {
+							if s.ID == side.BaseSlotID {
+								cls := fallbackText(s.ClassName, side.ClassID)
+								period := fallbackText(s.PeriodLabel, fmt.Sprintf("%s-%s", s.StartTime, s.EndTime))
+								teacher := fallbackText(s.TeacherName, s.TeacherUserID)
+								return fmt.Sprintf("%s %s · %s %s-%s %s（任课：%s）", dateText, cls, period, s.StartTime, s.EndTime, s.Subject, teacher)
+							}
+						}
+					}
+				}
+				return fmt.Sprintf("%s · 班级 %s · 节次 %s（%s）", dateText, classText, refID, label)
+			}
+
+			descA := describeSide("节次 A", sideA)
+			descB := describeSide("节次 B", sideB)
+			items := []ResultCardItem{
+				{
+					ID:       fallbackText(sideA.BaseSlotID, fallbackText(sideA.OverrideID, "swap_slot_a")),
+					Title:    "互换节次 A",
+					Subtitle: descA,
+					Badge:    "pending_confirmation",
+				},
+				{
+					ID:       fallbackText(sideB.BaseSlotID, fallbackText(sideB.OverrideID, "swap_slot_b")),
+					Title:    "互换节次 B",
+					Subtitle: descB,
+					Badge:    "pending_confirmation",
+				},
+				{
+					ID:       "swap_reason",
+					Title:    "调课原因",
+					Subtitle: reason,
+					Badge:    "说明",
+				},
+			}
+			return ConfirmationPreview{
+				Title:   fmt.Sprintf("待确认：双师原子互换调课（%s ⇄ %s）", fallbackText(sideA.OverrideDate, "日期A"), fallbackText(sideB.OverrideDate, "日期B")),
+				Summary: fmt.Sprintf("将在单事务内原子互换两节排课（A：%s ⇄ B：%s），自动校验三维时间冲突并推送站内通知，确认前不会落库。", descA, descB),
+				Metrics: []ResultCardMetric{
+					{Label: "节次 A 日期", Value: fallbackText(sideA.OverrideDate, "—")},
+					{Label: "节次 B 日期", Value: fallbackText(sideB.OverrideDate, "—")},
+					{Label: "执行方式", Value: "单事务原子互换"},
+				},
+				Items: items,
+			}, nil
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			if execCtx.Services == nil || execCtx.Services.TimetableSvc == nil {
+				return ToolHandlerResult{}, NewGuardError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "双师互换调课服务暂不可用")
+			}
+			res, err := execCtx.Services.TimetableSvc.SwapTimetableDateOverrides(ctx, execCtx.User, service.SwapTimetableDateOverridesInput{
+				SlotA:  parseSwapSideArg(args, "slotA"),
+				SlotB:  parseSwapSideArg(args, "slotB"),
+				Reason: strArg(args, "reason"),
+			})
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+			items := make([]ResultCardItem, 0, 2)
+			if res.OverrideA != nil {
+				items = append(items, mapTimetableOverrideToCardItem(*res.OverrideA))
+			}
+			if res.OverrideB != nil {
+				items = append(items, mapTimetableOverrideToCardItem(*res.OverrideB))
+			}
+			dateA, dateB := "", ""
+			if res.OverrideA != nil {
+				dateA = res.OverrideA.OverrideDate
+			}
+			if res.OverrideB != nil {
+				dateB = res.OverrideB.OverrideDate
+			}
+			return ToolHandlerResult{
+				CardType: "timetable_override",
+				Title:    "双师原子互换调课已生效",
+				Summary:  fmt.Sprintf("已在单事务内完成 %s 与 %s 两节排课的原子互换并推送站内通知，无时段冲突。", fallbackText(dateA, "节次A"), fallbackText(dateB, "节次B")),
+				Metrics: []ResultCardMetric{
+					{Label: "互换状态", Value: "已生效", Tone: "success"},
+					{Label: "节次 A 日期", Value: fallbackText(dateA, "—")},
+					{Label: "节次 B 日期", Value: fallbackText(dateB, "—")},
+				},
+				Items: items,
+				Data: map[string]any{
+					"swapped":   res.Swapped,
+					"overrideA": res.OverrideA,
+					"overrideB": res.OverrideB,
+				},
+			}, nil
+		},
+	}
+}
+
+type handoverOverrideGuardRow struct {
+	SchoolID       string
+	ClassID        string
+	OverrideDate   string
+	OverrideType   string
+	TeacherUserID  string
+	HandoverStatus string
+}
+
+func loadOverrideForHandoverGuard(ctx context.Context, execCtx *ToolExecutionContext, overrideID string) (*handoverOverrideGuardRow, error) {
+	if execCtx == nil || execCtx.Services == nil || execCtx.Services.Pool == nil {
+		return nil, nil
+	}
+	var row handoverOverrideGuardRow
+	err := execCtx.Services.Pool.QueryRow(ctx, `
+		SELECT school_id, class_id, override_date, override_type,
+		       COALESCE(teacher_user_id, ''), COALESCE(handover_status, '')
+		FROM timetable_date_overrides
+		WHERE id = $1 LIMIT 1`, overrideID).Scan(
+		&row.SchoolID, &row.ClassID, &row.OverrideDate, &row.OverrideType,
+		&row.TeacherUserID, &row.HandoverStatus,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, NewGuardError(http.StatusNotFound, "NOT_FOUND", fmt.Sprintf(`Timetable override %q was not found`, overrideID))
+		}
+		return nil, err
+	}
+	if err := AssertSameSchool(execCtx.User, row.SchoolID, fmt.Sprintf(`timetable override %q`, overrideID)); err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
+func getSchoolTodayForGuard(ctx context.Context, execCtx *ToolExecutionContext) string {
+	if execCtx != nil && execCtx.Services != nil && execCtx.Services.ClassRepo != nil && execCtx.User != nil {
+		if today, err := execCtx.Services.ClassRepo.GetSchoolTodayDate(ctx, execCtx.User.SchoolID); err == nil && strings.TrimSpace(today) != "" {
+			return strings.TrimSpace(today)
+		}
+	}
+	return time.Now().Format("2006-01-02")
+}
+
+func getTimetableOverrideHandoverPackTool() *ToolDefinition {
+	return &ToolDefinition{
+		Name:         "get_timetable_override_handover_pack",
+		Description:  "获取代课教学交接包（含关联教案摘要、当日脱敏花名册及请假人数、近期作业与近 14 天班级薄弱知识点摘要）。限班级任课教师、管理员或有效期内被指派代课教师访问，过期代课将拒绝访问。",
+		Category:     CategoryTimetableAnnouncement,
+		AllowedRoles: []string{"teacher", "admin"},
+		RiskLevel:    RiskRead,
+		InputSchema: JSONSchema{
+			Type:                 "object",
+			AdditionalProperties: new(false),
+			Required:             []string{"overrideId"},
+			Properties: map[string]*JSONSchema{
+				"overrideId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "单日调代课覆盖记录 ID"},
+			},
+		},
+		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
+			overrideID := strArg(args, "overrideId")
+			row, err := loadOverrideForHandoverGuard(ctx, execCtx, overrideID)
+			if err != nil || row == nil {
+				return err
+			}
+			isOwner := AssertTeacherOwnsClass(ctx, execCtx, row.ClassID) == nil
+			isAssignedSub := row.OverrideType == "substitute" && strings.TrimSpace(row.TeacherUserID) == execCtx.User.ID
+			if !isOwner {
+				if !isAssignedSub {
+					return NewGuardError(http.StatusForbidden, "FORBIDDEN", "Not authorized to access this handover pack")
+				}
+				if row.OverrideDate < getSchoolTodayForGuard(ctx, execCtx) {
+					return NewGuardError(http.StatusForbidden, "FORBIDDEN", "Substitute handover access has expired")
+				}
+			}
+			return nil
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			if execCtx.Services == nil || execCtx.Services.TimetableSvc == nil {
+				return ToolHandlerResult{}, NewGuardError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "代课交接包服务暂不可用")
+			}
+			overrideID := strArg(args, "overrideId")
+			pack, err := execCtx.Services.TimetableSvc.GetTimetableOverrideHandoverPack(ctx, execCtx.User, overrideID)
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+
+			items := make([]ResultCardItem, 0, 6)
+			piiStudents := make([]string, 0, len(pack.Roster.Students))
+			for _, st := range pack.Roster.Students {
+				if st.DisplayName != "" {
+					piiStudents = append(piiStudents, st.DisplayName)
+				}
+			}
+
+			if pack.LessonPlan != nil {
+				lpBadge := "关联教案"
+				if pack.LessonPlan.IsFallback {
+					lpBadge = "同科最新教案"
+				}
+				items = append(items, ResultCardItem{
+					ID:       "lp_" + pack.LessonPlan.ID,
+					Title:    fmt.Sprintf("教案：%s", fallbackText(pack.LessonPlan.Topic, pack.Override.Subject)),
+					Subtitle: fmt.Sprintf("学科 %s · 时长 %d 分钟 · 教学目标 %d 条", pack.LessonPlan.Subject, pack.LessonPlan.DurationMinutes, len(pack.LessonPlan.Objectives)),
+					Badge:    lpBadge,
+				})
+			}
+			items = append(items, ResultCardItem{
+				ID:       "roster_" + pack.Override.ClassID,
+				Title:    fmt.Sprintf("当日脱敏花名册（共 %d 人，请假 %d 人）", pack.Roster.TotalStudents, pack.Roster.OnLeaveCount),
+				Subtitle: "已自动脱敏，不包含家长手机号与邮箱等敏感信息。",
+				Badge:    "花名册",
+			})
+			if len(pack.RecentAssignments) > 0 {
+				titles := make([]string, 0, min(len(pack.RecentAssignments), 3))
+				for i, a := range pack.RecentAssignments {
+					if i >= 3 {
+						break
+					}
+					titles = append(titles, fallbackText(a.TitleZh, a.ID))
+				}
+				items = append(items, ResultCardItem{
+					ID:       "asgs_" + pack.Override.ClassID,
+					Title:    fmt.Sprintf("近期作业（%d 项）", len(pack.RecentAssignments)),
+					Subtitle: strings.Join(titles, "、"),
+					Badge:    "近期作业",
+				})
+			}
+			if len(pack.MistakesSummary.WeakNodes) > 0 {
+				nodes := make([]string, 0, min(len(pack.MistakesSummary.WeakNodes), 4))
+				for i, wn := range pack.MistakesSummary.WeakNodes {
+					if i >= 4 {
+						break
+					}
+					nodes = append(nodes, wn.NameZh)
+				}
+				items = append(items, ResultCardItem{
+					ID:       "weak_" + pack.Override.ClassID,
+					Title:    fmt.Sprintf("近 %d 天薄弱知识点（%d 个）", pack.MistakesSummary.WindowDays, len(pack.MistakesSummary.WeakNodes)),
+					Subtitle: strings.Join(nodes, "、"),
+					Badge:    "学情预警",
+				})
+			}
+
+			actions := make([]ResultCardAction, 0, 2)
+			if pack.IsAssignedSubstitute {
+				st := strings.ToLower(strings.TrimSpace(pack.Override.HandoverStatus))
+				if st == "" || st == "pending" {
+					actions = append(actions,
+						ResultCardAction{
+							ID:      "accept-handover-" + pack.Override.ID,
+							Label:   "确认接单",
+							Kind:    "invoke_tool",
+							Variant: "primary",
+							Payload: map[string]any{
+								"toolName": "respond_timetable_override_handover",
+								"args":     map[string]any{"overrideId": pack.Override.ID, "status": "accepted"},
+							},
+						},
+					)
+				}
+			}
+
+			hsLabel := fallbackText(formatHandoverStatusLabel(pack.Override.HandoverStatus), "待接单")
+			summary := fmt.Sprintf(
+				"%s %s %s-%s %s（%s）代课交接包：花名册 %d 人（请假 %d 人），近期作业 %d 项，近 %d 天未掌握错题 %d 道。",
+				pack.Override.OverrideDate,
+				fallbackText(pack.Override.ClassName, pack.Override.ClassID),
+				pack.Override.StartTime,
+				pack.Override.EndTime,
+				pack.Override.Subject,
+				hsLabel,
+				pack.Roster.TotalStudents,
+				pack.Roster.OnLeaveCount,
+				len(pack.RecentAssignments),
+				pack.MistakesSummary.WindowDays,
+				pack.MistakesSummary.TotalUnmasteredMistakes,
+			)
+
+			return ToolHandlerResult{
+				CardType: "timetable_override",
+				Title:    fmt.Sprintf("代课交接包：%s · %s", pack.Override.OverrideDate, fallbackText(pack.Override.Subject, "课程")),
+				Summary:  summary,
+				Metrics: []ResultCardMetric{
+					{Label: "交接状态", Value: hsLabel},
+					{Label: "班级人数", Value: pack.Roster.TotalStudents, Unit: "人"},
+					{Label: "当日请假", Value: pack.Roster.OnLeaveCount, Unit: "人"},
+					{Label: "近期作业", Value: len(pack.RecentAssignments), Unit: "项"},
+					{Label: "薄弱知识点", Value: len(pack.MistakesSummary.WeakNodes), Unit: "个"},
+				},
+				Items:   items,
+				Actions: actions,
+				Data: map[string]any{
+					"override":                pack.Override,
+					"lessonPlan":              pack.LessonPlan,
+					"roster":                  pack.Roster,
+					"recentAssignments":       pack.RecentAssignments,
+					"mistakesSummary":         pack.MistakesSummary,
+					"canAccessClassroomToday": pack.CanAccessClassroomToday,
+					"isAssignedSubstitute":    pack.IsAssignedSubstitute,
+					"generatedAt":             pack.GeneratedAt,
+				},
+				PIIEntities: &ToolPIIEntities{
+					StudentNames: piiStudents,
+					ClassNames:   nonEmptyStrings(pack.Override.ClassName),
+				},
+			}, nil
+		},
+	}
+}
+
+func respondTimetableOverrideHandoverTool() *ToolDefinition {
+	return &ToolDefinition{
+		Name:         "respond_timetable_override_handover",
+		Description:  "被指派代课教师对代课交接进行确认接单（accepted）或婉拒代课（declined）回执，通知原任课教师（拒单时同时预警管理员）。需人工二次确认。",
+		Category:     CategoryTimetableAnnouncement,
+		AllowedRoles: []string{"teacher", "admin"},
+		RiskLevel:    RiskWrite,
+		InputSchema: JSONSchema{
+			Type:                 "object",
+			AdditionalProperties: new(false),
+			Required:             []string{"overrideId", "status"},
+			Properties: map[string]*JSONSchema{
+				"overrideId":    {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "单日代课覆盖记录 ID"},
+				"status":        {Type: "string", Enum: []any{"accepted", "declined"}, Description: "交接回执：accepted（确认接单）或 declined（婉拒代课）"},
+				"declineReason": {Type: "string", MaxLength: new(300), Description: "可选，拒单原因说明（status=declined 时建议填写）"},
+			},
+		},
+		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
+			overrideID := strArg(args, "overrideId")
+			row, err := loadOverrideForHandoverGuard(ctx, execCtx, overrideID)
+			if err != nil || row == nil {
+				return err
+			}
+			if row.OverrideType != "substitute" || strings.TrimSpace(row.TeacherUserID) != execCtx.User.ID {
+				return NewGuardError(http.StatusForbidden, "FORBIDDEN", "Only the assigned substitute teacher can accept or decline this handover")
+			}
+			if row.OverrideDate < getSchoolTodayForGuard(ctx, execCtx) {
+				return NewGuardError(http.StatusForbidden, "FORBIDDEN", "Substitute handover response window has expired")
+			}
+			return nil
+		},
+		BuildConfirmationPreview: func(_ context.Context, args map[string]any, _ *ToolExecutionContext) (ConfirmationPreview, error) {
+			overrideID := fallbackText(strArg(args, "overrideId"), "指定代课记录")
+			status := strings.ToLower(strings.TrimSpace(strArg(args, "status")))
+			actionLabel := "确认接单"
+			if status == "declined" {
+				actionLabel = "婉拒代课"
+			}
+			declineReason := strArg(args, "declineReason")
+			items := []ResultCardItem{
+				{
+					ID:       overrideID,
+					Title:    fmt.Sprintf("代课交接回执：%s", actionLabel),
+					Subtitle: fmt.Sprintf("代课记录 %s 将更新为「%s」并通知原任课教师。", overrideID, actionLabel),
+					Badge:    "pending_confirmation",
+				},
+			}
+			if declineReason != "" {
+				items = append(items, ResultCardItem{
+					ID:       "decline_reason",
+					Title:    "拒单原因",
+					Subtitle: declineReason,
+					Badge:    "说明",
+				})
+			}
+			return ConfirmationPreview{
+				Title:   fmt.Sprintf("待确认：%s（%s）", actionLabel, overrideID),
+				Summary: fmt.Sprintf("将对代课记录 %s 提交「%s」交接回执并通知原任课教师（拒单时同时通知教务管理员改派），确认前不会落库。", overrideID, actionLabel),
+				Metrics: []ResultCardMetric{
+					{Label: "代课记录", Value: overrideID},
+					{Label: "回执状态", Value: actionLabel},
+				},
+				Items: items,
+			}, nil
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			if execCtx.Services == nil || execCtx.Services.TimetableSvc == nil {
+				return ToolHandlerResult{}, NewGuardError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "代课交接回执服务暂不可用")
+			}
+			overrideID := strArg(args, "overrideId")
+			updated, err := execCtx.Services.TimetableSvc.RespondTimetableOverrideHandover(ctx, execCtx.User, overrideID, service.RespondHandoverInput{
+				Status:        strArg(args, "status"),
+				DeclineReason: strArg(args, "declineReason"),
+			})
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+			hsLabel := fallbackText(formatHandoverStatusLabel(updated.HandoverStatus), updated.HandoverStatus)
+			tone := "success"
+			if strings.EqualFold(updated.HandoverStatus, "declined") {
+				tone = "warning"
+			}
+			return ToolHandlerResult{
+				CardType: "timetable_override",
+				Title:    fmt.Sprintf("代课交接回执已提交：%s", hsLabel),
+				Summary:  fmt.Sprintf("已对 %s %s 代课记录提交「%s」回执，并已通知原任课教师。", updated.OverrideDate, updated.Subject, hsLabel),
+				Metrics: []ResultCardMetric{
+					{Label: "交接状态", Value: hsLabel, Tone: tone},
+					{Label: "代课日期", Value: updated.OverrideDate},
+				},
+				Items: []ResultCardItem{mapTimetableOverrideToCardItem(*updated)},
+				Data:  map[string]any{"override": updated},
+			}, nil
+		},
+	}
+}
+
+func submitTimetableOverrideFeedbackTool() *ToolDefinition {
+	return &ToolDefinition{
+		Name:         "submit_timetable_override_feedback",
+		Description:  "被指派代课教师在课后提交教学进度、布置作业与课堂情况反馈，自动通知原任课教师闭环交接。需人工二次确认。",
+		Category:     CategoryTimetableAnnouncement,
+		AllowedRoles: []string{"teacher", "admin"},
+		RiskLevel:    RiskWrite,
+		InputSchema: JSONSchema{
+			Type:                 "object",
+			AdditionalProperties: new(false),
+			Required:             []string{"overrideId", "postClassProgress"},
+			Properties: map[string]*JSONSchema{
+				"overrideId":        {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "单日代课覆盖记录 ID"},
+				"postClassProgress": {Type: "string", MinLength: new(1), MaxLength: new(1000), Description: "课后实际教学进度说明（必填）"},
+				"postClassHomework": {Type: "string", MaxLength: new(1000), Description: "可选，本节布置的课后作业内容"},
+				"postClassNotes":    {Type: "string", MaxLength: new(1000), Description: "可选，课堂表现与待原任课教师跟进备注"},
+			},
+		},
+		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
+			overrideID := strArg(args, "overrideId")
+			if strArg(args, "postClassProgress") == "" {
+				return NewGuardError(http.StatusBadRequest, "VALIDATION_ERROR", "postClassProgress is required")
+			}
+			row, err := loadOverrideForHandoverGuard(ctx, execCtx, overrideID)
+			if err != nil || row == nil {
+				return err
+			}
+			if row.OverrideType != "substitute" || strings.TrimSpace(row.TeacherUserID) != execCtx.User.ID {
+				return NewGuardError(http.StatusForbidden, "FORBIDDEN", "Only the assigned substitute teacher can submit post-class feedback")
+			}
+			if strings.EqualFold(row.HandoverStatus, "declined") {
+				return NewGuardError(http.StatusBadRequest, "VALIDATION_ERROR", "Cannot submit post-class feedback for a declined substitute assignment")
+			}
+			today := getSchoolTodayForGuard(ctx, execCtx)
+			if ovDate, pErr := time.Parse("2006-01-02", row.OverrideDate); pErr == nil {
+				if todayDate, tErr := time.Parse("2006-01-02", today); tErr == nil {
+					if todayDate.After(ovDate.AddDate(0, 0, 7)) {
+						return NewGuardError(http.StatusForbidden, "FORBIDDEN", "Substitute post-class feedback window has expired")
+					}
+				}
+			}
+			return nil
+		},
+		BuildConfirmationPreview: func(_ context.Context, args map[string]any, _ *ToolExecutionContext) (ConfirmationPreview, error) {
+			overrideID := fallbackText(strArg(args, "overrideId"), "指定代课记录")
+			progress := fallbackText(strArg(args, "postClassProgress"), "待填写教学进度")
+			homework := strArg(args, "postClassHomework")
+			notes := strArg(args, "postClassNotes")
+			items := []ResultCardItem{
+				{
+					ID:       overrideID,
+					Title:    "课后教学进度",
+					Subtitle: textutil.TruncateRunes(progress, 200),
+					Badge:    "pending_confirmation",
+				},
+			}
+			if homework != "" {
+				items = append(items, ResultCardItem{
+					ID:       "post_class_homework",
+					Title:    "课后作业布置",
+					Subtitle: textutil.TruncateRunes(homework, 200),
+					Badge:    "作业",
+				})
+			}
+			if notes != "" {
+				items = append(items, ResultCardItem{
+					ID:       "post_class_notes",
+					Title:    "课堂情况备注",
+					Subtitle: textutil.TruncateRunes(notes, 200),
+					Badge:    "备注",
+				})
+			}
+			return ConfirmationPreview{
+				Title:   fmt.Sprintf("待确认：提交代课课后反馈（%s）", overrideID),
+				Summary: fmt.Sprintf("将为代课记录 %s 提交课后教学进度与作业反馈，并同步通知原任课教师，确认前不会落库。", overrideID),
+				Metrics: []ResultCardMetric{
+					{Label: "代课记录", Value: overrideID},
+					{Label: "包含作业说明", Value: homework != ""},
+				},
+				Items: items,
+			}, nil
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			if execCtx.Services == nil || execCtx.Services.TimetableSvc == nil {
+				return ToolHandlerResult{}, NewGuardError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "代课课后反馈服务暂不可用")
+			}
+			overrideID := strArg(args, "overrideId")
+			updated, err := execCtx.Services.TimetableSvc.SubmitTimetableOverrideFeedback(ctx, execCtx.User, overrideID, service.SubmitHandoverFeedbackInput{
+				PostClassProgress: strArg(args, "postClassProgress"),
+				PostClassHomework: strArg(args, "postClassHomework"),
+				PostClassNotes:    strArg(args, "postClassNotes"),
+			})
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+			return ToolHandlerResult{
+				CardType: "timetable_override",
+				Title:    fmt.Sprintf("代课课后反馈已提交（%s）", updated.OverrideDate),
+				Summary:  fmt.Sprintf("已为 %s %s 代课记录提交课后教学进度反馈，并已通知原任课教师。", updated.OverrideDate, updated.Subject),
+				Metrics: []ResultCardMetric{
+					{Label: "反馈状态", Value: "已提交", Tone: "success"},
+					{Label: "代课日期", Value: updated.OverrideDate},
+				},
+				Items: []ResultCardItem{mapTimetableOverrideToCardItem(*updated)},
+				Data:  map[string]any{"override": updated},
 			}, nil
 		},
 	}
