@@ -8,15 +8,6 @@ export type K12Stage = "elementary" | "middle" | "high";
 
 export type AIProviderId = "openai" | "gemini" | "anthropic" | "custom" | "mock";
 
-export interface AIProviderCapabilities {
-  chat: boolean;
-  streaming: boolean;
-  systemPrompt: boolean;
-  maxContextTokens: number;
-  toolCalling?: boolean;
-  structuredOutput?: boolean;
-}
-
 export interface AIToolParameterSchema {
   type: "object";
   properties?: Record<string, Record<string, unknown>>;
@@ -2903,95 +2894,6 @@ export interface ParentTimelineEvent {
   teacherName?: string;
   teacherNameEn?: string;
   encouragement?: ParentEncouragementSummary;
-}
-
-export interface ParentUnifiedFeedChildItem {
-  studentId: string;
-  displayName: string;
-  displayNameEn: string;
-  relationship: "mother" | "father" | "guardian";
-  className: string;
-  classNameEn: string;
-  attendanceSummary: {
-    total: number;
-    present: number;
-    late: number;
-    absent: number;
-    excused: number;
-    rate: number;
-  };
-  assignmentSummary: {
-    total: number;
-    completed: number;
-    graded: number;
-    pending: number;
-    returned: number;
-    averageScore: number | null;
-  };
-}
-
-export interface ParentUnifiedFeedTodoItem {
-  id: string;
-  studentId: string;
-  childName: string;
-  childNameEn: string;
-  classId: string;
-  className: string;
-  classNameEn: string;
-  courseId: string;
-  courseNameZh: string;
-  courseNameEn: string;
-  titleZh: string;
-  titleEn: string;
-  assignmentType: string;
-  dueAt: string;
-  maxScore: number;
-  submissionStatus: "pending" | "returned";
-  isOverdue: boolean;
-  isDueToday: boolean;
-  latePolicy?: AssignmentLatePolicy;
-  lateCutoffAt?: string | null;
-  lateDeductPercent?: number;
-}
-
-export interface ParentUnifiedFeedAttendanceSummary {
-  studentId: string;
-  childName: string;
-  childNameEn: string;
-  className: string;
-  classNameEn: string;
-  total: number;
-  present: number;
-  late: number;
-  absent: number;
-  excused: number;
-  rate: number;
-  absenceCount?: number;
-  excusedDays?: number;
-  unexcusedCount?: number;
-  effectiveTotal?: number;
-}
-
-export interface ParentUnifiedFeedResponse {
-  children: ParentUnifiedFeedChildItem[];
-  todayTodoAssignments: ParentUnifiedFeedTodoItem[];
-  attendanceSummaries: ParentUnifiedFeedAttendanceSummary[];
-  announcements: AnnouncementItem[];
-  timeline: ParentTimelineEvent[];
-  todayDateKey?: string;
-  summary: {
-    childCount: number;
-    pendingAssignments: number;
-    dueTodayAssignments: number;
-    overdueAssignments: number;
-    returnedAssignments: number;
-    attendanceRate: number;
-    absentCount: number;
-    lateCount: number;
-    unreadAnnouncements: number;
-    lowScoreCount: number;
-    gradeThreshold: number;
-  };
 }
 
 export interface ParentChildHubResponse {
