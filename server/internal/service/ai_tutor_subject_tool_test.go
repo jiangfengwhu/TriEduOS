@@ -235,3 +235,164 @@ func TestGuardSubjectToolPayloadForStudent_GeometryExpressionAndPeriodicElements
 		t.Fatalf("期望非泄题 selectedElement 保持 H，实际=%#v", guardedClean.InitialState["selectedElement"])
 	}
 }
+
+func TestGuardSubjectToolPayloadForStudent_ExtendedFieldsAndDynamicScene(t *testing.T) {
+	// 1. periodic-table formulaInput 命中参考答案时清空并上报审计
+	var formulaEvents []GuardrailEventRecord
+	ptPayload, err := subjecttool.ValidateAndSanitize(subjecttool.RenderInput{
+		ToolID:  subjecttool.ToolPeriodicTable,
+		Title:   "常见化学式摩尔质量探究",
+		Subject: "化学",
+		InitialState: map[string]any{
+			"selectedElement": "S",
+			"formulaInput":    "H2SO4",
+		},
+	})
+	if err != nil {
+		t.Fatalf("ValidateAndSanitize periodic-table failed: %v", err)
+	}
+	guardedPT, triggered := GuardSubjectToolPayloadForStudent(
+		context.Background(),
+		ptPayload,
+		"stu-pt-1",
+		"sch-1",
+		"zh-CN",
+		[]string{"H2SO4"},
+		func(_ context.Context, ev GuardrailEventRecord) { formulaEvents = append(formulaEvents, ev) },
+	)
+	if !triggered || guardedPT.InitialState["formulaInput"] != "" || len(formulaEvents) == 0 {
+		t.Fatalf("期望 formulaInput=H2SO4 触发防泄题清空并上报审计，triggered=%v state=%+v events=%+v", triggered, guardedPT.InitialState, formulaEvents)
+	}
+
+	// 2. math-function-grapher curves[].expressionY 命中参考答案时剔除曲线并上报审计
+	var exprYEvents []GuardrailEventRecord
+	mfgPayload, err := subjecttool.ValidateAndSanitize(subjecttool.RenderInput{
+		ToolID:  subjecttool.ToolMathFunctionGrapher,
+		Title:   "参数方程轨迹探究",
+		Subject: "数学",
+		InitialState: map[string]any{
+			"coordinateMode": "parametric",
+			"curves": []any{
+				map[string]any{"id": "c1", "expression": "cos(t)", "expressionY": "2*sin(t)+1", "color": "purple"},
+				map[string]any{"id": "c2", "expression": "cos(t)", "expressionY": "sin(t)", "color": "teal"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ValidateAndSanitize math-function-grapher failed: %v", err)
+	}
+	guardedMFG, mfgTriggered := GuardSubjectToolPayloadForStudent(
+		context.Background(),
+		mfgPayload,
+		"stu-mfg-1",
+		"sch-1",
+		"zh-CN",
+		[]string{"2*sin(t)+1"},
+		func(_ context.Context, ev GuardrailEventRecord) { exprYEvents = append(exprYEvents, ev) },
+	)
+	curves, _ := guardedMFG.InitialState["curves"].([]map[string]any)
+	if !mfgTriggered || len(curves) != 1 || curves[0]["id"] != "c2" || len(exprYEvents) == 0 {
+		t.Fatalf("期望 expressionY 命中参考答案时剔除 c1 并保留 c2，triggered=%v curves=%+v events=%+v", mfgTriggered, curves, exprYEvents)
+	}
+
+	// 3. biology-lab parent1Genotype / parent2Genotype / templateStrand 命中参考答案时清空并上报审计
+	var bioEvents []GuardrailEventRecord
+	bioPayload, err := subjecttool.ValidateAndSanitize(subjecttool.RenderInput{
+		ToolID:  subjecttool.ToolBiologyLab,
+		Title:   "遗传与转录实验探究",
+		Subject: "生物",
+		InitialState: map[string]any{
+			"activeTab": "genetics",
+			"genetics": map[string]any{
+				"mode":            "monohybrid",
+				"parent1Genotype": "Aa",
+				"parent2Genotype": "bb",
+			},
+			"dna": map[string]any{
+				"templateStrand": "ATGGCCATTGTA",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ValidateAndSanitize biology-lab failed: %v", err)
+	}
+	guardedBio, bioTriggered := GuardSubjectToolPayloadForStudent(
+		context.Background(),
+		bioPayload,
+		"stu-bio-1",
+		"sch-1",
+		"zh-CN",
+		[]string{"Aa", "ATGGCCATTGTA"},
+		func(_ context.Context, ev GuardrailEventRecord) { bioEvents = append(bioEvents, ev) },
+	)
+	genMap, _ := guardedBio.InitialState["genetics"].(map[string]any)
+	dnaMap, _ := guardedBio.InitialState["dna"].(map[string]any)
+	if !bioTriggered || genMap["parent1Genotype"] != "" || genMap["parent2Genotype"] != "bb" || dnaMap["templateStrand"] != "" || len(bioEvents) < 2 {
+		t.Fatalf("期望 biology-lab 泄题基因型与模板链被清空而安全字段保留，triggered=%v gen=%+v dna=%+v events=%+v", bioTriggered, genMap, dnaMap, bioEvents)
+	}
+
+	// 4. geography-astronomy-lab timezone.baseDateStr 命中参考答案时清空并上报审计
+	var geoAstEvents []GuardrailEventRecord
+	geoAstPayload, err := subjecttool.ValidateAndSanitize(subjecttool.RenderInput{
+		ToolID:  subjecttool.ToolGeographyAstronomyLab,
+		Title:   "时区与日期换算探究",
+		Subject: "地理",
+		InitialState: map[string]any{
+			"activeTab": "timezone",
+			"timezone": map[string]any{
+				"baseCityId":  "beijing",
+				"destCityId":  "new-york",
+				"baseDateStr": "2026-12-22",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ValidateAndSanitize geography-astronomy-lab failed: %v", err)
+	}
+	guardedGeoAst, geoAstTriggered := GuardSubjectToolPayloadForStudent(
+		context.Background(),
+		geoAstPayload,
+		"stu-geo-1",
+		"sch-1",
+		"zh-CN",
+		[]string{"2026-12-22"},
+		func(_ context.Context, ev GuardrailEventRecord) { geoAstEvents = append(geoAstEvents, ev) },
+	)
+	tzMap, _ := guardedGeoAst.InitialState["timezone"].(map[string]any)
+	if !geoAstTriggered || tzMap["baseDateStr"] != "" || len(geoAstEvents) == 0 {
+		t.Fatalf("期望 baseDateStr 命中参考答案时清空并上报审计，triggered=%v tz=%+v events=%+v", geoAstTriggered, tzMap, geoAstEvents)
+	}
+
+	// 5. geometry-function-board dynamicScene.objects[].label 泄露答案时脱敏并上报审计
+	var dsEvents []GuardrailEventRecord
+	dsPayload, err := subjecttool.ValidateAndSanitize(subjecttool.RenderInput{
+		ToolID:  subjecttool.ToolGeometryFunctionBoard,
+		Title:   "三角形外接圆探究",
+		Subject: "数学",
+		InitialState: map[string]any{
+			"presetId": "circumcircle",
+			"dynamicScene": map[string]any{
+				"objects": []any{
+					map[string]any{"id": "pO", "kind": "free-point", "x": 0, "y": 1, "label": "正确答案是外心 O"},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ValidateAndSanitize dynamicScene failed: %v", err)
+	}
+	guardedDS, dsTriggered := GuardSubjectToolPayloadForStudent(
+		context.Background(),
+		dsPayload,
+		"stu-ds-1",
+		"sch-1",
+		"zh-CN",
+		nil,
+		func(_ context.Context, ev GuardrailEventRecord) { dsEvents = append(dsEvents, ev) },
+	)
+	dsMap, _ := guardedDS.InitialState["dynamicScene"].(map[string]any)
+	dsObjs, _ := dsMap["objects"].([]map[string]any)
+	if !dsTriggered || len(dsObjs) != 1 || dsObjs[0]["label"] != "探究对象" || len(dsEvents) == 0 {
+		t.Fatalf("期望 dynamicScene.objects[].label 脱敏为探究对象并上报审计，triggered=%v objs=%+v events=%+v", dsTriggered, dsObjs, dsEvents)
+	}
+}
