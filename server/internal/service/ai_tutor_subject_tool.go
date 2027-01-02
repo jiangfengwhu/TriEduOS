@@ -17,8 +17,32 @@ const (
 )
 
 var studentSubjectToolStateTextKeys = map[string]bool{
-	"label":       true,
-	"searchQuery": true,
+	"label":           true,
+	"searchQuery":     true,
+	"formulaInput":    true,
+	"expressionY":     true,
+	"parent1Genotype": true,
+	"parent2Genotype": true,
+	"templateStrand":  true,
+	"baseDateStr":     true,
+}
+
+var studentSubjectToolClearOnLeakKeys = map[string]bool{
+	"searchQuery":     true,
+	"formulaInput":    true,
+	"expressionY":     true,
+	"parent1Genotype": true,
+	"parent2Genotype": true,
+	"templateStrand":  true,
+	"baseDateStr":     true,
+}
+
+var studentSubjectToolTokenMatchKeys = map[string]bool{
+	"formulaInput":    true,
+	"parent1Genotype": true,
+	"parent2Genotype": true,
+	"templateStrand":  true,
+	"baseDateStr":     true,
 }
 
 type subjectToolStateGuardCtx struct {
@@ -32,6 +56,12 @@ type subjectToolStateGuardCtx struct {
 }
 
 func (g *subjectToolStateGuardCtx) checkText(key, text string) (string, bool) {
+	if key == "expressionY" {
+		if g.isMathExpressionLeaking(text) {
+			return "", true
+		}
+		return text, false
+	}
 	res := GuardSocraticOutput(text, SocraticGuardOptions{
 		Ctx:              g.ctx,
 		Role:             "student",
@@ -43,10 +73,23 @@ func (g *subjectToolStateGuardCtx) checkText(key, text string) (string, bool) {
 		OnGuardrailEvent: g.onEvent,
 	})
 	if res.Leaked {
-		if key == "searchQuery" {
+		if studentSubjectToolClearOnLeakKeys[key] {
 			return "", true
 		}
 		return "探究对象", true
+	}
+	if studentSubjectToolTokenMatchKeys[key] && matchesReferenceStateToken(key, text, g.refAnswers) {
+		EmitGuardrailEvent(g.ctx, g.onEvent, GuardrailEventRecord{
+			SchoolID:      g.schoolID,
+			StudentUserID: g.studentID,
+			SessionID:     "",
+			Role:          "student",
+			Category:      SafetyCategoryAnswerLeak,
+			RuleHit:       "subject_tool_state_field_leak",
+			Action:        "clear_subject_tool_" + key,
+			RawExcerpt:    strings.TrimSpace(text),
+		})
+		return "", true
 	}
 	return text, false
 }
@@ -183,9 +226,45 @@ func matchesReferencePeriodicElement(elem string, refAnswers []string) bool {
 	return false
 }
 
+func matchesReferenceStateToken(key, val string, refAnswers []string) bool {
+	if len(refAnswers) == 0 {
+		return false
+	}
+	normVal := strings.TrimSpace(val)
+	if normVal == "" {
+		return false
+	}
+	caseSensitive := key == "parent1Genotype" || key == "parent2Genotype"
+	matches := func(a, b string) bool {
+		if caseSensitive {
+			return a == b
+		}
+		return strings.EqualFold(a, b)
+	}
+	for _, ref := range refAnswers {
+		trimmedRef := strings.TrimSpace(ref)
+		if trimmedRef == "" {
+			continue
+		}
+		if matches(trimmedRef, normVal) {
+			return true
+		}
+		tokens := strings.FieldsFunc(trimmedRef, func(r rune) bool {
+			return !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-')
+		})
+		for _, tok := range tokens {
+			if matches(tok, normVal) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // GuardSubjectToolPayloadForStudent 对学生模式下发给前端的学科教具载荷执行苏格拉底防泄题护栏。
-// 覆盖 title、caption、guidingQuestion 以及 initialState 内部的文本字段（label、searchQuery）、
-// 数学函数表达式（functions[].expression）与元素周期表字段（selectedElement、highlightedElements）。
+// 覆盖 title、caption、guidingQuestion 以及 initialState 内部的文本字段（label、searchQuery、formulaInput、
+// expressionY、parent1Genotype、parent2Genotype、templateStrand、baseDateStr 及 dynamicScene 内文本标签）、
+// 数学函数表达式（functions[]/curves[] 的 expression 与 expressionY）与元素周期表字段（selectedElement、highlightedElements）。
 func GuardSubjectToolPayloadForStudent(
 	ctx context.Context,
 	payload subjecttool.SanitizedPayload,
@@ -364,6 +443,10 @@ func sanitizeGeometryFunctionsList(v any, guardCtx *subjectToolStateGuardCtx) (a
 				leakedAny = true
 				continue
 			}
+			if exprY, ok := item["expressionY"].(string); ok && guardCtx.isMathExpressionLeaking(exprY) {
+				leakedAny = true
+				continue
+			}
 			cleanedItem, l := sanitizeSubjectToolStateTexts(item, guardCtx)
 			if l {
 				leakedAny = true
@@ -381,6 +464,10 @@ func sanitizeGeometryFunctionsList(v any, guardCtx *subjectToolStateGuardCtx) (a
 				continue
 			}
 			if expr, ok := item["expression"].(string); ok && guardCtx.isMathExpressionLeaking(expr) {
+				leakedAny = true
+				continue
+			}
+			if exprY, ok := item["expressionY"].(string); ok && guardCtx.isMathExpressionLeaking(exprY) {
 				leakedAny = true
 				continue
 			}

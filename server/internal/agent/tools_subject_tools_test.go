@@ -235,4 +235,39 @@ func TestRenderSubjectTool_AllTenToolsSupported(t *testing.T) {
 			t.Fatalf("教具 %q 缺少配套追问胶囊", toolID)
 		}
 	}
+
+	// 验证工具描述与参数说明不包含前端不存在的模式名
+	def := reg.Get(ToolNameRenderSubjectTool)
+	if def == nil {
+		t.Fatalf("未找到 %s 定义", ToolNameRenderSubjectTool)
+	}
+	combinedDesc := def.Description + " " + def.InputSchema.Properties["initial_state"].Description
+	for _, invalidMode := range []string{"equation-balancer", "vsepr", "double-slit", "prism", "spring", "collision", "gravitation", "mitosis", "ecology"} {
+		if strings.Contains(combinedDesc, invalidMode) {
+			t.Fatalf("工具描述仍包含无效模式名 %q", invalidMode)
+		}
+	}
+
+	// 验证 6 款新增实验台的嵌套初始状态可通过 render_subject_tool 完整透传
+	mechRes := reg.Execute(context.Background(), ToolNameRenderSubjectTool, map[string]any{
+		"tool_id": subjecttool.ToolPhysicsMechanicsLab,
+		"initial_state": map[string]any{
+			"activeTab": "projectile",
+			"projectile": map[string]any{
+				"v0":             28,
+				"angleDeg":       50,
+				"h0":             10,
+				"gravity":        9.8,
+				"airDragEnabled": true,
+			},
+		},
+	}, ToolExecuteOptions{User: teacher})
+	if !mechRes.OK {
+		t.Fatalf("physics-mechanics-lab 调用失败: %+v", mechRes)
+	}
+	initState, _ := mechRes.Card.UIPayload["initialState"].(map[string]any)
+	pro, _ := initState["projectile"].(map[string]any)
+	if initState["activeTab"] != "projectile" || pro == nil || pro["v0"] != 28.0 {
+		t.Fatalf("期望 physics-mechanics-lab 保留 activeTab 与 projectile 嵌套状态，实际=%+v", initState)
+	}
 }
