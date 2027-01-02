@@ -1945,7 +1945,9 @@ func (r *Registry) ChatWithToolsStream(
 	for step := 1; step <= maxSteps; step++ {
 		if req.BeforeStepHook != nil {
 			if injected := req.BeforeStepHook(ctx, step); len(injected) > 0 {
-				conv = append(conv, injected...)
+				cloned := make([]Message, len(injected))
+				copy(cloned, injected)
+				conv = append(conv, cloned...)
 			}
 		}
 		stepReq := req
@@ -2099,7 +2101,9 @@ func (r *Registry) ChatWithToolsStream(
 	if len(trace) > 0 && ctx.Err() == nil {
 		if req.BeforeStepHook != nil {
 			if injected := req.BeforeStepHook(ctx, maxSteps+1); len(injected) > 0 {
-				conv = append(conv, injected...)
+				cloned := make([]Message, len(injected))
+				copy(cloned, injected)
+				conv = append(conv, cloned...)
 			}
 		}
 		summaryReq := req

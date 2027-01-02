@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentRunSteeredEvent } from "../src/shared/types";
 import {
   clearAgentSessionQueueApi,
+  createAgentRunApi,
   deleteAgentSessionQueueItemApi,
   enqueueAgentSessionMessageApi,
   listAgentSessionQueueApi,
@@ -206,6 +207,68 @@ describe("Agent 运行中纠偏注入与会话级追问队列前端契约测试"
       expect(traceSrc).toContain('step.payload?.kind === "run.steered"');
       expect(traceSrc).toContain("已注入中途纠偏");
       expect(traceSrc).toContain('data-testid={isSteerStep ? "agent-trace-steer-step" : undefined}');
+    });
+
+    it("createAgentRunApi 透传 AbortSignal 以防会话切换后产生幽灵任务", async () => {
+      const controller = new AbortController();
+      let abortedDuringFetch = false;
+      globalThis.fetch = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+        const sig = init?.signal;
+        expect(sig).toBeDefined();
+        expect(sig?.aborted).toBe(false);
+        controller.abort();
+        abortedDuringFetch = sig?.aborted === true;
+        return {
+          ok: true,
+          status: 202,
+          headers: new Headers({ "content-type": "application/json" }),
+          json: async () => ({
+            session: { id: "ags_1", title: "新会话" },
+            run: { id: "agrun_1", sessionId: "ags_1", status: "running" },
+            lastSeq: 0,
+          }),
+        } as unknown as Response;
+      }) as typeof fetch;
+
+      await createAgentRunApi({ message: "你好", sessionId: "ags_1" }, controller.signal);
+      expect(abortedDuringFetch).toBe(true);
+    });
+
+    it("resumeRunEventStream 补齐 onRunSteered 回调、steerId 去重集合、代际校验与流结束队列认领", () => {
+      const resumeStart = gpaSrc.indexOf("const resumeRunEventStream = useCallback(");
+      const resumeEnd = gpaSrc.indexOf("const loadSessionById = useCallback(");
+      const resumeBlock = gpaSrc.slice(resumeStart, resumeEnd);
+
+      expect(resumeBlock).toContain("const resumeSessionGeneration = sessionGenerationRef.current;");
+      expect(resumeBlock).toContain("onRunSteered: ({ runSteered }) =>");
+      expect(resumeBlock).toContain("upsertSteeredTraceStep(resumeAssistantId, runId, runSteered)");
+      expect(resumeBlock).toContain("seenSteerIdsRef.current.add(");
+      expect(resumeBlock).toContain("if (sessionGenerationRef.current !== resumeSessionGeneration) return;");
+      expect(resumeBlock).toContain("void drainNextQueuedFollowUp(resumeSessionGeneration);");
+    });
+
+    it("loadSessionById 切换会话时立即清空本地队列并按代际拉取目标会话队列，handleSend 与 drainNextQueuedFollowUp 遵循服务端单一权威", () => {
+      const loadStart = gpaSrc.indexOf("const loadSessionById = useCallback(");
+      const loadBlock = gpaSrc.slice(loadStart, loadStart + 6500);
+      expect(loadBlock).toContain("setQueuedFollowUps([]);");
+      expect(loadBlock).toContain("queuedFollowUpsRef.current = [];");
+      expect(loadBlock).toContain("seenSteerIdsRef.current.clear();");
+      expect(loadBlock).toContain("listAgentSessionQueueApi(detail.session.id, loadController.signal)");
+      expect(loadBlock).toContain("syncLocalQueueFromServer(queueState.items ?? []);");
+
+      const drainStart = gpaSrc.indexOf("const drainNextQueuedFollowUp = useCallback(");
+      const drainEnd = gpaSrc.indexOf("const handleSend = useCallback(");
+      const drainBlock = gpaSrc.slice(drainStart, drainEnd);
+      expect(drainBlock).toContain("listAgentSessionQueueApi(currentSessionId)");
+      expect(drainBlock).toContain("queueState.lastDispatchError");
+      expect(drainBlock).toContain("attachRun: dispatchedRun");
+      // 持久化模式下不再删除并并发发起前端 createAgentRunApi
+      expect(drainBlock).not.toContain("deleteAgentSessionQueueItemApi(");
+
+      const handleSendStart = gpaSrc.indexOf("const handleSend = useCallback(");
+      const handleSendBlock = gpaSrc.slice(handleSendStart, handleSendStart + 9500);
+      expect(handleSendBlock).toContain("controller.signal,");
+      expect(handleSendBlock).toContain("sessionGenerationRef.current !== sendSessionGeneration");
     });
   });
 });

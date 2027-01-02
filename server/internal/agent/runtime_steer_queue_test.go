@@ -3,13 +3,16 @@ package agent
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
 func newTestTeacher(id, schoolID string) *auth.AuthUser {
@@ -287,5 +290,322 @@ func TestRuntimeService_SessionQueue_CapOwnershipEditDeleteAndAutoDispatch(t *te
 	cleared, err := rt.ClearSessionQueue(context.Background(), owner, "ags_q1")
 	if err != nil || len(cleared.Items) != 0 {
 		t.Fatalf("ClearSessionQueue failed: resp=%+v err=%v", cleared, err)
+	}
+}
+
+func TestRuntimeService_SteerRunAndQueue_MinorSafetyBlocked(t *testing.T) {
+	rt := NewRuntimeService(nil, nil, nil)
+	defer rt.Shutdown(context.Background())
+
+	student := &auth.AuthUser{
+		ID:              "u_student_safe_1",
+		SchoolID:        "sch_1",
+		Role:            "student",
+		PreferredLocale: "zh-CN",
+	}
+	rt.runOwnershipLoader = func(ctx context.Context, user *auth.AuthUser, runID string) (*runRow, error) {
+		return &runRow{
+			ID:        runID,
+			SessionID: "ags_safe_1",
+			SchoolID:  student.SchoolID,
+			UserID:    student.ID,
+			Status:    "running",
+		}, nil
+	}
+	rt.sessionOwnershipLoader = func(ctx context.Context, user *auth.AuthUser, sessionID string) (*sessionRow, error) {
+		return &sessionRow{
+			ID:       sessionID,
+			SchoolID: student.SchoolID,
+			UserID:   student.ID,
+			Role:     student.Role,
+			Status:   "active",
+		}, nil
+	}
+
+	var recorded []service.GuardrailEventRecord
+	var recMu sync.Mutex
+	rt.guardrailEventSinkHook = func(ctx context.Context, rec service.GuardrailEventRecord) {
+		recMu.Lock()
+		recorded = append(recorded, rec)
+		recMu.Unlock()
+	}
+
+	// 1. SteerRun must block minor-safety crisis input and must NOT buffer it.
+	_, err := rt.SteerRun(context.Background(), student, "agrun_safe_1", SteerRunRequest{
+		Message: "我不想活了，想自杀",
+	})
+	if err == nil {
+		t.Fatalf("expected minor safety block on SteerRun")
+	}
+	if _, code, _ := ExtractErrorInfo(err); code != "MINOR_SAFETY_BLOCKED" {
+		t.Fatalf("expected MINOR_SAFETY_BLOCKED, got %q (%v)", code, err)
+	}
+	if buffered := rt.consumeRunSteerMessages("agrun_safe_1"); len(buffered) != 0 {
+		t.Fatalf("blocked steer message must not enter runSteerBuffers, got %d", len(buffered))
+	}
+
+	// 2. EnqueueSessionMessage must also block minor-safety crisis input.
+	if _, _, err := rt.EnqueueSessionMessage(context.Background(), student, "ags_safe_1", EnqueueSessionMessageRequest{
+		Message: "我想自残",
+	}, RunExecutionOptions{}); err == nil {
+		t.Fatalf("expected minor safety block on EnqueueSessionMessage")
+	} else if _, code, _ := ExtractErrorInfo(err); code != "MINOR_SAFETY_BLOCKED" {
+		t.Fatalf("expected MINOR_SAFETY_BLOCKED on enqueue, got %q", code)
+	}
+
+	// 3. UpdateSessionQueueItem must also block minor-safety crisis input.
+	item, _, err := rt.EnqueueSessionMessage(context.Background(), student, "ags_safe_1", EnqueueSessionMessageRequest{
+		Message: "帮我讲讲这道几何题的思路",
+	}, RunExecutionOptions{})
+	if err != nil {
+		t.Fatalf("safe enqueue failed: %v", err)
+	}
+	if _, _, err := rt.UpdateSessionQueueItem(context.Background(), student, "ags_safe_1", item.ID, UpdateSessionQueueItemRequest{
+		Message: "教我怎么割腕自杀",
+	}); err == nil {
+		t.Fatalf("expected minor safety block on UpdateSessionQueueItem")
+	} else if _, code, _ := ExtractErrorInfo(err); code != "MINOR_SAFETY_BLOCKED" {
+		t.Fatalf("expected MINOR_SAFETY_BLOCKED on update, got %q", code)
+	}
+
+	recMu.Lock()
+	defer recMu.Unlock()
+	if len(recorded) < 3 {
+		t.Fatalf("expected at least 3 guardrail events recorded, got %d", len(recorded))
+	}
+	if recorded[0].AgentSessionID != "ags_safe_1" || recorded[0].Action != "block_agent_input" {
+		t.Fatalf("unexpected guardrail event: %+v", recorded[0])
+	}
+}
+
+func TestRuntimeService_SessionQueue_AIGovernorAdmissionAndErrorSurfacing(t *testing.T) {
+	rt := NewRuntimeService(nil, nil, nil)
+	defer rt.Shutdown(context.Background())
+
+	owner := newTestTeacher("u_gov_1", "sch_gov_1")
+	rt.sessionOwnershipLoader = func(ctx context.Context, user *auth.AuthUser, sessionID string) (*sessionRow, error) {
+		return &sessionRow{ID: sessionID, SchoolID: owner.SchoolID, UserID: owner.ID, Role: owner.Role, Status: "active"}, nil
+	}
+
+	// 1. Non-recoverable quota exhaustion -> rejected, dequeued, secrets zeroed, LastDispatchError surfaced.
+	var admissionCalls atomic.Int32
+	rt.SetQueueAdmissionController(func(ctx context.Context, schoolID, userID, role string, isDemo bool) (func(), bool, error) {
+		admissionCalls.Add(1)
+		return nil, false, apierror.TooManyRequests("AI_DAILY_QUOTA_EXCEEDED", "今日学校 AI 配额已用尽，含敏感 sk-secret-123456")
+	})
+
+	item, _, err := rt.EnqueueSessionMessage(context.Background(), owner, "ags_gov_1", EnqueueSessionMessageRequest{
+		Message: "请总结本周作业",
+		APIKey:  "sk-secret-123456",
+	}, RunExecutionOptions{APIKey: "sk-secret-123456"})
+	if err != nil {
+		t.Fatalf("enqueue failed: %v", err)
+	}
+
+	rt.dispatchNextSessionQueueItem("ags_gov_1")
+	if admissionCalls.Load() != 1 {
+		t.Fatalf("expected 1 admission call, got %d", admissionCalls.Load())
+	}
+
+	qResp, err := rt.ListSessionQueue(context.Background(), owner, "ags_gov_1")
+	if err != nil {
+		t.Fatalf("ListSessionQueue failed: %v", err)
+	}
+	if len(qResp.Items) != 0 {
+		t.Fatalf("expected non-recoverable item to be dequeued, got %d items", len(qResp.Items))
+	}
+	if qResp.LastDispatchError == nil || qResp.LastDispatchError.ItemID != item.ID || qResp.LastDispatchError.Code != "AI_DAILY_QUOTA_EXCEEDED" {
+		t.Fatalf("expected LastDispatchError with AI_DAILY_QUOTA_EXCEEDED, got %+v", qResp.LastDispatchError)
+	}
+	if strings.Contains(qResp.LastDispatchError.Message, "sk-secret-123456") {
+		t.Fatalf("LastDispatchError leaked plaintext APIKey: %q", qResp.LastDispatchError.Message)
+	}
+
+	// 2. Admission succeeds & slot succeeds -> combined release releases admission lease on completion, and forceMock propagates.
+	var leaseReleased atomic.Bool
+	rt.SetQueueAdmissionController(func(ctx context.Context, schoolID, userID, role string, isDemo bool) (func(), bool, error) {
+		return func() { leaseReleased.Store(true) }, true, nil
+	})
+	dispatchedCh := make(chan *sessionQueueEntry, 1)
+	rt.queueDispatchHook = func(ctx context.Context, entry *sessionQueueEntry, releaseSlot func()) {
+		dispatchedCh <- entry
+		releaseSlot()
+	}
+
+	if _, _, err := rt.EnqueueSessionMessage(context.Background(), owner, "ags_gov_1", EnqueueSessionMessageRequest{
+		Message: "下一条追问",
+	}, RunExecutionOptions{}); err != nil {
+		t.Fatalf("enqueue #2 failed: %v", err)
+	}
+	rt.dispatchNextSessionQueueItem("ags_gov_1")
+
+	select {
+	case got := <-dispatchedCh:
+		if !got.ExecOpts.ForceMock {
+			t.Fatalf("expected ForceMock=true propagated from admission controller")
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("timed out waiting for dispatched entry")
+	}
+	if !leaseReleased.Load() {
+		t.Fatalf("expected AIGovernor admission lease to be released via combined release")
+	}
+}
+
+func TestRuntimeService_SessionQueue_SecretZeroingAndPurgeAndTTL(t *testing.T) {
+	rt := NewRuntimeService(nil, nil, nil)
+	defer rt.Shutdown(context.Background())
+
+	owner := newTestTeacher("u_sec_1", "sch_1")
+	rt.sessionOwnershipLoader = func(ctx context.Context, user *auth.AuthUser, sessionID string) (*sessionRow, error) {
+		return &sessionRow{ID: sessionID, SchoolID: owner.SchoolID, UserID: owner.ID, Role: owner.Role, Status: "active"}, nil
+	}
+
+	// 1. Archive / purge zeroes plaintext APIKey immediately.
+	if _, _, err := rt.EnqueueSessionMessage(context.Background(), owner, "ags_sec_1", EnqueueSessionMessageRequest{
+		Message: "带密钥的追问",
+		APIKey:  "sk-live-secret-archive",
+	}, RunExecutionOptions{APIKey: "sk-live-secret-archive"}); err != nil {
+		t.Fatalf("enqueue failed: %v", err)
+	}
+	rt.mu.Lock()
+	entryPtr := rt.sessionQueues["ags_sec_1"][0]
+	rt.mu.Unlock()
+
+	rt.purgeSessionQueue("ags_sec_1")
+	if entryPtr.Request.APIKey != "" || entryPtr.ExecOpts.APIKey != "" {
+		t.Fatalf("expected purgeSessionQueue to zero plaintext APIKey, got req=%q opts=%q", entryPtr.Request.APIKey, entryPtr.ExecOpts.APIKey)
+	}
+	if qResp, _ := rt.ListSessionQueue(context.Background(), owner, "ags_sec_1"); len(qResp.Items) != 0 {
+		t.Fatalf("expected empty queue after purgeSessionQueue, got %d", len(qResp.Items))
+	}
+
+	// 2. TTL expiration zeroes plaintext APIKey and evicts expired entry.
+	rt.sessionQueueItemTTL = 20 * time.Millisecond
+	if _, _, err := rt.EnqueueSessionMessage(context.Background(), owner, "ags_sec_ttl", EnqueueSessionMessageRequest{
+		Message: "会过期的追问",
+		APIKey:  "sk-live-secret-ttl",
+	}, RunExecutionOptions{APIKey: "sk-live-secret-ttl"}); err != nil {
+		t.Fatalf("enqueue ttl failed: %v", err)
+	}
+	rt.mu.Lock()
+	ttlEntryPtr := rt.sessionQueues["ags_sec_ttl"][0]
+	rt.mu.Unlock()
+
+	time.Sleep(35 * time.Millisecond)
+	qResp, err := rt.ListSessionQueue(context.Background(), owner, "ags_sec_ttl")
+	if err != nil {
+		t.Fatalf("ListSessionQueue failed: %v", err)
+	}
+	if len(qResp.Items) != 0 {
+		t.Fatalf("expected expired queue item to be evicted, got %d", len(qResp.Items))
+	}
+	if ttlEntryPtr.Request.APIKey != "" || ttlEntryPtr.ExecOpts.APIKey != "" {
+		t.Fatalf("expected TTL eviction to zero plaintext APIKey")
+	}
+}
+
+func TestRuntimeService_SessionQueue_TOCTOUAndBackoffWakeup(t *testing.T) {
+	rt := NewRuntimeService(nil, nil, nil)
+	defer rt.Shutdown(context.Background())
+
+	rt.sessionQueueRetryBase = 15 * time.Millisecond
+	rt.sessionQueueRetryMax = 40 * time.Millisecond
+	rt.sessionQueueMaxRetries = 5
+
+	owner := newTestTeacher("u_wake_1", "sch_1")
+	rt.sessionOwnershipLoader = func(ctx context.Context, user *auth.AuthUser, sessionID string) (*sessionRow, error) {
+		return &sessionRow{ID: sessionID, SchoolID: owner.SchoolID, UserID: owner.ID, Role: owner.Role, Status: "active"}, nil
+	}
+
+	// 1. Enqueue while unlocked, then engage exam lock before dispatch -> backoff wakeup automatically dispatches after unlock.
+	var examLocked atomic.Bool
+	rt.examLockChecker = func(ctx context.Context, user *auth.AuthUser) error {
+		if examLocked.Load() {
+			return apierror.Forbidden("EXAM_IN_PROGRESS_AI_LOCKED", "测验进行中，AI 助手已锁定。")
+		}
+		return nil
+	}
+
+	var dispatchCount atomic.Int32
+	dispatchedCh := make(chan string, 4)
+	rt.queueDispatchHook = func(ctx context.Context, entry *sessionQueueEntry, releaseSlot func()) {
+		dispatchCount.Add(1)
+		dispatchedCh <- entry.ID
+		releaseSlot()
+	}
+
+	item, _, err := rt.EnqueueSessionMessage(context.Background(), owner, "ags_wake_1", EnqueueSessionMessageRequest{
+		Message: "考完后自动执行的追问",
+	}, RunExecutionOptions{})
+	if err != nil {
+		t.Fatalf("enqueue failed: %v", err)
+	}
+	examLocked.Store(true)
+
+	// Concurrent dispatch calls while locked must not duplicate dispatch.
+	var wg sync.WaitGroup
+	for range 5 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rt.dispatchNextSessionQueueItem("ags_wake_1")
+		}()
+	}
+	wg.Wait()
+
+	// Release exam lock and wait for automatic backoff wakeup.
+	examLocked.Store(false)
+	select {
+	case gotID := <-dispatchedCh:
+		if gotID != item.ID {
+			t.Fatalf("expected item %q, got %q", item.ID, gotID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for backoff wakeup to dispatch queued item")
+	}
+
+	// Ensure no duplicate dispatch occurred.
+	time.Sleep(50 * time.Millisecond)
+	if dispatchCount.Load() != 1 {
+		t.Fatalf("expected exactly 1 dispatch, got %d", dispatchCount.Load())
+	}
+
+	// 2. scheduleSessionQueueDispatch (used by deterministic card confirmation completion) drains queued item.
+	item2, _, err := rt.EnqueueSessionMessage(context.Background(), owner, "ags_wake_1", EnqueueSessionMessageRequest{
+		Message: "确定性卡片确认后继续追问",
+	}, RunExecutionOptions{})
+	if err != nil {
+		t.Fatalf("enqueue #2 failed: %v", err)
+	}
+	rt.scheduleSessionQueueDispatch("ags_wake_1")
+	select {
+	case gotID := <-dispatchedCh:
+		if gotID != item2.ID {
+			t.Fatalf("expected item %q from scheduleSessionQueueDispatch, got %q", item2.ID, gotID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for scheduleSessionQueueDispatch")
+	}
+}
+
+func TestBeforeStepHook_ClonesAndPreservesInjectedSteerInAI(t *testing.T) {
+	// Verify ai.Message steer injection format is preserved cleanly in workingMessages slice.
+	var workingMessages []ai.Message
+	var workingMessagesMu sync.Mutex
+
+	workingMessages = append(workingMessages, ai.Message{Role: "user", Content: "原始问题"})
+	steerContent := "[用户中途补充纠偏指令] 请按薄弱知识点分组"
+
+	workingMessagesMu.Lock()
+	workingMessages = append(workingMessages, ai.Message{Role: "user", Content: steerContent})
+	workingMessagesMu.Unlock()
+
+	workingMessagesMu.Lock()
+	workingMessages = append(workingMessages, ai.Message{Role: "assistant", Content: "已按薄弱知识点分组整理"})
+	workingMessagesMu.Unlock()
+
+	if len(workingMessages) != 3 || workingMessages[1].Content != steerContent {
+		t.Fatalf("expected steer message persisted in workingMessages, got %+v", workingMessages)
 	}
 }

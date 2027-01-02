@@ -1300,6 +1300,92 @@ func (g *AIGovernor) MiddlewareAsync(endpoint string) gin.HandlerFunc {
 	return g.middleware(endpoint, true)
 }
 
+// MiddlewareEnqueueCheck performs lightweight pre-enqueue governance checks (CallMeta injection,
+// demo forceMock / request BYOK flags, student exam AI lock, and non-reserving daily quota check)
+// without acquiring concurrency leases or consuming RPM/TPM budgets prematurely. Actual concurrency,
+// RPM, TPM, and daily reservation enforcement happens when the queued item is dispatched in the background
+// via AcquireBackgroundAdmission.
+func (g *AIGovernor) MiddlewareEnqueueCheck(endpoint string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if g == nil {
+			c.Next()
+			return
+		}
+
+		user, hasUser := auth.CurrentUser(c)
+		userID := ""
+		schoolID := ""
+		role := ""
+		isDemo := false
+		if hasUser && user != nil {
+			userID = strings.TrimSpace(user.ID)
+			schoolID = strings.TrimSpace(user.SchoolID)
+			role = strings.TrimSpace(user.Role)
+			isDemo = user.IsDemo
+		}
+
+		if c.Request != nil {
+			meta := ai.CallMeta{
+				SchoolID: schoolID,
+				UserID:   userID,
+				Role:     role,
+				Endpoint: strings.TrimSpace(endpoint),
+				IsDemo:   isDemo,
+			}
+			reqCtx := ai.WithCallMeta(c.Request.Context(), meta)
+			if isDemo && g.demoForceMock {
+				reqCtx = ai.WithForceMock(reqCtx)
+			}
+			c.Request = c.Request.WithContext(reqCtx)
+		}
+
+		reqCtx := context.Background()
+		if c.Request != nil {
+			reqCtx = c.Request.Context()
+		}
+
+		if g.examLockChecker != nil && hasUser && user != nil && strings.EqualFold(role, "student") {
+			if err := g.examLockChecker(reqCtx, user); err != nil {
+				apierror.WriteError(c, err, g.isProd)
+				return
+			}
+		}
+
+		forceMockActive := isDemo && g.demoForceMock
+		allowRequestBYOK := !endpointDisablesRequestBYOK(endpoint)
+		hasSchoolBYOK := schoolID != "" && g.hasSchoolBYOK(reqCtx, schoolID)
+		if allowRequestBYOK && requestHasBYOKHeader(c) && !hasSchoolBYOK && c.Request != nil {
+			c.Request = c.Request.WithContext(ai.WithRequireBYOK(c.Request.Context()))
+			reqCtx = c.Request.Context()
+		}
+
+		if !forceMockActive && !hasSchoolBYOK && !(allowRequestBYOK && requestHasBYOKHeader(c)) && schoolID != "" && g.quotaProvider != nil {
+			resolved, _ := g.resolveAdmissionPolicy(reqCtx, schoolID, role, isDemo, policyResolveOptions{
+				failClosed:         false,
+				lookupFailLogEvent: "ai_enqueue_quota_policy_lookup_failed",
+			})
+			policy := resolved.policy
+			if policy != nil && policy.Enabled && policy.DailyTokenLimit > 0 {
+				if usedTokens, err := g.getDailyPlatformTokens(reqCtx, schoolID, policy.Role, g.now()); err == nil && usedTokens >= policy.DailyTokenLimit {
+					g.abortTooManyRequestsWithDetails(
+						c,
+						"AI_DAILY_QUOTA_EXCEEDED",
+						time.Minute,
+						"当前学校或角色今日平台 AI Token 配额已用尽，暂无法加入新的追问队列。",
+						map[string]any{
+							"dailyLimit": policy.DailyTokenLimit,
+							"usedTokens": usedTokens,
+						},
+					)
+					return
+				}
+			}
+		}
+
+		c.Next()
+	}
+}
+
 func (g *AIGovernor) middleware(endpoint string, asyncHandoff bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if g == nil {

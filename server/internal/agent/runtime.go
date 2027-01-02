@@ -75,10 +75,19 @@ type RuntimeService struct {
 	activeBackgroundRuns int
 	activeUserRuns       map[string]int
 	sessionCreateLocks   map[string]*sessionMutexEntry
-	runSteerBuffers      map[string][]pendingSteerMessage
-	terminalRunStatuses  map[string]string
-	sessionQueues        map[string][]*sessionQueueEntry
-	sessionDispatchedRuns map[string]*SessionQueueDispatchedRun
+	runSteerBuffers           map[string][]pendingSteerMessage
+	terminalRunStatuses       map[string]string
+	sessionQueues             map[string][]*sessionQueueEntry
+	sessionDispatchedRuns     map[string]*SessionQueueDispatchedRun
+	sessionQueueDispatching   map[string]bool
+	sessionQueueWakeupCancels map[string]context.CancelFunc
+	sessionQueueRetryCounts   map[string]int
+	sessionQueueErrors        map[string]*SessionQueueDispatchError
+	sessionQueueItemTTL       time.Duration
+	sessionQueueRetryBase     time.Duration
+	sessionQueueRetryMax      time.Duration
+	sessionQueueMaxRetries    int
+	queueAdmissionController  WorkflowAdmissionController
 
 	// 仅用于无 PostgreSQL 依赖的单测覆盖考中锁定校验与家长亲子绑定校验。
 	examLockChecker        func(ctx context.Context, user *auth.AuthUser) error
@@ -143,6 +152,14 @@ func NewRuntimeService(
 		terminalRunStatuses:             make(map[string]string),
 		sessionQueues:                   make(map[string][]*sessionQueueEntry),
 		sessionDispatchedRuns:           make(map[string]*SessionQueueDispatchedRun),
+		sessionQueueDispatching:         make(map[string]bool),
+		sessionQueueWakeupCancels:       make(map[string]context.CancelFunc),
+		sessionQueueRetryCounts:         make(map[string]int),
+		sessionQueueErrors:              make(map[string]*SessionQueueDispatchError),
+		sessionQueueItemTTL:             DefaultSessionQueueItemTTL,
+		sessionQueueRetryBase:           DefaultSessionQueueRetryBaseDelay,
+		sessionQueueRetryMax:            DefaultSessionQueueRetryMaxDelay,
+		sessionQueueMaxRetries:          DefaultSessionQueueMaxRetries,
 		maxWorkflowsPerUser:             DefaultMaxWorkflowsPerUser,
 		maxWorkflowsPerSchool:           DefaultMaxWorkflowsPerSchool,
 		minWorkflowInterval:             DefaultMinWorkflowInterval,
@@ -421,6 +438,7 @@ func (s *RuntimeService) Shutdown(ctx context.Context) error {
 	if s.cancelBase != nil {
 		s.cancelBase()
 	}
+	s.purgeAllSessionQueues()
 	done := make(chan struct{})
 	go func() {
 		s.wg.Wait()
@@ -1367,6 +1385,7 @@ func (s *RuntimeService) ArchiveSession(ctx context.Context, user *auth.AuthUser
 	); err != nil {
 		return SessionItem{}, err
 	}
+	s.purgeSessionQueue(sessionID)
 	row, err := repo.getSessionByID(ctx, sessionID)
 	if err != nil || row == nil {
 		return SessionItem{}, fmt.Errorf("failed to reload archived session: %w", err)
@@ -2343,6 +2362,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 	outboundMessages := pii.MaskMessages(workingMessages)
 	outboundAgentCtx := maskAgentContextForLLM(pii, safeAgentCtx)
 
+	var workingMessagesMu sync.Mutex
 	var collectedCitationsMu sync.Mutex
 	collectedCitations := make([]CitationItem, 0)
 
@@ -2394,12 +2414,20 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 				return nil
 			}
 			out := make([]ai.Message, 0, len(steers))
+			persistedSteers := make([]ai.Message, 0, len(steers))
 			for _, st := range steers {
+				if inSafety := s.checkStudentInputMinorSafety(stepCtx, user, st.Message, locale, initialRow.SessionID); inSafety.Blocked {
+					continue
+				}
 				injectedAt := time.Now().UTC().Format(time.RFC3339)
 				maskedMsg := pii.Mask(st.Message)
 				out = append(out, ai.Message{
 					Role:    "user",
 					Content: "[用户中途补充纠偏指令] " + maskedMsg,
+				})
+				persistedSteers = append(persistedSteers, ai.Message{
+					Role:    "user",
+					Content: "[用户中途补充纠偏指令] " + st.Message,
 				})
 				if repo != nil && repo.pool != nil {
 					_, _ = repo.appendStep(stepCtx, runID, "status_change", "已注入中途纠偏："+truncateUTF8Runes(st.Message, 60), map[string]any{
@@ -2418,6 +2446,11 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 					Step:       step,
 					InjectedAt: injectedAt,
 				})
+			}
+			if len(persistedSteers) > 0 {
+				workingMessagesMu.Lock()
+				workingMessages = append(workingMessages, persistedSteers...)
+				workingMessagesMu.Unlock()
 			}
 			return out
 		},
@@ -2571,12 +2604,14 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 				}
 			}
 
+			workingMessagesMu.Lock()
 			workingMessages = append(workingMessages, ai.Message{
 				Role:      "assistant",
 				Content:   "",
 				ToolCalls: []ai.ToolCall{tc},
 			})
 			wmBytes, _ := json.Marshal(workingMessages)
+			workingMessagesMu.Unlock()
 			cardsBytes, _ := json.Marshal(collectedCards)
 
 			sev := "info"
@@ -2805,10 +2840,12 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		}
 
 		collectedCards = append(collectedCards, cardToMap(toolRes.Card))
+		workingMessagesMu.Lock()
 		workingMessages = append(workingMessages,
 			ai.Message{Role: "assistant", Content: "", ToolCalls: []ai.ToolCall{tc}},
 			ai.Message{Role: "tool", ToolCallID: tc.ID, ToolName: tc.Name, Content: maskedToolOutput},
 		)
+		workingMessagesMu.Unlock()
 
 		toolResultPayload := map[string]any{
 			"toolCallId": tc.ID,
@@ -2957,7 +2994,10 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		pii,
 		studentSocraticOpts,
 	)
+	workingMessagesMu.Lock()
 	workingMessages = append(workingMessages, ai.Message{Role: "assistant", Content: finalReply})
+	wmBytes, _ := json.Marshal(workingMessages)
+	workingMessagesMu.Unlock()
 	completedNow := time.Now().UTC()
 
 	finishReason := chatResp.FinishReason
@@ -2965,7 +3005,6 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		finishReason = "stop"
 	}
 
-	wmBytes, _ := json.Marshal(workingMessages)
 	cardsBytes, _ := json.Marshal(collectedCards)
 	notifBody := textutil.TruncateRunes(finalReply, 140)
 	if notifBody == "" {
@@ -4311,9 +4350,13 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 		)
 	}
 	if isDeterministicCardRun {
+		s.markRunTerminal(actionRow.RunID, "completed")
 		s.cleanupEphemeralOpts(actionRow.RunID)
 	}
 	s.notifyRun(actionRow.RunID)
+	if isDeterministicCardRun && strings.TrimSpace(actionRow.SessionID) != "" {
+		s.scheduleSessionQueueDispatch(actionRow.SessionID)
+	}
 
 	updAction, err := readBackActionStrict(ctx, repo.getActionByID, actionID)
 	if err != nil {

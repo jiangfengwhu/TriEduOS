@@ -3788,6 +3788,7 @@ export function fetchAgentSessionDetailApi(
 
 export function createAgentRunApi(
   payload: CreateAgentRunRequest,
+  signal?: AbortSignal,
 ): Promise<CreateAgentRunResponse> {
   const headers: Record<string, string> = {};
   if (payload.apiKey && payload.apiKey.trim()) {
@@ -3797,6 +3798,7 @@ export function createAgentRunApi(
     method: "POST",
     headers,
     body: JSON.stringify(payload),
+    signal,
   });
 }
 

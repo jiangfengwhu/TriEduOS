@@ -179,6 +179,16 @@ func (h *AgentHandler) governMiddlewareAsync(endpoint string) gin.HandlerFunc {
 	}
 }
 
+func (h *AgentHandler) governEnqueueMiddleware(endpoint string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if h.governor != nil {
+			h.governor.MiddlewareEnqueueCheck(endpoint)(c)
+			return
+		}
+		c.Next()
+	}
+}
+
 func combineSlotReleases(fns ...func()) func() {
 	var once sync.Once
 	return func() {
@@ -237,7 +247,7 @@ func (h *AgentHandler) RegisterRoutes(api *gin.RouterGroup) {
 
 		// Session-level Follow-up Queue
 		g.GET("/sessions/:sessionId/queue", h.listSessionQueue)
-		g.POST("/sessions/:sessionId/queue", h.governMiddleware("agent.run"), h.enqueueSessionMessage)
+		g.POST("/sessions/:sessionId/queue", h.governEnqueueMiddleware("agent.run"), h.enqueueSessionMessage)
 		g.PATCH("/sessions/:sessionId/queue/:itemId", h.updateSessionQueueItem)
 		g.DELETE("/sessions/:sessionId/queue/:itemId", h.deleteSessionQueueItem)
 		g.DELETE("/sessions/:sessionId/queue", h.clearSessionQueue)
