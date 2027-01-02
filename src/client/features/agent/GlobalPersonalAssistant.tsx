@@ -5846,12 +5846,13 @@ export function GlobalPersonalAssistant({
           ) : null}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-2 sm:gap-1">
           {!isSandbox ? (
             <Button
               type="button"
               variant={historyOpen ? "secondary" : "ghost"}
               size="sm"
+              className="max-sm:min-w-11"
               data-testid="global-assistant-history-toggle"
               onClick={() => void handleToggleHistory()}
               aria-label="查看历史会话"
@@ -5868,6 +5869,7 @@ export function GlobalPersonalAssistant({
                 type="button"
                 variant={moreMenuOpen ? "secondary" : "ghost"}
                 size="sm"
+                className="max-sm:min-w-11"
                 data-testid="global-assistant-more-menu-trigger"
                 aria-label="更多操作与 AI 自动化中心"
                 title="更多操作"
@@ -5935,6 +5937,7 @@ export function GlobalPersonalAssistant({
             type="button"
             variant="ghost"
             size="sm"
+            className="max-sm:min-w-11"
             data-testid="global-assistant-close"
             onClick={onClose}
             aria-label="关闭全局个人助手工作区"

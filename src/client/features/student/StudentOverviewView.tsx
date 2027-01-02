@@ -399,7 +399,7 @@ export function StudentOverviewView({
                   variant="ghost"
                   disableInk
                   data-testid="student-overview-join-class-btn"
-                  className="h-6 gap-1 px-2 text-xs text-ink-you hover:bg-paper-shade"
+                  className="gap-1 px-2 text-xs text-ink-you hover:bg-paper-shade"
                   onClick={onOpenJoinClass}
                 >
                   <Plus className="size-3" />
@@ -413,7 +413,7 @@ export function StudentOverviewView({
                   variant="ghost"
                   disableInk
                   data-testid="student-overview-workflows-btn"
-                  className="h-6 gap-1 px-2 text-xs text-ink-you hover:bg-paper-shade"
+                  className="gap-1 px-2 text-xs text-ink-you hover:bg-paper-shade"
                   onClick={onOpenWorkflows}
                 >
                   <Bell className="size-3" />
@@ -427,7 +427,7 @@ export function StudentOverviewView({
                   variant="ghost"
                   disableInk
                   data-testid="student-overview-subject-tools-btn"
-                  className="h-6 gap-1 px-2 text-xs text-ink-you hover:bg-paper-shade"
+                  className="gap-1 px-2 text-xs text-ink-you hover:bg-paper-shade"
                   onClick={onOpenSubjectTools}
                 >
                   <Wrench className="size-3" />

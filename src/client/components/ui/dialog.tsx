@@ -73,7 +73,10 @@ function DialogCloseMark({ className, seed }: { className?: string; seed?: strin
       data-part="x"
       ref={hostRef}
       {...hostProps}
-      className={cn("absolute end-3 top-3 z-(--ll-z-raised) grid size-8 place-items-center text-ink", className)}
+      className={cn(
+        "absolute end-3 top-3 z-(--ll-z-raised) grid size-8 place-items-center text-ink max-sm:end-1.5 max-sm:top-1.5 max-sm:size-11 [@media(pointer:coarse)]:end-1.5 [@media(pointer:coarse)]:top-1.5 [@media(pointer:coarse)]:size-11",
+        className,
+      )}
     >
       {node}
       <span aria-hidden="true" className="hidden font-hand text-xl leading-none forced-colors:block">

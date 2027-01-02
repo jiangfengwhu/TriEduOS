@@ -1027,13 +1027,13 @@ export function TeacherWorkbench({
             onSelectClassId={setSelectedClassId}
             middle={assignmentsGradebookSwitcher}
             extra={
-              <div className="flex items-center gap-1.5">
+              <div className="grid w-full grid-cols-2 gap-2.5 sm:flex sm:w-auto sm:items-center sm:gap-1.5">
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
                   data-testid="teacher-tutor-review-trigger"
-                  className="min-h-9 gap-1.5 px-2.5 text-xs sm:min-h-0 sm:h-8"
+                  className="min-h-11 gap-1.5 px-3 text-sm sm:min-h-0 sm:h-8 sm:px-2.5 sm:text-xs"
                   aria-label="AI 伴学审计与安全护栏"
                   onClick={() => setTutorReviewOpen(true)}
                 >
@@ -1046,7 +1046,7 @@ export function TeacherWorkbench({
                   variant="secondary"
                   size="sm"
                   data-testid="teacher-toolkit-trigger"
-                  className="min-h-9 gap-1.5 px-2.5 text-xs sm:min-h-0 sm:h-8"
+                  className="min-h-11 gap-1.5 px-3 text-sm sm:min-h-0 sm:h-8 sm:px-2.5 sm:text-xs"
                   aria-label="课堂工具箱"
                   onClick={() => setToolkitSheetOpen(true)}
                 >

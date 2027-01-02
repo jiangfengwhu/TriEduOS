@@ -38,14 +38,18 @@ const buttonVariants = cva(
         link: `text-link hover:text-link-hover ${swipe}`,
       },
       size: {
-        default: "h-9 px-4 py-2 text-base has-[>svg:not(.absolute)]:px-3 compact:h-8 calm:h-7",
-        xs: "h-6 gap-1 px-2 text-sm has-[>svg:not(.absolute)]:px-1.5 [&_svg:not(.absolute):not([class*='size-'])]:size-3",
-        sm: "h-8 gap-1.5 px-3 text-[15px] has-[>svg:not(.absolute)]:px-2.5 compact:h-7 calm:h-7",
-        lg: "h-10 px-6 text-[17px] has-[>svg:not(.absolute)]:px-4 compact:h-9 calm:h-8",
-        icon: "size-9 compact:size-8 calm:size-7",
-        "icon-xs": "size-6 [&_svg:not(.absolute):not([class*='size-'])]:size-3",
-        "icon-sm": "size-8 compact:size-7 calm:size-7",
-        "icon-lg": "size-10 compact:size-9 calm:size-8",
+        default:
+          "h-9 max-sm:min-h-11 [@media(pointer:coarse)]:min-h-11 px-4 py-2 text-base has-[>svg:not(.absolute)]:px-3 compact:h-8 calm:h-7",
+        xs: "h-6 max-sm:min-h-11 [@media(pointer:coarse)]:min-h-11 gap-1 px-2 text-sm has-[>svg:not(.absolute)]:px-1.5 [&_svg:not(.absolute):not([class*='size-'])]:size-3",
+        sm: "h-8 max-sm:min-h-11 [@media(pointer:coarse)]:min-h-11 gap-1.5 px-3 text-[15px] has-[>svg:not(.absolute)]:px-2.5 compact:h-7 calm:h-7",
+        lg: "h-10 max-sm:min-h-11 [@media(pointer:coarse)]:min-h-11 px-6 text-[17px] has-[>svg:not(.absolute)]:px-4 compact:h-9 calm:h-8",
+        icon: "size-9 max-sm:after:absolute max-sm:after:-inset-1 max-sm:after:content-[''] [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:-inset-1 [@media(pointer:coarse)]:after:content-[''] compact:size-8 calm:size-7",
+        "icon-xs":
+          "size-6 max-sm:after:absolute max-sm:after:-inset-2.5 max-sm:after:content-[''] [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:-inset-2.5 [@media(pointer:coarse)]:after:content-[''] [&_svg:not(.absolute):not([class*='size-'])]:size-3",
+        "icon-sm":
+          "size-8 max-sm:after:absolute max-sm:after:-inset-1.5 max-sm:after:content-[''] [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:-inset-1.5 [@media(pointer:coarse)]:after:content-[''] compact:size-7 calm:size-7",
+        "icon-lg":
+          "size-10 max-sm:after:absolute max-sm:after:-inset-0.5 max-sm:after:content-[''] [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:-inset-0.5 [@media(pointer:coarse)]:after:content-[''] compact:size-9 calm:size-8",
       },
     },
     defaultVariants: {
