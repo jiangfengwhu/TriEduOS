@@ -1,12 +1,6 @@
 import type { NamespaceDictionary } from "../../types";
 
 export const parentEn: NamespaceDictionary = {
-  "workbench.role": "Parent",
-  "workbench.nav.overview": "Family Home",
-  "workbench.nav.weeklyReport": "Weekly Growth Report",
-  "workbench.nav.timetable": "Timetable & Notices",
-  "workbench.nav.messages": "Home-School Messages",
-  "workbench.nav.textbooks": "Textbooks & Standards",
   "workbench.linkChild": "Link Child",
   "workbench.linkAnotherChild": "Link Another Child",
   "workbench.linkAnotherChildDesc": "Enter the student link code or roster details provided by your teacher to switch between multiple children in one companion notebook.",
@@ -50,7 +44,6 @@ export const parentEn: NamespaceDictionary = {
   "conference.loadingTitle": "Loading conference sessions for {studentName}...",
   "conference.loadingDesc": "Syncing available time slots and remaining seats...",
   "conference.loadErrorTitle": "Failed to load conference sessions",
-  "conference.loadErrorFallback": "Failed to load conference sessions. Please check your network and retry.",
   "conference.retry": "Reload",
   "conference.emptyTitle": "No open conferences or office hours yet",
   "conference.emptyDesc": "When teachers publish meeting slots, they will appear here with automatic reminders.",

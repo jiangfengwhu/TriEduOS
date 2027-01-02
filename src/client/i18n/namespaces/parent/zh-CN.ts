@@ -1,12 +1,6 @@
 import type { NamespaceDictionary } from "../../types";
 
 export const parentZhCN: NamespaceDictionary = {
-  "workbench.role": "家长端",
-  "workbench.nav.overview": "家庭伴学首页",
-  "workbench.nav.weeklyReport": "成长周报",
-  "workbench.nav.timetable": "课表与通知",
-  "workbench.nav.messages": "家校书信",
-  "workbench.nav.textbooks": "教材与学情标准",
   "workbench.linkChild": "关联孩子",
   "workbench.linkAnotherChild": "关联另一位孩子",
   "workbench.linkAnotherChildDesc": "输入班主任提供的学生绑定码或学籍信息，即可在同一伴学手账中切换查看多位孩子。",
@@ -50,7 +44,6 @@ export const parentZhCN: NamespaceDictionary = {
   "conference.loadingTitle": "正在加载 {studentName} 的家长会场次…",
   "conference.loadingDesc": "正在同步班级开放时段与最新余量，请稍候。",
   "conference.loadErrorTitle": "家长会场次加载失败",
-  "conference.loadErrorFallback": "加载家长会场次失败，请检查网络后重试",
   "conference.retry": "重新加载",
   "conference.emptyTitle": "当前暂无开放预约的家长会或答疑",
   "conference.emptyDesc": "老师发布面谈时段后，将第一时间在这里出现并同步推送提醒。",

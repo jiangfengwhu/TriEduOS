@@ -1,12 +1,6 @@
 import type { NamespaceDictionary } from "../../types";
 
 export const studentEn: NamespaceDictionary = {
-  "workbench.role": "Student",
-  "workbench.nav.overview": "Study Desk",
-  "workbench.nav.assignments": "My Assignments",
-  "workbench.nav.mistakes": "Mistakes & Mastery",
-  "workbench.nav.textbooks": "Textbooks",
-  "workbench.nav.schedule": "Timetable & Notices",
   "assignments.breadcrumbHome": "My Assignments",
   "assignments.backToList": "Back to Assignments",
 
