@@ -263,13 +263,6 @@ export function markdownToEditorHtml(markdown: string): string {
   return blocks.length > 0 ? blocks.join("") : "<p></p>";
 }
 
-export interface ExtractedLessonStructuredFields {
-  objectives: string[];
-  keyPoints: string[];
-  difficultPoints: string[];
-  teachingFlow: LessonPlanFlowStep[];
-}
-
 export interface LessonPlanPrintSource extends LessonPlanDocumentSource {
   className?: string;
 }

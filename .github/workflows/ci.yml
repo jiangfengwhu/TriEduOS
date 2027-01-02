@@ -56,6 +56,9 @@ jobs:
       - name: Verify Initial Bundle Guard (No Heavy Lazy Chunks)
         run: npm run check:initial-bundle
 
+      - name: Verify No Dead Frontend Exports
+        run: npm run check:dead-exports
+
   backend-verify:
     name: Go Vet, Race Tests & Contract Checks (PostgreSQL 16)
     runs-on: ubuntu-latest

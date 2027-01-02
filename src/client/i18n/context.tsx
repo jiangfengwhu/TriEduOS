@@ -80,18 +80,6 @@ export function getLoadedNamespaceDictionary(
   return namespaceCache[namespace][locale] ?? null;
 }
 
-export function setActiveNamespaceDictionary(
-  namespace: LazyI18nNamespace,
-  locale: Locale,
-  dictionary: NamespaceDictionary | null,
-): void {
-  if (dictionary === null) {
-    delete namespaceCache[namespace][locale];
-    return;
-  }
-  namespaceCache[namespace][locale] = dictionary;
-}
-
 export function interpolateI18nText(
   template: string,
   params?: Record<string, string | number>,

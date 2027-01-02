@@ -1,5 +1,4 @@
 import type {
-  AgentContextPayload,
   AgentEditableField,
   AgentFocusedEntity,
   AgentPendingActionItem,
@@ -7,7 +6,6 @@ import type {
   AgentRunStepItem,
   HitlWorkspacePrefillTarget,
   Locale,
-  ParentAIChatContext,
   WorkspaceRole,
 } from "../../shared/types";
 
@@ -240,17 +238,6 @@ export class AgentWorkspaceActionBus {
   }
 }
 
-export interface AgentContextLayer {
-  tabLabel?: string;
-  classId?: string;
-  className?: string;
-  studentId?: string;
-  studentName?: string;
-  entities?: AgentFocusedEntity[];
-  summary?: string;
-  parentContext?: ParentAIChatContext;
-}
-
 /**
  * Strictly isolates sessions and context snapshots by userId + role + scopeId.
  * - Parent role scopes by selectedChildId (prevents cross-child leakage).
@@ -268,150 +255,6 @@ export function buildAgentScopeKey(
 
 export function getEntityKey(entity: Pick<AgentFocusedEntity, "type" | "id">): string {
   return `${entity.type}:${entity.id}`;
-}
-
-/**
- * Determines whether a registered context layer sourceId is permitted for the active workspace role.
- * Prevents unmounting child components from leaking role-prefixed layers (e.g., `parent-workspace`)
- * into another role during fast role switches.
- */
-export function isContextLayerAllowedForRole(
-  sourceId: string,
-  role: WorkspaceRole,
-): boolean {
-  if (sourceId === "__transient__" || sourceId === "__manual__") {
-    return true;
-  }
-  const normalized = sourceId.trim().toLowerCase();
-  if (normalized.startsWith("parent-") || normalized.startsWith("parent:") || normalized === "parent") {
-    return role === "parent";
-  }
-  if (normalized.startsWith("teacher-") || normalized.startsWith("teacher:") || normalized === "teacher") {
-    return role === "teacher";
-  }
-  if (normalized.startsWith("student-") || normalized.startsWith("student:") || normalized === "student") {
-    return role === "student";
-  }
-  return true;
-}
-
-/**
- * Returns a copy of `layers` containing only entries allowed for `role`.
- */
-export function filterContextLayersForRole(
-  layers: Record<string, AgentContextLayer>,
-  role: WorkspaceRole,
-): Record<string, AgentContextLayer> {
-  const next: Record<string, AgentContextLayer> = {};
-  for (const [sourceId, layer] of Object.entries(layers)) {
-    if (isContextLayerAllowedForRole(sourceId, role)) {
-      next[sourceId] = layer;
-    }
-  }
-  return next;
-}
-
-/**
- * Merges base workspace context (role, activeTab, selectedChildId) with
- * declarative context layers registered via useAgentContextBridge, applying
- * deterministic 3-stage precedence (__transient__ < live bridge layers < __manual__),
- * role-scoped isolation, user detachments, and focused-entity selection.
- */
-export function buildAgentContextPayload(params: {
-  role: WorkspaceRole;
-  activeTab: string;
-  tabLabel?: string;
-  selectedChildId?: string;
-  layers: Record<string, AgentContextLayer>;
-  detachedKeys?: ReadonlySet<string>;
-  focusedEntityKey?: string | null;
-}): {
-  payload: AgentContextPayload;
-  allEntities: AgentFocusedEntity[];
-  attachedEntities: AgentFocusedEntity[];
-} {
-  const { role, activeTab, tabLabel, selectedChildId, layers, detachedKeys, focusedEntityKey } =
-    params;
-
-  let resolvedTabLabel = tabLabel;
-  let classId: string | undefined;
-  let className: string | undefined;
-  let studentId: string | undefined = role === "parent" ? selectedChildId : undefined;
-  let studentName: string | undefined;
-  let summary: string | undefined;
-  let parentContext: ParentAIChatContext | undefined;
-
-  const entityMap = new Map<string, AgentFocusedEntity>();
-
-  const roleFilteredLayers = filterContextLayersForRole(layers, role);
-
-  const orderedLayers: AgentContextLayer[] = [];
-  if (roleFilteredLayers.__transient__) {
-    orderedLayers.push(roleFilteredLayers.__transient__);
-  }
-  for (const [sourceId, layer] of Object.entries(roleFilteredLayers)) {
-    if (sourceId === "__transient__" || sourceId === "__manual__") continue;
-    orderedLayers.push(layer);
-  }
-  if (roleFilteredLayers.__manual__) {
-    orderedLayers.push(roleFilteredLayers.__manual__);
-  }
-
-  for (const layer of orderedLayers) {
-    const isParentOriginatedLayer = Boolean(layer.parentContext);
-    if (layer.tabLabel) resolvedTabLabel = layer.tabLabel;
-    if (layer.classId) classId = layer.classId;
-    if (layer.className) className = layer.className;
-    // Strictly isolate parent-originated studentId/studentName and parentContext from non-parent roles
-    if (role === "parent") {
-      if (layer.studentId) studentId = layer.studentId;
-      if (layer.studentName) studentName = layer.studentName;
-      if (layer.parentContext) parentContext = layer.parentContext;
-    } else if (role === "teacher" && !isParentOriginatedLayer) {
-      if (layer.studentId) studentId = layer.studentId;
-      if (layer.studentName) studentName = layer.studentName;
-    }
-    if (layer.summary) summary = layer.summary;
-    if (layer.entities) {
-      for (const ent of layer.entities) {
-        if (!ent.id || !ent.label) continue;
-        if (role !== "parent" && isParentOriginatedLayer && ent.type === "student") {
-          continue;
-        }
-        entityMap.set(getEntityKey(ent), ent);
-      }
-    }
-  }
-
-  const allEntities = Array.from(entityMap.values());
-  const detached = detachedKeys ?? new Set<string>();
-
-  const attachedEntities = allEntities.filter((ent) => !detached.has(getEntityKey(ent)));
-
-  // Place explicitly focused entity first so backend & UI prioritize it
-  if (focusedEntityKey) {
-    attachedEntities.sort((a, b) => {
-      const aMatch = getEntityKey(a) === focusedEntityKey ? -1 : 0;
-      const bMatch = getEntityKey(b) === focusedEntityKey ? -1 : 0;
-      return aMatch - bMatch;
-    });
-  }
-
-  const classDetached = classId ? detached.has(`class:${classId}`) : false;
-  const studentDetached = studentId ? detached.has(`student:${studentId}`) : false;
-
-  const payload: AgentContextPayload = {
-    role,
-    activeTab,
-    ...(resolvedTabLabel ? { tabLabel: resolvedTabLabel } : {}),
-    ...(!classDetached && classId ? { classId, className } : {}),
-    ...(!studentDetached && studentId ? { studentId, studentName } : {}),
-    ...(attachedEntities.length > 0 ? { entities: attachedEntities } : {}),
-    ...(summary ? { summary } : {}),
-    ...(parentContext ? { parentContext } : {}),
-  };
-
-  return { payload, allEntities, attachedEntities };
 }
 
 /**
