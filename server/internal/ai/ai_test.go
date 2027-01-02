@@ -1188,3 +1188,391 @@ func TestRunStructuredJSON_SuccessFallbackAndDeepCopyIsolation(t *testing.T) {
 		}
 	})
 }
+
+func TestStructuredJSONSharedHelpersAndRetryContracts(t *testing.T) {
+	t.Run("newStructuredJSONRequest applies defaults and overrides", func(t *testing.T) {
+		temp := 0.4
+		req := newStructuredJSONRequest(structuredChatParams{
+			Config:        RequestProviderConfig{Provider: "openai", Model: "gpt-4o-mini"},
+			Role:          "teacher",
+			Locale:        "zh-CN",
+			SystemPrompt:  "sys prompt",
+			UserPrompt:    "user prompt",
+			AllowFallback: true,
+			Temperature:   &temp,
+		})
+		if req.ResponseFormat != "json_object" {
+			t.Fatalf("expected default ResponseFormat json_object, got %q", req.ResponseFormat)
+		}
+		if req.Temperature == nil || *req.Temperature != 0.4 {
+			t.Fatalf("expected temperature 0.4, got %v", req.Temperature)
+		}
+		if len(req.Messages) != 2 || req.Messages[0].Role != "system" || req.Messages[1].Role != "user" {
+			t.Fatalf("unexpected messages: %+v", req.Messages)
+		}
+
+		customReq := newStructuredJSONRequest(structuredChatParams{
+			Config:         RequestProviderConfig{Provider: "openai"},
+			Role:           "student",
+			Locale:         "en-US",
+			SystemPrompt:   "sys",
+			UserPrompt:     "usr",
+			ResponseFormat: "json_schema",
+		})
+		if customReq.ResponseFormat != "json_schema" {
+			t.Fatalf("expected explicit ResponseFormat json_schema, got %q", customReq.ResponseFormat)
+		}
+		if customReq.Temperature != nil {
+			t.Fatalf("expected nil temperature when omitted, got %v", *customReq.Temperature)
+		}
+	})
+
+	t.Run("runStructuredJSON retries once on invalid JSON and updates structuredMeta", func(t *testing.T) {
+		var calls atomic.Int32
+		var retryPayload map[string]any
+		var mu sync.Mutex
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := calls.Add(1)
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			w.Header().Set("Content-Type", "application/json")
+			if n == 1 {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"model": "gpt-4o-mini-initial",
+					"choices": []map[string]any{
+						{
+							"message":       map[string]any{"role": "assistant", "content": `{"title":""}`},
+							"finish_reason": "stop",
+						},
+					},
+				})
+				return
+			}
+			mu.Lock()
+			retryPayload = body
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"model": "gpt-4o-mini-retry",
+				"choices": []map[string]any{
+					{
+						"message":       map[string]any{"role": "assistant", "content": `{"title":"二次函数图像与性质"}`},
+						"finish_reason": "stop",
+					},
+				},
+			})
+		}))
+		defer srv.Close()
+
+		reg := NewRegistry(config.AIConfig{
+			DefaultProvider: "openai",
+			OpenAIAPIKey:    "sk-retry-test",
+			OpenAIBaseURL:   srv.URL,
+			OpenAIModel:     "gpt-4o-mini",
+		}, srv.Client())
+
+		type sampleOut struct {
+			Title string
+			Meta  structuredMeta
+		}
+		initialTemp := 0.7
+		res, err := runStructuredJSON(
+			context.Background(),
+			reg,
+			structuredChatParams{
+				Config:        RequestProviderConfig{Provider: "openai", Locale: "zh-CN"},
+				Role:          "teacher",
+				Locale:        "zh-CN",
+				SystemPrompt:  "Return JSON",
+				UserPrompt:    "Generate title",
+				AllowFallback: true,
+				Temperature:   &initialTemp,
+				Validate: func(parsed map[string]any) (bool, string) {
+					if strings.TrimSpace(strVal(parsed["title"])) == "" {
+						return false, "missing required title"
+					}
+					return true, ""
+				},
+			},
+			sampleOut{Title: "默认模板标题"},
+			func(target *sampleOut, meta structuredMeta) {
+				target.Meta = meta
+			},
+			func(target *sampleOut, parsed map[string]any) {
+				target.Title = strVal(parsed["title"])
+			},
+		)
+		if err != nil {
+			t.Fatalf("runStructuredJSON failed: %v", err)
+		}
+		if calls.Load() != 2 {
+			t.Fatalf("expected exactly 2 calls (initial + 1 retry), got %d", calls.Load())
+		}
+		if res.Title != "二次函数图像与性质" {
+			t.Fatalf("expected merged retry title, got %q", res.Title)
+		}
+		if res.Meta.Provider != ProviderOpenAI || res.Meta.Model != "gpt-4o-mini" || res.Meta.UsedFallback || res.Meta.FallbackReason != "" {
+			t.Fatalf("expected retry metadata to overwrite structuredMeta, got %+v", res.Meta)
+		}
+		if res.Meta.RawReply != `{"title":"二次函数图像与性质"}` {
+			t.Fatalf("expected RawReply from retry response, got %q", res.Meta.RawReply)
+		}
+
+		mu.Lock()
+		gotRetry := retryPayload
+		mu.Unlock()
+		if tempVal, ok := gotRetry["temperature"].(float64); !ok || tempVal != 0 {
+			t.Fatalf("expected deterministic retry temperature=0, got %v", gotRetry["temperature"])
+		}
+		if rf, ok := gotRetry["response_format"].(map[string]any); !ok || rf["type"] != "json_object" {
+			t.Fatalf("expected retry response_format json_object, got %v", gotRetry["response_format"])
+		}
+		msgs, _ := gotRetry["messages"].([]any)
+		if len(msgs) != 4 {
+			t.Fatalf("expected 4 messages in corrective retry request, got %d", len(msgs))
+		}
+		lastMsg, _ := msgs[3].(map[string]any)
+		if content := strVal(lastMsg["content"]); !strings.Contains(content, "Your previous output failed JSON validation (missing required title).") {
+			t.Fatalf("unexpected corrective retry prompt: %q", content)
+		}
+	})
+
+	t.Run("runStructuredJSON retains deep-copied fallback and marks UsedFallback when retry also fails", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"model": "gpt-4o-mini",
+				"choices": []map[string]any{
+					{
+						"message":       map[string]any{"role": "assistant", "content": "still not valid json"},
+						"finish_reason": "stop",
+					},
+				},
+			})
+		}))
+		defer srv.Close()
+
+		reg := NewRegistry(config.AIConfig{
+			DefaultProvider: "openai",
+			OpenAIAPIKey:    "sk-retry-fail-test",
+			OpenAIBaseURL:   srv.URL,
+			OpenAIModel:     "gpt-4o-mini",
+		}, srv.Client())
+
+		type sampleOut struct {
+			Items []string
+			Meta  structuredMeta
+		}
+		fallback := sampleOut{Items: []string{"模板条目A"}}
+		res, err := runStructuredJSON(
+			context.Background(),
+			reg,
+			structuredChatParams{
+				Config:        RequestProviderConfig{Provider: "openai", Locale: "zh-CN"},
+				Role:          "teacher",
+				Locale:        "zh-CN",
+				SystemPrompt:  "Return JSON",
+				UserPrompt:    "Generate items",
+				AllowFallback: true,
+			},
+			fallback,
+			func(target *sampleOut, meta structuredMeta) {
+				target.Meta = meta
+			},
+			func(target *sampleOut, parsed map[string]any) {
+				target.Items = []string{"不应覆盖"}
+			},
+		)
+		if err != nil {
+			t.Fatalf("runStructuredJSON failed: %v", err)
+		}
+		if calls.Load() != 2 {
+			t.Fatalf("expected 2 calls (initial + 1 retry), got %d", calls.Load())
+		}
+		if !res.Meta.UsedFallback {
+			t.Fatalf("expected UsedFallback=true when retry fails")
+		}
+		if res.Meta.FallbackReason != "模型返回结构化格式异常，已安全回退至标准模板。" {
+			t.Fatalf("unexpected default FallbackReason: %q", res.Meta.FallbackReason)
+		}
+		if len(res.Items) != 1 || res.Items[0] != "模板条目A" {
+			t.Fatalf("expected fallback items to be retained, got %+v", res.Items)
+		}
+		res.Items[0] = "已修改副本"
+		if fallback.Items[0] != "模板条目A" {
+			t.Fatalf("expected deep-copied fallback isolation, original slice mutated to %+v", fallback.Items)
+		}
+	})
+
+	t.Run("runOptionalStructuredJSON guards nil registry, nil parse, mock provider, and chat errors", func(t *testing.T) {
+		type gradeOut struct {
+			Score int
+		}
+		parseFn := func(parsed map[string]any) *gradeOut {
+			return &gradeOut{Score: intVal(parsed["score"], 0)}
+		}
+		params := structuredChatParams{
+			Config:        RequestProviderConfig{Provider: "mock", Locale: "zh-CN"},
+			Role:          "teacher",
+			Locale:        "zh-CN",
+			SystemPrompt:  "Return JSON",
+			UserPrompt:    "Grade answer",
+			AllowFallback: true,
+		}
+
+		if got, err := runOptionalStructuredJSON[gradeOut](context.Background(), nil, params, parseFn); err != nil || got != nil {
+			t.Fatalf("expected (nil, nil) for nil registry, got (%+v, %v)", got, err)
+		}
+
+		mockReg := NewRegistry(config.AIConfig{DefaultProvider: "mock"}, nil)
+		if got, err := runOptionalStructuredJSON[gradeOut](context.Background(), mockReg, params, nil); err != nil || got != nil {
+			t.Fatalf("expected (nil, nil) for nil parse, got (%+v, %v)", got, err)
+		}
+		if got, err := runOptionalStructuredJSON(context.Background(), mockReg, params, parseFn); err != nil || got != nil {
+			t.Fatalf("expected (nil, nil) for mock provider, got (%+v, %v)", got, err)
+		}
+
+		errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "upstream error", http.StatusBadGateway)
+		}))
+		defer errSrv.Close()
+		errReg := NewRegistry(config.AIConfig{
+			DefaultProvider: "openai",
+			OpenAIAPIKey:    "sk-err-test",
+			OpenAIBaseURL:   errSrv.URL,
+			OpenAIModel:     "gpt-4o-mini",
+		}, errSrv.Client())
+		errParams := params
+		errParams.Config = RequestProviderConfig{Provider: "openai", Locale: "zh-CN"}
+		errParams.AllowFallback = false
+		if got, err := runOptionalStructuredJSON(context.Background(), errReg, errParams, parseFn); err != nil || got != nil {
+			t.Fatalf("expected (nil, nil) when upstream Chat fails, got (%+v, %v)", got, err)
+		}
+	})
+
+	t.Run("runOptionalStructuredJSON returns valid JSON directly, retries once on invalid JSON, and returns nil on retry failure", func(t *testing.T) {
+		type gradeOut struct {
+			Score int
+		}
+		parseFn := func(parsed map[string]any) *gradeOut {
+			return &gradeOut{Score: intVal(parsed["score"], 0)}
+		}
+
+		// 1) Valid on first try.
+		var directCalls atomic.Int32
+		directSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			directCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"model": "gpt-4o-mini",
+				"choices": []map[string]any{
+					{
+						"message":       map[string]any{"role": "assistant", "content": `{"score":92}`},
+						"finish_reason": "stop",
+					},
+				},
+			})
+		}))
+		defer directSrv.Close()
+
+		directReg := NewRegistry(config.AIConfig{
+			DefaultProvider: "openai",
+			OpenAIAPIKey:    "sk-opt-direct",
+			OpenAIBaseURL:   directSrv.URL,
+			OpenAIModel:     "gpt-4o-mini",
+		}, directSrv.Client())
+		gotDirect, err := runOptionalStructuredJSON(context.Background(), directReg, structuredChatParams{
+			Config:        RequestProviderConfig{Provider: "openai", Locale: "zh-CN"},
+			Role:          "teacher",
+			Locale:        "zh-CN",
+			SystemPrompt:  "Return JSON",
+			UserPrompt:    "Grade answer",
+			AllowFallback: false,
+		}, parseFn)
+		if err != nil || gotDirect == nil || gotDirect.Score != 92 || directCalls.Load() != 1 {
+			t.Fatalf("unexpected direct optional result: got=%+v err=%v calls=%d", gotDirect, err, directCalls.Load())
+		}
+
+		// 2) First response fails validation, corrective retry succeeds.
+		var retryCalls atomic.Int32
+		retrySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := retryCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			content := `{"score":-1}`
+			if n == 2 {
+				content = `{"score":88}`
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"model": "gpt-4o-mini",
+				"choices": []map[string]any{
+					{
+						"message":       map[string]any{"role": "assistant", "content": content},
+						"finish_reason": "stop",
+					},
+				},
+			})
+		}))
+		defer retrySrv.Close()
+
+		retryReg := NewRegistry(config.AIConfig{
+			DefaultProvider: "openai",
+			OpenAIAPIKey:    "sk-opt-retry",
+			OpenAIBaseURL:   retrySrv.URL,
+			OpenAIModel:     "gpt-4o-mini",
+		}, retrySrv.Client())
+		gotRetry, err := runOptionalStructuredJSON(context.Background(), retryReg, structuredChatParams{
+			Config:        RequestProviderConfig{Provider: "openai", Locale: "zh-CN"},
+			Role:          "teacher",
+			Locale:        "zh-CN",
+			SystemPrompt:  "Return JSON",
+			UserPrompt:    "Grade answer",
+			AllowFallback: false,
+			Validate: func(parsed map[string]any) (bool, string) {
+				if intVal(parsed["score"], -1) < 0 {
+					return false, "score must be non-negative"
+				}
+				return true, ""
+			},
+		}, parseFn)
+		if err != nil || gotRetry == nil || gotRetry.Score != 88 || retryCalls.Load() != 2 {
+			t.Fatalf("unexpected retried optional result: got=%+v err=%v calls=%d", gotRetry, err, retryCalls.Load())
+		}
+
+		// 3) Both initial and retry responses fail -> returns (nil, nil).
+		var failCalls atomic.Int32
+		failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			failCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"model": "gpt-4o-mini",
+				"choices": []map[string]any{
+					{
+						"message":       map[string]any{"role": "assistant", "content": "not json"},
+						"finish_reason": "stop",
+					},
+				},
+			})
+		}))
+		defer failSrv.Close()
+
+		failReg := NewRegistry(config.AIConfig{
+			DefaultProvider: "openai",
+			OpenAIAPIKey:    "sk-opt-fail",
+			OpenAIBaseURL:   failSrv.URL,
+			OpenAIModel:     "gpt-4o-mini",
+		}, failSrv.Client())
+		gotFail, err := runOptionalStructuredJSON(context.Background(), failReg, structuredChatParams{
+			Config:        RequestProviderConfig{Provider: "openai", Locale: "zh-CN"},
+			Role:          "teacher",
+			Locale:        "zh-CN",
+			SystemPrompt:  "Return JSON",
+			UserPrompt:    "Grade answer",
+			AllowFallback: false,
+		}, parseFn)
+		if err != nil || gotFail != nil || failCalls.Load() != 2 {
+			t.Fatalf("expected (nil, nil) after 2 failed calls, got=(%+v, %v) calls=%d", gotFail, err, failCalls.Load())
+		}
+	})
+}
