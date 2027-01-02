@@ -1205,3 +1205,300 @@ func TestAIGovernor_CheckPageQuotaAndTPM_BlocksOnTPMLimit(t *testing.T) {
 	}
 }
 
+func TestAIGovernor_ResolveAdmissionPolicy(t *testing.T) {
+	baseCfg := func(provider AIQuotaProvider) AIGovernanceConfig {
+		return AIGovernanceConfig{
+			QuotaProvider:       provider,
+			DefaultUserRPM:      30,
+			DefaultSchoolRPM:    180,
+			DefaultUserTPM:      60000,
+			DefaultSchoolTPM:    300000,
+			DefaultUserConcurr:  4,
+			DefaultSchoolConcur: 24,
+			DemoDailyTokenLimit: 12000,
+			DemoRPMLimit:        8,
+			DemoTPMLimit:        5000,
+			DemoMaxConcurrent:   2,
+		}
+	}
+
+	tests := []struct {
+		name               string
+		provider           AIQuotaProvider
+		schoolID           string
+		role               string
+		isDemo             bool
+		opts               policyResolveOptions
+		wantErrStatus      int
+		wantErrCode        string
+		wantErrMessage     string
+		wantPolicyNil      bool
+		wantPolicyRole     string
+		wantDailyLimit     int64
+		wantDemoApplied    bool
+		wantUserRPM        int
+		wantUserMaxConcurr int
+		wantUserTPM        int64
+		wantSchoolRPM      int
+		wantSchoolConcurr  int
+		wantSchoolTPM      int64
+	}{
+		{
+			name:               "normal non-demo without custom policy uses defaults",
+			provider:           &stubQuotaProvider{},
+			schoolID:           "sch_01",
+			role:               "teacher",
+			isDemo:             false,
+			opts:               policyResolveOptions{failClosed: false, lookupFailLogEvent: "ai_quota_policy_lookup_failed"},
+			wantPolicyNil:      true,
+			wantDemoApplied:    false,
+			wantUserRPM:        30,
+			wantUserMaxConcurr: 4,
+			wantUserTPM:        60000,
+			wantSchoolRPM:      180,
+			wantSchoolConcurr:  24,
+			wantSchoolTPM:      300000,
+		},
+		{
+			name: "school custom policy overrides user limits and raises school floor when higher",
+			provider: &stubQuotaProvider{
+				policy: &repository.AIQuotaPolicy{
+					SchoolID:        "sch_custom",
+					Role:            "teacher",
+					DailyTokenLimit: 500000,
+					RPMLimit:        220,
+					MaxConcurrent:   30,
+					Enabled:         true,
+				},
+			},
+			schoolID:           "sch_custom",
+			role:               "teacher",
+			isDemo:             false,
+			opts:               policyResolveOptions{failClosed: true, lookupFailLogEvent: "ai_background_quota_policy_lookup_failed"},
+			wantPolicyRole:     "teacher",
+			wantDailyLimit:     500000,
+			wantDemoApplied:    false,
+			wantUserRPM:        220,
+			wantUserMaxConcurr: 30,
+			wantUserTPM:        60000,
+			wantSchoolRPM:      220,
+			wantSchoolConcurr:  30,
+			wantSchoolTPM:      300000,
+		},
+		{
+			name: "school custom policy below school default keeps school default floor",
+			provider: &stubQuotaProvider{
+				policy: &repository.AIQuotaPolicy{
+					SchoolID:        "sch_low",
+					Role:            "student",
+					DailyTokenLimit: 50000,
+					RPMLimit:        12,
+					MaxConcurrent:   3,
+					Enabled:         true,
+				},
+			},
+			schoolID:           "sch_low",
+			role:               "student",
+			isDemo:             false,
+			opts:               policyResolveOptions{failClosed: false, lookupFailLogEvent: "ai_quota_policy_lookup_failed"},
+			wantPolicyRole:     "student",
+			wantDailyLimit:     50000,
+			wantDemoApplied:    false,
+			wantUserRPM:        12,
+			wantUserMaxConcurr: 3,
+			wantUserTPM:        60000,
+			wantSchoolRPM:      180,
+			wantSchoolConcurr:  24,
+			wantSchoolTPM:      300000,
+		},
+		{
+			name:               "demo account without policy applies default low quota, narrows user TPM, and falls back empty role to *",
+			provider:           &stubQuotaProvider{},
+			schoolID:           "sch_demo",
+			role:               "   ",
+			isDemo:             true,
+			opts:               policyResolveOptions{failClosed: false, lookupFailLogEvent: "ai_quota_policy_lookup_failed"},
+			wantPolicyRole:     "*",
+			wantDailyLimit:     12000,
+			wantDemoApplied:    true,
+			wantUserRPM:        8,
+			wantUserMaxConcurr: 2,
+			wantUserTPM:        5000,
+			wantSchoolRPM:      180,
+			wantSchoolConcurr:  24,
+			wantSchoolTPM:      300000,
+		},
+		{
+			name: "demo account with active school custom policy uses custom policy without demo TPM narrowing",
+			provider: &stubQuotaProvider{
+				policy: &repository.AIQuotaPolicy{
+					SchoolID:        "sch_demo_custom",
+					Role:            "teacher",
+					DailyTokenLimit: 80000,
+					RPMLimit:        20,
+					MaxConcurrent:   5,
+					Enabled:         true,
+				},
+			},
+			schoolID:           "sch_demo_custom",
+			role:               "teacher",
+			isDemo:             true,
+			opts:               policyResolveOptions{failClosed: true, lookupFailLogEvent: "ai_background_quota_policy_lookup_failed"},
+			wantPolicyRole:     "teacher",
+			wantDailyLimit:     80000,
+			wantDemoApplied:    false,
+			wantUserRPM:        20,
+			wantUserMaxConcurr: 5,
+			wantUserTPM:        60000,
+			wantSchoolRPM:      180,
+			wantSchoolConcurr:  24,
+			wantSchoolTPM:      300000,
+		},
+		{
+			name: "demo account with disabled school policy falls back to demo default low quota",
+			provider: &stubQuotaProvider{
+				policy: &repository.AIQuotaPolicy{
+					SchoolID:        "sch_disabled",
+					Role:            "student",
+					DailyTokenLimit: 100000,
+					RPMLimit:        50,
+					MaxConcurrent:   10,
+					Enabled:         false,
+				},
+			},
+			schoolID:           "sch_disabled",
+			role:               "student",
+			isDemo:             true,
+			opts:               policyResolveOptions{failClosed: false, lookupFailLogEvent: "ai_quota_policy_lookup_failed"},
+			wantPolicyRole:     "student",
+			wantDailyLimit:     12000,
+			wantDemoApplied:    true,
+			wantUserRPM:        8,
+			wantUserMaxConcurr: 2,
+			wantUserTPM:        5000,
+			wantSchoolRPM:      180,
+			wantSchoolConcurr:  24,
+			wantSchoolTPM:      300000,
+		},
+		{
+			name:     "lookup error with failClosed true returns 503 AI_QUOTA_UNAVAILABLE",
+			provider: &stubQuotaProvider{policyErr: errors.New("db timeout")},
+			schoolID: "sch_err",
+			role:     "teacher",
+			isDemo:   false,
+			opts: policyResolveOptions{
+				failClosed:         true,
+				lookupFailLogEvent: "ai_batch_quota_policy_lookup_failed",
+				lookupFailMessage:  "学校 AI 配额策略查询异常，请稍后重试。",
+			},
+			wantErrStatus:  http.StatusServiceUnavailable,
+			wantErrCode:    "AI_QUOTA_UNAVAILABLE",
+			wantErrMessage: "学校 AI 配额策略查询异常，请稍后重试。",
+		},
+		{
+			name:               "lookup error with failClosed false degrades non-demo to defaults",
+			provider:           &stubQuotaProvider{policyErr: errors.New("db timeout")},
+			schoolID:           "sch_err_open",
+			role:               "teacher",
+			isDemo:             false,
+			opts:               policyResolveOptions{failClosed: false, lookupFailLogEvent: "ai_quota_policy_lookup_failed"},
+			wantPolicyNil:      true,
+			wantDemoApplied:    false,
+			wantUserRPM:        30,
+			wantUserMaxConcurr: 4,
+			wantUserTPM:        60000,
+			wantSchoolRPM:      180,
+			wantSchoolConcurr:  24,
+			wantSchoolTPM:      300000,
+		},
+		{
+			name:               "lookup error with failClosed false still applies demo default low quota",
+			provider:           &stubQuotaProvider{policyErr: errors.New("db timeout")},
+			schoolID:           "sch_err_demo",
+			role:               "teacher",
+			isDemo:             true,
+			opts:               policyResolveOptions{failClosed: false, lookupFailLogEvent: "ai_quota_policy_lookup_failed"},
+			wantPolicyRole:     "teacher",
+			wantDailyLimit:     12000,
+			wantDemoApplied:    true,
+			wantUserRPM:        8,
+			wantUserMaxConcurr: 2,
+			wantUserTPM:        5000,
+			wantSchoolRPM:      180,
+			wantSchoolConcurr:  24,
+			wantSchoolTPM:      300000,
+		},
+		{
+			name:               "nil quotaProvider skips lookup and uses defaults",
+			provider:           nil,
+			schoolID:           "sch_nil_provider",
+			role:               "teacher",
+			isDemo:             false,
+			opts:               policyResolveOptions{failClosed: true, lookupFailLogEvent: "ai_page_quota_policy_lookup_failed"},
+			wantPolicyNil:      true,
+			wantDemoApplied:    false,
+			wantUserRPM:        30,
+			wantUserMaxConcurr: 4,
+			wantUserTPM:        60000,
+			wantSchoolRPM:      180,
+			wantSchoolConcurr:  24,
+			wantSchoolTPM:      300000,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gov := NewAIGovernor(baseCfg(tc.provider))
+			got, err := gov.resolveAdmissionPolicy(context.Background(), tc.schoolID, tc.role, tc.isDemo, tc.opts)
+
+			if tc.wantErrStatus != 0 {
+				if err == nil {
+					t.Fatalf("expected error status %d, got nil", tc.wantErrStatus)
+				}
+				var appErr *apierror.AppError
+				if !errors.As(err, &appErr) {
+					t.Fatalf("expected *apierror.AppError, got %T (%v)", err, err)
+				}
+				if appErr.Status != tc.wantErrStatus || appErr.Code != tc.wantErrCode || appErr.Message != tc.wantErrMessage {
+					t.Fatalf("unexpected AppError: status=%d code=%q msg=%q", appErr.Status, appErr.Code, appErr.Message)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			if tc.wantPolicyNil {
+				if got.policy != nil {
+					t.Fatalf("expected nil policy, got %+v", got.policy)
+				}
+			} else {
+				if got.policy == nil {
+					t.Fatalf("expected non-nil policy, got nil")
+				}
+				if got.policy.Role != tc.wantPolicyRole {
+					t.Fatalf("policy.Role = %q, want %q", got.policy.Role, tc.wantPolicyRole)
+				}
+				if got.policy.DailyTokenLimit != tc.wantDailyLimit {
+					t.Fatalf("policy.DailyTokenLimit = %d, want %d", got.policy.DailyTokenLimit, tc.wantDailyLimit)
+				}
+			}
+
+			if got.demoPolicyApplied != tc.wantDemoApplied {
+				t.Fatalf("demoPolicyApplied = %v, want %v", got.demoPolicyApplied, tc.wantDemoApplied)
+			}
+			if got.userRPM != tc.wantUserRPM ||
+				got.userMaxConcurr != tc.wantUserMaxConcurr ||
+				got.userTPM != tc.wantUserTPM ||
+				got.schoolRPM != tc.wantSchoolRPM ||
+				got.schoolMaxConcurr != tc.wantSchoolConcurr ||
+				got.schoolTPM != tc.wantSchoolTPM {
+				t.Fatalf("resolved limits = %+v, want user=(rpm:%d,concurr:%d,tpm:%d) school=(rpm:%d,concurr:%d,tpm:%d)",
+					got,
+					tc.wantUserRPM, tc.wantUserMaxConcurr, tc.wantUserTPM,
+					tc.wantSchoolRPM, tc.wantSchoolConcurr, tc.wantSchoolTPM,
+				)
+			}
+		})
+	}
+}
