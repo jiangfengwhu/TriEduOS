@@ -36,6 +36,7 @@ import {
 } from "@/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   Dialog,
   DialogContent,
@@ -547,9 +548,9 @@ export function TeacherConferencePanel({
         <DialogContent
           data-testid="teacher-conference-create-dialog"
           data-layout-mode="workspace"
-          className="max-h-[90vh] overflow-y-auto sm:max-w-2xl"
+          className="flex max-h-[90vh] flex-col overflow-hidden sm:max-w-2xl"
         >
-          <DialogHeader>
+          <DialogHeader className="shrink-0">
             <DialogTitle className="font-hand text-xl">
               {tn("conf.createTitle", "发布家长会 / 教师答疑时段")}
             </DialogTitle>
@@ -561,7 +562,13 @@ export function TeacherConferencePanel({
             </DialogDescription>
           </DialogHeader>
 
-          <form onSubmit={(e) => void handleCreateEvent(e)} className="space-y-4">
+          <ScrollCueContainer
+            direction="vertical"
+            showScrollButtons={false}
+            className="min-h-0 flex-1"
+            viewportClassName="pr-0.5"
+          >
+            <form onSubmit={(e) => void handleCreateEvent(e)} className="space-y-4">
             {/* 班级上下文轻量继承标签（未选班级或按需切换时展开下拉） */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/40 px-3 py-2">
               {effectiveFormClass && !editingClass ? (
@@ -915,7 +922,8 @@ export function TeacherConferencePanel({
                 {creating ? "发布中..." : t.conference.publishBtn}
               </Button>
             </DialogFooter>
-          </form>
+            </form>
+          </ScrollCueContainer>
         </DialogContent>
       </Dialog>
 

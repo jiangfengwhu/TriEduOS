@@ -45,6 +45,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { useScrollCue } from "@/components/ui/scroll-cue-container";
+import { cn } from "@/lib/utils";
 import { Paper } from "@/components/ui/paper";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
@@ -167,6 +169,9 @@ export function OfflineStatusBar({
     () => (detailItemId ? items.find((entry) => entry.id === detailItemId) ?? null : null),
     [detailItemId, items],
   );
+  const rawPayloadPreScrollCue = useScrollCue<HTMLPreElement>("vertical", {
+    fallbackDependency: detailItemId,
+  });
   const pendingCancelItem = useMemo(
     () =>
       pendingCancelItemId
@@ -705,7 +710,14 @@ export function OfflineStatusBar({
                       <summary className="cursor-pointer select-none font-medium text-ink-muted">
                         查看原始请求体（JSON）
                       </summary>
-                      <pre className="mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap break-all font-mono text-xs text-ink">
+                      <pre
+                        ref={rawPayloadPreScrollCue.ref}
+                        {...rawPayloadPreScrollCue.scrollCueProps}
+                        className={cn(
+                          rawPayloadPreScrollCue.scrollCueProps.className,
+                          "mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap break-all font-mono text-xs text-ink",
+                        )}
+                      >
                         {formattedDetail.rawFormatted}
                       </pre>
                     </details>

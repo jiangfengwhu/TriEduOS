@@ -3739,9 +3739,12 @@ export function TeacherClassesView({
                   />
                 </div>
 
-                <div
+                <ScrollCueContainer
+                  direction="vertical"
+                  showScrollButtons={false}
                   data-testid="co-teacher-directory-list"
-                  className="max-h-44 space-y-1 overflow-y-auto rounded-sm border border-line-soft bg-paper p-1.5"
+                  className="max-h-44 rounded-sm border border-line-soft bg-paper"
+                  viewportClassName="space-y-1 p-1.5"
                 >
                   {loadingSchoolTeachers ? (
                     <p className="px-2 py-3 text-center text-xs text-ink-muted">
@@ -3791,7 +3794,7 @@ export function TeacherClassesView({
                       );
                     })
                   )}
-                </div>
+                </ScrollCueContainer>
               </div>
 
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">

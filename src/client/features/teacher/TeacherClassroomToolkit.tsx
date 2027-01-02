@@ -1002,7 +1002,12 @@ export function TeacherClassroomToolkit({
                 </form>
 
                 {allBehaviorRules.length > 0 ? (
-                  <div className="max-h-36 space-y-1 overflow-y-auto scrollbar-none pr-1">
+                  <ScrollCueContainer
+                    direction="vertical"
+                    showScrollButtons={false}
+                    className="max-h-36"
+                    viewportClassName="space-y-1 pr-1"
+                  >
                     {allBehaviorRules.map((rule) => {
                       const isCustom = Boolean(rule.classId);
                       return (
@@ -1046,7 +1051,7 @@ export function TeacherClassroomToolkit({
                         </div>
                       );
                     })}
-                  </div>
+                  </ScrollCueContainer>
                 ) : null}
               </div>
             ) : null}
@@ -1274,38 +1279,40 @@ export function TeacherClassroomToolkit({
           ) : null}
         </div>
 
-        {/* 按学科标签快速筛选全部 10 款原生教具（隐藏滚动条保留横向滚动） */}
-        <div
-          className="flex items-center gap-1 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-          role="tablist"
-          aria-label={tn("toolkit.switchToolAria", "切换学科教具")}
-          data-testid="toolkit-subject-filter-bar"
-        >
-          {SUBJECT_FILTER_TABS.map((tab) => {
-            const tabKey = tab.key;
-            const count =
-              tabKey === "all"
-                ? allTeacherTools.length
-                : allTeacherTools.filter((p) => p.subjects.includes(tabKey)).length;
-            const active = subjectToolFilter === tab.key;
-            return (
-              <Button
-                key={tab.key}
-                type="button"
-                size="sm"
-                role="tab"
-                aria-selected={active}
-                variant={active ? "secondary" : "ghost"}
-                data-testid={`toolkit-subject-filter-${tab.key}`}
-                className="h-7 shrink-0 gap-1 px-2.5 text-xs"
-                onClick={() => setSubjectToolFilter(tab.key)}
-              >
-                <span>{tab.label}</span>
-                <span className="tabular-nums text-ink-muted">{count}</span>
-              </Button>
-            );
-          })}
-        </div>
+        {/* 按学科标签快速筛选全部 10 款原生教具（隐藏滚动条并接入 ScrollCue 横向滚动提示） */}
+        <ScrollCueContainer direction="horizontal" viewportClassName="pb-0.5">
+          <div
+            className="flex items-center gap-1"
+            role="tablist"
+            aria-label={tn("toolkit.switchToolAria", "切换学科教具")}
+            data-testid="toolkit-subject-filter-bar"
+          >
+            {SUBJECT_FILTER_TABS.map((tab) => {
+              const tabKey = tab.key;
+              const count =
+                tabKey === "all"
+                  ? allTeacherTools.length
+                  : allTeacherTools.filter((p) => p.subjects.includes(tabKey)).length;
+              const active = subjectToolFilter === tab.key;
+              return (
+                <Button
+                  key={tab.key}
+                  type="button"
+                  size="sm"
+                  role="tab"
+                  aria-selected={active}
+                  variant={active ? "secondary" : "ghost"}
+                  data-testid={`toolkit-subject-filter-${tab.key}`}
+                  className="h-7 shrink-0 gap-1 px-2.5 text-xs"
+                  onClick={() => setSubjectToolFilter(tab.key)}
+                >
+                  <span>{tab.label}</span>
+                  <span className="tabular-nums text-ink-muted">{count}</span>
+                </Button>
+              );
+            })}
+          </div>
+        </ScrollCueContainer>
 
         {subjectToolFilter !== "all" ? (
           <div

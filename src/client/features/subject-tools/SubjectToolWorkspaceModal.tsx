@@ -124,64 +124,76 @@ export function SubjectToolWorkspaceModal({
               "站内原生交互式全学科教具工作台，支持课堂演示、自主探究与实时度量，零外部跳转。"}
           </DialogDescription>
 
-          {/* 按学科筛选 + 全量 10 款教具横向快速切换栏（隐藏滚动条但保留可滚动性） */}
+          {/* 按学科筛选 + 全量 10 款教具横向快速切换栏（隐藏滚动条并接入 ScrollCue 边缘渐隐与翻页按钮） */}
           <div className="space-y-1.5 pt-1" data-testid="subject-tool-workspace-switcher">
-            <div
-              className="flex items-center gap-1 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-              role="tablist"
-              aria-label="按学科筛选教具"
+            <ScrollCueContainer
+              direction="horizontal"
+              data-testid="workspace-subject-filter-bar"
+              viewportClassName="pb-0.5"
             >
-              {SUBJECT_FILTER_TABS.map((tab) => {
-                const tabKey = tab.key;
-                const count =
-                  tabKey === "all"
-                    ? allRoleTools.length
-                    : allRoleTools.filter((p) => p.subjects.includes(tabKey)).length;
-                const active = subjectFilter === tab.key;
-                return (
-                  <Button
-                    key={tab.key}
-                    type="button"
-                    size="sm"
-                    role="tab"
-                    aria-selected={active}
-                    variant={active ? "secondary" : "ghost"}
-                    data-testid={`workspace-subject-filter-${tab.key}`}
-                    className="h-7 shrink-0 gap-1 px-2.5 text-xs"
-                    onClick={() => setSubjectFilter(tab.key)}
-                  >
-                    <span>{tab.label}</span>
-                    <span className="tabular-nums text-ink-muted">{count}</span>
-                  </Button>
-                );
-              })}
-            </div>
+              <div
+                className="flex items-center gap-1"
+                role="tablist"
+                aria-label="按学科筛选教具"
+              >
+                {SUBJECT_FILTER_TABS.map((tab) => {
+                  const tabKey = tab.key;
+                  const count =
+                    tabKey === "all"
+                      ? allRoleTools.length
+                      : allRoleTools.filter((p) => p.subjects.includes(tabKey)).length;
+                  const active = subjectFilter === tab.key;
+                  return (
+                    <Button
+                      key={tab.key}
+                      type="button"
+                      size="sm"
+                      role="tab"
+                      aria-selected={active}
+                      variant={active ? "secondary" : "ghost"}
+                      data-testid={`workspace-subject-filter-${tab.key}`}
+                      className="h-7 shrink-0 gap-1 px-2.5 text-xs"
+                      onClick={() => setSubjectFilter(tab.key)}
+                    >
+                      <span>{tab.label}</span>
+                      <span className="tabular-nums text-ink-muted">{count}</span>
+                    </Button>
+                  );
+                })}
+              </div>
+            </ScrollCueContainer>
 
-            <div
-              className="flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-              role="group"
-              aria-label="切换学科教具"
+            <ScrollCueContainer
+              direction="horizontal"
+              data-testid="workspace-tool-switcher-bar"
+              viewportClassName="pb-0.5"
             >
-              {visibleTools.map((plugin) => {
-                const Icon = plugin.icon;
-                const isSelected = canonicalActiveId === plugin.id;
-                return (
-                  <Button
-                    key={plugin.id}
-                    type="button"
-                    size="sm"
-                    variant={isSelected ? "secondary" : "outline"}
-                    title={plugin.name}
-                    data-testid={`workbench-switch-tool-${plugin.id}`}
-                    className="h-7 shrink-0 gap-1.5 px-2.5 text-xs"
-                    onClick={() => onSelectToolId(plugin.id)}
-                  >
-                    <Icon className="size-3.5 shrink-0" />
-                    <span className="whitespace-nowrap">{getSubjectToolShortName(plugin)}</span>
-                  </Button>
-                );
-              })}
-            </div>
+              <div
+                className="flex items-center gap-1.5"
+                role="group"
+                aria-label="切换学科教具"
+              >
+                {visibleTools.map((plugin) => {
+                  const Icon = plugin.icon;
+                  const isSelected = canonicalActiveId === plugin.id;
+                  return (
+                    <Button
+                      key={plugin.id}
+                      type="button"
+                      size="sm"
+                      variant={isSelected ? "secondary" : "outline"}
+                      title={plugin.name}
+                      data-testid={`workbench-switch-tool-${plugin.id}`}
+                      className="h-7 shrink-0 gap-1.5 px-2.5 text-xs"
+                      onClick={() => onSelectToolId(plugin.id)}
+                    >
+                      <Icon className="size-3.5 shrink-0" />
+                      <span className="whitespace-nowrap">{getSubjectToolShortName(plugin)}</span>
+                    </Button>
+                  );
+                })}
+              </div>
+            </ScrollCueContainer>
           </div>
         </DialogHeader>
 

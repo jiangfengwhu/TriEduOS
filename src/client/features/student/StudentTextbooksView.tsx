@@ -2534,14 +2534,20 @@ export function StudentTextbooksView({
 
       {/* 添加 / 上传教材 Dialog */}
       <Dialog open={addDialogOpen} onOpenChange={setAddDialogOpen}>
-        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-xl">
-          <DialogHeader>
+        <DialogContent className="flex max-h-[85vh] flex-col overflow-hidden sm:max-w-xl">
+          <DialogHeader className="shrink-0">
             <DialogTitle className="font-hand text-xl">添加教材到书架或上传 PDF</DialogTitle>
             <DialogDescription>
               可以从内置教材目录一键关联，也可以上传你自己的 PDF 学习讲义进行批注阅读。
             </DialogDescription>
           </DialogHeader>
 
+          <ScrollCueContainer
+            direction="vertical"
+            showScrollButtons={false}
+            className="min-h-0 flex-1"
+            viewportClassName="space-y-4 pr-0.5"
+          >
           <div className="space-y-4">
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2700,8 +2706,9 @@ export function StudentTextbooksView({
               ) : null}
             </ScrollCueContainer>
           </div>
+          </ScrollCueContainer>
 
-          <DialogFooter className="flex-wrap justify-end gap-2">
+          <DialogFooter className="shrink-0 flex-wrap justify-end gap-2">
             <Button type="button" variant="outline" onClick={() => setAddDialogOpen(false)}>
               完成
             </Button>

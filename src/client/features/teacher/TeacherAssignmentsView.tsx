@@ -1898,7 +1898,10 @@ export function TeacherAssignmentsView({
                 点击题号或按 [ / ] 切换，全班同题连批
               </span>
             </div>
-            <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+            <ScrollCueContainer
+              direction="horizontal"
+              viewportClassName="flex items-center gap-2 pb-0.5"
+            >
               {assignmentQuestions.map((q, qIdx) => {
                 const isActiveQ = q.id === activeQuestion?.id;
                 const qMax = Number(q.points) > 0 ? Number(q.points) : 10;
@@ -1931,7 +1934,7 @@ export function TeacherAssignmentsView({
                   </Button>
                 );
               })}
-            </div>
+            </ScrollCueContainer>
           </Paper>
         ) : null}
 

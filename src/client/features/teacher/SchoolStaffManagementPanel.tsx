@@ -1120,7 +1120,11 @@ export function SchoolStaffManagementPanel({
                     ) : null}
                   </div>
 
-                  <div className="max-h-[420px] overflow-y-auto">
+                  <ScrollCueContainer
+                    direction="vertical"
+                    showScrollButtons={false}
+                    className="max-h-[420px]"
+                  >
                     <Table>
                       <TableHeader>
                         <TableRow>
@@ -1170,7 +1174,7 @@ export function SchoolStaffManagementPanel({
                         ))}
                       </TableBody>
                     </Table>
-                  </div>
+                  </ScrollCueContainer>
                 </div>
               ) : null}
 

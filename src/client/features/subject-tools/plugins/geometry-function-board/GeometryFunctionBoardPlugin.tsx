@@ -21,6 +21,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Paper } from "@/components/ui/paper";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { deserializeGeometryBoardState } from "../../state";
 import { SubjectToolWorkspaceLayout } from "../../SubjectToolWorkspaceLayout";
 import { useSvgCanvasInteraction } from "../../useSvgCanvasInteraction";
@@ -2024,7 +2025,12 @@ export function GeometryFunctionBoardPlugin({
           {/* 构造对象列表 */}
           <Paper stock="paper" seed="geo-objects" className="space-y-2 p-3">
             <div className="text-xs font-bold text-ink">构造依赖对象列表</div>
-            <div className="max-h-52 space-y-1 overflow-y-auto">
+            <ScrollCueContainer
+              direction="vertical"
+              showScrollButtons={false}
+              className="max-h-52"
+              viewportClassName="space-y-1"
+            >
               {solved.entries.map((entry) => {
                 const label =
                   "label" in entry.object && entry.object.label
@@ -2074,7 +2080,7 @@ export function GeometryFunctionBoardPlugin({
                   </div>
                 );
               })}
-            </div>
+            </ScrollCueContainer>
           </Paper>
           </>
         }

@@ -26,7 +26,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { ScrollCueContainer, useScrollCue } from "@/components/ui/scroll-cue-container";
 import { toast } from "@/components/ui/sonner";
+import { cn } from "@/lib/utils";
 
 export interface SeatLimitUpgradeDialogProps {
   open: boolean;
@@ -262,6 +264,9 @@ export function SeatLimitUpgradeDialog({
         : "",
     [actionContext, details, locale],
   );
+  const requestPreScrollCue = useScrollCue<HTMLPreElement>("vertical", {
+    fallbackDependency: requestText,
+  });
 
   if (!details || !presentation) {
     return null;
@@ -361,7 +366,12 @@ export function SeatLimitUpgradeDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="max-h-[min(58dvh,30rem)] min-h-0 space-y-4 overflow-y-auto pr-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <ScrollCueContainer
+          direction="vertical"
+          showScrollButtons={false}
+          className="max-h-[min(58dvh,30rem)] min-h-0"
+          viewportClassName="space-y-4 pr-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
           {actionContext ? (
             <div className="flex items-center gap-2 rounded-sm border border-line-soft bg-paper-shade/60 px-3 py-2 text-xs text-ink-soft">
               <Users className="size-3.5 shrink-0 text-ink-muted" />
@@ -506,14 +516,19 @@ export function SeatLimitUpgradeDialog({
                 </span>
               </div>
               <pre
-                className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-sm border border-line-soft bg-paper p-3 font-sans text-xs leading-relaxed text-ink-soft [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                ref={requestPreScrollCue.ref}
+                {...requestPreScrollCue.scrollCueProps}
+                className={cn(
+                  requestPreScrollCue.scrollCueProps.className,
+                  "max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-sm border border-line-soft bg-paper p-3 font-sans text-xs leading-relaxed text-ink-soft",
+                )}
                 data-testid="seat-limit-request-summary-text"
               >
                 {requestText}
               </pre>
             </div>
           ) : null}
-        </div>
+        </ScrollCueContainer>
 
         <DialogFooter className="flex-wrap gap-2 sm:justify-between">
           <Button

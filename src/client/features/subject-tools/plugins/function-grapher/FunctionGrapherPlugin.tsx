@@ -23,6 +23,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Paper } from "@/components/ui/paper";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { getScrollBehavior } from "@/lib/scroll-behavior";
 import {
   createDefaultFunctionGrapherState,
@@ -1901,7 +1902,13 @@ export function FunctionGrapherPlugin({
                     点击「=」或按 Enter 计算，结果将自动记录于此
                   </p>
                 ) : (
-                  <div className="max-h-44 space-y-1 overflow-y-auto" data-testid="fg-calc-history">
+                  <ScrollCueContainer
+                    direction="vertical"
+                    showScrollButtons={false}
+                    className="max-h-44"
+                    viewportClassName="space-y-1"
+                    data-testid="fg-calc-history"
+                  >
                     {state.calcHistory.map((item, idx) => (
                       <button
                         key={`${item.expression}-${idx}`}
@@ -1915,7 +1922,7 @@ export function FunctionGrapherPlugin({
                         </span>
                       </button>
                     ))}
-                  </div>
+                  </ScrollCueContainer>
                 )}
               </div>
             </div>

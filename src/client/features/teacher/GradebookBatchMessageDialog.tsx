@@ -44,6 +44,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   Select,
   SelectContent,
@@ -888,8 +889,11 @@ export function GradebookBatchMessageDialog({
               ) : null}
             </div>
 
-            <div
-              className="max-h-[300px] min-h-[180px] space-y-1.5 overflow-y-auto scrollbar-none pr-0.5"
+            <ScrollCueContainer
+              direction="vertical"
+              showScrollButtons={false}
+              className="max-h-[300px] min-h-[180px]"
+              viewportClassName="space-y-1.5 scrollbar-none pr-0.5"
               data-testid="gradebook-batch-recipient-list"
             >
               {visibleRecipientRows.length === 0 ? (
@@ -950,7 +954,7 @@ export function GradebookBatchMessageDialog({
                   );
                 })
               )}
-            </div>
+            </ScrollCueContainer>
           </div>
 
           {/* 右侧：消息编辑区 & 发送结果面板 */}
@@ -1138,7 +1142,12 @@ export function GradebookBatchMessageDialog({
                 </div>
 
                 {totalFailedCount > 0 ? (
-                  <div className="max-h-24 space-y-1 overflow-y-auto scrollbar-none border-t border-line-soft pt-2">
+                  <ScrollCueContainer
+                    direction="vertical"
+                    showScrollButtons={false}
+                    className="max-h-24 border-t border-line-soft pt-2"
+                    viewportClassName="space-y-1"
+                  >
                     {failedParentItems.map((item) => {
                       const st = parentResults[getBatchRecipientKey(item.studentId, item.parentId)];
                       return (
@@ -1163,7 +1172,7 @@ export function GradebookBatchMessageDialog({
                         </div>
                       );
                     })}
-                  </div>
+                  </ScrollCueContainer>
                 ) : null}
               </div>
             ) : null}

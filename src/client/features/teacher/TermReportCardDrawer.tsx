@@ -29,6 +29,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   Select,
   SelectContent,
@@ -499,7 +500,12 @@ export function TermReportCardDrawer({
                 <p className="text-xs font-bold text-ink-muted">
                   {tn("trc.studentList", "学生名单（{count} 人）", { count: cards.length })}
                 </p>
-                <div className="max-h-[460px] space-y-1.5 overflow-y-auto pr-1">
+                <ScrollCueContainer
+                  direction="vertical"
+                  showScrollButtons={false}
+                  className="max-h-[460px]"
+                  viewportClassName="space-y-1.5 pr-1"
+                >
                   {cards.map((card) => {
                     const active = card.id === activeCard?.id;
                     const meta = STATUS_META[card.status] ?? STATUS_META.draft;
@@ -532,7 +538,7 @@ export function TermReportCardDrawer({
                       </button>
                     );
                   })}
-                </div>
+                </ScrollCueContainer>
               </div>
 
               {/* 右侧单生快照与结构化评语编辑 */}

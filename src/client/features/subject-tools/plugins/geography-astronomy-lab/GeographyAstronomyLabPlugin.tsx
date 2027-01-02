@@ -3,6 +3,7 @@ import { RotateCcw } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { SubjectToolWorkspaceLayout } from "../../SubjectToolWorkspaceLayout";
 import {
   createDefaultGeographyAstronomyLabState,
@@ -1133,7 +1134,12 @@ export function GeographyAstronomyLabPlugin({
 
               <Paper stock="paper" className="space-y-2 p-3.5 text-xs">
                 <div className="font-semibold text-ink">全球主要城市区时与精确地方时对照</div>
-                <div className="max-h-48 space-y-1 overflow-y-auto pr-1">
+                <ScrollCueContainer
+                  direction="vertical"
+                  showScrollButtons={false}
+                  className="max-h-48"
+                  viewportClassName="space-y-1 pr-1"
+                >
                   {worldTimes.map((item) => (
                     <div
                       key={`row-${item.city.id}`}
@@ -1146,7 +1152,7 @@ export function GeographyAstronomyLabPlugin({
                       </span>
                     </div>
                   ))}
-                </div>
+                </ScrollCueContainer>
               </Paper>
             </>
           }

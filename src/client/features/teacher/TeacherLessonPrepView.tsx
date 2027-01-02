@@ -3329,10 +3329,10 @@ export function TeacherLessonPrepView({
       {/* 班级教材绑定管理居中宽弹窗（从顶部工具栏独立触发，避免弹窗嵌套与右侧栏表单） */}
       <Dialog open={bindingsPanelOpen} onOpenChange={setBindingsPanelOpen}>
         <DialogContent
-          className="max-h-[85vh] overflow-y-auto sm:max-w-2xl"
+          className="flex max-h-[85vh] flex-col overflow-hidden sm:max-w-2xl"
           data-testid="lesson-textbook-bindings-dialog"
         >
-          <DialogHeader>
+          <DialogHeader className="shrink-0">
             <DialogTitle className="flex items-center gap-2">
               <Users className="size-4 text-ink-you" />
               <span>班级电子教材绑定管理</span>
@@ -3342,6 +3342,12 @@ export function TeacherLessonPrepView({
             </DialogDescription>
           </DialogHeader>
 
+          <ScrollCueContainer
+            direction="vertical"
+            showScrollButtons={false}
+            className="min-h-0 flex-1"
+            viewportClassName="pr-0.5"
+          >
           {availableTextbooks.length === 0 ? (
             <Empty seed="lesson-bindings-empty">
               <EmptyHeader>
@@ -3466,6 +3472,7 @@ export function TeacherLessonPrepView({
               ) : null}
             </div>
           )}
+          </ScrollCueContainer>
         </DialogContent>
       </Dialog>
 

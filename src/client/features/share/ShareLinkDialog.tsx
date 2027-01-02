@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   Select,
   SelectContent,
@@ -342,7 +343,12 @@ export function ShareLinkDialog({ open, onOpenChange, target }: ShareLinkDialogP
             ) : links.length === 0 ? (
               <p className="text-xs text-ink-muted">暂无有效链接，点击上方「复制微信群文案」将自动创建。</p>
             ) : (
-              <div className="max-h-36 space-y-2 overflow-y-auto pr-1">
+              <ScrollCueContainer
+                direction="vertical"
+                showScrollButtons={false}
+                className="max-h-36"
+                viewportClassName="space-y-2 pr-1"
+              >
                 {links.map((item) => (
                   <div
                     key={item.id}
@@ -375,7 +381,7 @@ export function ShareLinkDialog({ open, onOpenChange, target }: ShareLinkDialogP
                     </Button>
                   </div>
                 ))}
-              </div>
+              </ScrollCueContainer>
             )}
           </div>
         </div>
@@ -403,7 +409,11 @@ export function ShareLinkDialog({ open, onOpenChange, target }: ShareLinkDialogP
                 {activeShareUrl}
               </DialogDescription>
             </DialogHeader>
-            <div className="min-h-0 flex-1 overflow-y-auto">
+            <ScrollCueContainer
+              direction="vertical"
+              showScrollButtons={false}
+              className="min-h-0 flex-1"
+            >
               <Suspense
                 fallback={
                   <div className="py-12 text-center text-xs text-ink-muted">
@@ -417,7 +427,7 @@ export function ShareLinkDialog({ open, onOpenChange, target }: ShareLinkDialogP
                   onBackToLogin={() => setPreviewOpen(false)}
                 />
               </Suspense>
-            </div>
+            </ScrollCueContainer>
           </DialogContent>
         </Dialog>
       ) : null}

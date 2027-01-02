@@ -27,6 +27,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { useCloseOnRouteChange } from "@/hooks/use-close-on-route-change";
 import { isAbortLikeError } from "@/lib/abort";
 import { reportApiError } from "@/lib/errorReporter";
@@ -273,7 +274,11 @@ export function InAppDocumentPreviewDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        <ScrollCueContainer
+          direction="vertical"
+          showScrollButtons={false}
+          className="min-h-0 flex-1"
+        >
           {kind === "pdf" ? (
             <ErrorBoundary
               variant="section"
@@ -583,7 +588,7 @@ export function InAppDocumentPreviewDialog({
               </Button>
             </div>
           )}
-        </div>
+        </ScrollCueContainer>
       </DialogContent>
     </Dialog>
   );
