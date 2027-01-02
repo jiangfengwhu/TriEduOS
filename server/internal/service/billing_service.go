@@ -618,13 +618,6 @@ func (s *BillingService) SetClock(fn func() time.Time) {
 	}
 }
 
-func (s *BillingService) Gateway() PaymentGateway {
-	if s == nil {
-		return nil
-	}
-	return s.gateway
-}
-
 func calculateSchoolOrderPricing(tier SchoolPlanPricingTier, billingCycle string, seatCount int) (cycle string, unitPrice, subtotal, discount, total int, dailyLimit int64, err error) {
 	if !tier.RequiresCheckout {
 		return "", 0, 0, 0, 0, 0, apierror.BadRequest("PLAN_NOT_PURCHASABLE", "免费版或试用版无需发起付费结账")

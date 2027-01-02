@@ -28,11 +28,6 @@ const (
 	// so the complete JSON payload never exceeds apierror.LargePayloadMaxJSONBodyBytes (10 MB).
 	MaxChatTotalImageDataURLBytes = 9 * 1024 * 1024
 
-	// maxSanitizeImageDimension and maxSanitizeImagePixels guard against decompression bombs
-	// before full pixel allocation during EXIF/metadata stripping.
-	maxSanitizeImageDimension = 16384
-	maxSanitizeImagePixels    = 40_000_000
-
 	// Vision token estimate tiers by image resolution (longest edge in pixels).
 	estimatedImageTokensMedium    = 768
 	estimatedImageTokensHigh      = 1105
