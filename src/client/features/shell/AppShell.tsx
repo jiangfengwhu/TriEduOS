@@ -1515,7 +1515,7 @@ function AppShellInner({
                       <span>
                         您正在安全浏览真实演示数据结构，写操作与正式 AI 配额已锁定。
                       </span>
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="grid w-full grid-cols-2 gap-2.5 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-2">
                         {onSwitchSandboxRole ? (
                           <>
                             <Button

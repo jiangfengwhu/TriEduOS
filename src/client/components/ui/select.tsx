@@ -55,7 +55,7 @@ function SelectTrigger({
       ref={useMergedRef<HTMLButtonElement>(hostRef, ref)}
       {...hostProps}
       className={cn(
-        "group/select-trigger relative isolate flex h-9 w-fit items-center justify-between gap-2 ps-3 text-start font-hand text-base whitespace-nowrap text-(--ll-input-ink) compact:h-8 calm:h-7 calm:text-[15px] data-[size=sm]:h-8 data-[size=sm]:text-[15px] compact:data-[size=sm]:h-7 disabled:cursor-not-allowed disabled:text-pencil-text data-[placeholder]:text-(--ll-placeholder) forced-colors:aria-invalid:underline forced-colors:aria-invalid:decoration-wavy",
+        "group/select-trigger relative isolate flex h-9 max-sm:min-h-11 [@media(pointer:coarse)]:min-h-11 w-fit items-center justify-between gap-2 ps-3 text-start font-hand text-base whitespace-nowrap text-(--ll-input-ink) compact:h-8 calm:h-7 calm:text-[15px] data-[size=sm]:h-8 data-[size=sm]:text-[15px] compact:data-[size=sm]:h-7 disabled:cursor-not-allowed disabled:text-pencil-text data-[placeholder]:text-(--ll-placeholder) forced-colors:aria-invalid:underline forced-colors:aria-invalid:decoration-wavy",
         "*:data-[slot=select-value]:line-clamp-1 *:data-[slot=select-value]:flex *:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:flex-1 *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-2 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not(.absolute):not([class*='size-'])]:size-4",
         className
       )}

@@ -120,9 +120,9 @@ export function ClassContextBar({
       edge="cut"
       tilt={false}
       seed="teacher-class-context-bar"
-      className="flex flex-wrap items-center gap-2 px-3 py-2 sm:gap-2.5 sm:px-3.5 sm:py-2"
+      className="flex flex-wrap items-center gap-2.5 px-3.5 py-3 sm:gap-2.5 sm:px-3.5 sm:py-2"
     >
-      <div className="order-1 flex min-w-0 flex-1 flex-wrap items-center gap-2 sm:flex-none">
+      <div className="order-1 flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto sm:flex-none">
         <div className="hidden shrink-0 items-center gap-1.5 text-xs font-bold text-ink md:flex">
           <School className="size-3.5 text-ink-you" />
           <span>当前授课班级</span>
@@ -130,7 +130,7 @@ export function ClassContextBar({
         {classes.length > 0 ? (
           <Select value={currentClass?.id ?? ""} onValueChange={onSelectClassId}>
             <SelectTrigger
-              className="h-8 min-w-0 flex-1 bg-slip text-xs sm:w-auto sm:flex-none sm:min-w-52 sm:max-w-xs"
+              className="min-h-11 w-full min-w-0 flex-1 bg-slip text-sm *:data-[slot=select-value]:truncate sm:min-h-0 sm:h-8 sm:w-auto sm:flex-none sm:min-w-52 sm:max-w-xs sm:text-xs"
               aria-label="切换当前授课班级"
               data-testid="class-context-select-trigger"
             >
@@ -186,7 +186,7 @@ export function ClassContextBar({
         </div>
       ) : null}
       {extra ? (
-        <div className="order-2 flex shrink-0 flex-wrap items-center gap-1.5 sm:order-3 sm:ml-auto sm:gap-2">
+        <div className="order-2 flex w-full shrink-0 flex-wrap items-center gap-2 sm:order-3 sm:ml-auto sm:w-auto sm:gap-2">
           {extra}
         </div>
       ) : null}

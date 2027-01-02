@@ -897,35 +897,148 @@ async function auditMobileLayout(page, role, tabId) {
   try {
     for (const theme of CONTRAST_THEMES) {
       await applyPageTheme(page, theme);
-      const metrics = await page.evaluate(() => {
-        const scrollWidth = document.documentElement.scrollWidth;
-        const innerWidth = window.innerWidth;
-        const header = document.querySelector("header[data-testid='app-shell-header']");
-        const buttons = [];
-        if (header) {
-          for (const btn of header.querySelectorAll("button")) {
-            const st = window.getComputedStyle(btn);
-            if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) < 0.05) {
-              continue;
+      const metrics = await page.evaluate(
+        ({ activeRole, activeTab }) => {
+          const scrollWidth = document.documentElement.scrollWidth;
+          const innerWidth = window.innerWidth;
+          const header = document.querySelector("header[data-testid='app-shell-header']");
+          const buttons = [];
+          if (header) {
+            for (const btn of header.querySelectorAll("button")) {
+              const st = window.getComputedStyle(btn);
+              if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) < 0.05) {
+                continue;
+              }
+              const rect = btn.getBoundingClientRect();
+              if (rect.width <= 1 || rect.height <= 1) continue;
+              buttons.push({
+                id: btn.getAttribute("data-testid") || btn.getAttribute("aria-label") || "button",
+                left: rect.left,
+                top: rect.top,
+                right: rect.right,
+                bottom: rect.bottom,
+              });
             }
-            const rect = btn.getBoundingClientRect();
-            if (rect.width <= 1 || rect.height <= 1) continue;
-            buttons.push({
-              id: btn.getAttribute("data-testid") || btn.getAttribute("aria-label") || "button",
-              left: rect.left,
-              top: rect.top,
-              right: rect.right,
-              bottom: rect.bottom,
-            });
           }
-        }
-        return { scrollWidth, innerWidth, buttons };
-      });
+
+          const classBarViolations = [];
+          if (activeRole === "teacher") {
+            const classTrigger = document.querySelector(
+              "[data-testid='class-context-select-trigger'], [aria-label='切换当前授课班级']",
+            );
+            if (classTrigger) {
+              const triggerStyle = window.getComputedStyle(classTrigger);
+              const triggerRect = classTrigger.getBoundingClientRect();
+              if (
+                triggerStyle.display !== "none" &&
+                triggerStyle.visibility !== "hidden" &&
+                triggerRect.width > 1 &&
+                triggerRect.height > 1
+              ) {
+                const classValue = classTrigger.querySelector("[data-slot='select-value']");
+                if (classValue) {
+                  if (
+                    classValue.scrollWidth > classValue.clientWidth + 1 ||
+                    classValue.scrollHeight > classValue.clientHeight + 2
+                  ) {
+                    classBarViolations.push(
+                      `390px ClassContextBar text clipped on ${activeRole}/${activeTab}: scroll=${classValue.scrollWidth}x${classValue.scrollHeight} > client=${classValue.clientWidth}x${classValue.clientHeight}`,
+                    );
+                  }
+                  const classIcon = classTrigger.querySelector("[data-slot='select-icon']");
+                  if (classIcon) {
+                    const vr = classValue.getBoundingClientRect();
+                    const ir = classIcon.getBoundingClientRect();
+                    if (vr.right > ir.left + 1) {
+                      classBarViolations.push(
+                        `390px ClassContextBar value overlaps icon on ${activeRole}/${activeTab}: value.right=${Math.round(vr.right)} > icon.left=${Math.round(ir.left)}`,
+                      );
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          const getEffectiveTouchSize = (el) => {
+            const rect = el.getBoundingClientRect();
+            let width = rect.width;
+            let height = rect.height;
+            const after = window.getComputedStyle(el, "::after");
+            if (after && after.content && after.content !== "none" && after.position === "absolute") {
+              const top = Number.parseFloat(after.top);
+              const bottom = Number.parseFloat(after.bottom);
+              const left = Number.parseFloat(after.left);
+              const right = Number.parseFloat(after.right);
+              if (Number.isFinite(top) && Number.isFinite(bottom) && top < 0 && bottom < 0) {
+                height = Math.max(height, rect.height - top - bottom);
+              }
+              if (Number.isFinite(left) && Number.isFinite(right) && left < 0 && right < 0) {
+                width = Math.max(width, rect.width - left - right);
+              }
+            }
+            return { width, height };
+          };
+
+          const touchTargetSpecs = [
+            { selector: "[data-testid='class-context-select-trigger']", minH: 44, minW: 44 },
+            { selector: "[data-testid='teacher-tutor-review-trigger']", minH: 44, minW: 44 },
+            { selector: "[data-testid='teacher-toolkit-trigger']", minH: 44, minW: 44 },
+            { selector: "[data-testid='teacher-subnav-assignments']", minH: 44, minW: 44 },
+            { selector: "[data-testid='teacher-subnav-gradebook']", minH: 44, minW: 44 },
+            { selector: "[data-testid='app-shell-sandbox-banner'] button", minH: 44, minW: 44 },
+            { selector: "[data-testid='student-overview-join-class-btn']", minH: 44, minW: 44 },
+            { selector: "[data-testid='student-overview-workflows-btn']", minH: 44, minW: 44 },
+            { selector: "[data-testid='student-overview-subject-tools-btn']", minH: 44, minW: 44 },
+            { selector: "[data-testid='student-assignments-mode-list']", minH: 44, minW: 44 },
+            { selector: "[data-testid='student-assignments-mode-calendar']", minH: 44, minW: 44 },
+            { selector: "[data-testid='mistakes-launch-tutor-btn']", minH: 44, minW: 44 },
+            { selector: "[data-testid='mistakes-new-card-btn']", minH: 44, minW: 44 },
+            { selector: "[data-testid='mistakes-more-tools-btn']", minH: 44, minW: 44 },
+            { selector: "[data-testid='bookshelf-upload-pdf-btn']", minH: 44, minW: 44 },
+            { selector: "[data-testid='open-add-textbook-dialog-btn']", minH: 44, minW: 44 },
+            { selector: "[data-testid='global-assistant-more-menu-trigger']", minH: 44, minW: 44 },
+            { selector: "[data-testid='global-assistant-close']", minH: 44, minW: 44 },
+          ];
+
+          const touchViolations = [];
+          for (const spec of touchTargetSpecs) {
+            for (const el of document.querySelectorAll(spec.selector)) {
+              const st = window.getComputedStyle(el);
+              if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) < 0.05) {
+                continue;
+              }
+              const rect = el.getBoundingClientRect();
+              if (rect.width <= 1 || rect.height <= 1) continue;
+              const eff = getEffectiveTouchSize(el);
+              if (eff.height < spec.minH - 0.5 || eff.width < spec.minW - 0.5) {
+                const label =
+                  el.getAttribute("data-testid") ||
+                  el.getAttribute("aria-label") ||
+                  el.textContent?.trim().slice(0, 20) ||
+                  spec.selector;
+                touchViolations.push(
+                  `390px touch target < ${spec.minW}x${spec.minH}px on ${activeRole}/${activeTab}: ${label} is ${Math.round(eff.width)}x${Math.round(eff.height)}px`,
+                );
+              }
+            }
+          }
+
+          return { scrollWidth, innerWidth, buttons, classBarViolations, touchViolations };
+        },
+        { activeRole: role, activeTab: tabId },
+      );
 
       if (metrics.scrollWidth > metrics.innerWidth) {
         violations.push(
           `390px horizontal overflow on ${role}/${tabId} (${theme}): scrollWidth=${metrics.scrollWidth} > innerWidth=${metrics.innerWidth}`,
         );
+      }
+      for (const msg of metrics.classBarViolations) {
+        violations.push(`${msg} (${theme})`);
+      }
+      for (const msg of metrics.touchViolations) {
+        violations.push(`${msg} (${theme})`);
       }
       for (let i = 0; i < metrics.buttons.length; i += 1) {
         for (let j = i + 1; j < metrics.buttons.length; j += 1) {
@@ -942,7 +1055,7 @@ async function auditMobileLayout(page, role, tabId) {
       }
     }
 
-    // Teacher mobile overview: verify CommandDialog adaptive height (<= 82dvh) and visible close button
+    // Teacher mobile overview: verify CommandDialog adaptive height (<= 82dvh) and 44x44px close button
     if (role === "teacher" && tabId === "overview") {
       await applyPageTheme(page, "light");
       const cmdBtn = page.locator("[data-testid='app-shell-command-trigger']").first();
@@ -961,6 +1074,8 @@ async function auditMobileLayout(page, role, tabId) {
             height: dlgRect.height,
             viewportHeight: window.innerHeight,
             closeVisible: Boolean(closeRect && closeRect.width > 0 && closeRect.height > 0),
+            closeWidth: closeRect ? closeRect.width : 0,
+            closeHeight: closeRect ? closeRect.height : 0,
           };
         });
         if (cmdMetrics.found) {
@@ -971,6 +1086,10 @@ async function auditMobileLayout(page, role, tabId) {
           }
           if (!cmdMetrics.closeVisible) {
             violations.push("390px CommandDialog close button is not visible");
+          } else if (cmdMetrics.closeWidth < 43.5 || cmdMetrics.closeHeight < 43.5) {
+            violations.push(
+              `390px CommandDialog close button touch target < 44x44px: ${Math.round(cmdMetrics.closeWidth)}x${Math.round(cmdMetrics.closeHeight)}px`,
+            );
           }
         }
         await page.keyboard.press("Escape").catch(() => {});
