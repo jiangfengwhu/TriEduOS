@@ -1,5 +1,6 @@
 import type {
   AssignmentCategory,
+  AssignmentExtensionItem,
   AssignmentItem,
   AssignmentQuestion,
   AssignmentRubricItem,
@@ -1002,11 +1003,13 @@ export interface RemindMissingGroups {
   unsubmitted: RemindMissingCandidate[];
   returned: RemindMissingCandidate[];
   all: RemindMissingCandidate[];
+  excludedExtendedCount: number;
 }
 
 /**
  * 与后端 RemindMissingStudents（server/internal/service/assignment_service.go）一致的候选学生分组规则：
  * - 若作业指定了非空 targetStudentIds，仅保留交集学生；
+ * - 处于有效个人延期窗口内（extendedDueAt > now）的未交/待订正学生自动排除并计入 excludedExtendedCount；
  * - 无提交记录或状态为 pending 归入「未提交」组；
  * - 状态为 returned 归入「待订正」组；
  * - 其余状态（submitted / graded / excused 等）排除。
@@ -1015,11 +1018,23 @@ export function groupRemindMissingCandidates(
   students: ClassStudentSummary[],
   submissions: SubmissionItem[],
   targetStudentIds?: string[] | null,
+  extensions?: AssignmentExtensionItem[] | null,
+  nowMs: number = Date.now(),
 ): RemindMissingGroups {
   const normalizedTargetIds = (targetStudentIds ?? [])
     .map((id) => id.trim())
     .filter((id) => id.length > 0);
   const targetSet = normalizedTargetIds.length > 0 ? new Set(normalizedTargetIds) : null;
+
+  const activeExtendedStudentIds = new Set<string>();
+  for (const ext of extensions ?? []) {
+    const sid = ext.studentId?.trim();
+    if (!sid || !ext.extendedDueAt) continue;
+    const dueMs = Date.parse(ext.extendedDueAt);
+    if (Number.isFinite(dueMs) && dueMs > nowMs) {
+      activeExtendedStudentIds.add(sid);
+    }
+  }
 
   const submissionByStudent = new Map<string, SubmissionItem>();
   for (const sub of submissions) {
@@ -1031,6 +1046,7 @@ export function groupRemindMissingCandidates(
   const unsubmitted: RemindMissingCandidate[] = [];
   const returned: RemindMissingCandidate[] = [];
   const seenStudentIds = new Set<string>();
+  let excludedExtendedCount = 0;
 
   for (const student of students) {
     const sid = student.studentId?.trim();
@@ -1039,6 +1055,14 @@ export function groupRemindMissingCandidates(
     seenStudentIds.add(sid);
 
     const sub = submissionByStudent.get(sid);
+    const isMissingOrReturned = !sub || sub.status === "pending" || sub.status === "returned";
+    if (!isMissingOrReturned) continue;
+
+    if (activeExtendedStudentIds.has(sid)) {
+      excludedExtendedCount += 1;
+      continue;
+    }
+
     const parentBound =
       typeof student.parentBound === "boolean"
         ? student.parentBound
@@ -1070,6 +1094,7 @@ export function groupRemindMissingCandidates(
     unsubmitted,
     returned,
     all: [...unsubmitted, ...returned],
+    excludedExtendedCount,
   };
 }
 
@@ -1080,6 +1105,7 @@ export interface RemindMissingReceiptSummary {
   remindedParents: number;
   alreadyRemindedCount: number;
   skippedWithoutParent: number;
+  skippedExtendedCount: number;
 }
 
 export function formatRemindMissingReceipt(
@@ -1089,6 +1115,19 @@ export function formatRemindMissingReceipt(
   const remindedParents = Math.max(0, res.remindedParents ?? res.notifiedParents ?? 0);
   const alreadyRemindedCount = Math.max(0, res.alreadyRemindedCount ?? 0);
   const skippedWithoutParent = Math.max(0, res.skippedWithoutParent ?? 0);
+  const skippedExtendedCount = Math.max(0, res.skippedExtendedCount ?? 0);
+
+  if (remindedStudents === 0 && alreadyRemindedCount > 0 && skippedExtendedCount > 0) {
+    return {
+      tone: "info",
+      message: `所选学生已自动跳过（12 小时内已提醒 ${alreadyRemindedCount} 人，有效延期 ${skippedExtendedCount} 人）`,
+      remindedStudents,
+      remindedParents,
+      alreadyRemindedCount,
+      skippedWithoutParent,
+      skippedExtendedCount,
+    };
+  }
 
   if (remindedStudents === 0 && alreadyRemindedCount > 0) {
     return {
@@ -1098,6 +1137,19 @@ export function formatRemindMissingReceipt(
       remindedParents,
       alreadyRemindedCount,
       skippedWithoutParent,
+      skippedExtendedCount,
+    };
+  }
+
+  if (remindedStudents === 0 && skippedExtendedCount > 0) {
+    return {
+      tone: "info",
+      message: `所选 ${skippedExtendedCount} 位学生处于有效延期窗口内，已自动跳过催交`,
+      remindedStudents,
+      remindedParents,
+      alreadyRemindedCount,
+      skippedWithoutParent,
+      skippedExtendedCount,
     };
   }
 
@@ -1109,6 +1161,7 @@ export function formatRemindMissingReceipt(
       remindedParents,
       alreadyRemindedCount,
       skippedWithoutParent,
+      skippedExtendedCount,
     };
   }
 
@@ -1118,6 +1171,9 @@ export function formatRemindMissingReceipt(
   ];
   if (alreadyRemindedCount > 0) {
     parts.push(`12 小时内已提醒跳过 ${alreadyRemindedCount} 人`);
+  }
+  if (skippedExtendedCount > 0) {
+    parts.push(`有效延期跳过 ${skippedExtendedCount} 人`);
   }
   if (skippedWithoutParent > 0) {
     parts.push(`${skippedWithoutParent} 人未绑定家长`);
@@ -1130,5 +1186,6 @@ export function formatRemindMissingReceipt(
     remindedParents,
     alreadyRemindedCount,
     skippedWithoutParent,
+    skippedExtendedCount,
   };
 }

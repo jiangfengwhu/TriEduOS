@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, BellRing, CheckCircle2, Loader2, RefreshCw, Users } from "lucide-react";
 import type { AssignmentItem } from "@shared/types";
 import {
+  fetchAssignmentExtensionsApi,
   listAssignmentSubmissions,
   listClassStudents,
   remindMissingSubmissions,
@@ -45,6 +46,7 @@ const EMPTY_GROUPS: RemindMissingGroups = {
   unsubmitted: [],
   returned: [],
   all: [],
+  excludedExtendedCount: 0,
 };
 
 export function TeacherRemindMissingDialog({
@@ -79,8 +81,9 @@ export function TeacherRemindMissingDialog({
     void Promise.all([
       listClassStudents(effectiveClassId, controller.signal),
       listAssignmentSubmissions(assignment.id),
+      fetchAssignmentExtensionsApi(assignment.id).catch(() => null),
     ])
-      .then(([studentsRes, submissionsRes]) => {
+      .then(([studentsRes, submissionsRes, extensionsRes]) => {
         if (cancelled) return;
         const effectiveTargetIds =
           submissionsRes.assignment?.targetStudentIds ?? assignment.targetStudentIds;
@@ -88,6 +91,7 @@ export function TeacherRemindMissingDialog({
           studentsRes.students ?? [],
           submissionsRes.submissions ?? [],
           effectiveTargetIds,
+          extensionsRes?.extensions ?? [],
         );
         setGroups(grouped);
         setSelectedIds(new Set(grouped.all.map((item) => item.studentId)));
@@ -341,7 +345,9 @@ export function TeacherRemindMissingDialog({
             <EmptyHeader>
               <EmptyTitle>当前无需催交</EmptyTitle>
               <EmptyDescription>
-                本作业所有目标学生均已提交或已完成批改，暂无未提交或待订正学生。
+                {groups.excludedExtendedCount > 0
+                  ? `已自动排除 ${groups.excludedExtendedCount} 位有效延期学生，其余目标学生均已提交或已完成批改。`
+                  : "本作业所有目标学生均已提交或已完成批改，暂无未提交或待订正学生。"}
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
@@ -360,6 +366,16 @@ export function TeacherRemindMissingDialog({
                 <Badge variant="secondary" disableInk className="text-xs">
                   已选 {selectedCount} 人
                 </Badge>
+                {groups.excludedExtendedCount > 0 ? (
+                  <Badge
+                    variant="outline"
+                    disableInk
+                    data-testid="remind-missing-excluded-extended"
+                    className="text-xs text-ink-muted"
+                  >
+                    已自动排除 {groups.excludedExtendedCount} 位有效延期学生
+                  </Badge>
+                ) : null}
               </div>
               <div className="flex items-center gap-1.5">
                 <Button

@@ -1822,9 +1822,11 @@ func (s *AssignmentService) RemindMissingStudents(ctx context.Context, user *aut
 
 	rows, err := s.repo.Pool().Query(
 		ctx,
-		`SELECT ce.student_user_id
+		`SELECT ce.student_user_id,
+		        (ado.extended_due_at IS NOT NULL AND ado.extended_due_at > NOW()) AS has_active_extension
 		 FROM class_enrollments ce
 		 LEFT JOIN submissions s ON s.assignment_id = $1 AND s.student_user_id = ce.student_user_id
+		 LEFT JOIN assignment_due_overrides ado ON ado.assignment_id = $1 AND ado.student_user_id = ce.student_user_id
 		 WHERE ce.class_id = $2 AND (s.id IS NULL OR s.status IN ('pending', 'returned'))`,
 		assignmentID, rec.ClassID,
 	)
@@ -1833,22 +1835,36 @@ func (s *AssignmentService) RemindMissingStudents(ctx context.Context, user *aut
 	}
 	targetSet := parseTargetStudentIDSet(rec.TargetStudentIDsJSON)
 	missingSet := make(map[string]struct{})
+	activeExtendedSet := make(map[string]struct{})
 	for rows.Next() {
-		var sid string
-		if rows.Scan(&sid) == nil && targetSet.Contains(sid) {
+		var (
+			sid                string
+			hasActiveExtension bool
+		)
+		if rows.Scan(&sid, &hasActiveExtension) == nil && targetSet.Contains(sid) {
+			if hasActiveExtension {
+				activeExtendedSet[sid] = struct{}{}
+				continue
+			}
 			missingSet[sid] = struct{}{}
 		}
 	}
 	rows.Close()
 
 	candidates := make([]string, 0, len(missingSet))
+	skippedExtendedCount := 0
 	if len(studentIDs) > 0 {
 		for _, sid := range textutil.DedupeTrimmedStrings(studentIDs) {
+			if _, ext := activeExtendedSet[sid]; ext {
+				skippedExtendedCount++
+				continue
+			}
 			if _, ok := missingSet[sid]; ok {
 				candidates = append(candidates, sid)
 			}
 		}
 	} else {
+		skippedExtendedCount = len(activeExtendedSet)
 		for sid := range missingSet {
 			candidates = append(candidates, sid)
 		}
@@ -1900,6 +1916,7 @@ func (s *AssignmentService) RemindMissingStudents(ctx context.Context, user *aut
 		"notifiedParents":      remindedParents,
 		"alreadyRemindedCount": alreadyRemindedCount,
 		"skippedWithoutParent": skippedWithoutParent,
+		"skippedExtendedCount": skippedExtendedCount,
 		"remindedCount":        remindedStudents,
 		"remindedStudentIds":   targets,
 	}, nil
@@ -3246,177 +3263,42 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 		)
 	}
 
-	// 仅当成绩正式放分（released）时，触发 BKT 写回、错题自动入库以及学生与家长成绩通知；
+	// 仅当成绩正式放分（released）时，通过统一后置飞轮管线触发 BKT 写回、错题自动入库以及学生与家长成绩通知；
 	// 手动放分模式下草稿分严禁发通知或提前写回 BKT。
 	if nextReleaseStatus == GradeReleaseStatusReleased {
-		// Idempotent, non-blocking BKT mastery write-back for the submitting student (never the grading teacher).
-		// Keyed by submission + revision + resolved node so re-saving grades/comments never double-counts attempts.
-		if maxScore > 0 && studentID != "" {
-			targetSchoolID := studentSchoolID
-			if targetSchoolID == "" {
-				targetSchoolID = teacher.SchoolID
-			}
-			passed := (finalScore / float64(maxScore)) >= 0.7
-			kps := ExtractKnowledgePointsFromJSON(knowledgePtsJSON)
-			if len(kps) == 0 && strings.TrimSpace(titleZh) != "" {
-				kps = []string{strings.TrimSpace(titleZh)}
-			}
-			idempBase := fmt.Sprintf("teacher_grade:%s:rev%d", submissionID, revisionCount)
-			obs := make([]KnowledgeObservationInput, 0, max(len(kps), 1))
-			for _, kp := range kps {
-				obs = append(obs, KnowledgeObservationInput{
-					StudentID:          studentID,
-					SchoolID:           targetSchoolID,
-					KnowledgePointName: kp,
-					Subject:            courseSubject,
-					TextbookID:         derefStr(textbookID),
-					ChapterID:          derefStr(chapterID),
-					IdempotencyKey:     idempBase,
-					Source:             "teacher_grade",
-					IsCorrect:          passed,
-				})
-			}
-			if len(obs) == 0 && chapterID != nil && strings.TrimSpace(*chapterID) != "" {
-				obs = append(obs, KnowledgeObservationInput{
-					StudentID:      studentID,
-					SchoolID:       targetSchoolID,
-					Subject:        courseSubject,
-					TextbookID:     derefStr(textbookID),
-					ChapterID:      derefStr(chapterID),
-					IdempotencyKey: idempBase,
-					Source:         "teacher_grade",
-					IsCorrect:      passed,
-				})
-			}
-			RecordKnowledgeObservationsBestEffort(ctx, s.repo.Pool(), obs, "teacher_grade")
+		effectiveQScoresJSON := qScoresJSON
+		if in.QuestionScores == nil {
+			effectiveQScoresJSON = prevQuestionScoresJSON
 		}
-
-		// Idempotent, non-blocking mistake auto-ingest for lost-point questions or low-score submissions.
-		if s.mistakeIngestor != nil && studentID != "" {
-			effectiveQScores := normQScores
-			if in.QuestionScores == nil && prevQuestionScoresJSON != nil && strings.TrimSpace(*prevQuestionScoresJSON) != "" {
-				_ = json.Unmarshal([]byte(*prevQuestionScoresJSON), &effectiveQScores)
-			}
-			effectiveFeedback := fbText
-			if in.Feedback == nil && prevFeedback != nil {
-				effectiveFeedback = strings.TrimSpace(*prevFeedback)
-			}
-
-			// Skip auto-ingest if full score was achieved and no per-question scores indicate lost points.
-			skipFullScoreNoBreakdown := maxScore > 0 && finalScore >= float64(maxScore) && len(effectiveQScores) == 0
-			if !skipFullScoreNoBreakdown {
-				var answers []map[string]any
-				_ = json.Unmarshal([]byte(subAnswersJSON), &answers)
-				ansByQ := make(map[string]string, len(answers))
-				for _, a := range answers {
-					if qid, ok := a["questionId"].(string); ok {
-						ans, _ := a["answer"].(string)
-						ansByQ[qid] = ans
-					}
-				}
-				commentByQID := make(map[string]string, len(effectiveQScores))
-				for _, item := range effectiveQScores {
-					if qid := strings.TrimSpace(item.QuestionID); qid != "" && strings.TrimSpace(item.Comment) != "" {
-						commentByQID[qid] = strings.TrimSpace(item.Comment)
-					}
-				}
-
-				cands, _ := SelectMistakeImportCandidatesWithOptions(
-					questions,
-					ansByQ,
-					"",
-					titleZh,
-					subContent,
-					effectiveQScores,
-					MistakeImportSelectOptions{
-						SubmissionSource:         submissionSource,
-						ExplicitWrongQuestionIDs: in.WrongQuestionIDs,
-					},
-				)
-				if len(cands) > 0 {
-					targetSchoolID := studentSchoolID
-					if targetSchoolID == "" {
-						targetSchoolID = teacher.SchoolID
-					}
-					kp := resolveSubmissionKnowledgePoint("", knowledgePtsJSON, titleZh)
-					cid := classID
-					crsID := courseID
-					asgID := assignmentID
-					subIDCopy := submissionID
-					items := make([]AutoIngestMistakeItem, 0, len(cands))
-					for _, c := range cands {
-						errReason := resolveSubmissionMistakeErrorReason("", commentByQID[c.QuestionID], effectiveFeedback, prevAIFeedbackJSON)
-						items = append(items, AutoIngestMistakeItem{
-							ClassID:        &cid,
-							CourseID:       &crsID,
-							AssignmentID:   &asgID,
-							SubmissionID:   &subIDCopy,
-							TextbookID:     textbookID,
-							ChapterID:      chapterID,
-							SourceType:     "submission",
-							Subject:        courseSubject,
-							KnowledgePoint: kp,
-							QuestionText:   c.QuestionText,
-							StudentAnswer:  c.StudentAnswer,
-							CorrectAnswer:  c.CorrectAnswer,
-							ErrorReason:    errReason,
-							Difficulty:     "medium",
-						})
-					}
-					AutoIngestMistakesBestEffort(ctx, s.mistakeIngestor, AutoIngestMistakesInput{
-						StudentUserID: studentID,
-						SchoolID:      targetSchoolID,
-						Items:         items,
-					}, "grade_submission")
-				}
-			}
+		effectiveFeedback := fbText
+		if in.Feedback == nil && prevFeedback != nil {
+			effectiveFeedback = strings.TrimSpace(*prevFeedback)
 		}
-
-		// Notify student & linked parents
-		// 计算折合百分制得分用于派发层成绩预警阈值判定（maxScore <= 0 时安全跳过，防止除零）
-		normalizedScore := repository.ComputeNormalizedScorePercent(finalScore, maxScore)
-		subID := submissionID
-		sid := studentID
-		notifs := []repository.NotificationInput{{
-			SchoolID: teacher.SchoolID, UserID: studentID, Role: "student",
-			Category: "grade", Severity: "info",
-			Title:   fmt.Sprintf("作业已批改：%s（%.0f/%d 分）", titleZh, finalScore, maxScore),
-			TitleEn: fmt.Sprintf("Assignment Graded: %s (%.0f/%d)", titleZh, finalScore, maxScore),
-			Body:    fbText, BodyEn: fbText, TargetView: "assignments", TargetEntityID: &subID,
-			NormalizedScore: normalizedScore,
-		}}
-		pRows, err := s.repo.Pool().Query(ctx, `SELECT parent_user_id FROM parent_student_links WHERE student_user_id = $1`, studentID)
-		if err == nil {
-			parentCopy := BuildParentLowAnxietyGradeNotification(ParentGradeNotificationInput{
-				EventKind:       "graded",
-				TitleZh:         titleZh,
-				TitleEn:         titleZh,
-				Score:           finalScore,
-				MaxScore:        maxScore,
-				Feedback:        fbText,
-				KnowledgePoints: ExtractKnowledgePointsFromJSON(knowledgePtsJSON),
-				Subject:         courseSubject,
-			})
-			for pRows.Next() {
-				var pid string
-				if pRows.Scan(&pid) == nil {
-					notifs = append(notifs, repository.NotificationInput{
-						SchoolID: teacher.SchoolID, UserID: pid, Role: "parent",
-						Category: "grade", Severity: "info",
-						Title:           parentCopy.TitleZh,
-						TitleEn:         parentCopy.TitleEn,
-						Body:            parentCopy.BodyZh,
-						BodyEn:          parentCopy.BodyEn,
-						TargetView:      "overview",
-						TargetEntityID:  &subID,
-						ChildStudentID:  &sid,
-						NormalizedScore: normalizedScore,
-					})
-				}
-			}
-			pRows.Close()
-		}
-		repository.DispatchNotifications(ctx, s.repo.Pool(), notifs)
+		s.afterSubmissionGradedAndReleased(ctx, teacher, []releasedSubmissionSideEffect{{
+			SubmissionID:             submissionID,
+			AssignmentID:             assignmentID,
+			StudentID:                studentID,
+			StudentSchoolID:          studentSchoolID,
+			ClassID:                  classID,
+			CourseID:                 courseID,
+			TitleZh:                  titleZh,
+			CourseSubject:            courseSubject,
+			QuestionsJSON:            questionsJSON,
+			KnowledgePtsJSON:         knowledgePtsJSON,
+			TextbookID:               textbookID,
+			ChapterID:                chapterID,
+			MaxScore:                 maxScore,
+			RevisionCount:            revisionCount,
+			SubContent:               subContent,
+			SubAnswersJSON:           subAnswersJSON,
+			Score:                    finalScore,
+			Feedback:                 effectiveFeedback,
+			AIFeedbackJSON:           prevAIFeedbackJSON,
+			QuestionScoresJSON:       effectiveQScoresJSON,
+			EventKind:                "graded",
+			SubmissionSource:         submissionSource,
+			ExplicitWrongQuestionIDs: in.WrongQuestionIDs,
+		}})
 	}
 
 	return map[string]any{
@@ -3602,19 +3484,29 @@ func (s *AssignmentService) BatchGradeQuestionScores(
 	}
 
 	var (
-		classID, courseID, titleZh, questionsJSON string
-		maxScore                                  int
-		gradeReleasePolicy                        string
+		classID, courseID, titleZh, questionsJSON, knowledgePtsJSON string
+		courseSubject                                               string
+		textbookID, chapterID                                       *string
+		maxScore                                                    int
+		gradeReleasePolicy                                          string
 	)
 	err := s.repo.Pool().QueryRow(
 		ctx,
 		`SELECT a.class_id, a.course_id, a.title_zh, a.max_score,
 		        COALESCE(a.questions_json, '[]'),
+		        COALESCE(a.knowledge_points_json, '[]'),
+		        a.textbook_id, a.chapter_id,
+		        COALESCE(NULLIF(sc.name_zh, ''), sc.name_en, ''),
 		        COALESCE(a.grade_release_policy, 'immediate')
 		 FROM assignments a
+		 LEFT JOIN subjects_courses sc ON sc.id = a.course_id
 		 WHERE a.id = $1 AND a.deleted_at IS NULL LIMIT 1`,
 		asgID,
-	).Scan(&classID, &courseID, &titleZh, &maxScore, &questionsJSON, &gradeReleasePolicy)
+	).Scan(
+		&classID, &courseID, &titleZh, &maxScore,
+		&questionsJSON, &knowledgePtsJSON, &textbookID, &chapterID,
+		&courseSubject, &gradeReleasePolicy,
+	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, apierror.NotFound("NOT_FOUND", "Assignment not found")
@@ -3646,6 +3538,7 @@ func (s *AssignmentService) BatchGradeQuestionScores(
 
 	now := time.Now().UTC()
 	updatedBySubID := make(map[string]map[string]any, len(lockSubIDs))
+	releasedSideEffects := make([]releasedSubmissionSideEffect, 0, len(lockSubIDs))
 
 	if err := repository.WithTxInternal(
 		ctx,
@@ -3658,8 +3551,12 @@ func (s *AssignmentService) BatchGradeQuestionScores(
 
 				var (
 					studentID, studentSchoolID string
+					subContent, subAnswersJSON string
+					submissionSource           string
+					revisionCount              int
 					prevScore                  *float64
 					prevFeedback               *string
+					prevAIFeedbackJSON         *string
 					prevRubricJSON             *string
 					prevQuestionScoresJSON     *string
 					prevStatus                 string
@@ -3671,7 +3568,9 @@ func (s *AssignmentService) BatchGradeQuestionScores(
 				err := tx.QueryRow(
 					ctx,
 					`SELECT s.student_user_id, u.school_id,
-					        s.score, s.feedback, s.rubric_scores_json, s.question_scores_json,
+					        COALESCE(s.content, ''), COALESCE(s.answers_json, '[]'),
+					        COALESCE(s.submission_source, 'online'), COALESCE(s.revision_count, 0),
+					        s.score, s.feedback, s.ai_feedback_json, s.rubric_scores_json, s.question_scores_json,
 					        s.status, COALESCE(s.grade_release_status, 'released'),
 					        s.graded_at, s.grade_released_at, s.grade_released_by
 					 FROM submissions s
@@ -3681,7 +3580,8 @@ func (s *AssignmentService) BatchGradeQuestionScores(
 					subID, asgID,
 				).Scan(
 					&studentID, &studentSchoolID,
-					&prevScore, &prevFeedback, &prevRubricJSON, &prevQuestionScoresJSON,
+					&subContent, &subAnswersJSON, &submissionSource, &revisionCount,
+					&prevScore, &prevFeedback, &prevAIFeedbackJSON, &prevRubricJSON, &prevQuestionScoresJSON,
 					&prevStatus, &prevGradeReleaseStatus,
 					&prevGradedAt, &prevGradeReleasedAt, &prevGradeReleasedBy,
 				)
@@ -3800,6 +3700,40 @@ func (s *AssignmentService) BatchGradeQuestionScores(
 					}
 				}
 
+				if nextStatus == "graded" && nextReleaseStatus == GradeReleaseStatusReleased {
+					wasAlreadyReleased := prevStatus == "graded" && NormalizeGradeReleaseStatus(prevGradeReleaseStatus) == GradeReleaseStatusReleased
+					fbText := ""
+					if prevFeedback != nil {
+						fbText = strings.TrimSpace(*prevFeedback)
+					}
+					qScoresStrCopy := qScoresStr
+					releasedSideEffects = append(releasedSideEffects, releasedSubmissionSideEffect{
+						SubmissionID:       subID,
+						AssignmentID:       asgID,
+						StudentID:          studentID,
+						StudentSchoolID:    studentSchoolID,
+						ClassID:            classID,
+						CourseID:           courseID,
+						TitleZh:            titleZh,
+						CourseSubject:      courseSubject,
+						QuestionsJSON:      questionsJSON,
+						KnowledgePtsJSON:   knowledgePtsJSON,
+						TextbookID:         textbookID,
+						ChapterID:          chapterID,
+						MaxScore:           maxScore,
+						RevisionCount:      revisionCount,
+						SubContent:         subContent,
+						SubAnswersJSON:     subAnswersJSON,
+						Score:              finalScore,
+						Feedback:           fbText,
+						AIFeedbackJSON:     prevAIFeedbackJSON,
+						QuestionScoresJSON: &qScoresStrCopy,
+						EventKind:          "graded",
+						SubmissionSource:   submissionSource,
+						SkipNotifications:  wasAlreadyReleased,
+					})
+				}
+
 				updatedBySubID[subID] = map[string]any{
 					"id":                 subID,
 					"assignmentId":       asgID,
@@ -3818,6 +3752,10 @@ func (s *AssignmentService) BatchGradeQuestionScores(
 		},
 	); err != nil {
 		return nil, err
+	}
+
+	if len(releasedSideEffects) > 0 {
+		s.afterSubmissionGradedAndReleased(ctx, teacher, releasedSideEffects)
 	}
 
 	updatedList := make([]map[string]any, 0, len(orderedSubIDs))

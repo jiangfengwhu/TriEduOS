@@ -3,6 +3,7 @@ package service
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 // ParentGradeNotificationInput 家长低焦虑成绩通知构建器的统一输入。
@@ -159,4 +160,58 @@ func sanitizeParentGradeFeedback(raw string, maxRunes int) string {
 		return string(runes[:maxRunes]) + "…"
 	}
 	return cleaned
+}
+
+// ParentExtensionNotificationInput 家长低焦虑作业延期同步通知构建器输入。
+type ParentExtensionNotificationInput struct {
+	TitleZh          string
+	TitleEn          string
+	ExtendedDueAt    time.Time
+	WaiveLatePenalty bool
+	Reason           string
+}
+
+// BuildParentLowAnxietyExtensionNotification 构造面向家长端的温和、低焦虑双语作业延期通知，
+// 明确告知新截止时间、免扣分状态与延期原因，不带责备或警报口吻。
+func BuildParentLowAnxietyExtensionNotification(in ParentExtensionNotificationInput) ParentGradeNotificationCopy {
+	titleZh := strings.TrimSpace(in.TitleZh)
+	if titleZh == "" {
+		titleZh = "本次作业"
+	}
+	titleEn := strings.TrimSpace(in.TitleEn)
+	if titleEn == "" {
+		titleEn = titleZh
+	}
+	reason := sanitizeParentGradeFeedback(in.Reason, 120)
+	dueLabelZh := in.ExtendedDueAt.In(time.FixedZone("CST", 8*3600)).Format("01-02 15:04")
+	dueLabelEn := in.ExtendedDueAt.UTC().Format("2006-01-02 15:04 UTC")
+
+	penaltyZh := "按新截止时间完成即可，请协助孩子合理安排学习节奏。"
+	penaltyEn := "Please help your child plan calmly to submit by the updated deadline."
+	if in.WaiveLatePenalty {
+		penaltyZh = "本次延期已免除迟交扣分，孩子可以按节奏从容完成。"
+		penaltyEn = "Late penalty is waived for this extension so your child can finish comfortably."
+	}
+
+	partsZh := []string{
+		fmt.Sprintf("老师已为孩子延长作业《%s》的个人截止时间至 %s。", titleZh, dueLabelZh),
+		penaltyZh,
+	}
+	partsEn := []string{
+		fmt.Sprintf("The teacher has extended your child's personal deadline for \"%s\" to %s.", titleEn, dueLabelEn),
+		penaltyEn,
+	}
+	if reason != "" {
+		partsZh = append(partsZh, fmt.Sprintf("延期说明：%s。", reason))
+		partsEn = append(partsEn, fmt.Sprintf("Note: %s.", reason))
+	}
+	partsZh = append(partsZh, "无需担心逾期提醒，在家温和陪伴孩子按新时间提交即可。")
+	partsEn = append(partsEn, "No need to worry about overdue alerts—thank you for supporting your child at home.")
+
+	return ParentGradeNotificationCopy{
+		TitleZh: fmt.Sprintf("家校同步：作业《%s》已安排个人延期", titleZh),
+		TitleEn: fmt.Sprintf("Home-School Update: Extended Deadline for \"%s\"", titleEn),
+		BodyZh:  strings.Join(partsZh, " "),
+		BodyEn:  strings.Join(partsEn, " "),
+	}
 }
