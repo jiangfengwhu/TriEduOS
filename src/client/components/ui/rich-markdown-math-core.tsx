@@ -24,6 +24,7 @@ import {
   useScrollCue,
 } from "@/components/ui/scroll-cue-container";
 import { detectDocumentPreviewKind } from "@/features/shared/document-preview-utils";
+import { useLazyOverlayMount, useRetainedOverlayData } from "@/hooks/use-lazy-overlay-mount";
 import { cn } from "@/lib/utils";
 
 const LazyInAppDocumentPreviewDialog = lazy(() =>
@@ -417,6 +418,8 @@ export const RichMarkdownMathCore = memo(function RichMarkdownMathCore({
   const rootRef = useRef<HTMLElement | null>(null);
   const attachedScrollCuesRef = useRef<Map<HTMLElement, () => void>>(new Map());
   const [previewTarget, setPreviewTarget] = useState<MarkdownPreviewTarget | null>(null);
+  const retainedPreviewTarget = useRetainedOverlayData(previewTarget);
+  const previewMounted = useLazyOverlayMount(Boolean(previewTarget));
 
   const handleOpenLink = useCallback((target: MarkdownPreviewTarget) => {
     setPreviewTarget(target);
@@ -536,26 +539,26 @@ export const RichMarkdownMathCore = memo(function RichMarkdownMathCore({
           )}
         </div>
       )}
-      {previewTarget ? (
+      {previewMounted && retainedPreviewTarget ? (
         <Suspense fallback={null}>
-          {previewTarget.kind === "document" ? (
+          {retainedPreviewTarget.kind === "document" ? (
             <LazyInAppDocumentPreviewDialog
-              open
+              open={Boolean(previewTarget)}
               onOpenChange={(open) => {
                 if (!open) setPreviewTarget(null);
               }}
-              url={previewTarget.href}
-              title={previewTarget.title || undefined}
+              url={retainedPreviewTarget.href}
+              title={retainedPreviewTarget.title || undefined}
               testId="markdown-in-app-doc-preview-dialog"
             />
           ) : (
             <LazyInAppWebPreviewDialog
-              open
+              open={Boolean(previewTarget)}
               onOpenChange={(open) => {
                 if (!open) setPreviewTarget(null);
               }}
-              url={previewTarget.href}
-              title={previewTarget.title || "站内参考链接预览"}
+              url={retainedPreviewTarget.href}
+              title={retainedPreviewTarget.title || "站内参考链接预览"}
               mode="reference"
               testId="markdown-in-app-web-preview-dialog"
             />

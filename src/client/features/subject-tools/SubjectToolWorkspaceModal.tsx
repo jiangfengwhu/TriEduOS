@@ -10,6 +10,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
+import { useRetainedOverlayData } from "@/hooks/use-lazy-overlay-mount";
 import {
   filterSubjectToolPluginsByTag,
   getSubjectTagLabel,
@@ -61,6 +62,7 @@ export function SubjectToolWorkspaceModal({
   testId = "subject-tool-workspace-modal",
 }: SubjectToolWorkspaceModalProps) {
   const canonicalActiveId = activeToolId ? resolveCanonicalSubjectToolId(activeToolId) : null;
+  const displayToolId = useRetainedOverlayData(canonicalActiveId);
   const [subjectFilter, setSubjectFilter] = useState<SubjectFilterKey>("all");
   const [initialToolIdOnOpen, setInitialToolIdOnOpen] = useState<SubjectToolId | null>(
     canonicalActiveId,
@@ -86,12 +88,12 @@ export function SubjectToolWorkspaceModal({
   );
 
   const activePlugin = useMemo(
-    () => allRoleTools.find((p) => p.id === canonicalActiveId) ?? null,
-    [allRoleTools, canonicalActiveId],
+    () => allRoleTools.find((p) => p.id === displayToolId) ?? null,
+    [allRoleTools, displayToolId],
   );
 
   const effectiveInitialState =
-    canonicalActiveId && initialToolIdOnOpen === canonicalActiveId ? initialState : undefined;
+    displayToolId && initialToolIdOnOpen === displayToolId ? initialState : undefined;
 
   return (
     <Dialog
@@ -109,7 +111,7 @@ export function SubjectToolWorkspaceModal({
           <div className="flex flex-wrap items-center gap-2">
             <Wrench className="size-4 shrink-0 text-ink-you" aria-hidden="true" />
             <DialogTitle className="font-hand text-xl font-bold text-ink">
-              {(initialToolIdOnOpen === canonicalActiveId && title) ||
+              {(initialToolIdOnOpen === displayToolId && title) ||
                 activePlugin?.name ||
                 "学科互动教具工作台"}
             </DialogTitle>
@@ -175,7 +177,7 @@ export function SubjectToolWorkspaceModal({
               >
                 {visibleTools.map((plugin) => {
                   const Icon = plugin.icon;
-                  const isSelected = canonicalActiveId === plugin.id;
+                  const isSelected = displayToolId === plugin.id;
                   return (
                     <Button
                       key={plugin.id}
@@ -203,7 +205,7 @@ export function SubjectToolWorkspaceModal({
           className="min-h-0 flex-1"
           viewportClassName="h-full pr-1 pb-2"
         >
-          {canonicalActiveId ? (
+          {displayToolId ? (
             <Suspense
               fallback={
                 <div className="flex min-h-64 flex-col items-center justify-center gap-2 rounded-sm border border-dashed border-line-soft bg-paper-shade/40 p-8 text-xs text-ink-muted">
@@ -213,8 +215,8 @@ export function SubjectToolWorkspaceModal({
               }
             >
               <LazySubjectToolHost
-                key={canonicalActiveId}
-                toolId={canonicalActiveId}
+                key={displayToolId}
+                toolId={displayToolId}
                 subject={subject ?? undefined}
                 mode="interactive"
                 showHeader={false}

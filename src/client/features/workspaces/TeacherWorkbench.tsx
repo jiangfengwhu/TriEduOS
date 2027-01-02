@@ -34,6 +34,7 @@ import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
 import { Reveal } from "@/components/ui/reveal";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useLazyOverlayMount } from "@/hooks/use-lazy-overlay-mount";
 import { toast } from "@/components/ui/sonner";
 import {
   AGENT_WORKSPACE_ACTION_EVENT,
@@ -395,6 +396,9 @@ export function TeacherWorkbench({
   const [pendingStudentSearch, setPendingStudentSearch] = useState<string | null>(null);
   const [toolkitSheetOpen, setToolkitSheetOpen] = useState(false);
   const [activeSubjectToolId, setActiveSubjectToolId] = useState<SubjectToolId | null>(null);
+  const toolkitSheetMounted = useLazyOverlayMount(
+    toolkitSheetOpen || activeSubjectToolId !== null,
+  );
   const [recycleBinOpen, setRecycleBinOpen] = useState(false);
   const [recycleBinFilter, setRecycleBinFilter] = useState<RecycleBinFilterType>("all");
   const [tutorReviewOpen, setTutorReviewOpen] = useState(false);
@@ -1265,7 +1269,7 @@ export function TeacherWorkbench({
       </ErrorBoundary>
 
       {/* 全局快捷课堂工具箱与学科教具工作台（单层互斥弹窗） */}
-      {toolkitSheetOpen || activeSubjectToolId !== null ? (
+      {toolkitSheetMounted ? (
         <Suspense fallback={null}>
           <TeacherClassroomToolkitSheet
             open={toolkitSheetOpen}

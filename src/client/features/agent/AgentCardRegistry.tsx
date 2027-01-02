@@ -10,6 +10,7 @@ import {
 } from "@/components/ui/dialog";
 import { Paper } from "@/components/ui/paper";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
+import { useLazyOverlayMount } from "@/hooks/use-lazy-overlay-mount";
 import { resolveCanonicalSubjectToolId } from "@/features/subject-tools/registry";
 import type { SubjectToolId } from "@/features/subject-tools/types";
 import { asRecord, strVal } from "./agentCardHelpers";
@@ -188,6 +189,7 @@ function SubjectToolGenUICard(props: AgentCardRendererProps) {
 
   const [workbenchOpen, setWorkbenchOpen] = useState(false);
   const [workbenchState, setWorkbenchState] = useState<Record<string, unknown> | undefined>(initialState);
+  const workbenchMounted = useLazyOverlayMount(Boolean(toolId && workbenchOpen));
 
   return (
     <Paper
@@ -230,7 +232,7 @@ function SubjectToolGenUICard(props: AgentCardRendererProps) {
         </div>
       )}
 
-      {toolId && workbenchOpen ? (
+      {toolId && workbenchMounted ? (
         <Dialog open={workbenchOpen} onOpenChange={setWorkbenchOpen}>
           <DialogContent
             data-testid={`agent-subject-tool-workbench-${toolId}`}

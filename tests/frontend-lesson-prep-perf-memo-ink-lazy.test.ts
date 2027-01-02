@@ -733,7 +733,7 @@ describe("TeacherLessonPrepView 性能优化：参考栏 memo 隔离、密集列
     expect(planCardRenderCounts.planCards).toBe(rendersBeforeTyping);
   });
 
-  it("3. 默认进入备课页不挂载重型弹窗与教学进度面板，按需打开后懒加载并在关闭后卸载", async () => {
+  it("3. 默认进入备课页不挂载重型弹窗与教学进度面板，按需打开后懒加载并在关闭后保留 Radix 退场根壳", async () => {
     root = createRoot(container as unknown as Element);
     await act(async () => {
       root?.render(
@@ -755,14 +755,16 @@ describe("TeacherLessonPrepView 性能优化：参考栏 memo 隔离、密集列
     expect(container.findByTestId("mock-custom-textbook-wizard-dialog")).toBeNull();
     expect(container.findByTestId("mock-pacing-panel")).toBeNull();
 
-    // 点击「打印全班讲评卷」按需挂载，关闭后卸载
+    // 点击「打印全班讲评卷」按需挂载，关闭后保持挂载并切回 open=false 以播放退场动画
     const printBtn = container.findByTestId("lesson-print-class-worksheet-btn");
     expect(printBtn).not.toBeNull();
     await act(async () => {
       getReactProps(printBtn).onClick?.();
       await flushMicrotasks();
     });
-    expect(container.findByTestId("mock-printable-worksheet-dialog")).not.toBeNull();
+    expect(
+      container.findByTestId("mock-printable-worksheet-dialog")?.getAttribute("data-open"),
+    ).toBe("true");
     expect(dialogMountCounts.printableWorksheet).toBeGreaterThanOrEqual(1);
 
     const closeWorksheetBtn = container.findByTestId("mock-close-printable-worksheet-btn");
@@ -770,16 +772,20 @@ describe("TeacherLessonPrepView 性能优化：参考栏 memo 隔离、密集列
       getReactProps(closeWorksheetBtn).onClick?.();
       await flushMicrotasks();
     });
-    expect(container.findByTestId("mock-printable-worksheet-dialog")).toBeNull();
+    expect(
+      container.findByTestId("mock-printable-worksheet-dialog")?.getAttribute("data-open"),
+    ).toBe("false");
 
-    // 点击「上传校本 PDF」按需挂载建书向导，关闭后卸载
+    // 点击「上传校本 PDF」按需挂载建书向导，关闭后保持挂载并切回 open=false 以播放退场动画
     const uploadBtn = container.findByTestId("lesson-textbook-upload-btn");
     expect(uploadBtn).not.toBeNull();
     await act(async () => {
       getReactProps(uploadBtn).onClick?.();
       await flushMicrotasks();
     });
-    expect(container.findByTestId("mock-custom-textbook-wizard-dialog")).not.toBeNull();
+    expect(
+      container.findByTestId("mock-custom-textbook-wizard-dialog")?.getAttribute("data-open"),
+    ).toBe("true");
     expect(dialogMountCounts.customTextbookWizard).toBeGreaterThanOrEqual(1);
 
     const closeWizardBtn = container.findByTestId("mock-close-custom-wizard-btn");
@@ -787,7 +793,9 @@ describe("TeacherLessonPrepView 性能优化：参考栏 memo 隔离、密集列
       getReactProps(closeWizardBtn).onClick?.();
       await flushMicrotasks();
     });
-    expect(container.findByTestId("mock-custom-textbook-wizard-dialog")).toBeNull();
+    expect(
+      container.findByTestId("mock-custom-textbook-wizard-dialog")?.getAttribute("data-open"),
+    ).toBe("false");
 
     // 切换至教学进度表子视图时按需懒加载 TeacherLessonPacingPanel
     const pacingBtn = container.findByTestId("lesson-prep-subview-pacing");
@@ -811,8 +819,9 @@ describe("TeacherLessonPrepView 性能优化：参考栏 memo 隔离、密集列
     expect(src).toContain("export const LessonReferencePane = memo(");
     expect(src).toContain("const lessonEditorContext = useMemo(");
     expect(src).toContain("const tierOnChangeHandlers = useMemo");
-    expect(src).toContain("classWorksheetOpen ?");
-    expect(src).toContain("customWizardOpen ?");
+    expect(src).toContain("useLazyOverlayMount");
+    expect(src).toContain("classWorksheetMounted ?");
+    expect(src).toContain("customWizardMounted ?");
     expect(src).toContain("<Suspense fallback=");
     expect((src.match(/\bdisableInk\b/g) ?? []).length).toBeGreaterThanOrEqual(15);
   });

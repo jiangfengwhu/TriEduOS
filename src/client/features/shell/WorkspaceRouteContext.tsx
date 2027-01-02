@@ -15,6 +15,7 @@ import { ArrowLeft, ChevronRight } from "lucide-react";
 import type { AuthUser, WorkspaceRole } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
+import { useLazyOverlayMount, useRetainedOverlayData } from "@/hooks/use-lazy-overlay-mount";
 import {
   buildStandaloneHashSubView,
   buildWorkspaceHashUrl,
@@ -245,6 +246,8 @@ export function WorkspaceRouteProvider({
     description: string;
     onConfirm: () => void;
   } | null>(null);
+  const retainedLeaveConfirm = useRetainedOverlayData(pendingLeaveConfirm);
+  const leaveConfirmMounted = useLazyOverlayMount(Boolean(pendingLeaveConfirm));
 
   const invalidNotifiedRef = useRef<string | null>(null);
   const lastRoleRef = useRef<WorkspaceRole>(role);
@@ -738,14 +741,14 @@ export function WorkspaceRouteProvider({
               <WorkspaceRouteContext.Provider value={value}>
                 {children}
                 {/* 统一未保存草稿离开确认单层 AlertDialog（按需懒加载，仅在触发确认时挂载） */}
-                {pendingLeaveConfirm ? (
+                {leaveConfirmMounted && retainedLeaveConfirm ? (
                   <Suspense fallback={null}>
                     <WorkspaceDirtyLeaveDialog
-                      open
-                      title={pendingLeaveConfirm.title}
-                      description={pendingLeaveConfirm.description}
+                      open={Boolean(pendingLeaveConfirm)}
+                      title={retainedLeaveConfirm.title}
+                      description={retainedLeaveConfirm.description}
                       onCancel={() => setPendingLeaveConfirm(null)}
-                      onConfirm={pendingLeaveConfirm.onConfirm}
+                      onConfirm={retainedLeaveConfirm.onConfirm}
                     />
                   </Suspense>
                 ) : null}
@@ -852,6 +855,7 @@ export function WorkspacePageView({
   }, []);
 
   const [localDirtyConfirmOpen, setLocalDirtyConfirmOpen] = useState(false);
+  const localDirtyConfirmMounted = useLazyOverlayMount(!hasProvider && localDirtyConfirmOpen);
   const localDirtyConfirmHandledRef = useRef(false);
 
   useEffect(() => {
@@ -1093,10 +1097,10 @@ export function WorkspacePageView({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4">{children}</div>
 
       {/* 独立渲染模式（无 Provider）下的未保存草稿离开确认（按需懒加载） */}
-      {!hasProvider && localDirtyConfirmOpen ? (
+      {!hasProvider && localDirtyConfirmMounted ? (
         <Suspense fallback={null}>
           <WorkspaceDirtyLeaveDialog
-            open
+            open={localDirtyConfirmOpen}
             title={dirtyConfirmTitle ?? "有未保存的更改，确认离开当前工作区？"}
             description={
               dirtyConfirmDescription ??

@@ -63,8 +63,22 @@ function Reveal({ className, children, ref, style, effect = "wipe", from = "star
 
   React.useLayoutEffect(() => {
     const el = root.current
-    if (!el || immediate || motionIsOff(el, providerReduced) || typeof IntersectionObserver === "undefined") {
+    if (!el || motionIsOff(el, providerReduced)) {
+      setArmed(false)
+      setVisible(true)
       if (immediate) seen.current?.()
+      return
+    }
+    if (immediate) {
+      setArmed(true)
+      setVisible(true)
+      seen.current?.()
+      return () => {
+        setArmed(false)
+        setVisible(true)
+      }
+    }
+    if (typeof IntersectionObserver === "undefined") {
       return
     }
     setArmed(true)

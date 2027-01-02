@@ -43,6 +43,7 @@ import {
 } from "@/components/ui/dialog";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { toast } from "@/components/ui/sonner";
+import { useLazyOverlayMount, useRetainedOverlayData } from "@/hooks/use-lazy-overlay-mount";
 
 const LazyInAppWebPreviewDialog = lazy(() =>
   import("@/features/shared/InAppWebPreviewDialog").then((m) => ({
@@ -174,6 +175,16 @@ export function FamilyAIPackPanel({
     checkoutUrl?: string;
     isSandboxGateway: boolean;
   } | null>(null);
+  const activeCheckoutPreview =
+    checkoutPreviewOpen && pendingCheckout?.checkoutUrl && !pendingCheckout.isSandboxGateway
+      ? {
+          url: pendingCheckout.checkoutUrl,
+          packName: pendingCheckout.pack.packName,
+          orderNo: pendingCheckout.pack.orderNo,
+        }
+      : null;
+  const retainedCheckoutPreview = useRetainedOverlayData(activeCheckoutPreview);
+  const checkoutPreviewMounted = useLazyOverlayMount(Boolean(activeCheckoutPreview));
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const normalizedStudentId = (studentId ?? "").trim();
@@ -928,16 +939,16 @@ export function FamilyAIPackPanel({
         ) : null}
       </AlertDialog>
 
-      {checkoutPreviewOpen && pendingCheckout?.checkoutUrl && !pendingCheckout.isSandboxGateway ? (
+      {checkoutPreviewMounted && retainedCheckoutPreview ? (
         <Suspense fallback={null}>
           <LazyInAppWebPreviewDialog
-            open={checkoutPreviewOpen}
+            open={Boolean(activeCheckoutPreview)}
             onOpenChange={(nextOpen) => {
               setCheckoutPreviewOpen(nextOpen);
             }}
-            url={pendingCheckout.checkoutUrl}
-            title={`家庭 AI 加量包收银台 · ${pendingCheckout.pack.packName}`}
-            subtitle={`订单号 ${pendingCheckout.pack.orderNo}`}
+            url={retainedCheckoutPreview.url}
+            title={`家庭 AI 加量包收银台 · ${retainedCheckoutPreview.packName}`}
+            subtitle={`订单号 ${retainedCheckoutPreview.orderNo}`}
             mode="checkout"
             testId="family-ai-pack-checkout-dialog"
           />

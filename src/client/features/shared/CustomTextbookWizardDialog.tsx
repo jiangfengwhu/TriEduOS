@@ -344,6 +344,13 @@ export function CustomTextbookWizardDialog({
   }, [open, step, createdBook, defaultClassId, classes]);
 
   useEffect(() => {
+    if (!open) {
+      ocrAbortRef.current?.abort();
+      ocrAbortRef.current = null;
+    }
+  }, [open]);
+
+  useEffect(() => {
     return () => {
       ocrAbortRef.current?.abort();
       ocrAbortRef.current = null;

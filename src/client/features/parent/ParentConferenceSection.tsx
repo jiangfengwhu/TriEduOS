@@ -40,6 +40,7 @@ import { Stamp } from "@/components/ui/stamp";
 import { Textarea } from "@/components/ui/textarea";
 import { useI18nNamespace } from "@/core";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
+import { useLazyOverlayMount, useRetainedOverlayData } from "@/hooks/use-lazy-overlay-mount";
 
 const LazyInAppWebPreviewDialog = lazy(() =>
   import("@/features/shared/InAppWebPreviewDialog").then((m) => ({
@@ -92,6 +93,8 @@ export function ParentConferenceSection({
     title: string;
     subtitle: string;
   } | null>(null);
+  const retainedActiveMeeting = useRetainedOverlayData(activeMeeting);
+  const activeMeetingMounted = useLazyOverlayMount(Boolean(activeMeeting));
   const eventRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const requestSeqRef = useRef<number>(0);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -634,16 +637,16 @@ export function ParentConferenceSection({
       </AlertDialog>
 
       {/* 线上会议站内入口工作台 */}
-      {activeMeeting ? (
+      {activeMeetingMounted && retainedActiveMeeting ? (
         <Suspense fallback={null}>
           <LazyInAppWebPreviewDialog
-            open
+            open={Boolean(activeMeeting)}
             onOpenChange={(open) => {
               if (!open) setActiveMeeting(null);
             }}
-            url={activeMeeting.url}
-            title={activeMeeting.title}
-            subtitle={activeMeeting.subtitle}
+            url={retainedActiveMeeting.url}
+            title={retainedActiveMeeting.title}
+            subtitle={retainedActiveMeeting.subtitle}
             mode="conference"
             testId="parent-conference-meeting-dialog"
           />

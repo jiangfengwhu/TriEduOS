@@ -58,6 +58,7 @@ import {
   useTheme,
 } from "@/core";
 import { InkProvider } from "@/lib/ink/react";
+import { useLazyOverlayMount, useRetainedOverlayData } from "@/hooks/use-lazy-overlay-mount";
 import { setErrorReporterContext } from "@/lib/errorReporter";
 import { setTrustedPreviewDomains } from "@/features/shared/web-preview-security";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
@@ -399,6 +400,8 @@ function AppContent() {
     busyAction: "sync" | "discard" | null;
     errorMessage: string | null;
   } | null>(null);
+  const retainedAccountSwitch = useRetainedOverlayData(pendingAccountSwitch);
+  const accountSwitchMounted = useLazyOverlayMount(Boolean(pendingAccountSwitch));
   useEffect(() => {
     if (reauthRequired) {
       setReauthMounted(true);
@@ -2186,15 +2189,15 @@ function AppContent() {
                 />
               </Suspense>
             ) : null}
-            {pendingAccountSwitch ? (
+            {accountSwitchMounted && retainedAccountSwitch ? (
               <Suspense fallback={null}>
                 <AccountSwitchOfflineGuardDialog
                   open={Boolean(pendingAccountSwitch)}
-                  departingDisplayName={pendingAccountSwitch.departingDisplayName}
-                  targetDisplayName={pendingAccountSwitch.targetDisplayName}
-                  items={pendingAccountSwitch.items}
-                  busyAction={pendingAccountSwitch.busyAction}
-                  errorMessage={pendingAccountSwitch.errorMessage}
+                  departingDisplayName={retainedAccountSwitch.departingDisplayName}
+                  targetDisplayName={retainedAccountSwitch.targetDisplayName}
+                  items={retainedAccountSwitch.items}
+                  busyAction={retainedAccountSwitch.busyAction}
+                  errorMessage={retainedAccountSwitch.errorMessage}
                   onSyncAndSwitch={() => void handleConfirmSwitchSyncAndProceed()}
                   onDiscardAndSwitch={() => void handleConfirmSwitchDiscardAndProceed()}
                   onCancel={handleCancelPendingAccountSwitch}

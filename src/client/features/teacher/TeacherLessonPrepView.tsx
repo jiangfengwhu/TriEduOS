@@ -91,6 +91,7 @@ import {
   type TeacherViewAssistantContextInput,
 } from "./useTeacherViewAssistantContext";
 import { InlineTextAssistTrigger } from "@/features/agent/InlineTextAssistTrigger";
+import { useLazyOverlayMount } from "@/hooks/use-lazy-overlay-mount";
 import type { PrintWorksheetItemSnapshot } from "@/lib/paper-scan-worksheet-api";
 import { formatRemediationAdditionalContext } from "@/lib/remediation-context";
 import {
@@ -1171,6 +1172,7 @@ export function TeacherLessonPrepView({
   const [catalogTextbooks, setCatalogTextbooks] = useState<TextbookSummary[]>([]);
   const [mistakes, setMistakes] = useState<ClassMistakesAnalyticsResponse | null>(null);
   const [classWorksheetOpen, setClassWorksheetOpen] = useState(false);
+  const classWorksheetMounted = useLazyOverlayMount(classWorksheetOpen);
 
   const classWorksheetItems = useMemo<PrintWorksheetItemSnapshot[]>(
     () =>
@@ -1233,7 +1235,9 @@ export function TeacherLessonPrepView({
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [libraryTab, setLibraryTab] = useState<"plans" | "textbook">("plans");
   const [customWizardOpen, setCustomWizardOpen] = useState(false);
+  const customWizardMounted = useLazyOverlayMount(customWizardOpen);
   const [coursewareImportOpen, setCoursewareImportOpen] = useState(false);
+  const coursewareImportMounted = useLazyOverlayMount(coursewareImportOpen);
   const [pendingCoursewareImport, setPendingCoursewareImport] = useState<
     import("./CoursewareImportDialog").CoursewareImportCompletedPayload | null
   >(null);
@@ -3311,7 +3315,7 @@ export function TeacherLessonPrepView({
       )}
 
       {/* 打印全班讲评卷弹窗 */}
-      {classWorksheetOpen ? (
+      {classWorksheetMounted ? (
         <Suspense fallback={<LessonPrepLazyFallback label="正在加载全班讲评卷..." />}>
           <PrintableWorksheetDialog
             open={classWorksheetOpen}
@@ -3477,7 +3481,7 @@ export function TeacherLessonPrepView({
       </Dialog>
 
       {/* 校本 PDF 建书与多班绑定向导 */}
-      {customWizardOpen ? (
+      {customWizardMounted ? (
         <Suspense fallback={<LessonPrepLazyFallback label="正在加载校本建书向导..." />}>
           <CustomTextbookWizardDialog
             open={customWizardOpen}
@@ -3491,7 +3495,7 @@ export function TeacherLessonPrepView({
       ) : null}
 
       {/* BYOD 课件（DOCX/PPTX）导入与大纲解析弹窗 */}
-      {coursewareImportOpen ? (
+      {coursewareImportMounted ? (
         <Suspense fallback={<LessonPrepLazyFallback label="正在加载课件解析弹窗..." />}>
           <CoursewareImportDialog
             open={coursewareImportOpen}

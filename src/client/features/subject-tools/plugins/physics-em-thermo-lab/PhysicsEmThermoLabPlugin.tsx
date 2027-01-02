@@ -3,6 +3,8 @@ import { Pause, Play, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
+import { usePrefersReducedMotion } from "@/hooks/use-prefers-reduced-motion";
+import { prefersReducedMotion } from "@/lib/scroll-behavior";
 import { SubjectToolWorkspaceLayout } from "../../SubjectToolWorkspaceLayout";
 import {
   createDefaultPhysicsEmThermoLabState,
@@ -198,13 +200,11 @@ export function PhysicsEmThermoLabPlugin({
     [state.faraday.coilTurns, state.faraday.fieldStrengthT, state.faraday.magnetFlipped],
   );
 
+  const reducedMotion = usePrefersReducedMotion();
+
   useEffect(() => {
-    if (state.activeTab !== "faraday" || !state.faraday.autoOscillate) return;
+    if (state.activeTab !== "faraday" || !state.faraday.autoOscillate || reducedMotion || prefersReducedMotion()) return;
     if (typeof window === "undefined") return;
-    const reduced =
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reduced) return;
 
     let phase = 0;
     const timer = window.setInterval(() => {
@@ -217,7 +217,7 @@ export function PhysicsEmThermoLabPlugin({
       }));
     }, 80);
     return () => window.clearInterval(timer);
-  }, [state.activeTab, state.faraday.autoOscillate, applyMagnetMove]);
+  }, [state.activeTab, state.faraday.autoOscillate, applyMagnetMove, reducedMotion]);
 
   const currentFluxMwb = useMemo(
     () =>
@@ -239,18 +239,14 @@ export function PhysicsEmThermoLabPlugin({
   );
 
   useEffect(() => {
-    if (state.activeTab !== "lorentz" || !lorentzPlaying) return;
+    if (state.activeTab !== "lorentz" || !lorentzPlaying || reducedMotion || prefersReducedMotion()) return;
     if (typeof window === "undefined") return;
-    const reduced =
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reduced) return;
 
     const timer = window.setInterval(() => {
       setParticleProgress((p) => (p >= 1 ? 0.02 : p + 0.025));
     }, 55);
     return () => window.clearInterval(timer);
-  }, [state.activeTab, lorentzPlaying]);
+  }, [state.activeTab, lorentzPlaying, reducedMotion]);
 
   /* ---------------- Tab 4：理想气体分子运动论 ---------------- */
   const gasMetrics = useMemo(
@@ -280,12 +276,8 @@ export function PhysicsEmThermoLabPlugin({
   const activeParticleCount = Math.max(8, Math.min(40, Math.round(state.gas.moles * 10)));
 
   useEffect(() => {
-    if (state.activeTab !== "gas" || !gasPlaying) return;
+    if (state.activeTab !== "gas" || !gasPlaying || reducedMotion || prefersReducedMotion()) return;
     if (typeof window === "undefined") return;
-    const reduced =
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reduced) return;
 
     const speedScale = Math.sqrt(state.gas.temperatureK / 300) * 2.1;
     const timer = window.setInterval(() => {
@@ -314,7 +306,7 @@ export function PhysicsEmThermoLabPlugin({
       );
     }, 50);
     return () => window.clearInterval(timer);
-  }, [state.activeTab, gasPlaying, state.gas.temperatureK, pistonX]);
+  }, [state.activeTab, gasPlaying, state.gas.temperatureK, pistonX, reducedMotion]);
 
   const handleApplyParticlePreset = (preset: LorentzParticlePreset) => {
     const spec = LORENTZ_PARTICLE_PRESETS.find((p) => p.id === preset);

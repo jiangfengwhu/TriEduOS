@@ -45,6 +45,7 @@ import type {
   TextbookChapterNode,
 } from "@shared/types";
 import { useI18n } from "@/i18n/context";
+import { useLazyOverlayMount } from "@/hooks/use-lazy-overlay-mount";
 import { matchMistakeSubjectTool } from "@/features/subject-tools/mistake-tool-matcher";
 import type { BuiltinSubjectToolId } from "@/features/subject-tools/types";
 import {
@@ -2388,8 +2389,10 @@ export function StudentMistakesView({
   // Delete / worksheet dialogs
   const [deleteTarget, setDeleteTarget] = useState<MistakeNotebookItem | null>(null);
   const [worksheetDialogOpen, setWorksheetDialogOpen] = useState(false);
+  const worksheetDialogMounted = useLazyOverlayMount(worksheetDialogOpen);
   const [worksheetPreset, setWorksheetPreset] = useState<"due_today" | "week_unmastered" | "all_unmastered">("due_today");
   const [backfillDialogOpen, setBackfillDialogOpen] = useState(false);
+  const backfillDialogMounted = useLazyOverlayMount(backfillDialogOpen);
   const [activeBackfillBatch, setActiveBackfillBatch] = useState<PrintWorksheetBatchRecord | null>(null);
 
   const [savingDifficultyId, setSavingDifficultyId] = useState<string | null>(null);
@@ -4951,7 +4954,7 @@ export function StudentMistakesView({
       </AlertDialog>
 
       {/* 学生个人 A4 错题巩固卷打印弹窗 */}
-      {worksheetDialogOpen ? (
+      {worksheetDialogMounted ? (
         <Suspense fallback={null}>
           <LazyPrintableWorksheetDialog
             open={worksheetDialogOpen}
@@ -4977,7 +4980,7 @@ export function StudentMistakesView({
       ) : null}
 
       {/* 纸面重做结果回填弹窗 */}
-      {backfillDialogOpen ? (
+      {backfillDialogMounted ? (
         <Suspense fallback={null}>
           <LazyWorksheetBackfillDialog
             open={backfillDialogOpen}

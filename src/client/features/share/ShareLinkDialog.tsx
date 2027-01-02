@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { toast } from "@/components/ui/sonner";
+import { useLazyOverlayMount, useRetainedOverlayData } from "@/hooks/use-lazy-overlay-mount";
 import {
   buildAbsoluteShareUrl,
   copyTextToClipboard,
@@ -102,6 +103,9 @@ export function ShareLinkDialog({ open, onOpenChange, target }: ShareLinkDialogP
   }, [open, target, loadLinks]);
 
   const activeLink = useMemo(() => links.find((l) => l.isActive) ?? null, [links]);
+  const retainedActiveLink = useRetainedOverlayData(activeLink);
+  const previewDialogOpen = previewOpen && Boolean(activeLink);
+  const previewDialogMounted = useLazyOverlayMount(previewDialogOpen);
 
   const activeShareUrl = useMemo(() => {
     if (!activeLink) return "";
@@ -393,8 +397,8 @@ export function ShareLinkDialog({ open, onOpenChange, target }: ShareLinkDialogP
         </DialogFooter>
       </DialogContent>
 
-      {previewOpen && activeLink ? (
-        <Dialog open={previewOpen} onOpenChange={setPreviewOpen}>
+      {previewDialogMounted && retainedActiveLink ? (
+        <Dialog open={previewDialogOpen} onOpenChange={setPreviewOpen}>
           <DialogContent
             data-testid="share-link-in-app-preview-dialog"
             data-layout-mode="workspace"
@@ -406,7 +410,7 @@ export function ShareLinkDialog({ open, onOpenChange, target }: ShareLinkDialogP
                 <span>分享卡片站内预览</span>
               </DialogTitle>
               <DialogDescription className="truncate font-mono text-xs text-ink-muted">
-                {activeShareUrl}
+                {activeShareUrl || buildAbsoluteShareUrl(retainedActiveLink.token)}
               </DialogDescription>
             </DialogHeader>
             <ScrollCueContainer
@@ -422,7 +426,7 @@ export function ShareLinkDialog({ open, onOpenChange, target }: ShareLinkDialogP
                 }
               >
                 <LazyPublicSharePage
-                  token={activeLink.token}
+                  token={retainedActiveLink.token}
                   embedded
                   onBackToLogin={() => setPreviewOpen(false)}
                 />
