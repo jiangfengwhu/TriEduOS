@@ -3559,6 +3559,7 @@ export interface NotificationPreferences {
 }
 
 export interface UpdateNotificationPreferencesRequest {
+  studentId?: string;
   enableGradeAlerts?: boolean;
   gradeThreshold?: number;
   enableAssignmentAlerts?: boolean;

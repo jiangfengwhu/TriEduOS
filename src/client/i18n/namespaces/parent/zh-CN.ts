@@ -140,6 +140,8 @@ export const parentZhCN: NamespaceDictionary = {
 
   // Weekly Email Summary Card & Preview Dialog
   "automation.emailTitle": "每周邮件摘要",
+  "automation.emailChildScopeBadge": "仅作用于当前孩子",
+  "automation.emailChildScopeHint": "该开关仅作用于「{child}」，多孩家庭可分别为每位孩子独立开启或关闭；未配置定时伴学时默认周五 19:00 推送。",
   "automation.emailDesc": "每周成长周报自动生成后，同步将孩子的出勤亮点、作业进展与待关注事项发送到您的个人邮箱，无需反复登录也能安心掌握近况。",
   "automation.emailStatusOn": "已开启 · 每周推送",
   "automation.emailStatusOff": "未开启",

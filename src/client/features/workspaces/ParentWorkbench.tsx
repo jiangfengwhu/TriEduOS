@@ -1612,6 +1612,8 @@ export function ParentWorkbench({
                       reportsError={sliceErrors.reports}
                       onRetryReports={handleRetryReports}
                       onReportsChanged={handleReportsChanged}
+                      notificationFocus={notificationFocus}
+                      onClearNotificationFocus={onClearNotificationFocus}
                     />
                   ) : safeTab === "timetable" ? (
                     <div className="flex flex-col gap-4">

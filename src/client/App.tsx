@@ -1041,10 +1041,14 @@ function AppContent() {
       if (parsed.childId) {
         setParentFocusedChild({ studentId: parsed.childId, nonce: Date.now() });
       }
-      if (parsed.entityId || isLegacyTextbooksUrl) {
+      const targetEntityId = parsed.reportId ?? parsed.entityId ?? null;
+      if (targetEntityId || isLegacyTextbooksUrl) {
         setNotificationFocus({
-          targetEntityId: parsed.entityId ?? null,
-          category: parsed.entityType ?? (isLegacyTextbooksUrl ? "textbook" : null),
+          targetEntityId,
+          category:
+            parsed.entityType ??
+            (isLegacyTextbooksUrl ? "textbook" : parsed.reportId ? "weekly-report" : null),
+          childStudentId: parsed.childId ?? null,
           nonce: Date.now(),
         });
       }
@@ -1266,6 +1270,23 @@ function AppContent() {
 
       urlSyncModeRef.current = resolvePopStateUrlSyncMode(nextTab, activeTab);
       setActiveTab(nextTab);
+
+      if (role === "parent") {
+        if (parsed.childId) {
+          setParentFocusedChild({ studentId: parsed.childId, nonce: Date.now() });
+        }
+        const targetEntityId = parsed.reportId ?? parsed.entityId ?? null;
+        if (targetEntityId || isParentLegacyTextbooks) {
+          setNotificationFocus({
+            targetEntityId,
+            category:
+              parsed.entityType ??
+              (isParentLegacyTextbooks ? "textbook" : parsed.reportId ? "weekly-report" : null),
+            childStudentId: parsed.childId ?? null,
+            nonce: Date.now(),
+          });
+        }
+      }
 
       if (
         role === "student" &&

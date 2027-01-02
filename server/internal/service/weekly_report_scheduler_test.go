@@ -1282,3 +1282,336 @@ func TestWeeklyReportScheduler_EmailUnconfiguredAndFailureIsolation(t *testing.T
 		t.Fatalf("expected succeeded email claim to remain persisted")
 	}
 }
+
+type existingReportFakeStore struct {
+	*idempotentFakeWeeklyReportStore
+	existingReports map[string]repository.ParentWeeklyReportItem
+}
+
+func (s *existingReportFakeStore) GetWeeklyReportByID(_ context.Context, reportID string) (repository.ParentWeeklyReportItem, error) {
+	rep, ok := s.existingReports[reportID]
+	if !ok {
+		return repository.ParentWeeklyReportItem{}, errors.New("not found")
+	}
+	return rep, nil
+}
+
+func TestWeeklyReportScheduler_DecoupledEmailOnlyAndExistingReportBackfillAndMultiChild(t *testing.T) {
+	weekStart := "2026-12-21"
+	weekEnd := "2026-12-27"
+
+	candidates := []WeeklyReportCandidate{
+		// 1. 仅开启每周邮件摘要（无 agent_workflows，CronExpr/Timezone 均为空 -> 默认周五 19:00 Asia/Shanghai）
+		{
+			SchoolID:                 "sch_decoupled",
+			SchoolName:               "星火实验中学",
+			ParentUserID:             "p_email_only",
+			ParentEmail:              "email.only@school.edu",
+			ParentName:               "陈家长",
+			PreferredLocale:          "zh-CN",
+			StudentUserID:            "s_email_only",
+			StudentName:              "陈小星",
+			CronExpr:                 "",
+			Timezone:                 "",
+			EnableWeeklyEmailSummary: true,
+			WeeklyEmailFrequency:     "weekly",
+		},
+		// 2. 本周已手动生成过周报且 email_sent_at IS NULL 的已订阅家长 -> 走复用补发分支
+		{
+			SchoolID:                 "sch_decoupled",
+			SchoolName:               "星火实验中学",
+			ParentUserID:             "p_manual_backfill",
+			ParentEmail:              "manual.backfill@school.edu",
+			ParentName:               "林家长",
+			PreferredLocale:          "zh-CN",
+			StudentUserID:            "s_manual_backfill",
+			StudentName:              "林思远",
+			CronExpr:                 "",
+			Timezone:                 "",
+			EnableWeeklyEmailSummary: true,
+			WeeklyEmailFrequency:     "weekly",
+			ExistingReportID:         "pwr_manual_existing_01",
+		},
+		// 3. 同一多孩家长的孩子 A（开启按孩订阅）与孩子 B（关闭按孩订阅）
+		{
+			SchoolID:                 "sch_decoupled",
+			SchoolName:               "星火实验中学",
+			ParentUserID:             "p_multi",
+			ParentEmail:              "multi.parent@school.edu",
+			ParentName:               "周家长",
+			PreferredLocale:          "zh-CN",
+			StudentUserID:            "s_multi_1",
+			StudentName:              "周大宝",
+			CronExpr:                 "",
+			Timezone:                 "",
+			EnableWeeklyEmailSummary: true,
+			WeeklyEmailFrequency:     "weekly",
+		},
+		{
+			SchoolID:                 "sch_decoupled",
+			SchoolName:               "星火实验中学",
+			ParentUserID:             "p_multi",
+			ParentEmail:              "multi.parent@school.edu",
+			ParentName:               "周家长",
+			PreferredLocale:          "zh-CN",
+			StudentUserID:            "s_multi_2",
+			StudentName:              "周二宝",
+			CronExpr:                 defaultWeeklyReportCronExpr,
+			Timezone:                 defaultWeeklyReportTimezone,
+			EnableWeeklyEmailSummary: false,
+			WeeklyEmailFrequency:     "off",
+		},
+	}
+
+	baseStore := newIdempotentFakeWeeklyReportStore(candidates)
+	store := &existingReportFakeStore{
+		idempotentFakeWeeklyReportStore: baseStore,
+		existingReports: map[string]repository.ParentWeeklyReportItem{
+			"pwr_manual_existing_01": {
+				ID:            "pwr_manual_existing_01",
+				StudentUserID: "s_manual_backfill",
+				ParentUserID:  "p_manual_backfill",
+				WeekStart:     weekStart,
+				WeekEnd:       weekEnd,
+				Summary:       "周三家长已手动查看的成长周报内容",
+				Highlights:    []string{"语文背诵全对"},
+				WeakPoints:    []string{"英语听力待巩固"},
+				ParentTips:    []string{"周末睡前听 10 分钟英语音频"},
+			},
+		},
+	}
+
+	var generatedFor sync.Map
+	gen := &funcWeeklyReportGenerator{
+		fn: func(_ context.Context, parent *auth.AuthUser, studentID string, in GenerateWeeklyReportInput) (repository.ParentWeeklyReportItem, error) {
+			generatedFor.Store(parent.ID+":"+studentID, true)
+			store.markGenerated(parent.ID, studentID, in.WeekStart, in.WeekEnd)
+			return repository.ParentWeeklyReportItem{
+				ID:            "pwr_gen_" + parent.ID + "_" + studentID,
+				StudentUserID: studentID,
+				ParentUserID:  parent.ID,
+				WeekStart:     in.WeekStart,
+				WeekEnd:       in.WeekEnd,
+				Summary:       "自动生成的成长摘要",
+			}, nil
+		},
+	}
+
+	mailer := &stubWeeklyMailer{configured: true}
+	svc := NewWeeklyReportSchedulerService(nil, nil)
+	svc.store = store
+	svc.generator = gen
+	svc.SetMailer(mailer)
+	svc.SetAppBaseURL("https://portal.school.edu")
+
+	// 周五 18:00 CST（尚未到达默认周五 19:00 + 30m 宽限窗口）-> 均不触发
+	beforeFridayWindowUTC := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	resEarly, err := svc.RunOnce(context.Background(), beforeFridayWindowUTC)
+	if err != nil {
+		t.Fatalf("early RunOnce failed: %v", err)
+	}
+	if resEarly.Scanned != 0 || resEarly.Generated != 0 || resEarly.EmailSent != 0 {
+		t.Fatalf("expected 0 scanned before Friday 19:00 window, got %+v", resEarly)
+	}
+
+	// 周五 20:00 CST（已过默认周五 19:00 + 30m 宽限窗口）
+	afterFridayWindowUTC := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	res1, err := svc.RunOnce(context.Background(), afterFridayWindowUTC)
+	if err != nil {
+		t.Fatalf("first RunOnce failed: %v", err)
+	}
+	// 3 位无周报候选生成周报（email_only, multi_1, multi_2），1 位已有手动周报直接复用补发不重新生成
+	if res1.Scanned != 4 || res1.Generated != 3 || res1.EmailSent != 3 || res1.EmailFailed != 0 {
+		t.Fatalf("unexpected first run summary: %+v", res1)
+	}
+	if _, regenerated := generatedFor.Load("p_manual_backfill:s_manual_backfill"); regenerated {
+		t.Fatalf("existing manual report must be reused without calling generator")
+	}
+
+	msgs := mailer.sentMessages()
+	if len(msgs) != 3 {
+		t.Fatalf("expected 3 emails sent, got %d", len(msgs))
+	}
+	var sawEmailOnly, sawManualBackfill, sawMultiChild1, sawMultiChild2 bool
+	for _, m := range msgs {
+		switch m.To {
+		case "email.only@school.edu":
+			sawEmailOnly = strings.Contains(m.Subject, "陈小星") &&
+				strings.Contains(m.TextBody, "childId=s_email_only&reportId=pwr_gen_p_email_only_s_email_only")
+		case "manual.backfill@school.edu":
+			sawManualBackfill = strings.Contains(m.Subject, "林思远") &&
+				strings.Contains(m.TextBody, "周三家长已手动查看的成长周报内容") &&
+				strings.Contains(m.TextBody, "childId=s_manual_backfill&reportId=pwr_manual_existing_01")
+		case "multi.parent@school.edu":
+			if strings.Contains(m.Subject, "周大宝") {
+				sawMultiChild1 = true
+			}
+			if strings.Contains(m.Subject, "周二宝") {
+				sawMultiChild2 = true
+			}
+		}
+	}
+	if !sawEmailOnly {
+		t.Fatalf("expected email-only parent without workflow to receive email with canonical childId/reportId link")
+	}
+	if !sawManualBackfill {
+		t.Fatalf("expected existing manual report to be reused for email backfill")
+	}
+	if !sawMultiChild1 || sawMultiChild2 {
+		t.Fatalf("expected multi-child parent to receive email only for subscribed child1, got child1=%v child2=%v", sawMultiChild1, sawMultiChild2)
+	}
+
+	// 二次扫描：已补发周报已被 ClaimWeeklyReportEmailDelivery 幂等锁定，不会重复发信
+	res2, err := svc.RunOnce(context.Background(), afterFridayWindowUTC)
+	if err != nil {
+		t.Fatalf("second RunOnce failed: %v", err)
+	}
+	if res2.EmailSent != 0 || mailer.sentCount() != 3 {
+		t.Fatalf("expected 0 duplicate emails on second sweep, got res2=%+v total=%d", res2, mailer.sentCount())
+	}
+}
+
+func TestWeeklyReportScheduler_SQLDecoupledEmailAndPerChildIsolation(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping real PostgreSQL decoupled scheduler SQL test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	adminPool, err := db.OpenPostgres(ctx, db.PoolConfig{URL: dsn, MaxConns: 2, MinConns: 1})
+	if err != nil {
+		t.Fatalf("OpenPostgres(admin) failed: %v", err)
+	}
+	defer adminPool.Close()
+
+	schemaName := fmt.Sprintf("test_wrs_dec_%d", time.Now().UTC().UnixNano())
+	if _, err := adminPool.Exec(ctx, fmt.Sprintf(`CREATE SCHEMA "%s"`, schemaName)); err != nil {
+		t.Fatalf("create schema failed: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cleanupCancel()
+		_, _ = adminPool.Exec(cleanupCtx, fmt.Sprintf(`DROP SCHEMA IF EXISTS "%s" CASCADE`, schemaName))
+	})
+
+	pool, err := db.OpenPostgres(ctx, db.PoolConfig{URL: dsn, MaxConns: 4, MinConns: 1, SearchPath: schemaName})
+	if err != nil {
+		t.Fatalf("OpenPostgres(schema) failed: %v", err)
+	}
+	defer pool.Close()
+
+	migrationsDir := filepath.Join("..", "..", "migrations")
+	if _, err := db.RunMigrations(ctx, pool, migrationsDir); err != nil {
+		t.Fatalf("db.RunMigrations failed: %v", err)
+	}
+
+	nowUTC := time.Date(2027, 2, 12, 12, 0, 0, 0, time.UTC)
+	weekStart, weekEnd := ComputeWeeklyReportWindow(nowUTC)
+
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO schools (id, name, name_en, code, is_demo)
+		VALUES ('sch_dec_sql', '解耦测试中学', 'Decoupled Test School', 'DECSQL', FALSE)
+	`); err != nil {
+		t.Fatalf("insert school failed: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO users (id, school_id, email, display_name, role, status)
+		VALUES
+			('usr_p_mailonly', 'sch_dec_sql', 'mailonly@example.com', '仅邮件家长', 'parent',  'active'),
+			('usr_s_mailonly', 'sch_dec_sql', 's_mailonly@example.com', '仅邮件学生', 'student', 'active'),
+			('usr_p_backfill', 'sch_dec_sql', 'backfill@example.com', '补发家长', 'parent',  'active'),
+			('usr_s_backfill', 'sch_dec_sql', 's_backfill@example.com', '补发学生', 'student', 'active'),
+			('usr_p_multi',    'sch_dec_sql', 'multi@example.com', '多孩家长', 'parent',  'active'),
+			('usr_s_multi_a',  'sch_dec_sql', 's_multi_a@example.com', '大宝', 'student', 'active'),
+			('usr_s_multi_b',  'sch_dec_sql', 's_multi_b@example.com', '二宝', 'student', 'active')
+	`); err != nil {
+		t.Fatalf("insert users failed: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relationship)
+		VALUES
+			('psl_dec_1', 'usr_p_mailonly', 'usr_s_mailonly', 'guardian'),
+			('psl_dec_2', 'usr_p_backfill', 'usr_s_backfill', 'guardian'),
+			('psl_dec_3', 'usr_p_multi',    'usr_s_multi_a',  'guardian'),
+			('psl_dec_4', 'usr_p_multi',    'usr_s_multi_b',  'guardian')
+	`); err != nil {
+		t.Fatalf("insert parent_student_links failed: %v", err)
+	}
+
+	// 1. usr_p_mailonly: 仅通过账号级 notification_preferences 开启，无 agent_workflows
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO notification_preferences (user_id, enable_weekly_email_summary, weekly_email_frequency)
+		VALUES ('usr_p_mailonly', 1, 'weekly')
+	`); err != nil {
+		t.Fatalf("insert notification_preferences failed: %v", err)
+	}
+
+	// 2. usr_p_backfill: 按孩订阅开启，且本周已有手动周报但 email_sent_at IS NULL
+	commRepo := repository.NewCommunicationRepository(pool)
+	if _, _, err := commRepo.UpsertParentChildWeeklyEmailSubscription(ctx, "usr_p_backfill", "usr_s_backfill", true, "weekly"); err != nil {
+		t.Fatalf("UpsertParentChildWeeklyEmailSubscription backfill failed: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO parent_weekly_reports (
+			id, school_id, student_user_id, parent_user_id, week_start, week_end,
+			title, summary, highlights_json, weak_points_json, parent_tips_json, created_at
+		) VALUES (
+			'pwr_dec_backfill_1', 'sch_dec_sql', 'usr_s_backfill', 'usr_p_backfill', $1, $2,
+			'手动周报', '已有周报待补发邮件', '[]', '[]', '[]', $3
+		)
+	`, weekStart, weekEnd, nowUTC); err != nil {
+		t.Fatalf("insert parent_weekly_reports failed: %v", err)
+	}
+
+	// 3. usr_p_multi: 仅给大宝开启按孩邮件订阅，二宝显式关闭
+	if _, _, err := commRepo.UpsertParentChildWeeklyEmailSubscription(ctx, "usr_p_multi", "usr_s_multi_a", true, "weekly"); err != nil {
+		t.Fatalf("UpsertParentChildWeeklyEmailSubscription multi_a failed: %v", err)
+	}
+	if _, _, err := commRepo.UpsertParentChildWeeklyEmailSubscription(ctx, "usr_p_multi", "usr_s_multi_b", false, "off"); err != nil {
+		t.Fatalf("UpsertParentChildWeeklyEmailSubscription multi_b failed: %v", err)
+	}
+
+	store := &pgWeeklyReportStore{pool: pool}
+	got, err := store.ListMissingWeeklyReportCandidatesAfter(ctx, weekStart, weekEnd, weeklyReportCursor{}, 50)
+	if err != nil {
+		t.Fatalf("ListMissingWeeklyReportCandidatesAfter failed: %v", err)
+	}
+	byKey := make(map[string]WeeklyReportCandidate, len(got))
+	for _, c := range got {
+		if c.SchoolID == "sch_dec_sql" {
+			byKey[c.ParentUserID+":"+c.StudentUserID] = c
+		}
+	}
+	if len(byKey) != 3 {
+		t.Fatalf("expected 3 eligible candidates in sch_dec_sql, got %d: %+v", len(byKey), byKey)
+	}
+	if c, ok := byKey["usr_p_mailonly:usr_s_mailonly"]; !ok || !c.EnableWeeklyEmailSummary || c.ExistingReportID != "" {
+		t.Fatalf("expected email-only candidate without workflow, got: %+v", c)
+	}
+	if c, ok := byKey["usr_p_backfill:usr_s_backfill"]; !ok || c.ExistingReportID != "pwr_dec_backfill_1" {
+		t.Fatalf("expected existing unsent report candidate with ExistingReportID=pwr_dec_backfill_1, got: %+v", c)
+	}
+	if _, ok := byKey["usr_p_multi:usr_s_multi_a"]; !ok {
+		t.Fatalf("expected subscribed multi_a to be admitted")
+	}
+	if _, ok := byKey["usr_p_multi:usr_s_multi_b"]; ok {
+		t.Fatalf("expected unsubscribed multi_b to be excluded")
+	}
+
+	// 抢占补发周报的 email_sent_at 后，二次查询不应再返回该候选
+	claimed, err := store.ClaimWeeklyReportEmailDelivery(ctx, "pwr_dec_backfill_1")
+	if err != nil || !claimed {
+		t.Fatalf("expected ClaimWeeklyReportEmailDelivery to succeed, claimed=%v err=%v", claimed, err)
+	}
+	gotAfterClaim, err := store.ListMissingWeeklyReportCandidatesAfter(ctx, weekStart, weekEnd, weeklyReportCursor{}, 50)
+	if err != nil {
+		t.Fatalf("ListMissingWeeklyReportCandidatesAfter after claim failed: %v", err)
+	}
+	for _, c := range gotAfterClaim {
+		if c.ParentUserID == "usr_p_backfill" && c.StudentUserID == "usr_s_backfill" {
+			t.Fatalf("claimed backfill report should not be returned again: %+v", c)
+		}
+	}
+}
