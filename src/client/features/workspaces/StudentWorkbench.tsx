@@ -59,6 +59,7 @@ import {
   type StudentScheduleSection,
   type StudentScheduleSectionFocus,
   type StudentTabId,
+  type TextbookFocusTarget,
   type TutorLaunchContext,
 } from "@/features/student/shared";
 import { shouldRefreshOnAgentActionUpdate } from "@/features/shared/workbench-primitives";
@@ -387,6 +388,8 @@ export function StudentWorkbench({
     useState<MistakeNavigationFilter | null>(null);
   const [pendingScheduleSection, setPendingScheduleSection] =
     useState<StudentScheduleSectionFocus | null>(null);
+  const [localTextbookFocus, setLocalTextbookFocus] = useState<PendingEntityFocus | null>(null);
+  const localTextbookFocusNonceRef = useRef(0);
   const [viewExamLocked, setViewExamLocked] = useState(false);
   const [viewExamBannerVisible, setViewExamBannerVisible] = useState(false);
   const [expiredDeadlineMs, setExpiredDeadlineMs] = useState<number | null>(null);
@@ -631,7 +634,14 @@ export function StudentWorkbench({
 
   const handleNavigateMistakes = useCallback(
     (filter?: MistakeNavigationFilter) => {
-      if (filter && (filter.subject || filter.knowledgePoint || filter.nodeId)) {
+      if (
+        filter &&
+        (filter.subject ||
+          filter.knowledgePoint ||
+          filter.nodeId ||
+          filter.textbookId ||
+          filter.chapterId)
+      ) {
         setPendingMistakeFilter(filter);
         setPendingMistakeMode("catalog");
       }
@@ -639,6 +649,48 @@ export function StudentWorkbench({
     },
     [onSelectTab],
   );
+
+  const handleOpenTextbookFocus = useCallback(
+    (target: TextbookFocusTarget) => {
+      const textbookId = target.textbookId?.trim() || undefined;
+      const chapterId = target.chapterId?.trim() || undefined;
+      const pageNumber =
+        typeof target.pageNumber === "number" &&
+        Number.isFinite(target.pageNumber) &&
+        target.pageNumber > 0
+          ? Math.floor(target.pageNumber)
+          : undefined;
+      if (!textbookId && !chapterId && !pageNumber) {
+        onSelectTab("textbooks");
+        return;
+      }
+      localTextbookFocusNonceRef.current += 1;
+      setLocalTextbookFocus({
+        nonce: Date.now() * 1000 + localTextbookFocusNonceRef.current,
+        role: "student",
+        tab: "textbooks",
+        textbookId,
+        chapterId,
+        pageNumber,
+        entityType: "textbook",
+        entityId: textbookId || chapterId,
+        entityLabel: target.entityLabel?.trim() || undefined,
+      });
+      onSelectTab("textbooks");
+    },
+    [onSelectTab],
+  );
+
+  const effectiveTextbookEntityFocus =
+    localTextbookFocus ??
+    (pendingEntityFocus?.tab === "textbooks" ? pendingEntityFocus : null);
+
+  const handleClearTextbookEntityFocus = useCallback(() => {
+    setLocalTextbookFocus(null);
+    if (pendingEntityFocus?.tab === "textbooks") {
+      onClearEntityFocus?.();
+    }
+  }, [onClearEntityFocus, pendingEntityFocus?.tab]);
 
   const handleOpenMistakeReview = useCallback(() => {
     setPendingMistakeMode("review");
@@ -1044,6 +1096,7 @@ export function StudentWorkbench({
               onClearEntityFocus={onClearEntityFocus}
               onLaunchTutor={handleLaunchTutor}
               onNavigateTab={handleNavigateTab}
+              onOpenTextbook={handleOpenTextbookFocus}
               onRefreshHub={handleRefreshAll}
             />
           ) : normalizedTab === "textbooks" ? (
@@ -1053,8 +1106,8 @@ export function StudentWorkbench({
               isExamLocked={examLocked}
               studentGradeLevel={hub?.enrolledClasses?.[0]?.gradeLevel ?? null}
               onLaunchTutor={handleLaunchTutor}
-              pendingEntityFocus={pendingEntityFocus}
-              onClearEntityFocus={onClearEntityFocus}
+              pendingEntityFocus={effectiveTextbookEntityFocus}
+              onClearEntityFocus={handleClearTextbookEntityFocus}
             />
           ) : normalizedTab === "schedule" ? (
             <StudentScheduleNoticesView

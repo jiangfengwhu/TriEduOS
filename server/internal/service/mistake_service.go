@@ -287,6 +287,31 @@ func (ns *NullableString) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// NullableInt distinguishes between an omitted JSON field and an explicit null/empty/non-positive or positive integer value.
+type NullableInt struct {
+	Set   bool
+	Value *int
+}
+
+func (ni *NullableInt) UnmarshalJSON(data []byte) error {
+	ni.Set = true
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "null" || trimmed == `""` {
+		ni.Value = nil
+		return nil
+	}
+	var n int
+	if err := json.Unmarshal(data, &n); err != nil {
+		return err
+	}
+	if n <= 0 {
+		ni.Value = nil
+		return nil
+	}
+	ni.Value = &n
+	return nil
+}
+
 // UpdateMistakeInput uses pointer/nullable fields so omitted fields preserve existing values
 // while explicit empty strings or nulls clear optional text or unbind textbook/chapter links.
 type UpdateMistakeInput struct {
@@ -301,6 +326,7 @@ type UpdateMistakeInput struct {
 	Notes          *string        `json:"notes"`
 	TextbookID     NullableString `json:"textbookId"`
 	ChapterID      NullableString `json:"chapterId"`
+	SourcePage     NullableInt    `json:"sourcePage"`
 	ImageKey       NullableString `json:"imageKey"`
 }
 
@@ -316,6 +342,7 @@ type resolvedMistakeUpdate struct {
 	Notes          string
 	TextbookID     *string
 	ChapterID      *string
+	SourcePage     *int
 	ImageKey       *string
 }
 
@@ -332,6 +359,7 @@ func mergeMistakeUpdate(existing repository.MistakeRow, in UpdateMistakeInput) r
 		Notes:          existing.Notes,
 		TextbookID:     existing.TextbookID,
 		ChapterID:      existing.ChapterID,
+		SourcePage:     existing.SourcePage,
 		ImageKey:       existing.ImageKey,
 	}
 	if in.Subject != nil && strings.TrimSpace(*in.Subject) != "" {
@@ -369,13 +397,21 @@ func mergeMistakeUpdate(existing repository.MistakeRow, in UpdateMistakeInput) r
 	}
 	if in.TextbookID.Set {
 		out.TextbookID = in.TextbookID.Value
-		// If textbook is explicitly cleared and chapterId wasn't explicitly set, also clear stale chapterId
-		if out.TextbookID == nil && !in.ChapterID.Set {
-			out.ChapterID = nil
+		// If textbook is explicitly cleared and chapterId/sourcePage weren't explicitly set, also clear stale links
+		if out.TextbookID == nil {
+			if !in.ChapterID.Set {
+				out.ChapterID = nil
+			}
+			if !in.SourcePage.Set {
+				out.SourcePage = nil
+			}
 		}
 	}
 	if in.ChapterID.Set {
 		out.ChapterID = in.ChapterID.Value
+	}
+	if in.SourcePage.Set {
+		out.SourcePage = in.SourcePage.Value
 	}
 	if in.ImageKey.Set {
 		out.ImageKey = in.ImageKey.Value
@@ -399,11 +435,11 @@ func (s *MistakeService) UpdateMistake(ctx context.Context, student *auth.AuthUs
 		`UPDATE student_mistakes SET
 		   subject = $1, knowledge_point = $2, question_text = $3, student_answer = $4,
 		   correct_answer = $5, error_reason = $6, difficulty = $7, mastery_status = $8,
-		   notes = $9, textbook_id = $10, chapter_id = $11, image_key = $12, updated_at = NOW()
-		 WHERE id = $13`,
+		   notes = $9, textbook_id = $10, chapter_id = $11, source_page = $12, image_key = $13, updated_at = NOW()
+		 WHERE id = $14`,
 		merged.Subject, merged.KnowledgePoint, merged.QuestionText, merged.StudentAnswer,
 		merged.CorrectAnswer, merged.ErrorReason, merged.Difficulty, merged.MasteryStatus,
-		merged.Notes, merged.TextbookID, merged.ChapterID, merged.ImageKey, mistakeID,
+		merged.Notes, merged.TextbookID, merged.ChapterID, merged.SourcePage, merged.ImageKey, mistakeID,
 	)
 	if err != nil {
 		return nil, apierror.Internal("Failed to update mistake entry")

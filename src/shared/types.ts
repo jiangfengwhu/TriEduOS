@@ -2453,6 +2453,7 @@ export interface CreateMistakeRequest {
 export interface UpdateMistakeRequest {
   textbookId?: string | null;
   chapterId?: string | null;
+  sourcePage?: number | null;
   imageKey?: string | null;
   subject?: string;
   knowledgePoint?: string;

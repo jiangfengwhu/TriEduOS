@@ -2099,6 +2099,9 @@ func maskTextbookContextSummary(pii *PIISanitizer, tb *ai.TextbookContextSummary
 	if len(cp.KeyPoints) > 0 {
 		cp.KeyPoints = pii.MaskSlice(cp.KeyPoints)
 	}
+	if len(cp.ContentExcerpts) > 0 {
+		cp.ContentExcerpts = pii.MaskSlice(cp.ContentExcerpts)
+	}
 	return &cp
 }
 
@@ -2277,6 +2280,11 @@ func (s *AIService) GenerateMistakePractice(ctx context.Context, student *auth.A
 	if store := s.effectiveTextbookRAGStore(); store != nil {
 		tbCtx, _ = store.GetTextbookChapterContext(ctx, student.SchoolID, derefStr(effectiveTextbookID), derefStr(effectiveChapterID))
 	}
+	if tbCtx != nil && len(tbCtx.ContentExcerpts) > 0 {
+		if safety := EvaluateNonChatMinorSafetyInput(ctx, safetyMeta, tbCtx.ContentExcerpts...); safety.Blocked {
+			return GeneratePracticeResponse{}, apierror.BadRequest("CONTENT_SAFETY_BLOCKED", safety.SafeResponse)
+		}
+	}
 	pii := newStudentPIISanitizer(student)
 	gen, err := ai.GenerateTargetedPracticeQuestions(ctx, s.registry, ai.TargetedPracticeInput{
 		RequestProviderConfig: in.RequestProviderConfig,
@@ -2378,7 +2386,11 @@ func (s *AIService) GenerateChapterPractice(ctx context.Context, student *auth.A
 		Locale:        in.Locale,
 		Sink:          s.recordGuardrailEvent,
 	}
-	if safety := EvaluateNonChatMinorSafetyInput(ctx, safetyMeta, in.KnowledgePoint, kp, subject, tbCtx.TitleZh, tbCtx.ChapterTitleZh); safety.Blocked {
+	chapterSafetyInputs := []string{in.KnowledgePoint, kp, subject, tbCtx.TitleZh, tbCtx.ChapterTitleZh}
+	if len(tbCtx.ContentExcerpts) > 0 {
+		chapterSafetyInputs = append(chapterSafetyInputs, tbCtx.ContentExcerpts...)
+	}
+	if safety := EvaluateNonChatMinorSafetyInput(ctx, safetyMeta, chapterSafetyInputs...); safety.Blocked {
 		return GeneratePracticeResponse{}, apierror.BadRequest("CONTENT_SAFETY_BLOCKED", safety.SafeResponse)
 	}
 
