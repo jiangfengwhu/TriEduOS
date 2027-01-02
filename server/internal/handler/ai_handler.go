@@ -987,6 +987,77 @@ func (h *AIHandler) testConnection(c *gin.Context) {
 	c.JSON(http.StatusOK, res)
 }
 
+type aiStreamPipelineConfig[T any] struct {
+	stream            bool
+	apiKey            string
+	logEvent          string
+	errorMeta         map[string]any
+	successStatus     int
+	streamFn          func(ctx context.Context, onDelta ai.DeltaCallback) (T, error)
+	syncFn            func(ctx context.Context) (T, error)
+	observabilityFn   func(resp T) (provider, model string, degraded bool)
+	enrichStreamError func(err error, meta map[string]any, errPayload gin.H)
+}
+
+func serveAIStreamOrJSON[T any](h *AIHandler, c *gin.Context, cfg aiStreamPipelineConfig[T]) {
+	if wantsSSEStream(c, cfg.stream) {
+		sse := h.beginSSE(c)
+		defer sse.Close()
+		resp, err := cfg.streamFn(c.Request.Context(), func(delta string) {
+			sse.send("delta", gin.H{"delta": delta})
+		})
+		if err != nil {
+			errCode, errMsg, isInternal := resolveSSEStreamErrorDetail(err, cfg.apiKey)
+			meta := make(map[string]any, len(cfg.errorMeta)+1)
+			for k, v := range cfg.errorMeta {
+				meta[k] = v
+			}
+			errPayload := gin.H{}
+			if cfg.enrichStreamError != nil {
+				cfg.enrichStreamError(err, meta, errPayload)
+			}
+			reqID, safeMsg := h.reportSSEError(c, cfg.logEvent, errCode, errMsg, meta)
+			errPayload["code"] = errCode
+			errPayload["message"] = h.sseClientErrorMessage(safeMsg, isInternal)
+			errPayload["requestId"] = reqID
+			sse.send("error", gin.H{"error": errPayload})
+			return
+		}
+		sse.send("done", resp)
+		return
+	}
+
+	resp, err := cfg.syncFn(c.Request.Context())
+	if err == nil && cfg.observabilityFn != nil {
+		provider, model, degraded := cfg.observabilityFn(resp)
+		setAIObservabilityHeaders(c, provider, model, degraded)
+	}
+	status := cfg.successStatus
+	if status == 0 {
+		status = http.StatusOK
+	}
+	h.writeJSON(c, status, resp, mapAISecurityError(err))
+}
+
+func (h *AIHandler) servePreparedChatResponse(c *gin.Context, prep *service.PreparedChat, stream bool, apiKey, logEvent string, errorMeta map[string]any) {
+	serveAIStreamOrJSON(h, c, aiStreamPipelineConfig[ai.ChatResponse]{
+		stream:        stream,
+		apiKey:        apiKey,
+		logEvent:      logEvent,
+		errorMeta:     errorMeta,
+		successStatus: http.StatusOK,
+		streamFn: func(ctx context.Context, onDelta ai.DeltaCallback) (ai.ChatResponse, error) {
+			return h.svc.ChatStream(ctx, prep, onDelta)
+		},
+		syncFn: func(ctx context.Context) (ai.ChatResponse, error) {
+			return h.svc.Chat(ctx, prep)
+		},
+		observabilityFn: func(resp ai.ChatResponse) (string, string, bool) {
+			return string(resp.Provider), resp.Model, resp.UsedFallback
+		},
+	})
+}
+
 func (h *AIHandler) chat(c *gin.Context) {
 	var in service.ChatWithOptionsRequest
 	if !h.bindJSON(c, &in, false) {
@@ -1004,34 +1075,10 @@ func (h *AIHandler) chat(c *gin.Context) {
 		return
 	}
 
-	if wantsSSEStream(c, in.Stream) {
-		sse := h.beginSSE(c)
-		defer sse.Close()
-		resp, err := h.svc.ChatStream(c.Request.Context(), prep, func(delta string) {
-			sse.send("delta", gin.H{"delta": delta})
-		})
-		if err != nil {
-			errCode, errMsg, isInternal := resolveSSEStreamErrorDetail(err, in.APIKey)
-			reqID, safeMsg := h.reportSSEError(c, "ai_chat_stream_error", errCode, errMsg, map[string]any{
-				"provider": strings.TrimSpace(string(in.Provider)),
-				"model":    strings.TrimSpace(in.Model),
-			})
-			sse.send("error", gin.H{"error": gin.H{
-				"code":      errCode,
-				"message":   h.sseClientErrorMessage(safeMsg, isInternal),
-				"requestId": reqID,
-			}})
-			return
-		}
-		sse.send("done", resp)
-		return
-	}
-
-	resp, err := h.svc.Chat(c.Request.Context(), prep)
-	if err == nil {
-		setAIObservabilityHeaders(c, string(resp.Provider), resp.Model, resp.UsedFallback)
-	}
-	h.writeJSON(c, http.StatusOK, resp, mapAISecurityError(err))
+	h.servePreparedChatResponse(c, prep, in.Stream, in.APIKey, "ai_chat_stream_error", map[string]any{
+		"provider": strings.TrimSpace(string(in.Provider)),
+		"model":    strings.TrimSpace(in.Model),
+	})
 }
 
 func (h *AIHandler) inlinePolish(c *gin.Context) {
@@ -1051,36 +1098,12 @@ func (h *AIHandler) inlinePolish(c *gin.Context) {
 		return
 	}
 
-	if wantsSSEStream(c, in.Stream) {
-		sse := h.beginSSE(c)
-		defer sse.Close()
-		resp, err := h.svc.ChatStream(c.Request.Context(), prep, func(delta string) {
-			sse.send("delta", gin.H{"delta": delta})
-		})
-		if err != nil {
-			errCode, errMsg, isInternal := resolveSSEStreamErrorDetail(err, in.APIKey)
-			reqID, safeMsg := h.reportSSEError(c, "ai_inline_polish_stream_error", errCode, errMsg, map[string]any{
-				"provider": strings.TrimSpace(string(in.Provider)),
-				"model":    strings.TrimSpace(in.Model),
-				"action":   strings.TrimSpace(in.Action),
-				"scenario": strings.TrimSpace(in.Scenario),
-			})
-			sse.send("error", gin.H{"error": gin.H{
-				"code":      errCode,
-				"message":   h.sseClientErrorMessage(safeMsg, isInternal),
-				"requestId": reqID,
-			}})
-			return
-		}
-		sse.send("done", resp)
-		return
-	}
-
-	resp, err := h.svc.Chat(c.Request.Context(), prep)
-	if err == nil {
-		setAIObservabilityHeaders(c, string(resp.Provider), resp.Model, resp.UsedFallback)
-	}
-	h.writeJSON(c, http.StatusOK, resp, mapAISecurityError(err))
+	h.servePreparedChatResponse(c, prep, in.Stream, in.APIKey, "ai_inline_polish_stream_error", map[string]any{
+		"provider": strings.TrimSpace(string(in.Provider)),
+		"model":    strings.TrimSpace(in.Model),
+		"action":   strings.TrimSpace(in.Action),
+		"scenario": strings.TrimSpace(in.Scenario),
+	})
 }
 
 func (h *AIHandler) structuredDraft(c *gin.Context) {
@@ -1100,36 +1123,12 @@ func (h *AIHandler) structuredDraft(c *gin.Context) {
 		return
 	}
 
-	if wantsSSEStream(c, in.Stream) {
-		sse := h.beginSSE(c)
-		defer sse.Close()
-		resp, err := h.svc.ChatStream(c.Request.Context(), prep, func(delta string) {
-			sse.send("delta", gin.H{"delta": delta})
-		})
-		if err != nil {
-			errCode, errMsg, isInternal := resolveSSEStreamErrorDetail(err, in.APIKey)
-			reqID, safeMsg := h.reportSSEError(c, "ai_structured_draft_stream_error", errCode, errMsg, map[string]any{
-				"provider": strings.TrimSpace(string(in.Provider)),
-				"model":    strings.TrimSpace(in.Model),
-				"scenario": strings.TrimSpace(in.Scenario),
-				"mode":     strings.TrimSpace(in.Mode),
-			})
-			sse.send("error", gin.H{"error": gin.H{
-				"code":      errCode,
-				"message":   h.sseClientErrorMessage(safeMsg, isInternal),
-				"requestId": reqID,
-			}})
-			return
-		}
-		sse.send("done", resp)
-		return
-	}
-
-	resp, err := h.svc.Chat(c.Request.Context(), prep)
-	if err == nil {
-		setAIObservabilityHeaders(c, string(resp.Provider), resp.Model, resp.UsedFallback)
-	}
-	h.writeJSON(c, http.StatusOK, resp, mapAISecurityError(err))
+	h.servePreparedChatResponse(c, prep, in.Stream, in.APIKey, "ai_structured_draft_stream_error", map[string]any{
+		"provider": strings.TrimSpace(string(in.Provider)),
+		"model":    strings.TrimSpace(in.Model),
+		"scenario": strings.TrimSpace(in.Scenario),
+		"mode":     strings.TrimSpace(in.Mode),
+	})
 }
 
 // ==================== Teacher AI Handlers ====================
@@ -1361,43 +1360,35 @@ func (h *AIHandler) sendTutorMessage(c *gin.Context) {
 		return
 	}
 
-	if wantsSSEStream(c, in.Stream) {
-		sse := h.beginSSE(c)
-		defer sse.Close()
-		resp, err := tutorSvc.SendTutorMessageStream(c.Request.Context(), user, turn, func(delta string) {
-			sse.send("delta", gin.H{"delta": delta})
-		})
-		if err != nil {
-			errCode, errMsg, isInternal := resolveSSEStreamErrorDetail(err, in.APIKey)
+	serveAIStreamOrJSON(h, c, aiStreamPipelineConfig[service.SendTutorMessageResponse]{
+		stream:   in.Stream,
+		apiKey:   in.APIKey,
+		logEvent: "ai_tutor_stream_error",
+		errorMeta: map[string]any{
+			"provider": strings.TrimSpace(string(in.Provider)),
+			"model":    strings.TrimSpace(in.Model),
+		},
+		successStatus: http.StatusCreated,
+		streamFn: func(ctx context.Context, onDelta ai.DeltaCallback) (service.SendTutorMessageResponse, error) {
+			return tutorSvc.SendTutorMessageStream(ctx, user, turn, onDelta)
+		},
+		syncFn: func(ctx context.Context) (service.SendTutorMessageResponse, error) {
+			return h.svc.SendTutorMessage(ctx, user, turn)
+		},
+		observabilityFn: func(resp service.SendTutorMessageResponse) (string, string, bool) {
+			return string(resp.Provider), resp.Model, resp.UsedFallback
+		},
+		enrichStreamError: func(err error, meta map[string]any, errPayload gin.H) {
 			partialSaved := false
 			if interrupted, ok := errors.AsType[*service.TutorStreamInterruptedError](err); ok && interrupted != nil && interrupted.PartialSaved {
 				partialSaved = true
 			}
-			reqID, safeMsg := h.reportSSEError(c, "ai_tutor_stream_error", errCode, errMsg, map[string]any{
-				"provider":      strings.TrimSpace(string(in.Provider)),
-				"model":         strings.TrimSpace(in.Model),
-				"partial_saved": partialSaved,
-			})
-			errPayload := gin.H{
-				"code":      errCode,
-				"message":   h.sseClientErrorMessage(safeMsg, isInternal),
-				"requestId": reqID,
-			}
+			meta["partial_saved"] = partialSaved
 			if partialSaved {
 				errPayload["partialSaved"] = true
 			}
-			sse.send("error", gin.H{"error": errPayload})
-			return
-		}
-		sse.send("done", resp)
-		return
-	}
-
-	resp, err := h.svc.SendTutorMessage(c.Request.Context(), user, turn)
-	if err == nil {
-		setAIObservabilityHeaders(c, string(resp.Provider), resp.Model, resp.UsedFallback)
-	}
-	h.writeJSON(c, http.StatusCreated, resp, mapAISecurityError(err))
+		},
+	})
 }
 
 func (h *AIHandler) deleteTutorSession(c *gin.Context) {
