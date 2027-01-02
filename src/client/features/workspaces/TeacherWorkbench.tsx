@@ -1321,6 +1321,20 @@ export function TeacherWorkbench({
             classes={classes}
             selectedClassId={effectiveClassId}
             onSelectClassId={setSelectedClassId}
+            onDraftRemedialLesson={(ctx) => {
+              setTutorReviewOpen(false);
+              handleDeliverRemediationContext({
+                topic: `${ctx.subject} · ${ctx.knowledgePoint} 补救教案`,
+                subject: ctx.subject,
+                classId: effectiveClassId || undefined,
+                knowledgePoints: [ctx.knowledgePoint],
+                sourceLabel: ctx.sourceHint,
+              });
+            }}
+            onOpenDirectMessages={(ctx) => {
+              setTutorReviewOpen(false);
+              handleOpenDirectMessageForStudent(ctx.studentId, effectiveClassId || undefined);
+            }}
           />
         </Suspense>
       </WorkspacePageView>

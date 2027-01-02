@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,12 +56,35 @@ func (s *handlerReviewStoreStub) GetTutorSessionDetailForReview(_ context.Contex
 	}, evs, nil
 }
 
+func (s *handlerReviewStoreStub) GetAgentSessionDetailForReview(_ context.Context, _, studentID, agentSessionID string) (*repository.TutorSessionDetail, []repository.AIGuardrailEventItem, error) {
+	evs := make([]repository.AIGuardrailEventItem, 0)
+	for _, ev := range s.events {
+		if ev.AgentSessionID != nil && *ev.AgentSessionID == agentSessionID && ev.StudentUserID == studentID {
+			evs = append(evs, *ev)
+		}
+	}
+	return &repository.TutorSessionDetail{
+		Session: repository.TutorSessionItem{
+			ID:            agentSessionID,
+			StudentUserID: studentID,
+			Title:         "通用 AI 助手学习咨询",
+			Subject:       "通用 AI 助手",
+			Locale:        "zh-CN",
+		},
+		Messages: []repository.TutorMessageItem{
+			{ID: "am1", SessionID: agentSessionID, Role: "user", Content: "我不想活了"},
+			{ID: "am2", SessionID: agentSessionID, Role: "assistant", Content: "请及时联系信任的老师和家长寻求帮助。"},
+		},
+	}, evs, nil
+}
+
 func (s *handlerReviewStoreStub) CreateGuardrailEvent(_ context.Context, in repository.CreateAIGuardrailEventInput) (*repository.AIGuardrailEventItem, error) {
 	ev := &repository.AIGuardrailEventItem{
 		ID:              "gre_1",
 		SchoolID:        in.SchoolID,
 		StudentUserID:   in.StudentUserID,
 		SessionID:       in.SessionID,
+		AgentSessionID:  in.AgentSessionID,
 		Category:        in.Category,
 		RuleHit:         in.RuleHit,
 		Action:          in.Action,
@@ -259,5 +283,48 @@ func TestAIHandler_TutorReviewRBACAndReadOnlyIsolation(t *testing.T) {
 	}
 	if ackResp.Event.Status != "acknowledged" || ackResp.Event.AcknowledgedBy == nil || *ackResp.Event.AcknowledgedBy != "tch-homeroom" {
 		t.Fatalf("expected acknowledged by tch-homeroom, got %+v", ackResp.Event)
+	}
+
+	// 7. Linked parent and homeroom teacher can inspect general AI agent session detail (source="agent" + crisis redaction)
+	for _, tok := range []string{linkedParentTok, homeroomTeacherTok} {
+		rec = doAISecurityRequest(engine, http.MethodGet, "/api/tutor/review/students/stu-1/agent-sessions/ags_demo_1", nil, tok)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for agent session review detail, got %d (%s)", rec.Code, rec.Body.String())
+		}
+		var detail service.TutorReviewSessionDetailResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
+			t.Fatalf("failed to decode agent session detail: %v", err)
+		}
+		if detail.Source != "agent" || !detail.ReadOnly {
+			t.Fatalf("expected source=agent & readOnly=true, got source=%q readOnly=%v", detail.Source, detail.ReadOnly)
+		}
+		if len(detail.Messages) == 0 || !strings.Contains(detail.Messages[0].Content, "已脱敏") || !strings.Contains(detail.Messages[0].Content, "危机预警") {
+			t.Fatalf("expected crisis message to be redacted in agent session review, got %+v", detail.Messages)
+		}
+	}
+
+	// 8. Unlinked parent, cross-class teacher, and student cannot inspect agent session review endpoint (403)
+	for _, tok := range []string{unlinkedParentTok, otherClassTeacherTok, studentTok} {
+		rec = doAISecurityRequest(engine, http.MethodGet, "/api/tutor/review/students/stu-1/agent-sessions/ags_demo_1", nil, tok)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for unauthorized agent session review, got %d (%s)", rec.Code, rec.Body.String())
+		}
+	}
+
+	// 9. Homeroom teacher can push mistake reinforcement; parent / cross-class teacher / student receive 403
+	reinforceBody := map[string]any{
+		"subject":         "数学",
+		"knowledgePoint":  "一元二次方程求根公式",
+		"questionSummary": "复习判别式 Δ=b²-4ac 的符号判断并完成 2 道巩固题",
+	}
+	rec = doAISecurityRequest(engine, http.MethodPost, "/api/tutor/review/students/stu-1/mistake-reinforcement", reinforceBody, homeroomTeacherTok)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("homeroom teacher mistake reinforcement: expected 201, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	for _, tok := range []string{linkedParentTok, unlinkedParentTok, otherClassTeacherTok, studentTok} {
+		rec = doAISecurityRequest(engine, http.MethodPost, "/api/tutor/review/students/stu-1/mistake-reinforcement", reinforceBody, tok)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("unauthorized mistake reinforcement: expected 403, got %d (%s)", rec.Code, rec.Body.String())
+		}
 	}
 }

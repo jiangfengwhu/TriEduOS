@@ -96,14 +96,15 @@ func logGuardrailAudit(ctx context.Context, userID, role string, category Safety
 // GuardrailEventRecord carries structured context for persisting a guardrail trigger
 // and routing crisis alerts to linked parents and homeroom teachers.
 type GuardrailEventRecord struct {
-	SchoolID      string
-	StudentUserID string
-	SessionID     string
-	Role          string
-	Category      SafetyCategory
-	RuleHit       string
-	Action        string
-	RawExcerpt    string
+	SchoolID       string
+	StudentUserID  string
+	SessionID      string
+	AgentSessionID string
+	Role           string
+	Category       SafetyCategory
+	RuleHit        string
+	Action         string
+	RawExcerpt     string
 }
 
 // GuardrailEventSink is an optional persistence/alerting callback invoked when a guardrail fires.

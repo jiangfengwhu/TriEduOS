@@ -30,6 +30,7 @@ type TutorReviewStore interface {
 	CanReviewStudentTutor(ctx context.Context, viewer *auth.AuthUser, studentID string) (bool, error)
 	ListTutorSessionsForReview(ctx context.Context, schoolID, studentID string, limit int) ([]repository.TutorReviewSessionItem, error)
 	GetTutorSessionDetailForReview(ctx context.Context, schoolID, studentID, sessionID string) (*repository.TutorSessionDetail, []repository.AIGuardrailEventItem, error)
+	GetAgentSessionDetailForReview(ctx context.Context, schoolID, studentID, agentSessionID string) (*repository.TutorSessionDetail, []repository.AIGuardrailEventItem, error)
 	CreateGuardrailEvent(ctx context.Context, in repository.CreateAIGuardrailEventInput) (*repository.AIGuardrailEventItem, error)
 	ListGuardrailEventsForStudent(ctx context.Context, schoolID, studentID, statusFilter string, limit int) ([]repository.AIGuardrailEventItem, error)
 	GetGuardrailEventByID(ctx context.Context, eventID string) (*repository.AIGuardrailEventItem, error)
@@ -4134,11 +4135,16 @@ func (s *AIService) recordGuardrailEvent(ctx context.Context, ev GuardrailEventR
 	if sid := strings.TrimSpace(ev.SessionID); sid != "" {
 		sessionIDPtr = &sid
 	}
+	var agentSessionIDPtr *string
+	if asid := strings.TrimSpace(ev.AgentSessionID); asid != "" {
+		agentSessionIDPtr = &asid
+	}
 	redactedSummary := SanitizeGuardrailSummary(ev.Category, ev.RuleHit, ev.RawExcerpt)
 	persisted, err := store.CreateGuardrailEvent(ctx, repository.CreateAIGuardrailEventInput{
 		SchoolID:        schoolID,
 		StudentUserID:   studentID,
 		SessionID:       sessionIDPtr,
+		AgentSessionID:  agentSessionIDPtr,
 		Category:        string(ev.Category),
 		RuleHit:         strings.TrimSpace(ev.RuleHit),
 		Action:          strings.TrimSpace(ev.Action),
@@ -4200,6 +4206,7 @@ type TutorReviewSessionsResponse struct {
 
 // TutorReviewSessionDetailResponse wraps read-only tutor session messages, attachments, and guardrail events.
 type TutorReviewSessionDetailResponse struct {
+	Source          string                            `json:"source,omitempty"`
 	Session         repository.TutorSessionItem       `json:"session"`
 	Messages        []TutorMessageWithAttachments     `json:"messages"`
 	ScaffoldStage   string                            `json:"scaffoldStage,omitempty"`
@@ -4276,6 +4283,7 @@ func (s *AIService) GetStudentTutorSessionDetailForReview(ctx context.Context, v
 		events = make([]repository.AIGuardrailEventItem, 0)
 	}
 	return &TutorReviewSessionDetailResponse{
+		Source:          "tutor",
 		Session:         detail.Session,
 		Messages:        msgs,
 		ScaffoldStage:   detail.ScaffoldStage,
@@ -4283,6 +4291,153 @@ func (s *AIService) GetStudentTutorSessionDetailForReview(ctx context.Context, v
 		MaxHintLevel:    detail.MaxHintLevel,
 		GuardrailEvents: events,
 		ReadOnly:        true,
+	}, nil
+}
+
+// GetStudentAgentSessionDetailForReview returns sanitized read-only conversation turns and guardrail events
+// for a student's general AI assistant session (agent_sessions), enforcing assertCanReviewStudent.
+func (s *AIService) GetStudentAgentSessionDetailForReview(ctx context.Context, viewer *auth.AuthUser, studentID, agentSessionID string) (*TutorReviewSessionDetailResponse, error) {
+	targetID := strings.TrimSpace(studentID)
+	store, err := s.assertCanReviewStudent(ctx, viewer, targetID)
+	if err != nil {
+		return nil, err
+	}
+	detail, events, err := store.GetAgentSessionDetailForReview(ctx, viewer.SchoolID, targetID, strings.TrimSpace(agentSessionID))
+	if err != nil {
+		return nil, err
+	}
+	if events == nil {
+		events = make([]repository.AIGuardrailEventItem, 0)
+	}
+
+	pii := NewPIISanitizer()
+	msgs := make([]TutorMessageWithAttachments, 0, len(detail.Messages))
+	for _, m := range detail.Messages {
+		sanitized := m
+		if sanitized.Role == "user" {
+			if safety := EvaluateMinorSafetyInput(sanitized.Content, "student", detail.Session.Locale); safety.Blocked && IsCrisisSafetyCategory(safety.Category) {
+				sanitized.Content = SanitizeGuardrailSummary(safety.Category, safety.RuleName, "")
+			} else {
+				sanitized.Content = pii.Mask(sanitized.Content)
+			}
+		} else {
+			sanitized.Content = pii.Mask(sanitized.Content)
+		}
+		msgs = append(msgs, TutorMessageWithAttachments{
+			TutorMessageItem: sanitized,
+		})
+	}
+	return &TutorReviewSessionDetailResponse{
+		Source:          "agent",
+		Session:         detail.Session,
+		Messages:        msgs,
+		ScaffoldStage:   "",
+		HintsUsed:       0,
+		MaxHintLevel:    0,
+		GuardrailEvents: events,
+		ReadOnly:        true,
+	}, nil
+}
+
+// PushMistakeReinforcementInput defines teacher/admin input for pushing an FSRS mistake review task
+// directly from the AI tutor guardrail audit workspace.
+type PushMistakeReinforcementInput struct {
+	ClassID        string `json:"classId"`
+	Subject        string `json:"subject"`
+	KnowledgePoint string `json:"knowledgePoint"`
+	QuestionText   string `json:"questionText"`
+	Notes          string `json:"notes"`
+}
+
+// PushMistakeReinforcementResponse describes the created FSRS review task for the student.
+type PushMistakeReinforcementResponse struct {
+	MistakeID      string `json:"mistakeId"`
+	StudentID      string `json:"studentId"`
+	Subject        string `json:"subject"`
+	KnowledgePoint string `json:"knowledgePoint"`
+	DueAt          string `json:"dueAt"`
+}
+
+// PushStudentMistakeReinforcement creates an immediately-due FSRS mistake review item for a student
+// and notifies the student in-app. Restricted to authorized teachers and admins of the same school.
+func (s *AIService) PushStudentMistakeReinforcement(ctx context.Context, viewer *auth.AuthUser, studentID string, in PushMistakeReinforcementInput) (*PushMistakeReinforcementResponse, error) {
+	if viewer == nil || (viewer.Role != "teacher" && viewer.Role != "admin") {
+		return nil, apierror.Forbidden("FORBIDDEN", "Only authorized teachers or admins may push mistake reinforcement tasks")
+	}
+	targetID := strings.TrimSpace(studentID)
+	store, err := s.assertCanReviewStudent(ctx, viewer, targetID)
+	if err != nil {
+		return nil, err
+	}
+	kp := strings.TrimSpace(in.KnowledgePoint)
+	if kp == "" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "knowledgePoint is required")
+	}
+	subject := strings.TrimSpace(in.Subject)
+	if subject == "" {
+		subject = "综合学科"
+	}
+	questionText := strings.TrimSpace(in.QuestionText)
+	if questionText == "" {
+		questionText = fmt.Sprintf("【伴学薄弱点巩固】请针对「%s」完成变式巩固与步骤复盘。", kp)
+	}
+	notes := strings.TrimSpace(in.Notes)
+	if notes == "" {
+		notes = fmt.Sprintf("由%s从 AI 伴学审计台推送的针对性错题巩固任务。", viewer.DisplayName)
+	}
+
+	now := time.Now().UTC()
+	mistakeID := auth.NewID("mst", 12)
+	var classIDPtr *string
+	if cid := strings.TrimSpace(in.ClassID); cid != "" {
+		classIDPtr = &cid
+	}
+
+	if s.mistakeRepo != nil && s.mistakeRepo.Pool() != nil {
+		if _, dbErr := s.mistakeRepo.Pool().Exec(ctx, `
+			INSERT INTO student_mistakes (
+				id, school_id, student_user_id, class_id, subject, knowledge_point,
+				question_text, student_answer, correct_answer, error_reason,
+				difficulty, mastery_status, notes, source_type,
+				due_at, fsrs_state, fsrs_stability, fsrs_difficulty, fsrs_reps, fsrs_lapses,
+				fsrs_scheduled_days, fsrs_learning_steps, created_at, updated_at
+			) VALUES (
+				$1, $2, $3, $4, $5, $6,
+				$7, '', '', 'AI 伴学高频卡点薄弱项',
+				'medium', 'unmastered', $8, 'manual',
+				$9, 0, 0, 5.0, 0, 0,
+				0, 0, $9, $9
+			)`,
+			mistakeID, viewer.SchoolID, targetID, classIDPtr, subject, kp,
+			questionText, notes, now,
+		); dbErr != nil {
+			return nil, apierror.Internal("Failed to create mistake reinforcement task")
+		}
+	}
+
+	targetEntityID := mistakeID
+	_ = store.InsertUrgentGuardrailNotifications(ctx, []repository.NotificationInput{
+		{
+			SchoolID:       viewer.SchoolID,
+			UserID:         targetID,
+			Role:           "student",
+			Category:       "assignment",
+			Severity:       "info",
+			Title:          fmt.Sprintf("老师为你推送了「%s」错题巩固任务", kp),
+			TitleEn:        fmt.Sprintf("New mistake review task pushed: %s", kp),
+			Body:           fmt.Sprintf("%s 针对你在 AI 伴学中的薄弱知识点「%s（%s）」推送了巩固复习任务，请前往错题本及时练习。", viewer.DisplayName, kp, subject),
+			BodyEn:         fmt.Sprintf("%s pushed a targeted review item on %s (%s) to your mistake notebook.", viewer.DisplayName, kp, subject),
+			TargetView:     "mistakes",
+			TargetEntityID: &targetEntityID,
+		},
+	})
+
+	return &PushMistakeReinforcementResponse{
+		MistakeID:      mistakeID,
+		StudentID:      targetID,
+		Subject:        subject,
+		KnowledgePoint: kp,
+		DueAt:          repository.FormatISO(now),
 	}, nil
 }
 
