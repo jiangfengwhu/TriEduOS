@@ -149,6 +149,21 @@ func (h *AuthHandler) writeSessionAndVaultCookies(c *gin.Context, sessionCookie,
 	}
 }
 
+func (h *AuthHandler) upsertAndWriteSessionCookies(
+	c *gin.Context,
+	existingVault []auth.VaultEntry,
+	userID, token string,
+	maxAgeSeconds int,
+) []auth.VaultEntry {
+	nextVault := auth.UpsertVaultEntry(existingVault, userID, token)
+	h.writeSessionAndVaultCookies(
+		c,
+		auth.BuildSessionCookieWithMaxAge(h.authenticator.CookieName(), token, maxAgeSeconds, c.Request),
+		auth.BuildAccountVaultCookie(nextVault, c.Request),
+	)
+	return nextVault
+}
+
 func (h *AuthHandler) Register(c *gin.Context) {
 	var body service.RegisterInput
 	if !h.bindJSONWithLimit(c, &body, false, middleware.AuthJSONBodyLimitBytes) {
@@ -160,12 +175,7 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		h.writeError(c, err)
 		return
 	}
-	nextVault := auth.UpsertVaultEntry(existingVault, user.ID, token)
-	h.writeSessionAndVaultCookies(
-		c,
-		auth.BuildSessionCookie(h.authenticator.CookieName(), token, c.Request),
-		auth.BuildAccountVaultCookie(nextVault, c.Request),
-	)
+	h.upsertAndWriteSessionCookies(c, existingVault, user.ID, token, 0)
 	c.JSON(http.StatusCreated, gin.H{"user": user, "token": token})
 }
 
@@ -180,12 +190,7 @@ func (h *AuthHandler) RegisterParentWithPhone(c *gin.Context) {
 		h.writeError(c, err)
 		return
 	}
-	nextVault := auth.UpsertVaultEntry(existingVault, user.ID, token)
-	h.writeSessionAndVaultCookies(
-		c,
-		auth.BuildSessionCookie(h.authenticator.CookieName(), token, c.Request),
-		auth.BuildAccountVaultCookie(nextVault, c.Request),
-	)
+	h.upsertAndWriteSessionCookies(c, existingVault, user.ID, token, 0)
 	c.JSON(http.StatusCreated, gin.H{"user": user, "token": token, "child": linkedChild})
 }
 
@@ -200,12 +205,7 @@ func (h *AuthHandler) ClaimStudentAccount(c *gin.Context) {
 		h.writeError(c, err)
 		return
 	}
-	nextVault := auth.UpsertVaultEntry(existingVault, user.ID, token)
-	h.writeSessionAndVaultCookies(
-		c,
-		auth.BuildSessionCookie(h.authenticator.CookieName(), token, c.Request),
-		auth.BuildAccountVaultCookie(nextVault, c.Request),
-	)
+	h.upsertAndWriteSessionCookies(c, existingVault, user.ID, token, 0)
 	c.JSON(http.StatusOK, gin.H{"user": user, "token": token})
 }
 
@@ -220,12 +220,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		h.writeError(c, err)
 		return
 	}
-	nextVault := auth.UpsertVaultEntry(existingVault, user.ID, token)
-	h.writeSessionAndVaultCookies(
-		c,
-		auth.BuildSessionCookie(h.authenticator.CookieName(), token, c.Request),
-		auth.BuildAccountVaultCookie(nextVault, c.Request),
-	)
+	h.upsertAndWriteSessionCookies(c, existingVault, user.ID, token, 0)
 	c.JSON(http.StatusOK, gin.H{"user": user, "token": token})
 }
 
@@ -242,12 +237,7 @@ func (h *AuthHandler) RefreshSession(c *gin.Context) {
 		h.writeError(c, err)
 		return
 	}
-	nextVault := auth.UpsertVaultEntry(existingVault, res.User.ID, rawToken)
-	h.writeSessionAndVaultCookies(
-		c,
-		auth.BuildSessionCookieWithMaxAge(h.authenticator.CookieName(), rawToken, res.MaxAgeSeconds, c.Request),
-		auth.BuildAccountVaultCookie(nextVault, c.Request),
-	)
+	h.upsertAndWriteSessionCookies(c, existingVault, res.User.ID, rawToken, res.MaxAgeSeconds)
 	c.JSON(http.StatusOK, res)
 }
 
@@ -271,12 +261,7 @@ func (h *AuthHandler) LoginDemo(c *gin.Context) {
 		h.writeError(c, err)
 		return
 	}
-	nextVault := auth.UpsertVaultEntry(existingVault, user.ID, token)
-	h.writeSessionAndVaultCookies(
-		c,
-		auth.BuildSessionCookie(h.authenticator.CookieName(), token, c.Request),
-		auth.BuildAccountVaultCookie(nextVault, c.Request),
-	)
+	h.upsertAndWriteSessionCookies(c, existingVault, user.ID, token, 0)
 	c.JSON(http.StatusOK, gin.H{"user": user, "token": token})
 }
 
@@ -446,12 +431,7 @@ func (h *AuthHandler) SwitchAccount(c *gin.Context) {
 		h.writeError(c, err)
 		return
 	}
-	nextVault := auth.UpsertVaultEntry(entries, targetUser.ID, targetToken)
-	h.writeSessionAndVaultCookies(
-		c,
-		auth.BuildSessionCookie(h.authenticator.CookieName(), targetToken, c.Request),
-		auth.BuildAccountVaultCookie(nextVault, c.Request),
-	)
+	nextVault := h.upsertAndWriteSessionCookies(c, entries, targetUser.ID, targetToken, 0)
 	accountsResp, _ := h.authSvc.ListSavedAccounts(ctx, nextVault, targetToken)
 	var accounts []service.SavedAccountSummary
 	if accountsResp != nil {

@@ -493,4 +493,107 @@ func TestPublicAuthEndpointsRejectOversizedJSONWith413(t *testing.T) {
 	}
 }
 
+func TestUpsertAndWriteSessionCookies(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	authenticator := auth.NewAuthenticator("trieduos_session", &handlerTestSessionStore{})
+	h := NewAuthHandler(nil, authenticator, false, nil, "https://eduos.example.com", nil)
+
+	t.Run("DefaultMaxAgeAndHeaderOrder", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "https://eduos.example.com/api/auth/login", nil)
+		c.Request.Header.Set("X-Forwarded-Proto", "https")
+
+		nextVault := h.upsertAndWriteSessionCookies(c, nil, "usr_1", "tok_1", 0)
+		if len(nextVault) != 1 || nextVault[0].UserID != "usr_1" || nextVault[0].Token != "tok_1" {
+			t.Fatalf("unexpected nextVault: %#v", nextVault)
+		}
+
+		setCookies := rec.Header().Values("Set-Cookie")
+		if len(setCookies) != 2 {
+			t.Fatalf("expected 2 Set-Cookie headers, got %d: %#v", len(setCookies), setCookies)
+		}
+		wantSession := auth.BuildSessionCookie("trieduos_session", "tok_1", c.Request)
+		wantVault := auth.BuildAccountVaultCookie(nextVault, c.Request)
+		if setCookies[0] != wantSession {
+			t.Fatalf("first Set-Cookie mismatch:\n got: %s\nwant: %s", setCookies[0], wantSession)
+		}
+		if setCookies[1] != wantVault {
+			t.Fatalf("second Set-Cookie mismatch:\n got: %s\nwant: %s", setCookies[1], wantVault)
+		}
+		for i, raw := range setCookies {
+			if !strings.Contains(raw, "HttpOnly") || !strings.Contains(raw, "SameSite=Lax") || !strings.Contains(raw, "Path=/") || !strings.Contains(raw, "Secure") {
+				t.Fatalf("Set-Cookie[%d] missing expected security attributes: %s", i, raw)
+			}
+		}
+	})
+
+	t.Run("CustomMaxAgeForRefreshSession", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "http://localhost:8080/api/auth/refresh", nil)
+
+		existing := []auth.VaultEntry{{UserID: "usr_1", Token: "old_tok"}}
+		nextVault := h.upsertAndWriteSessionCookies(c, existing, "usr_1", "refreshed_tok", 1800)
+		if len(nextVault) != 1 || nextVault[0].UserID != "usr_1" || nextVault[0].Token != "refreshed_tok" {
+			t.Fatalf("unexpected refreshed nextVault: %#v", nextVault)
+		}
+
+		setCookies := rec.Header().Values("Set-Cookie")
+		if len(setCookies) != 2 {
+			t.Fatalf("expected 2 Set-Cookie headers, got %d", len(setCookies))
+		}
+		wantSession := auth.BuildSessionCookieWithMaxAge("trieduos_session", "refreshed_tok", 1800, c.Request)
+		wantVault := auth.BuildAccountVaultCookie(nextVault, c.Request)
+		if setCookies[0] != wantSession {
+			t.Fatalf("session Set-Cookie mismatch:\n got: %s\nwant: %s", setCookies[0], wantSession)
+		}
+		if setCookies[1] != wantVault {
+			t.Fatalf("vault Set-Cookie mismatch:\n got: %s\nwant: %s", setCookies[1], wantVault)
+		}
+		if !strings.Contains(setCookies[0], "Max-Age=1800") {
+			t.Fatalf("expected custom Max-Age=1800 in session cookie, got: %s", setCookies[0])
+		}
+		if strings.Contains(setCookies[0], "Secure") {
+			t.Fatalf("did not expect Secure attribute on plain HTTP request: %s", setCookies[0])
+		}
+	})
+
+	t.Run("SwitchAccountPromotesTargetToFrontOfVault", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "http://localhost:8080/api/auth/accounts/switch", nil)
+
+		existing := []auth.VaultEntry{
+			{UserID: "usr_a", Token: "tok_a"},
+			{UserID: "usr_b", Token: "tok_b"},
+			{UserID: "usr_c", Token: "tok_c"},
+		}
+		nextVault := h.upsertAndWriteSessionCookies(c, existing, "usr_b", "tok_b", 0)
+		if len(nextVault) != 3 {
+			t.Fatalf("expected 3 vault entries, got %d: %#v", len(nextVault), nextVault)
+		}
+		if nextVault[0].UserID != "usr_b" || nextVault[1].UserID != "usr_a" || nextVault[2].UserID != "usr_c" {
+			t.Fatalf("expected usr_b promoted to front [usr_b, usr_a, usr_c], got %#v", nextVault)
+		}
+
+		res := rec.Result()
+		defer res.Body.Close()
+		cookies := res.Cookies()
+		if len(cookies) != 2 {
+			t.Fatalf("expected 2 parsed cookies, got %d", len(cookies))
+		}
+		if cookies[0].Name != "trieduos_session" || cookies[0].Value != "tok_b" {
+			t.Fatalf("unexpected session cookie: %#v", cookies[0])
+		}
+		if cookies[1].Name != auth.DefaultAccountVaultCookieName {
+			t.Fatalf("unexpected vault cookie name: %s", cookies[1].Name)
+		}
+		decoded := auth.DecodeAccountVault(cookies[1].Value)
+		if len(decoded) != 3 || decoded[0].UserID != "usr_b" || decoded[1].UserID != "usr_a" || decoded[2].UserID != "usr_c" {
+			t.Fatalf("decoded vault cookie order mismatch: %#v", decoded)
+		}
+	})
+}
+
 var _ *repository.AuthRepository
