@@ -259,7 +259,10 @@ jobs:
 
       - name: Verify Production Security Headers Deduplication
         if: steps.check_secrets.outputs.skip != 'true'
-        run: node scripts/check-security-headers.mjs https://eduos.297782.xyz/api/health
+        run: |
+          node scripts/check-security-headers.mjs \
+            https://eduos.297782.xyz/ \
+            https://eduos.297782.xyz/api/health
 
       - name: Verify Live Release Version & Cold-Start Onboarding Gate
         if: steps.check_secrets.outputs.skip != 'true'
@@ -471,12 +474,12 @@ jobs:
           TARGET="${BAREMETAL_USER}@${BAREMETAL_HOST}"
 
           echo "rollback_status=failed" >> "${GITHUB_OUTPUT}"
-          echo "::error::发布后实机三端 19 入口可用性冒烟失败，正在自动触发物理机回滚 (deploy.sh --rollback)..."
+          echo "::error::发布后实机三端 17 入口可用性冒烟失败，正在自动触发物理机回滚 (deploy.sh --rollback)..."
           ssh ${SSH_OPTS} "${TARGET}" \
             "APP_DIR=/opt/trieduos APP_DOMAIN=eduos.297782.xyz /opt/trieduos/deploy/baremetal/deploy.sh --rollback"
 
           echo "rollback_status=reverify-failed" >> "${GITHUB_OUTPUT}"
-          echo "回滚健康检查已通过，正在严格复验线上三端 19 入口可用性冒烟（无 || true 吞错）..."
+          echo "回滚健康检查已通过，正在严格复验线上三端 17 入口可用性冒烟（无 || true 吞错）..."
           SMOKE_BASE_URL=https://eduos.297782.xyz \
             SMOKE_OUTPUT_DIR=e2e/artifacts-rollback \
             SMOKE_MODE=availability \
@@ -513,6 +516,7 @@ jobs:
           node scripts/smoke-alert.mjs \
             --status failure \
             --source deploy-baremetal \
+            --stage smoke \
             --label incident/deploy-rollback \
             --rollback-status "${ROLLBACK_STATUS}" \
             --report "${REPORT_PATH}" \
@@ -530,6 +534,7 @@ jobs:
           node scripts/smoke-alert.mjs \
             --status recovered \
             --source deploy-baremetal \
+            --stage smoke \
             --label incident/deploy-rollback \
             --report e2e/artifacts/trirole-smoke-report.json \
             --artifact post-deploy-live-smoke-artifacts
@@ -562,6 +567,7 @@ jobs:
           node scripts/smoke-alert.mjs \
             --status failure \
             --source deploy-baremetal \
+            --stage build \
             --label incident/deploy-build-failure \
             --title "[P0 告警] TriEduOS 生产构建或 PG16 集成测试失败，部署已阻断"
 
@@ -575,6 +581,7 @@ jobs:
           node scripts/smoke-alert.mjs \
             --status failure \
             --source deploy-baremetal \
+            --stage deploy \
             --label incident/deploy-rollback \
             --title "[告警] TriEduOS 裸机生产部署流程异常失败（前置或切换阶段）"
 
@@ -588,5 +595,6 @@ jobs:
           node scripts/smoke-alert.mjs \
             --status recovered \
             --source deploy-baremetal \
+            --stage build \
             --label incident/deploy-build-failure \
             --title "[恢复] TriEduOS 生产构建与 PG16 集成测试已恢复绿灯"

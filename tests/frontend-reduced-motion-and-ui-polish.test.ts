@@ -169,7 +169,7 @@ describe("统一减弱动效滚动工具与微交互/原语规范回归护栏", 
     }
   });
 
-  it("7. e2e/trirole-smoke.mjs 包含 prefers-reduced-motion: reduce 媒体模拟护栏与全 18 页签移动端覆盖", () => {
+  it("7. e2e/trirole-smoke.mjs 包含 prefers-reduced-motion: reduce 媒体模拟护栏与全 17 页签移动端覆盖", () => {
     const smokeSrc = readFileSync(resolve(ROOT, "e2e/trirole-smoke.mjs"), "utf8");
     expect(smokeSrc).toContain("auditReducedMotionCompliance");
     expect(smokeSrc).toContain('emulateMedia({ reducedMotion: "reduce" })');

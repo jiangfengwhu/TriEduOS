@@ -313,8 +313,10 @@ backup_current_release() {
   if [[ -d "${MIGRATIONS_DIR}" ]]; then
     cp -a "${MIGRATIONS_DIR}" "${tmp_backup}/migrations"
   fi
-  printf 'snapshot_id=%s\nbacked_up_at=%s\nbin_path=%s\nclient_dir=%s\nmigrations_dir=%s\n' \
+  backup_nginx_config_to_dir "${tmp_backup}"
+  printf 'snapshot_id=%s\nbacked_up_at=%s\nbin_path=%s\nclient_dir=%s\nmigrations_dir=%s\nnginx_available=%s\nnginx_enabled=%s\n' \
     "${snapshot_name}" "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" "${BIN_PATH}" "${CLIENT_DIR}" "${MIGRATIONS_DIR}" \
+    "${RESOLVED_NGINX_AVAILABLE:-}" "${RESOLVED_NGINX_ENABLED:-}" \
     > "${tmp_backup}/backup-meta.txt"
 
   mv "${tmp_backup}" "${snapshot_dir}"
@@ -407,10 +409,200 @@ restore_from_backup() {
   else
     log "警告：备份目录中未包含 migrations，跳过迁移目录恢复"
   fi
+
+  restore_nginx_from_backup "${resolved_dir}" || return 1
   return 0
 }
 
 # --- 宿主机配置受控幂等同步（Nginx / journald / logrotate） ---
+
+RESOLVED_NGINX_AVAILABLE=""
+RESOLVED_NGINX_ENABLED=""
+
+resolve_nginx_target_paths() {
+  local target_available="${NGINX_SITE_AVAILABLE}"
+  local target_enabled="${NGINX_SITE_ENABLED}"
+
+  # 未显式指定 NGINX_SITE_AVAILABLE / NGINX_SITE_ENABLED 时，自动探测 RHEL/CentOS conf.d 布局
+  if [[ "${NGINX_SITE_EXPLICIT}" == "0" && -f "${NGINX_MAIN_CONF}" && -d "${NGINX_CONF_D_DIR}" ]]; then
+    local main_conf_content=""
+    if [[ -r "${NGINX_MAIN_CONF}" ]]; then
+      main_conf_content="$(cat "${NGINX_MAIN_CONF}" 2>/dev/null || true)"
+    elif can_use_passwordless_sudo; then
+      main_conf_content="$("${SUDO_BIN}" -n cat "${NGINX_MAIN_CONF}" 2>/dev/null || true)"
+    fi
+
+    if ! printf '%s\n' "${main_conf_content}" | grep -Eq '^[[:space:]]*[^#]*sites-enabled'; then
+      local matched_files=()
+      local preferred_target="${NGINX_CONF_D_DIR}/trieduos.conf"
+      local preferred_matched=0
+      local escaped_domain
+      escaped_domain="$(printf '%s' "${APP_DOMAIN}" | sed 's/[.[*^$()+?{}|\\]/\\&/g')"
+
+      shopt -s nullglob
+      local conf_file
+      for conf_file in "${NGINX_CONF_D_DIR}"/*.conf; do
+        [[ -f "${conf_file}" ]] || continue
+        local conf_content=""
+        if [[ -r "${conf_file}" ]]; then
+          conf_content="$(cat "${conf_file}" 2>/dev/null || true)"
+        elif can_use_passwordless_sudo; then
+          conf_content="$("${SUDO_BIN}" -n cat "${conf_file}" 2>/dev/null || true)"
+        fi
+        if printf '%s\n' "${conf_content}" | grep -Eq "^[[:space:]]*server_name[[:space:]]+([^;#]*[[:space:]])?${escaped_domain}([[:space:];]|$)"; then
+          matched_files+=("${conf_file}")
+          if [[ "${conf_file}" == "${preferred_target}" ]]; then
+            preferred_matched=1
+          fi
+        fi
+      done
+      shopt -u nullglob
+
+      if [[ "${preferred_matched}" == "1" ]]; then
+        target_available="${preferred_target}"
+      elif [[ "${#matched_files[@]}" -gt 0 ]]; then
+        target_available="${matched_files[0]}"
+      else
+        target_available="${preferred_target}"
+      fi
+      target_enabled="${target_available}"
+    fi
+  fi
+
+  RESOLVED_NGINX_AVAILABLE="${target_available}"
+  RESOLVED_NGINX_ENABLED="${target_enabled}"
+}
+
+backup_nginx_config_to_dir() {
+  local dest_dir="$1"
+  resolve_nginx_target_paths
+  local target_available="${RESOLVED_NGINX_AVAILABLE}"
+  local target_enabled="${RESOLVED_NGINX_ENABLED}"
+
+  local content=""
+  local has_file=0
+  if [[ -f "${target_available}" && -r "${target_available}" ]]; then
+    has_file=1
+    content="$(cat "${target_available}" 2>/dev/null || true)"
+  elif can_use_passwordless_sudo && "${SUDO_BIN}" -n test -f "${target_available}" 2>/dev/null; then
+    has_file=1
+    content="$("${SUDO_BIN}" -n cat "${target_available}" 2>/dev/null || true)"
+  fi
+
+  if [[ "${has_file}" != "1" ]]; then
+    return 0
+  fi
+
+  mkdir -p "${dest_dir}/nginx"
+  printf '%s\n' "${content}" > "${dest_dir}/nginx/site.conf"
+  printf 'NGINX_BACKUP_AVAILABLE=%q\nNGINX_BACKUP_ENABLED=%q\n' \
+    "${target_available}" "${target_enabled}" > "${dest_dir}/nginx/meta.env"
+  log "已将当前生效 Nginx 站点配置快照备份至快照目录：${target_available} -> ${dest_dir}/nginx/site.conf"
+}
+
+restore_nginx_from_backup() {
+  local resolved_dir="$1"
+  local snapshot_conf="${resolved_dir}/nginx/site.conf"
+  if [[ ! -f "${snapshot_conf}" ]]; then
+    log "提示：备份目录中未包含 Nginx 站点配置快照（${snapshot_conf}），跳过 Nginx 配置回滚"
+    return 0
+  fi
+
+  resolve_nginx_target_paths
+  local target_available="${RESOLVED_NGINX_AVAILABLE}"
+  local target_enabled="${RESOLVED_NGINX_ENABLED}"
+  if [[ -f "${resolved_dir}/nginx/meta.env" ]]; then
+    local NGINX_BACKUP_AVAILABLE=""
+    local NGINX_BACKUP_ENABLED=""
+    # shellcheck disable=SC1090
+    source "${resolved_dir}/nginx/meta.env"
+    if [[ -n "${NGINX_BACKUP_AVAILABLE}" ]]; then
+      target_available="${NGINX_BACKUP_AVAILABLE}"
+    fi
+    if [[ -n "${NGINX_BACKUP_ENABLED}" ]]; then
+      target_enabled="${NGINX_BACKUP_ENABLED}"
+    fi
+  fi
+
+  local need_priv=1
+  if can_write_path_directly "${target_available}" && can_write_path_directly "${target_enabled}"; then
+    need_priv=0
+  elif ! can_use_passwordless_sudo; then
+    log "警告：当前账号对 ${target_available} 无写权限且无免密 sudo，跳过回滚 Nginx 配置（请检查 sudoers 白名单）"
+    return 0
+  fi
+
+  local backup_avail=""
+  local backup_enabled=""
+  local had_avail=0
+  local had_enabled_file=0
+
+  run_priv_cmd "${need_priv}" mkdir -p "$(dirname "${target_available}")" "$(dirname "${target_enabled}")"
+
+  if run_priv_cmd "${need_priv}" test -f "${target_available}" 2>/dev/null; then
+    had_avail=1
+    backup_avail="${target_available}.rollback-bak.$$"
+    run_priv_cmd "${need_priv}" cp -a "${target_available}" "${backup_avail}"
+  fi
+
+  if [[ "${target_enabled}" != "${target_available}" ]]; then
+    if run_priv_cmd "${need_priv}" test -f "${target_enabled}" 2>/dev/null && ! run_priv_cmd "${need_priv}" test -L "${target_enabled}" 2>/dev/null; then
+      had_enabled_file=1
+      backup_enabled="${target_enabled}.rollback-bak.$$"
+      run_priv_cmd "${need_priv}" cp -a "${target_enabled}" "${backup_enabled}"
+    fi
+  fi
+
+  run_priv_cmd "${need_priv}" install -m 0644 "${snapshot_conf}" "${target_available}"
+  if [[ "${target_enabled}" != "${target_available}" ]]; then
+    run_priv_cmd "${need_priv}" ln -sfn "${target_available}" "${target_enabled}"
+  fi
+
+  if ! command -v "${NGINX_BIN}" >/dev/null 2>&1; then
+    log "错误：未找到 ${NGINX_BIN} 命令，无法执行 nginx -t 预校验！已恢复原 Nginx 配置以策安全（绝不重载）。"
+    if [[ "${had_avail}" == "1" ]]; then
+      run_priv_cmd "${need_priv}" mv -f "${backup_avail}" "${target_available}"
+    else
+      run_priv_cmd "${need_priv}" rm -f "${target_available}"
+    fi
+    if [[ "${had_enabled_file}" == "1" ]]; then
+      run_priv_cmd "${need_priv}" mv -f "${backup_enabled}" "${target_enabled}"
+    fi
+    return 1
+  fi
+
+  local nginx_test_output=""
+  if ! nginx_test_output="$(run_priv_cmd "${need_priv}" "${NGINX_BIN}" -t 2>&1)"; then
+    log "错误：回滚 Nginx 配置后 nginx -t 预校验失败！立即恢复当前可运行配置并中止 Nginx 重载。"
+    if [[ -n "${nginx_test_output}" ]]; then
+      log "nginx -t 校验失败详情："
+      printf '%s\n' "${nginx_test_output}" >&2
+    fi
+    if [[ "${had_avail}" == "1" ]]; then
+      run_priv_cmd "${need_priv}" mv -f "${backup_avail}" "${target_available}"
+    else
+      run_priv_cmd "${need_priv}" rm -f "${target_available}"
+    fi
+    if [[ "${had_enabled_file}" == "1" ]]; then
+      run_priv_cmd "${need_priv}" mv -f "${backup_enabled}" "${target_enabled}"
+    fi
+    return 1
+  fi
+
+  if [[ "${SKIP_RESTART}" != "1" ]] && command -v "${SYSTEMCTL_BIN}" >/dev/null 2>&1; then
+    if ! run_priv_cmd "${need_priv}" "${SYSTEMCTL_BIN}" reload nginx; then
+      log "错误：回滚 Nginx 配置后 systemctl reload nginx 失败，请立即检查 Nginx 状态！"
+      return 1
+    fi
+    log "已恢复快照 Nginx 站点配置、通过 nginx -t 预校验并平滑重载：${snapshot_conf} -> ${target_available}"
+  else
+    log "已恢复快照 Nginx 站点配置并通过 nginx -t 预校验（SKIP_RESTART=${SKIP_RESTART}，跳过 systemctl reload nginx）：${snapshot_conf} -> ${target_available}"
+  fi
+
+  [[ -n "${backup_avail}" ]] && run_priv_cmd "${need_priv}" rm -f "${backup_avail}" || true
+  [[ -n "${backup_enabled}" ]] && run_priv_cmd "${need_priv}" rm -f "${backup_enabled}" || true
+  return 0
+}
 
 can_write_path_directly() {
   local target_path="$1"

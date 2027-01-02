@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 /**
- * TriEduOS Looseleaf 三端 19 入口 Playwright E2E 冒烟与 WCAG 2.1 AA 对比度审计脚本
+ * TriEduOS Looseleaf 三端 17 入口 Playwright E2E 冒烟与 WCAG 2.1 AA 对比度审计脚本
  *
- * 覆盖教师端（8 入口，含成绩册与校级运维台）、学生端（6 入口：知识掌握已合入错题与学情，保留沉浸式苏格拉底导学）、家长端（5 入口，含教材与学情标准）共 19 个新版 Looseleaf 工作台入口：
+ * 严格对齐 src/client/lib/notification-router.ts 权威路由表：覆盖教师端（8 入口，含成绩册与校级运维台）、
+ * 学生端（5 入口）、家长端（4 入口）共 17 个新版 Looseleaf 工作台入口，并独立验证历史别名重定向
+ * （parent/textbooks -> parent/overview）与代表性新能力（三端全局命令面板、原生学科教具、站内 PDF 预览、二级子视图）：
  *   - 支持本地/CI 演示登录（npm run test:smoke）与线上真实账密模式（npm run test:smoke:live）；
  *   - 兼容未绑定孩子的线上家长冷启动账号（cold-start）；
  *   - 运行时门禁断言：0 pageerror、0 console.error、0 HTTP 5xx、0 ErrorBoundary、
@@ -41,7 +43,7 @@ export const MOBILE_CONTRAST_TABS_BY_ROLE = {
     "system",
   ]),
   student: new Set(["overview", "assignments", "mistakes", "textbooks", "schedule"]),
-  parent: new Set(["overview", "weekly-report", "timetable", "messages", "textbooks"]),
+  parent: new Set(["overview", "weekly-report", "timetable", "messages"]),
 };
 
 export const MOBILE_GUARDRAIL_TABS_BY_ROLE = {
@@ -56,8 +58,28 @@ export const MOBILE_GUARDRAIL_TABS_BY_ROLE = {
     "system",
   ]),
   student: new Set(["overview", "assignments", "mistakes", "textbooks", "schedule"]),
-  parent: new Set(["overview", "weekly-report", "timetable", "messages", "textbooks"]),
+  parent: new Set(["overview", "weekly-report", "timetable", "messages"]),
 };
+
+export const LEGACY_ROUTE_REDIRECTS = [
+  {
+    role: "parent",
+    fromTab: "textbooks",
+    expectedTab: "overview",
+    workbenchTestId: "parent-workbench",
+  },
+];
+
+export const REPRESENTATIVE_SUBJECT_TOOLS = [
+  "periodic-table",
+  "math-function-grapher",
+  "circuit-lab",
+];
+
+export const REPRESENTATIVE_SUBVIEWS = [
+  { id: "preferences", testId: "unified-preferences-drawer" },
+  { id: "ai-automation-hub", testId: "ai-automation-hub-workspace" },
+];
 
 export const DETACHED_GLOBAL_AGENT_SELECTORS = [
   "[data-testid='global-agent-trigger']",
@@ -227,7 +249,6 @@ export const TRI_ROLE_ENTRIES = [
       { id: "weekly-report", labelZh: "成长周报", labelEn: "Weekly Report" },
       { id: "timetable", labelZh: "课表与通知", labelEn: "Timetable & Notices" },
       { id: "messages", labelZh: "家校信箱", labelEn: "Home-School Inbox" },
-      { id: "textbooks", labelZh: "教材与学情标准", labelEn: "Textbooks & Standards", optionalNav: true },
     ],
   },
 ];
@@ -625,6 +646,23 @@ export function buildMarkdownSummary(report) {
   }
 
   lines.push("");
+  const capabilityProbes = Array.isArray(report?.capabilityProbes) ? report.capabilityProbes : [];
+  if (capabilityProbes.length > 0) {
+    lines.push(
+      "",
+      "### 扩展能力与历史路由重定向抽检",
+      "",
+      "| 角色 | 抽检项 | 结果 | 耗时 | 备注 |",
+      "|---|---|---|---|---|",
+    );
+    for (const p of capabilityProbes) {
+      const icon = p.skipped ? "⏭️" : p.passed ? "✅" : "❌";
+      lines.push(
+        `| ${p.roleLabel ?? p.role} | \`${p.id}\` ${p.label ?? ""} | ${icon} | ${p.durationMs ?? 0}ms | ${p.detail || (p.passed ? "OK" : "FAILED")} |`,
+      );
+    }
+  }
+
   return lines.join("\n");
 }
 
@@ -1055,7 +1093,7 @@ async function auditMobileLayout(page, role, tabId) {
       }
     }
 
-    // Teacher mobile overview: verify CommandDialog adaptive height (<= 82dvh) and 44x44px close button
+    // Teacher mobile overview: verify CommandDialog adaptive height (<= 82dvh), search input, and 44x44px close button
     if (role === "teacher" && tabId === "overview") {
       await applyPageTheme(page, "light");
       const cmdBtn = page.locator("[data-testid='app-shell-command-trigger']").first();
@@ -1066,6 +1104,7 @@ async function auditMobileLayout(page, role, tabId) {
         const cmdMetrics = await page.evaluate(() => {
           const dlg = document.querySelector("[data-slot='dialog-content']");
           const closeBtn = dlg?.querySelector("[data-slot='dialog-close']");
+          const cmdInput = dlg?.querySelector("input[cmdk-input]");
           if (!dlg) return { found: false };
           const dlgRect = dlg.getBoundingClientRect();
           const closeRect = closeBtn ? closeBtn.getBoundingClientRect() : null;
@@ -1076,20 +1115,24 @@ async function auditMobileLayout(page, role, tabId) {
             closeVisible: Boolean(closeRect && closeRect.width > 0 && closeRect.height > 0),
             closeWidth: closeRect ? closeRect.width : 0,
             closeHeight: closeRect ? closeRect.height : 0,
+            hasCmdInput: Boolean(cmdInput),
           };
         });
         if (cmdMetrics.found) {
           if (cmdMetrics.height > cmdMetrics.viewportHeight * 0.84) {
             violations.push(
-              `390px CommandDialog height too tall: ${Math.round(cmdMetrics.height)}px > 82% of ${cmdMetrics.viewportHeight}px`,
+              `390px CommandDialog height too tall on ${role}/overview: ${Math.round(cmdMetrics.height)}px > 82% of ${cmdMetrics.viewportHeight}px`,
             );
           }
           if (!cmdMetrics.closeVisible) {
-            violations.push("390px CommandDialog close button is not visible");
+            violations.push(`390px CommandDialog close button is not visible on ${role}/overview`);
           } else if (cmdMetrics.closeWidth < 43.5 || cmdMetrics.closeHeight < 43.5) {
             violations.push(
               `390px CommandDialog close button touch target < 44x44px: ${Math.round(cmdMetrics.closeWidth)}x${Math.round(cmdMetrics.closeHeight)}px`,
             );
+          }
+          if (!cmdMetrics.hasCmdInput) {
+            violations.push(`390px CommandDialog missing input[cmdk-input] on ${role}/overview`);
           }
         }
         await page.keyboard.press("Escape").catch(() => {});
@@ -1650,10 +1693,32 @@ async function inspectSingleEntry({
           await navBtn.click();
           await waitForSettle(page, settleMs);
         } else {
-          // 非管理员账号或功能开关默认关闭的页签，直接验证深链安全回退零报错
-          const targetUrl = `${String(baseUrl || "").replace(/\/+$/, "")}/${roleSpec.role}/${item.id}`;
+          // 非管理员账号或可选页签深链回退：校验规范化路由与目标工作台特征元素可见
+          const targetUrl = `${String(baseUrl || "").replace(/\/+$/, "")}/#/${roleSpec.role}/${item.id}`;
           await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: timeoutMs });
           await waitForSettle(page, settleMs);
+          const routeCheck = await page.evaluate(
+            ({ expectedRole, expectedTab, workbenchTestId }) => {
+              const rawRoute = `${window.location.hash || ""}${window.location.pathname || ""}`;
+              const allowedDirect = `/${expectedRole}/${expectedTab}`;
+              const allowedFallback = `/${expectedRole}/overview`;
+              const routeNormalized =
+                rawRoute.includes(allowedDirect) || rawRoute.includes(allowedFallback);
+              const wb = document.querySelector(`[data-testid="${workbenchTestId}"]`);
+              const wbVisible = Boolean(wb && wb.getBoundingClientRect().height > 0);
+              return { rawRoute, routeNormalized, wbVisible };
+            },
+            {
+              expectedRole: roleSpec.role,
+              expectedTab: item.id,
+              workbenchTestId: roleSpec.workbenchTestId,
+            },
+          );
+          if (!routeCheck.routeNormalized) {
+            navigationError = `Deep-link fallback on ${roleSpec.role}/${item.id} did not normalize route: ${routeCheck.rawRoute}`;
+          } else if (!routeCheck.wbVisible) {
+            navigationError = `Deep-link fallback on ${roleSpec.role}/${item.id} missing visible workbench [${roleSpec.workbenchTestId}]`;
+          }
         }
       } else {
         const navBtn = page.locator(`[data-testid="nav-item-${roleSpec.role}-${item.id}"]`).first();
@@ -1812,6 +1877,284 @@ async function inspectAuthContrast({ browser, baseUrl, timeoutMs, settleMs, scre
   return { results, screenshotPath };
 }
 
+async function runProbeWithErrorCapture(page, roleSpec, id, label, fn) {
+  const startedAt = Date.now();
+  const pageErrors = [];
+  const consoleErrors = [];
+  const onPageError = (err) => pageErrors.push(err?.message || String(err));
+  const onConsole = (msg) => {
+    if (msg.type() === "error") consoleErrors.push(msg.text());
+  };
+  page.on("pageerror", onPageError);
+  page.on("console", onConsole);
+  try {
+    const res = await fn();
+    const eb = await detectErrorBoundaryUI(page);
+    const runtimeOk = pageErrors.length === 0 && consoleErrors.length === 0 && !eb.triggered;
+    const passed = Boolean(res.skipped) || (Boolean(res.passed) && runtimeOk);
+    const extraErrs = [];
+    if (pageErrors.length > 0) extraErrs.push(`pageerror(${pageErrors.length})`);
+    if (consoleErrors.length > 0) extraErrs.push(`console.error(${consoleErrors.length})`);
+    if (eb.triggered) extraErrs.push("ErrorBoundary");
+    const detail = [res.detail, ...extraErrs].filter(Boolean).join("; ");
+    return {
+      role: roleSpec.role,
+      roleLabel: roleSpec.roleLabel,
+      id,
+      label,
+      passed,
+      skipped: Boolean(res.skipped),
+      durationMs: Date.now() - startedAt,
+      detail: detail || (passed ? "OK" : "FAILED"),
+    };
+  } catch (err) {
+    return {
+      role: roleSpec.role,
+      roleLabel: roleSpec.roleLabel,
+      id,
+      label,
+      passed: false,
+      skipped: false,
+      durationMs: Date.now() - startedAt,
+      detail: err?.message || String(err),
+    };
+  } finally {
+    page.off("pageerror", onPageError);
+    page.off("console", onConsole);
+  }
+}
+
+async function auditCommandPaletteForRole(page, roleSpec, timeoutMs) {
+  return runProbeWithErrorCapture(page, roleSpec, "command-palette", "全局命令面板打开与搜索", async () => {
+    await page.setViewportSize(DESKTOP_VIEWPORT);
+    const cmdBtn = page.locator("[data-testid='app-shell-command-trigger']").first();
+    // 教师/管理员端保留顶栏 ⌘K 命令面板；学生/家长端顶栏按 #668 规范收回 ⌘K 触发器
+    if (roleSpec.role !== "teacher") {
+      const visible = await cmdBtn.isVisible().catch(() => false);
+      return {
+        passed: !visible,
+        detail: !visible
+          ? `${roleSpec.role} 端顶栏按规范未挂载 ⌘K 触发器`
+          : `${roleSpec.role} 端顶栏不应展示 ⌘K 触发器`,
+      };
+    }
+    await cmdBtn.waitFor({ state: "visible", timeout: Math.min(timeoutMs, 6000) });
+    await cmdBtn.click();
+    const cmdInput = page.locator("[data-slot='dialog-content'] input[cmdk-input]").first();
+    await cmdInput.waitFor({ state: "visible", timeout: Math.min(timeoutMs, 5000) });
+    await cmdInput.fill("偏好设置");
+    await page.waitForTimeout(200);
+    const prefItem = page.locator("[data-testid='command-palette-open-preferences']").first();
+    const itemVisible = await prefItem.isVisible().catch(() => false);
+    const anyCmdItemVisible =
+      itemVisible ||
+      (await page.locator("[data-slot='dialog-content'] [cmdk-item]").first().isVisible().catch(() => false));
+    await page.keyboard.press("Escape").catch(() => {});
+    await page.waitForTimeout(160);
+    return {
+      passed: anyCmdItemVisible,
+      detail: anyCmdItemVisible
+        ? `搜索「偏好设置」命中命令项（prefItem=${itemVisible}）`
+        : "命令面板搜索「偏好设置」未渲染任何可选项",
+    };
+  });
+}
+
+async function auditRepresentativeSubviews(page, baseUrl, roleSpec, timeoutMs, settleMs) {
+  const probes = [];
+  const normalizedBase = String(baseUrl || "").replace(/\/+$/, "");
+  for (const subview of REPRESENTATIVE_SUBVIEWS) {
+    const probe = await runProbeWithErrorCapture(
+      page,
+      roleSpec,
+      `subview-${subview.id}`,
+      `高频二级主工作区 (${subview.id})`,
+      async () => {
+        const targetUrl = `${normalizedBase}/#/${roleSpec.role}/overview?subview=${encodeURIComponent(subview.id)}`;
+        await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: timeoutMs });
+        await waitForSettle(page, Math.min(settleMs, 600));
+        const container = page.locator(`[data-testid="${subview.testId}"]`).first();
+        const visible = await container
+          .waitFor({ state: "visible", timeout: Math.min(timeoutMs, 6000) })
+          .then(() => true)
+          .catch(() => false);
+        await page.keyboard.press("Escape").catch(() => {});
+        return {
+          passed: visible,
+          detail: visible
+            ? `二级子视图 ${subview.id} (${subview.testId}) 渲染正常`
+            : `未能渲染二级子视图 ${subview.id} (${subview.testId})`,
+        };
+      },
+    );
+    probes.push(probe);
+  }
+  await page.goto(`${normalizedBase}/#/${roleSpec.role}/overview`, {
+    waitUntil: "domcontentloaded",
+    timeout: timeoutMs,
+  });
+  await waitForSettle(page, Math.min(settleMs, 500));
+  return probes;
+}
+
+async function auditRepresentativeSubjectTools(page, roleSpec, timeoutMs, settleMs) {
+  return runProbeWithErrorCapture(
+    page,
+    roleSpec,
+    "native-subject-tools",
+    `代表性原生学科教具 (${REPRESENTATIVE_SUBJECT_TOOLS.join("/")})`,
+    async () => {
+      await page.setViewportSize(DESKTOP_VIEWPORT);
+      const cmdBtn = page.locator("[data-testid='app-shell-command-trigger']").first();
+      await cmdBtn.waitFor({ state: "visible", timeout: Math.min(timeoutMs, 6000) });
+      await cmdBtn.click();
+      const cmdInput = page.locator("[data-slot='dialog-content'] input[cmdk-input]").first();
+      await cmdInput.waitFor({ state: "visible", timeout: Math.min(timeoutMs, 5000) });
+      await cmdInput.fill("课堂工具箱");
+      await page.waitForTimeout(200);
+      const toolkitCmd = page
+        .locator("[data-testid='command-item-action-classroom-toolkit']")
+        .first();
+      await toolkitCmd.waitFor({ state: "visible", timeout: Math.min(timeoutMs, 5000) });
+      await toolkitCmd.click();
+
+      const toolkitDialog = page.locator("[data-testid='teacher-classroom-toolkit-dialog']").first();
+      await toolkitDialog.waitFor({ state: "visible", timeout: Math.min(timeoutMs, 6000) });
+
+      const firstToolId = REPRESENTATIVE_SUBJECT_TOOLS[0];
+      const firstToolBtn = page.locator(`[data-testid="toolkit-subject-tool-${firstToolId}"]`).first();
+      if (!(await firstToolBtn.isVisible().catch(() => false))) {
+        const expandOthers = page.locator("[data-testid='toolkit-other-subject-tools-toggle']").first();
+        if (await expandOthers.isVisible().catch(() => false)) {
+          await expandOthers.click();
+          await page.waitForTimeout(200);
+        }
+      }
+      await firstToolBtn.waitFor({ state: "visible", timeout: Math.min(timeoutMs, 5000) });
+      await firstToolBtn.click();
+
+      const workbenchDialog = page.locator("[data-testid='teacher-subject-tool-workbench-dialog']").first();
+      await workbenchDialog.waitFor({ state: "visible", timeout: Math.min(timeoutMs, 6000) });
+
+      const mounted = [];
+      for (const toolId of REPRESENTATIVE_SUBJECT_TOOLS) {
+        const switchBtn = page.locator(`[data-testid="workbench-switch-tool-${toolId}"]`).first();
+        if (await switchBtn.isVisible().catch(() => false)) {
+          await switchBtn.click();
+        }
+        const host = page.locator(`[data-testid="subject-tool-host-${toolId}"]`).first();
+        await host.waitFor({ state: "visible", timeout: Math.min(timeoutMs, 8000) });
+        const loading = page.locator(`[data-testid="subject-tool-loading-${toolId}"]`).first();
+        await loading.waitFor({ state: "detached", timeout: Math.min(timeoutMs, 8000) }).catch(() => {});
+        await page.waitForTimeout(Math.min(settleMs, 250));
+        const errCount = await page.locator(`[data-testid="subject-tool-error-${toolId}"]`).count();
+        if (errCount > 0) {
+          await page.keyboard.press("Escape").catch(() => {});
+          return {
+            passed: false,
+            detail: `学科教具 ${toolId} 触发了 SubjectToolHost 错误边界`,
+          };
+        }
+        mounted.push(toolId);
+      }
+
+      await page.keyboard.press("Escape").catch(() => {});
+      await page.waitForTimeout(160);
+      await page.keyboard.press("Escape").catch(() => {});
+      await page.waitForTimeout(160);
+      return {
+        passed: mounted.length === REPRESENTATIVE_SUBJECT_TOOLS.length,
+        detail: `零报错挂载 ${mounted.length}/${REPRESENTATIVE_SUBJECT_TOOLS.length}: ${mounted.join(", ")}`,
+      };
+    },
+  );
+}
+
+async function auditInAppPdfPreview(page, roleSpec, timeoutMs, settleMs) {
+  return runProbeWithErrorCapture(page, roleSpec, "in-app-pdf-preview", "站内 PDF 预览弹窗打开与关闭", async () => {
+    const textbooksNav = page.locator(`[data-testid="nav-item-${roleSpec.role}-textbooks"]`).first();
+    if (await textbooksNav.isVisible().catch(() => false)) {
+      await textbooksNav.click();
+      await waitForSettle(page, Math.min(settleMs, 700));
+    }
+    const openPdfBtn = page.locator("[data-testid='student-textbook-open-pdf-btn']").first();
+    const hasPdfBtn = await openPdfBtn
+      .waitFor({ state: "visible", timeout: Math.min(timeoutMs, 3000) })
+      .then(() => true)
+      .catch(() => false);
+    if (!hasPdfBtn) {
+      return {
+        passed: true,
+        skipped: true,
+        detail: "当前演示/线上账号暂无带 PDF 附件的教材，安全跳过",
+      };
+    }
+    await openPdfBtn.click();
+    const pdfDialog = page.locator("[data-testid='student-textbook-pdf-preview-dialog']").first();
+    const opened = await pdfDialog
+      .waitFor({ state: "visible", timeout: Math.min(timeoutMs, 6000) })
+      .then(() => true)
+      .catch(() => false);
+    if (!opened) {
+      return { passed: false, detail: "点击教材 PDF 预览按钮后未打开 student-textbook-pdf-preview-dialog" };
+    }
+    await page.waitForTimeout(250);
+    await page.keyboard.press("Escape").catch(() => {});
+    const closed = await pdfDialog
+      .waitFor({ state: "hidden", timeout: 4000 })
+      .then(() => true)
+      .catch(() => false);
+    return {
+      passed: opened && closed,
+      detail: closed ? "站内 PDF 预览弹窗打开与关闭正常" : "站内 PDF 预览弹窗按 Escape 后未能关闭",
+    };
+  });
+}
+
+async function auditLegacyRouteRedirect(page, baseUrl, roleSpec, timeoutMs, settleMs) {
+  const probes = [];
+  const normalizedBase = String(baseUrl || "").replace(/\/+$/, "");
+  for (const rule of LEGACY_ROUTE_REDIRECTS.filter((r) => r.role === roleSpec.role)) {
+    const probe = await runProbeWithErrorCapture(
+      page,
+      roleSpec,
+      `legacy-redirect-${rule.role}-${rule.fromTab}`,
+      `历史别名重定向 (${rule.role}/${rule.fromTab} -> ${rule.role}/${rule.expectedTab})`,
+      async () => {
+        const legacyUrl = `${normalizedBase}/#/${rule.role}/${rule.fromTab}`;
+        await page.goto(legacyUrl, { waitUntil: "domcontentloaded", timeout: timeoutMs });
+        await waitForSettle(page, Math.min(settleMs, 700));
+        const check = await page.evaluate(
+          ({ expectedRole, expectedTab, fromTab, workbenchTestId }) => {
+            const rawRoute = `${window.location.hash || ""}${window.location.pathname || ""}`;
+            const normalizedToExpected =
+              rawRoute.includes(`/${expectedRole}/${expectedTab}`) &&
+              !rawRoute.includes(`/${expectedRole}/${fromTab}`);
+            const wb = document.querySelector(`[data-testid="${workbenchTestId}"]`);
+            const wbVisible = Boolean(wb && wb.getBoundingClientRect().height > 0);
+            return { rawRoute, normalizedToExpected, wbVisible };
+          },
+          {
+            expectedRole: rule.role,
+            expectedTab: rule.expectedTab,
+            fromTab: rule.fromTab,
+            workbenchTestId: rule.workbenchTestId,
+          },
+        );
+        return {
+          passed: check.normalizedToExpected && check.wbVisible,
+          detail:
+            check.normalizedToExpected && check.wbVisible
+              ? `已规范化重定向至 ${check.rawRoute}`
+              : `重定向断言失败：route=${check.rawRoute}, wbVisible=${check.wbVisible}`,
+        };
+      },
+    );
+    probes.push(probe);
+  }
+  return probes;
+}
+
 async function runRoleWithRetry({
   browser,
   baseUrl,
@@ -1942,6 +2285,42 @@ async function runRoleWithRetry({
           entries[0].runtimePassed = false;
           entries[0].passed = false;
         }
+
+        // 扩展能力与历史路由重定向抽检（仅在主入口全部健康且非纯对比度审计时执行，控制增量 < 60s）
+        const roleCapabilityProbes = [];
+        roleCapabilityProbes.push(await auditCommandPaletteForRole(page, roleSpec, timeoutMs));
+        if (roleSpec.role === "teacher") {
+          roleCapabilityProbes.push(
+            await auditRepresentativeSubjectTools(page, roleSpec, timeoutMs, settleMs),
+          );
+          roleCapabilityProbes.push(
+            ...(await auditRepresentativeSubviews(page, baseUrl, roleSpec, timeoutMs, settleMs)),
+          );
+        } else if (roleSpec.role === "student") {
+          roleCapabilityProbes.push(
+            await auditInAppPdfPreview(page, roleSpec, timeoutMs, settleMs),
+          );
+          roleCapabilityProbes.push(
+            ...(await auditRepresentativeSubviews(page, baseUrl, roleSpec, timeoutMs, settleMs)),
+          );
+        } else if (roleSpec.role === "parent") {
+          roleCapabilityProbes.push(
+            ...(await auditLegacyRouteRedirect(page, baseUrl, roleSpec, timeoutMs, settleMs)),
+          );
+          roleCapabilityProbes.push(
+            ...(await auditRepresentativeSubviews(page, baseUrl, roleSpec, timeoutMs, settleMs)),
+          );
+        }
+
+        entries[0].capabilityProbes = roleCapabilityProbes;
+        const failedProbes = roleCapabilityProbes.filter((p) => !p.skipped && !p.passed);
+        if (failedProbes.length > 0) {
+          entries[0].navigationError =
+            entries[0].navigationError ||
+            `Capability probes failed on ${roleSpec.role}: ${failedProbes.map((p) => `${p.id}(${p.detail})`).join("; ")}`;
+          entries[0].runtimePassed = false;
+          entries[0].passed = false;
+        }
       }
 
       lastEntries = entries;
@@ -1995,7 +2374,7 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
         "",
         "Options:",
         "  --live                 Default SMOKE_BASE_URL to https://eduos.297782.xyz and require credential login",
-        "  --dry-run              Print resolved configuration & 19 target entries without launching Chromium",
+        "  --dry-run              Print resolved configuration & 17 target entries without launching Chromium",
         "  --availability-only    Run runtime zero-error availability gate only (default)",
         "  --contrast-audit       Run WCAG 2.1 AA contrast audit and fail on contrast violations",
         "  --mode=<mode>          Explicit gate mode: availability | contrast | all",
@@ -2161,6 +2540,10 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
     0,
   );
 
+  const capabilityProbes = allEntries.flatMap((e) =>
+    Array.isArray(e.capabilityProbes) ? e.capabilityProbes : [],
+  );
+
   const report = {
     baseUrl,
     mode: gateMode.mode,
@@ -2181,6 +2564,9 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
       runtimePassed,
       runtimeFailed,
       runtimePassRate,
+      capabilityProbesTotal: capabilityProbes.length,
+      capabilityProbesPassed: capabilityProbes.filter((p) => p.passed).length,
+      capabilityProbesFailed: capabilityProbes.filter((p) => !p.skipped && !p.passed).length,
       contrastEntriesTotal,
       contrastEntriesPassed,
       contrastEntriesFailed,
@@ -2191,6 +2577,7 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
       contrastChecksFailed: allContrastChecks.filter((c) => !c.passed).length,
     },
     entries: allEntries,
+    capabilityProbes,
   };
 
   const exitCode = computeSmokeExitCode(report.summary, gateMode);

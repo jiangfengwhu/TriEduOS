@@ -158,7 +158,7 @@ jobs:
           path: k12-ai-eval-report.json
 
   trirole-smoke:
-    name: Playwright Tri-Role 19-Entry Zero-Error Smoke
+    name: Playwright Tri-Role 17-Entry Zero-Error Smoke
     runs-on: ubuntu-latest
 
     services:
@@ -224,7 +224,7 @@ jobs:
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
 
-      - name: Start server & run 19-entry zero-error availability smoke suite
+      - name: Start server & run 17-entry zero-error availability smoke suite
         env:
           APP_ENV: development
           LISTEN_ADDR: 127.0.0.1:8787

@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 /**
- * 校验目标 HTTP(S) 端点的安全响应头存在且无重复输出（去重断言）。
- * 默认校验：X-Frame-Options、X-Content-Type-Options、Referrer-Policy。
+ * 校验目标 HTTP(S) 端点的安全响应头存在、唯一且策略合规（去重与策略断言）。
+ * 默认校验：X-Frame-Options、X-Content-Type-Options、Referrer-Policy、
+ * Content-Security-Policy（含 'wasm-unsafe-eval' 与 blob:）、Strict-Transport-Security（含 max-age=）。
  *
  * 用法：
- *   node scripts/check-security-headers.mjs [url]
+ *   node scripts/check-security-headers.mjs [url ...]
  *   SECURITY_HEADERS_URL=https://eduos.297782.xyz/api/health node scripts/check-security-headers.mjs
  */
 
@@ -16,6 +17,8 @@ export const REQUIRED_UNIQUE_SECURITY_HEADERS = [
   "x-frame-options",
   "x-content-type-options",
   "referrer-policy",
+  "content-security-policy",
+  "strict-transport-security",
 ];
 
 /**
@@ -72,6 +75,28 @@ export function validateUniqueSecurityHeaders(
       );
     } else if (headerValues[0].length === 0) {
       errors.push(`安全响应头值为空：${key}`);
+    } else if (key === "content-security-policy") {
+      const csp = headerValues[0];
+      const cspErrors = [];
+      if (!csp.includes("'wasm-unsafe-eval'")) {
+        cspErrors.push("Content-Security-Policy 缺少 'wasm-unsafe-eval' 指令（影响本地 TinyASR/Piper WASM 引擎）");
+      }
+      if (!csp.includes("blob:")) {
+        cspErrors.push("Content-Security-Policy 缺少 blob: 指令（影响站内 PDF.js 预览与本地 Web Worker）");
+      }
+      if (cspErrors.length > 0) {
+        details[details.length - 1].ok = false;
+        errors.push(...cspErrors);
+      }
+    } else if (key === "strict-transport-security") {
+      const hsts = headerValues[0];
+      const maxAgeMatch = /\bmax-age=(\d+)/i.exec(hsts);
+      if (!maxAgeMatch || Number.parseInt(maxAgeMatch[1], 10) <= 0) {
+        details[details.length - 1].ok = false;
+        errors.push(
+          `Strict-Transport-Security 缺少有效的 max-age= 正整数指令（实际值=${JSON.stringify(hsts)}）`,
+        );
+      }
     }
   }
 
@@ -105,7 +130,7 @@ export function fetchRawResponseHeaders(targetUrl, timeoutMs = 15000) {
         timeout: timeoutMs,
         headers: {
           "User-Agent": "TriEduOS-Security-Header-Check/1.0",
-          Accept: "application/json, */*",
+          Accept: "application/json, text/html, */*",
         },
       },
       (res) => {
@@ -128,37 +153,52 @@ export function fetchRawResponseHeaders(targetUrl, timeoutMs = 15000) {
 }
 
 export async function runSecurityHeaderCheck(argv = process.argv.slice(2), env = process.env) {
-  const targetUrl =
-    argv.find((a) => !a.startsWith("-")) ||
-    env.SECURITY_HEADERS_URL ||
-    "https://eduos.297782.xyz/api/health";
+  const cliUrls = argv.filter((a) => !a.startsWith("-"));
+  const targetUrls =
+    cliUrls.length > 0
+      ? cliUrls
+      : [env.SECURITY_HEADERS_URL || "https://eduos.297782.xyz/api/health"];
   const timeoutMs = Number.parseInt(String(env.SECURITY_HEADERS_TIMEOUT_MS || "15000"), 10) || 15000;
 
-  console.log(`[security-headers] 正在探测安全响应头去重状态：${targetUrl}`);
-  const { statusCode, rawHeaders } = await fetchRawResponseHeaders(targetUrl, timeoutMs);
+  let overallExitCode = 0;
+  let lastStatusCode = 0;
+  let lastResult = null;
 
-  if (statusCode < 200 || statusCode >= 400) {
-    console.error(`[security-headers] 探测失败：HTTP ${statusCode} (${targetUrl})`);
-    return { exitCode: 1, statusCode, result: null };
-  }
+  for (const targetUrl of targetUrls) {
+    console.log(`[security-headers] 正在探测安全响应头去重与策略合规性：${targetUrl}`);
+    const { statusCode, rawHeaders } = await fetchRawResponseHeaders(targetUrl, timeoutMs);
+    lastStatusCode = statusCode;
 
-  const result = validateUniqueSecurityHeaders(rawHeaders);
-  for (const item of result.details) {
-    const badge = item.ok ? "OK" : "FAIL";
+    if (statusCode < 200 || statusCode >= 400) {
+      console.error(`[security-headers] 探测失败：HTTP ${statusCode} (${targetUrl})`);
+      overallExitCode = 1;
+      lastResult = null;
+      continue;
+    }
+
+    const result = validateUniqueSecurityHeaders(rawHeaders);
+    lastResult = result;
+    for (const item of result.details) {
+      const badge = item.ok ? "OK" : "FAIL";
+      console.log(
+        `  [${badge}] ${item.header}: count=${item.count}, values=${JSON.stringify(item.values)}`,
+      );
+    }
+
+    if (!result.ok) {
+      for (const err of result.errors) {
+        console.error(`::error::[${targetUrl}] ${err}`);
+      }
+      overallExitCode = 1;
+      continue;
+    }
+
     console.log(
-      `  [${badge}] ${item.header}: count=${item.count}, values=${JSON.stringify(item.values)}`,
+      `[security-headers] 安全响应头断言通过（${targetUrl}：${REQUIRED_UNIQUE_SECURITY_HEADERS.length} 项必需响应头均存在、唯一且策略合规）。`,
     );
   }
 
-  if (!result.ok) {
-    for (const err of result.errors) {
-      console.error(`::error::${err}`);
-    }
-    return { exitCode: 1, statusCode, result };
-  }
-
-  console.log("[security-headers] 安全响应头去重断言通过（三项均存在且各自仅出现 1 次）。");
-  return { exitCode: 0, statusCode, result };
+  return { exitCode: overallExitCode, statusCode: lastStatusCode, result: lastResult };
 }
 
 const isMainModule =
