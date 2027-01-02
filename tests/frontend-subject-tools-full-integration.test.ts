@@ -131,11 +131,12 @@ describe("全学科 10 款互动教具前后端注册表与全站入口对齐", 
     expect(studentMathGroup.items[0]?.shortcut).toBe("物理");
   });
 
-  it("教师、学生、家长三端工作台均已接入统一全宽 SubjectToolWorkspaceModal 与命令面板分组", () => {
+  it("教师与学生工作台接入统一全宽 SubjectToolWorkspaceModal（含错题本按需验算），家长首屏与工作台解除重型教具挂载", () => {
     const teacherToolkit = readRepoFile("src/client/features/teacher/TeacherClassroomToolkit.tsx");
     const teacherWorkbench = readRepoFile("src/client/features/workspaces/TeacherWorkbench.tsx");
     const studentDrawer = readRepoFile("src/client/features/student/StudentSubjectToolsDrawer.tsx");
     const studentOverview = readRepoFile("src/client/features/student/StudentOverviewView.tsx");
+    const studentMistakes = readRepoFile("src/client/features/student/StudentMistakesView.tsx");
     const studentWorkbench = readRepoFile("src/client/features/workspaces/StudentWorkbench.tsx");
     const parentOverview = readRepoFile("src/client/features/parent/ParentOverviewView.tsx");
     const parentWorkbench = readRepoFile("src/client/features/workspaces/ParentWorkbench.tsx");
@@ -148,14 +149,19 @@ describe("全学科 10 款互动教具前后端注册表与全站入口对齐", 
 
     expect(studentDrawer).toContain("SUBJECT_FILTER_TABS");
     expect(studentOverview).toContain("student-overview-subject-tools-btn");
+    expect(studentMistakes).toContain("matchMistakeSubjectTool");
+    expect(studentMistakes).toContain("mistake-open-subject-tool-btn-");
+    expect(studentMistakes).toContain("review-front-open-subject-tool");
     expect(studentWorkbench).toContain("LazySubjectToolWorkspaceModal");
     expect(studentWorkbench).toContain("buildSubjectToolCommands");
     expect(studentWorkbench).toContain("student-subject-tools");
+    expect(studentWorkbench).toContain("onOpenSubjectTool={examLocked || focusMode ? undefined : handleOpenSubjectTool}");
 
-    expect(parentOverview).toContain("parent-overview-subject-tools-btn");
-    expect(parentWorkbench).toContain("LazySubjectToolWorkspaceModal");
-    expect(parentWorkbench).toContain("buildSubjectToolCommands");
-    expect(parentWorkbench).toContain("parent-subject-tools");
+    expect(parentOverview).not.toContain("parent-overview-subject-tools-btn");
+    expect(parentOverview).not.toContain("parent-overview-ai-quota-badge");
+    expect(parentWorkbench).not.toContain("LazySubjectToolWorkspaceModal");
+    expect(parentWorkbench).not.toContain("parent-subject-tool-workspace-modal");
+    expect(parentWorkbench).not.toContain("parent-subject-tools");
 
     expect(modalSrc).toContain('data-layout-mode="workspace"');
     expect(modalSrc).toContain("SUBJECT_FILTER_TABS");

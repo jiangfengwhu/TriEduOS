@@ -45,6 +45,8 @@ import type {
   TextbookChapterNode,
 } from "@shared/types";
 import { useI18n } from "@/i18n/context";
+import { matchMistakeSubjectTool } from "@/features/subject-tools/mistake-tool-matcher";
+import type { BuiltinSubjectToolId } from "@/features/subject-tools/types";
 import {
   ApiError,
   createStudentMistake,
@@ -385,6 +387,10 @@ export interface StudentMistakesViewProps {
   onLaunchTutor?: (ctx: TutorLaunchContext) => void;
   onNavigateTab?: (tab: StudentTabId) => void;
   onOpenTextbook?: (target: TextbookFocusTarget) => void;
+  onOpenSubjectTool?: (
+    toolId: BuiltinSubjectToolId,
+    context?: { subject?: string; title?: string },
+  ) => void;
   onRefreshHub?: () => void;
 }
 
@@ -634,11 +640,16 @@ export interface MistakeCatalogCardProps {
   isExamLocked?: boolean;
   hasLaunchTutor: boolean;
   hasOpenTextbook?: boolean;
+  hasOpenSubjectTool?: boolean;
   textbookOptions?: TextbookSelectOption[];
   chaptersByTextbookId?: Record<string, ChapterSelectOption[]>;
   onEnsureTextbookOptions?: () => void;
   onEnsureTextbookChapters?: (textbookId: string) => void;
   onOpenTextbook?: (target: TextbookFocusTarget) => void;
+  onOpenSubjectTool?: (
+    toolId: BuiltinSubjectToolId,
+    context?: { subject?: string; title?: string },
+  ) => void;
   guardWrite: (actionLabel: string) => boolean;
   onItemUpdated: (updated: MistakeNotebookItem) => void;
   onCycleDifficulty: (item: MistakeNotebookItem) => void;
@@ -681,11 +692,13 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
   isExamLocked,
   hasLaunchTutor,
   hasOpenTextbook = false,
+  hasOpenSubjectTool = false,
   textbookOptions = [],
   chaptersByTextbookId = {},
   onEnsureTextbookOptions,
   onEnsureTextbookChapters,
   onOpenTextbook,
+  onOpenSubjectTool,
   guardWrite,
   onItemUpdated,
   onCycleDifficulty,
@@ -968,6 +981,20 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
     hasOpenTextbook &&
       onOpenTextbook &&
       (item.textbookId || item.chapterId || (typeof item.sourcePage === "number" && item.sourcePage > 0)),
+  );
+  const matchedSubjectTool = useMemo(
+    () =>
+      matchMistakeSubjectTool({
+        subject: item.subject,
+        knowledgePoint: item.knowledgePoint,
+      }),
+    [item.knowledgePoint, item.subject],
+  );
+  const canOpenSubjectTool = Boolean(
+    !effectiveExamLocked &&
+      hasOpenSubjectTool &&
+      onOpenSubjectTool &&
+      matchedSubjectTool,
   );
   const handleJumpToTextbook = () => {
     if (!canJumpToTextbook || !onOpenTextbook) return;
@@ -1880,6 +1907,24 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
                 <span>翻回教材原页</span>
               </button>
             ) : null}
+            {canOpenSubjectTool && matchedSubjectTool ? (
+              <button
+                type="button"
+                data-testid={`mistake-open-subject-tool-btn-${item.id}`}
+                data-subject-tool-id={matchedSubjectTool.toolId}
+                title={`在站内居中工作台打开「${matchedSubjectTool.toolLabel}」验算本题`}
+                className={LIGHTWEIGHT_CARD_ACTION_OUTLINE_CLASS}
+                onClick={() =>
+                  onOpenSubjectTool?.(matchedSubjectTool.toolId, {
+                    subject: item.subject,
+                    title: matchedSubjectTool.modalTitle,
+                  })
+                }
+              >
+                <Wrench className="size-3.5 text-ink-you" />
+                <span>{matchedSubjectTool.buttonLabel}</span>
+              </button>
+            ) : null}
           </div>
 
           <div className="relative">
@@ -2297,6 +2342,7 @@ export function StudentMistakesView({
   onClearEntityFocus,
   onLaunchTutor,
   onOpenTextbook,
+  onOpenSubjectTool,
   onRefreshHub,
 }: StudentMistakesViewProps) {
   const { locale } = useI18n();
@@ -2365,6 +2411,18 @@ export function StudentMistakesView({
   const stableOnOpenTextbook = useCallback((target: TextbookFocusTarget) => {
     onOpenTextbookRef.current?.(target);
   }, []);
+
+  const onOpenSubjectToolRef = useRef(onOpenSubjectTool);
+  onOpenSubjectToolRef.current = onOpenSubjectTool;
+  const stableOnOpenSubjectTool = useCallback(
+    (
+      toolId: BuiltinSubjectToolId,
+      context?: { subject?: string; title?: string },
+    ) => {
+      onOpenSubjectToolRef.current?.(toolId, context);
+    },
+    [],
+  );
 
   const ensureTextbookOptionsLoaded = useCallback(() => {
     if (textbooksLoadedRef.current) return;
@@ -2646,6 +2704,16 @@ export function StudentMistakesView({
   }, [pendingEntityFocus, loading, mistakes, onClearEntityFocus]);
 
   const activeReviewCard = dueQueue[0] ?? null;
+  const activeReviewMatchedTool = useMemo(
+    () =>
+      activeReviewCard
+        ? matchMistakeSubjectTool({
+            subject: activeReviewCard.subject,
+            knowledgePoint: activeReviewCard.knowledgePoint,
+          })
+        : null,
+    [activeReviewCard],
+  );
 
   useEffect(() => {
     cardShownAtRef.current = Date.now();
@@ -4429,11 +4497,13 @@ export function StudentMistakesView({
                       isExamLocked={isExamLocked}
                       hasLaunchTutor={Boolean(onLaunchTutor)}
                       hasOpenTextbook={Boolean(onOpenTextbook)}
+                      hasOpenSubjectTool={Boolean(onOpenSubjectTool)}
                       textbookOptions={mergedTextbookOptions}
                       chaptersByTextbookId={chaptersByTextbookId}
                       onEnsureTextbookOptions={ensureTextbookOptionsLoaded}
                       onEnsureTextbookChapters={ensureTextbookChaptersLoaded}
                       onOpenTextbook={stableOnOpenTextbook}
+                      onOpenSubjectTool={stableOnOpenSubjectTool}
                       guardWrite={stableGuardWrite}
                       onItemUpdated={handleCardItemUpdated}
                       onCycleDifficulty={handleCycleInlineDifficulty}
@@ -4606,7 +4676,27 @@ export function StudentMistakesView({
                         <Badge variant="outline">{activeReviewCard.subject}</Badge>
                         <Badge variant="secondary">{activeReviewCard.knowledgePoint}</Badge>
                       </div>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {!effectiveExamLocked && onOpenSubjectTool && activeReviewMatchedTool ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            data-testid="review-front-open-subject-tool"
+                            data-subject-tool-id={activeReviewMatchedTool.toolId}
+                            title={`在站内居中工作台打开「${activeReviewMatchedTool.toolLabel}」验算本题`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenSubjectTool(activeReviewMatchedTool.toolId, {
+                                subject: activeReviewCard.subject,
+                                title: activeReviewMatchedTool.modalTitle,
+                              });
+                            }}
+                          >
+                            <Wrench className="size-3.5 text-ink-you" />
+                            <span>{activeReviewMatchedTool.buttonLabel}</span>
+                          </Button>
+                        ) : null}
                         {onLaunchTutor ? (
                           <Button
                             type="button"
@@ -4671,8 +4761,28 @@ export function StudentMistakesView({
                       <span className="font-hand text-base font-bold text-ink-you">
                         标准解析与个人反思
                       </span>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <Badge variant="outline">{activeReviewCard.knowledgePoint}</Badge>
+                        {!effectiveExamLocked && onOpenSubjectTool && activeReviewMatchedTool ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            data-testid="review-back-open-subject-tool"
+                            data-subject-tool-id={activeReviewMatchedTool.toolId}
+                            title={`在站内居中工作台打开「${activeReviewMatchedTool.toolLabel}」验算本题`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenSubjectTool(activeReviewMatchedTool.toolId, {
+                                subject: activeReviewCard.subject,
+                                title: activeReviewMatchedTool.modalTitle,
+                              });
+                            }}
+                          >
+                            <Wrench className="size-3.5 text-ink-you" />
+                            <span>{activeReviewMatchedTool.buttonLabel}</span>
+                          </Button>
+                        ) : null}
                         {onLaunchTutor ? (
                           <Button
                             type="button"
