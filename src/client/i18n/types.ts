@@ -82,6 +82,15 @@ export interface TranslationDictionary {
     bootstrapLockedSandboxBtn: string;
     bootstrapAdminHintToggle: string;
     bootstrapLockedDesc: string;
+    bootstrapLockedStatusBadge: string;
+    bootstrapMailReadyBadge: string;
+    bootstrapMailMissingBadge: string;
+    bootstrapRecheckBtn: string;
+    bootstrapRecheckingBtn: string;
+    bootstrapStillLockedHint: string;
+    bootstrapRecheckFailedHint: string;
+    bootstrapMailGuideReady: string;
+    bootstrapMailGuideMissing: string;
     bootstrapTokenHint: string;
     bootstrapTitle: string;
     bootstrapSubtitle: string;
