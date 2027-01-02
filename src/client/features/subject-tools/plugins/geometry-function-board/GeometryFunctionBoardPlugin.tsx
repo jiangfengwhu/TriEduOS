@@ -46,7 +46,7 @@ import {
   getGeometryPresetState,
   type ExtendedGeometryPresetId,
 } from "./presets";
-import { compileSafeMathExpression } from "./safe-math-eval";
+import { compileGraphExpression, computeNiceStep } from "../shared/math-expression-core";
 import { SolidGeometry3DView } from "./SolidGeometry3DView";
 
 const SVG_WIDTH = 720;
@@ -136,16 +136,6 @@ function formatNum(v: number): string {
   const clean = Math.abs(v) < 1e-6 ? 0 : v;
   const rounded = Math.round(clean * 100) / 100;
   return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2).replace(/0$/, "");
-}
-
-function computeNiceStep(span: number): number {
-  const rough = span / 8;
-  const pow = Math.pow(10, Math.floor(Math.log10(Math.max(rough, 1e-6))));
-  const norm = rough / pow;
-  if (norm < 1.5) return pow;
-  if (norm < 3.5) return 2 * pow;
-  if (norm < 7.5) return 5 * pow;
-  return 10 * pow;
 }
 
 function extractDynamicScene(state: GeometryFunctionBoardState): DynamicGeometryScene {
@@ -383,7 +373,7 @@ export function GeometryFunctionBoardPlugin({
     const ySpan = state.viewport.yMax - state.viewport.yMin;
     const jumpLimit = ySpan * 2.5;
     return state.functions.map((fn) => {
-      const compiled = compileSafeMathExpression(fn.expression);
+      const compiled = compileGraphExpression(fn.expression);
       if (!compiled.ok || !fn.visible) return { fn, paths: [] as string[] };
       const paths: string[] = [];
       let seg: string[] = [];
