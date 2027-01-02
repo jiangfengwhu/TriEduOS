@@ -9,7 +9,6 @@ import {
   Monitor,
   RefreshCw,
   ShieldAlert,
-  ShieldCheck,
   Smartphone,
   Tablet,
 } from "lucide-react";
@@ -33,7 +32,6 @@ import {
 } from "@/api";
 import { useI18n, useIsSandbox } from "@/core";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -46,26 +44,11 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { toast } from "@/components/ui/sonner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-
-export interface AccountSecurityDialogProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  user: AuthUser;
-  onLogout: () => void;
-}
 
 const DEVICE_TYPE_LABELS: Record<SessionDeviceType, string> = {
   desktop: "桌面端",
@@ -700,49 +683,5 @@ export function AccountSecurityPanel({
         </AlertDialogContent>
       </AlertDialog>
     </div>
-  );
-}
-
-export function AccountSecurityDialog({
-  open,
-  onOpenChange,
-  user,
-  onLogout,
-}: AccountSecurityDialogProps) {
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        className="flex max-h-[88vh] flex-col overflow-hidden sm:max-w-2xl"
-        data-testid="account-security-dialog"
-      >
-        <DialogHeader className="shrink-0">
-          <DialogTitle className="flex items-center gap-2 font-hand text-xl">
-            <ShieldCheck className="size-5 text-green" />
-            <span>账号安全与登录设备</span>
-          </DialogTitle>
-          <DialogDescription>
-            管理当前账号的活跃登录设备、一键下线教室公用电脑，以及绑定第三方免登账号与修改密码。
-          </DialogDescription>
-        </DialogHeader>
-        <ScrollCueContainer
-          direction="vertical"
-          showScrollButtons={false}
-          className="min-h-0 flex-1"
-          viewportClassName="pr-1"
-        >
-          <AccountSecurityPanel
-            active={open}
-            user={user}
-            onClose={() => onOpenChange(false)}
-            onLogout={onLogout}
-          />
-        </ScrollCueContainer>
-        <DialogFooter className="shrink-0">
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-            关闭
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   );
 }

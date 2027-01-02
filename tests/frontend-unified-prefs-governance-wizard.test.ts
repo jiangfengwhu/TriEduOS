@@ -141,7 +141,6 @@ describe("统一偏好设置中心、功能开关清理、校级治理拆分与�
                 active: true,
                 userId: `u-${userRole}`,
                 userRole,
-                footerMode: "embedded",
               }),
             }),
           }),
