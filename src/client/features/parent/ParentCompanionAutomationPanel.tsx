@@ -45,6 +45,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   Dialog,
   DialogContent,
@@ -1140,7 +1141,12 @@ export function ParentCompanionAutomationPanel({
           </DialogHeader>
 
           {emailSummary ? (
-            <div className="max-h-[65vh] space-y-4 overflow-y-auto scrollbar-none pr-0.5">
+            <ScrollCueContainer
+              direction="vertical"
+              showScrollButtons={false}
+              className="max-h-[65vh]"
+              viewportClassName="space-y-4 scrollbar-none pr-0.5"
+            >
               {/* 邮件头信息 */}
               <div className="space-y-1.5 rounded-sm border border-line-soft bg-paper-shade/30 p-3.5 text-xs">
                 <div className="flex flex-wrap items-baseline gap-2">
@@ -1243,7 +1249,7 @@ export function ParentCompanionAutomationPanel({
                   )}
                 </div>
               </div>
-            </div>
+            </ScrollCueContainer>
           ) : null}
 
           <DialogFooter className="gap-2 sm:justify-between">

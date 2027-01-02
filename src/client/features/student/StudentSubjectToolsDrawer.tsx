@@ -165,37 +165,39 @@ export function StudentSubjectToolsDrawer({
         >
         {/* 教具切换区（支持按学科标签筛选全部 10 款教具） */}
         <div className="space-y-2.5">
-          <div
-            className="flex items-center gap-1 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-            role="tablist"
-            aria-label="按学科筛选教具"
-            data-testid="student-subject-filter-bar"
-          >
-            {SUBJECT_FILTER_TABS.map((tab) => {
-              const tabKey = tab.key;
-              const count =
-                tabKey === "all"
-                  ? orderedPlugins.length
-                  : orderedPlugins.filter((p) => p.subjects.includes(tabKey)).length;
-              const active = subjectFilter === tab.key;
-              return (
-                <Button
-                  key={tab.key}
-                  type="button"
-                  size="sm"
-                  role="tab"
-                  aria-selected={active}
-                  variant={active ? "secondary" : "ghost"}
-                  data-testid={`student-subject-filter-${tab.key}`}
-                  className="h-7 shrink-0 gap-1 px-2.5 text-xs"
-                  onClick={() => setSubjectFilter(tab.key)}
-                >
-                  <span>{tab.label}</span>
-                  <span className="tabular-nums text-ink-muted">{count}</span>
-                </Button>
-              );
-            })}
-          </div>
+          <ScrollCueContainer direction="horizontal" viewportClassName="pb-0.5">
+            <div
+              className="flex items-center gap-1"
+              role="tablist"
+              aria-label="按学科筛选教具"
+              data-testid="student-subject-filter-bar"
+            >
+              {SUBJECT_FILTER_TABS.map((tab) => {
+                const tabKey = tab.key;
+                const count =
+                  tabKey === "all"
+                    ? orderedPlugins.length
+                    : orderedPlugins.filter((p) => p.subjects.includes(tabKey)).length;
+                const active = subjectFilter === tab.key;
+                return (
+                  <Button
+                    key={tab.key}
+                    type="button"
+                    size="sm"
+                    role="tab"
+                    aria-selected={active}
+                    variant={active ? "secondary" : "ghost"}
+                    data-testid={`student-subject-filter-${tab.key}`}
+                    className="h-7 shrink-0 gap-1 px-2.5 text-xs"
+                    onClick={() => setSubjectFilter(tab.key)}
+                  >
+                    <span>{tab.label}</span>
+                    <span className="tabular-nums text-ink-muted">{count}</span>
+                  </Button>
+                );
+              })}
+            </div>
+          </ScrollCueContainer>
 
           {subjectFilter !== "all" ? (
             <div

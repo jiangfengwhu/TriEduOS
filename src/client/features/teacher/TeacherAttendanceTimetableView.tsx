@@ -100,7 +100,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
-import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
+import { ScrollCueContainer, useScrollCue } from "@/components/ui/scroll-cue-container";
 import {
   Select,
   SelectContent,
@@ -1140,7 +1140,7 @@ function TimetableOverrideDialog({
       }}
     >
       <DialogContent
-        className="max-h-[88vh] overflow-y-auto sm:max-w-2xl"
+        className="flex max-h-[88vh] flex-col overflow-hidden sm:max-w-2xl"
         data-testid="timetable-override-dialog"
         onInteractOutside={(e) => {
           if (isDirty) {
@@ -1155,7 +1155,7 @@ function TimetableOverrideDialog({
           }
         }}
       >
-        <DialogHeader>
+        <DialogHeader className="shrink-0">
           <DialogTitle className="flex items-center gap-2 font-hand text-xl">
             <Repeat2 className="size-5 text-ink-you" />
             <span>发起定向调代课</span>
@@ -1165,6 +1165,13 @@ function TimetableOverrideDialog({
             {slot.subject} · {slot.room || "本班教室"}
           </DialogDescription>
         </DialogHeader>
+
+        <ScrollCueContainer
+          direction="vertical"
+          showScrollButtons={false}
+          className="min-h-0 flex-1"
+          viewportClassName="pr-0.5"
+        >
 
         {dirtyCloseConfirm ? (
           <Paper
@@ -1357,8 +1364,9 @@ function TimetableOverrideDialog({
             ) : null}
           </div>
         </div>
+        </ScrollCueContainer>
 
-        <DialogFooter className="gap-2">
+        <DialogFooter className="shrink-0 gap-2">
           <Button type="button" variant="outline" onClick={handleRequestClose}>
             取消
           </Button>
@@ -1544,6 +1552,7 @@ export function TeacherAttendanceTimetableView({
   const [swappingDateOverrides, setSwappingDateOverrides] = useState(false);
   const [swapDateError, setSwapDateError] = useState<string | null>(null);
   const popoverAnchorRef = useRef<HTMLButtonElement | null>(null);
+  const importTextareaScrollCue = useScrollCue<HTMLTextAreaElement>("vertical");
   const urlSubView = useWorkspaceUrlSubView();
 
   // Leave approval batch selection & delayed-commit undo queue
@@ -3911,12 +3920,19 @@ export function TeacherAttendanceTimetableView({
                 </div>
                 <Textarea
                   id="tt-import-paste"
+                  ref={importTextareaScrollCue.ref}
                   rows={4}
                   value={importPasteText}
                   data-testid="timetable-import-textarea"
                   onChange={(e) => handleImportPasteChange(e.target.value)}
                   placeholder="例如：节次,周一,周二,周三,周四,周五&#10;第1节,语文,数学,英语,物理,数学"
-                  className="max-h-32 overflow-y-auto font-mono text-xs"
+                  {...importTextareaScrollCue.scrollCueProps}
+                  className={[
+                    importTextareaScrollCue.scrollCueProps.className,
+                    "max-h-32 overflow-y-auto font-mono text-xs",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
                 />
               </div>
             </div>

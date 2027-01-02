@@ -943,10 +943,10 @@ export function CustomTextbookWizardDialog({
       }}
     >
       <DialogContent
-        className="max-h-[88vh] overflow-y-auto sm:max-w-2xl"
+        className="flex max-h-[88vh] flex-col overflow-hidden sm:max-w-2xl"
         data-testid="custom-textbook-wizard-dialog"
       >
-        <DialogHeader>
+        <DialogHeader className="shrink-0">
           <DialogTitle className="flex items-center gap-2 font-hand text-xl text-ink">
             <BookPlus className="size-5 text-ink-you" />
             <span>上传校本 PDF 新建教材</span>
@@ -956,6 +956,12 @@ export function CustomTextbookWizardDialog({
           </DialogDescription>
         </DialogHeader>
 
+        <ScrollCueContainer
+          direction="vertical"
+          showScrollButtons={false}
+          className="min-h-0 flex-1"
+          viewportClassName="space-y-4 pr-0.5"
+        >
         {/* 步骤指示条 */}
         <div className="flex items-center gap-2 text-xs">
           <Badge variant={step === 1 ? "default" : "secondary"}>
@@ -1602,6 +1608,7 @@ export function CustomTextbookWizardDialog({
             </DialogFooter>
           </div>
         )}
+        </ScrollCueContainer>
       </DialogContent>
     </Dialog>
   );

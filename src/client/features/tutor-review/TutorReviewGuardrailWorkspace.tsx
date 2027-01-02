@@ -47,6 +47,7 @@ import { cn } from "@/lib/utils";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   Dialog,
   DialogContent,
@@ -1127,7 +1128,12 @@ export function TutorReviewGuardrailWorkspace({
                   </div>
 
                   {/* 告警列表 */}
-                  <div className="max-h-[36rem] space-y-2.5 overflow-y-auto pr-0.5">
+                  <ScrollCueContainer
+                    direction="vertical"
+                    showScrollButtons={false}
+                    className="max-h-[36rem]"
+                    viewportClassName="space-y-2.5 pr-0.5"
+                  >
                     {loadingEvents ? (
                       <div className="space-y-2.5">
                         <Skeleton className="h-28 w-full" />
@@ -1281,11 +1287,16 @@ export function TutorReviewGuardrailWorkspace({
                         );
                       })
                     )}
-                  </div>
+                  </ScrollCueContainer>
                 </>
               ) : (
                 /* 伴学会话列表 */
-                <div className="max-h-[38rem] space-y-2 overflow-y-auto pr-0.5">
+                <ScrollCueContainer
+                  direction="vertical"
+                  showScrollButtons={false}
+                  className="max-h-[38rem]"
+                  viewportClassName="space-y-2 pr-0.5"
+                >
                   {loadingOverview ? (
                     <div className="space-y-2">
                       <Skeleton className="h-20 w-full" />
@@ -1374,7 +1385,7 @@ export function TutorReviewGuardrailWorkspace({
                       );
                     })
                   )}
-                </div>
+                </ScrollCueContainer>
               )}
             </Paper>
 
@@ -1601,8 +1612,11 @@ export function TutorReviewGuardrailWorkspace({
                   <Separator disableInk />
 
                   {/* 只读对话消息流 */}
-                  <div
-                    className="max-h-[34rem] space-y-3 overflow-y-auto pr-0.5"
+                  <ScrollCueContainer
+                    direction="vertical"
+                    showScrollButtons={false}
+                    className="max-h-[34rem]"
+                    viewportClassName="space-y-3 pr-0.5"
                     data-testid="tutor-review-messages-list"
                   >
                     {sessionDetail.messages.length === 0 ? (
@@ -1678,7 +1692,7 @@ export function TutorReviewGuardrailWorkspace({
                         );
                       })
                     )}
-                  </div>
+                  </ScrollCueContainer>
                 </>
               ) : null}
             </Paper>

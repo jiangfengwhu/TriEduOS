@@ -3,6 +3,7 @@ import { Dices, RotateCcw } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { SubjectToolWorkspaceLayout } from "../../SubjectToolWorkspaceLayout";
 import { createDefaultBiologyLabState, deserializeBiologyLabState } from "../../state";
 import type {
@@ -963,7 +964,7 @@ export function BiologyLabPlugin({
                   配子组合 {punnett.gametes1.length} × {punnett.gametes2.length} = {punnett.cells.length} 格
                 </Badge>
               </div>
-              <div className="overflow-x-auto">
+              <ScrollCueContainer direction="horizontal">
                 <table className="w-full border-collapse text-center text-xs" data-testid="bio-punnett-table">
                   <thead>
                     <tr>
@@ -996,7 +997,7 @@ export function BiologyLabPlugin({
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </ScrollCueContainer>
             </Paper>
           }
           controls={
@@ -1168,7 +1169,7 @@ export function BiologyLabPlugin({
                 </Badge>
               </div>
 
-              <div className="overflow-x-auto pb-1">
+              <ScrollCueContainer direction="horizontal" viewportClassName="pb-1">
                 <div className="inline-flex gap-1 font-mono text-xs">
                   {dnaResult.basePairs.map((bp) => {
                     const isMutSite =
@@ -1195,7 +1196,7 @@ export function BiologyLabPlugin({
                     );
                   })}
                 </div>
-              </div>
+              </ScrollCueContainer>
 
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 <span className="font-semibold text-ink">翻译多肽链：</span>

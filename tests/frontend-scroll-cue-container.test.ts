@@ -21,6 +21,41 @@ import {
   TableRow,
 } from "@/components/ui/table";
 
+vi.mock("@/components/ui/dialog", () => ({
+  Dialog: ({ open, children }: { open?: boolean; children?: React.ReactNode }) =>
+    open ? createElement("div", { "data-slot": "dialog-mock" }, children) : null,
+  DialogContent: ({
+    children,
+    ...props
+  }: React.ComponentProps<"div">) =>
+    createElement("div", { "data-slot": "dialog-content", ...props }, children),
+  DialogHeader: ({
+    children,
+    ...props
+  }: React.ComponentProps<"div">) =>
+    createElement("div", { "data-slot": "dialog-header", ...props }, children),
+  DialogTitle: ({
+    children,
+    ...props
+  }: React.ComponentProps<"h2">) =>
+    createElement("h2", { "data-slot": "dialog-title", ...props }, children),
+  DialogDescription: ({
+    children,
+    ...props
+  }: React.ComponentProps<"p">) =>
+    createElement("p", { "data-slot": "dialog-description", ...props }, children),
+  DialogFooter: ({
+    children,
+    ...props
+  }: React.ComponentProps<"div">) =>
+    createElement("div", { "data-slot": "dialog-footer", ...props }, children),
+  DialogBody: ({
+    children,
+    ...props
+  }: React.ComponentProps<"div">) =>
+    createElement("div", { "data-slot": "dialog-body", ...props }, children),
+}));
+
 type Listener = (event: { type: string }) => void;
 
 class MiniNode {
@@ -1544,6 +1579,123 @@ describe("ScrollCueContainer 溢出状态检测与边缘渐隐切换", () => {
     expect(resizeCallbacks.length).toBe(0);
     expect(windowResizeListeners.size).toBe(0);
   });
+
+  it("SubjectToolWorkspaceModal 学科筛选栏与教具切换栏挂载横向 ScrollCueContainer 且保留无障碍角色与 data-testid", async () => {
+    const { SubjectToolWorkspaceModal } = await import(
+      "@/features/subject-tools/SubjectToolWorkspaceModal"
+    );
+
+    await act(async () => {
+      root?.render(
+        createElement(SubjectToolWorkspaceModal, {
+          activeToolId: "math-function-grapher",
+          onSelectToolId: () => {},
+          role: "teacher",
+        }),
+      );
+      flushRaf();
+    });
+
+    const modalEl = container.findByAttr("data-testid", "subject-tool-workspace-modal");
+    expect(modalEl).not.toBeNull();
+
+    const filterBar = container.findByAttr("data-testid", "workspace-subject-filter-bar");
+    expect(filterBar).not.toBeNull();
+    expect(filterBar?.getAttribute("data-slot")).toBe("scroll-cue-container");
+    expect(filterBar?.getAttribute("data-scroll-direction")).toBe("horizontal");
+    const filterTablist = filterBar?.findByAttr("role", "tablist");
+    expect(filterTablist).not.toBeNull();
+    expect(filterTablist?.getAttribute("aria-label")).toBe("按学科筛选教具");
+    expect(filterBar?.findByAttr("data-testid", "workspace-subject-filter-all")).not.toBeNull();
+
+    const toolBar = container.findByAttr("data-testid", "workspace-tool-switcher-bar");
+    expect(toolBar).not.toBeNull();
+    expect(toolBar?.getAttribute("data-slot")).toBe("scroll-cue-container");
+    expect(toolBar?.getAttribute("data-scroll-direction")).toBe("horizontal");
+    const toolGroup = toolBar?.findByAttr("role", "group");
+    expect(toolGroup).not.toBeNull();
+    expect(toolGroup?.getAttribute("aria-label")).toBe("切换学科教具");
+    expect(
+      toolBar?.findByAttr("data-testid", "workbench-switch-tool-math-function-grapher"),
+    ).not.toBeNull();
+
+    // 模拟窄屏下学科筛选栏内容横向溢出，确认显示右侧渐隐与向右翻页按钮
+    const filterViewport = filterBar?.findByAttr("data-slot", "scroll-cue-viewport");
+    expect(filterViewport).not.toBeNull();
+    if (filterViewport) {
+      filterViewport.clientWidth = 240;
+      filterViewport.scrollWidth = 640;
+      await act(async () => {
+        for (const cb of resizeCallbacks) {
+          cb([{ target: filterViewport }]);
+        }
+        flushRaf();
+      });
+      expect(filterBar?.getAttribute("data-can-scroll-right")).toBe("true");
+      expect(filterBar?.findByAttr("data-slot", "scroll-cue-next")).not.toBeNull();
+    }
+  });
+
+  it("InAppPdfViewer 检索命中摘要横向条与目录大纲纵向列表接入 ScrollCueContainer 且保留既有 data-testid", async () => {
+    const pdfViewerSrc = readFileSync(
+      resolve(process.cwd(), "src/client/features/shared/InAppPdfViewer.tsx"),
+      "utf8",
+    );
+    expect(pdfViewerSrc).toContain("ScrollCueContainer");
+    expect(pdfViewerSrc).toMatch(
+      /<ScrollCueContainer[\s\S]*?direction="horizontal"[\s\S]*?data-testid="in-app-pdf-search-summary-list"/,
+    );
+    expect(pdfViewerSrc).toMatch(
+      /data-testid="in-app-pdf-outline-panel"[\s\S]*?<ScrollCueContainer[\s\S]*?direction="vertical"[\s\S]*?showScrollButtons=\{false\}[\s\S]*?min-h-0 flex-1/,
+    );
+
+    // 验证同等结构的横向检索命中摘要容器挂载 data-slot="scroll-cue-container" 并正确响应溢出提示
+    await act(async () => {
+      root?.render(
+        createElement(
+          ScrollCueContainer,
+          {
+            direction: "horizontal",
+            className: "min-w-0 flex-1",
+            viewportClassName: "flex items-center gap-2 py-0.5",
+            ...({ "data-testid": "in-app-pdf-search-summary-list" } as Record<string, string>),
+          },
+          createElement(
+            "button",
+            { type: "button", ...({ "data-testid": "in-app-pdf-search-match-0" } as Record<string, string>) },
+            "第 1 页：勾股定理",
+          ),
+          createElement(
+            "button",
+            { type: "button", ...({ "data-testid": "in-app-pdf-search-match-1" } as Record<string, string>) },
+            "第 3 页：勾股定理应用",
+          ),
+        ),
+      );
+      flushRaf();
+    });
+
+    const summaryBar = container.findByAttr("data-testid", "in-app-pdf-search-summary-list");
+    expect(summaryBar).not.toBeNull();
+    expect(summaryBar?.getAttribute("data-slot")).toBe("scroll-cue-container");
+    expect(summaryBar?.getAttribute("data-scroll-direction")).toBe("horizontal");
+    expect(summaryBar?.findByAttr("data-testid", "in-app-pdf-search-match-0")).not.toBeNull();
+
+    const summaryViewport = summaryBar?.findByAttr("data-slot", "scroll-cue-viewport");
+    expect(summaryViewport).not.toBeNull();
+    if (summaryViewport) {
+      summaryViewport.clientWidth = 260;
+      summaryViewport.scrollWidth = 720;
+      await act(async () => {
+        for (const cb of resizeCallbacks) {
+          cb([{ target: summaryViewport }]);
+        }
+        flushRaf();
+      });
+      expect(summaryBar?.getAttribute("data-can-scroll-right")).toBe("true");
+      expect(summaryBar?.findByAttr("data-slot", "scroll-cue-next")).not.toBeNull();
+    }
+  });
 });
 
 describe("ScrollCue 主题边缘渐变覆盖层 CSS 回归守卫", () => {
@@ -1569,6 +1721,7 @@ describe("ScrollCue 主题边缘渐变覆盖层 CSS 回归守卫", () => {
 describe("共享 UI 组件与高频业务滚动容器 ScrollCue 静态守卫", () => {
   const ROOT = resolve(process.cwd());
   const UI_DIR = resolve(ROOT, "src/client/components/ui");
+  const FEATURES_DIR = resolve(ROOT, "src/client/features");
 
   function collectTsFiles(dir: string): string[] {
     const out: string[] = [];
@@ -1609,7 +1762,42 @@ describe("共享 UI 组件与高频业务滚动容器 ScrollCue 静态守卫", (
     expect(violations).toEqual([]);
   });
 
-  it("UnifiedPreferencesDrawer 导航与高频业务纵向滚动视图已接入 ScrollCue 提示", () => {
+  it("禁止 src/client/features/ 全目录中出现未绑定 ScrollCueContainer / useScrollCue / attachScrollCueToElement 的裸 overflow-x-auto 或 overflow-y-auto 容器", () => {
+    const files = collectTsFiles(FEATURES_DIR);
+    const violations: string[] = [];
+
+    for (const file of files) {
+      const rel = file.slice(ROOT.length + 1);
+      const content = readFileSync(file, "utf8");
+      if (!/overflow-[xy]-auto/.test(content)) {
+        continue;
+      }
+
+      const lines = content.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i];
+        if (!/overflow-[xy]-auto/.test(line)) continue;
+
+        // 检查同一 JSX 元素上下文窗口（前后 12 行）是否绑定了 scrollCueProps 或 attachScrollCueToElement
+        const start = Math.max(0, i - 12);
+        const end = Math.min(lines.length, i + 6);
+        const windowText = lines.slice(start, end).join("\n");
+        const isBoundToScrollCue =
+          windowText.includes("scrollCueProps") ||
+          windowText.includes("attachScrollCueToElement");
+
+        if (!isBoundToScrollCue) {
+          violations.push(
+            `${rel}:${i + 1} 存在未绑定 ScrollCue 的裸滚动容器: ${line.trim()}`,
+          );
+        }
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  it("UnifiedPreferencesDrawer 导航与高频业务滚动视图均已接入 ScrollCue 提示", () => {
     const prefsSrc = readFileSync(
       resolve(ROOT, "src/client/features/shell/UnifiedPreferencesDrawer.tsx"),
       "utf8",
@@ -1618,21 +1806,42 @@ describe("共享 UI 组件与高频业务滚动容器 ScrollCue 静态守卫", (
     expect(prefsSrc).toContain('data-testid="preferences-section-nav"');
     expect(prefsSrc).toContain("navScrollCue.scrollCueProps");
 
-    const verticalCoveredFiles = [
+    const coveredFeatureFiles = [
       "src/client/features/parent/ParentTextbooksView.tsx",
       "src/client/features/agent/InlineTextAssistTrigger.tsx",
       "src/client/features/agent/FamilyAIPackDialog.tsx",
       "src/client/features/parent/ParentTermReportCardSection.tsx",
       "src/client/features/student/StudentSubjectToolsDrawer.tsx",
       "src/client/features/student/StudentWorkflowsSheet.tsx",
+      "src/client/features/subject-tools/SubjectToolWorkspaceModal.tsx",
+      "src/client/features/teacher/TeacherClassroomToolkit.tsx",
+      "src/client/features/teacher/TeacherAssignmentsView.tsx",
+      "src/client/features/shared/InAppPdfViewer.tsx",
+      "src/client/features/subject-tools/plugins/biology-lab/BiologyLabPlugin.tsx",
+      "src/client/features/tutor-review/TutorReviewGuardrailWorkspace.tsx",
+      "src/client/features/teacher/GradebookBatchMessageDialog.tsx",
+      "src/client/features/teacher/AssignmentExtensionsDialog.tsx",
+      "src/client/features/teacher/SeatLimitUpgradeDialog.tsx",
+      "src/client/features/parent/ParentCompanionAutomationPanel.tsx",
+      "src/client/features/parent/shared.tsx",
+      "src/client/features/shared/InAppDocumentPreviewDialog.tsx",
+      "src/client/features/share/ShareLinkDialog.tsx",
+      "src/client/features/teacher/TeacherConferencePanel.tsx",
+      "src/client/features/teacher/TermReportCardDrawer.tsx",
+      "src/client/features/shell/OfflineStatusBar.tsx",
+      "src/client/features/auth/AccountSwitchOfflineGuardDialog.tsx",
+      "src/client/features/subject-tools/plugins/function-grapher/MathToolsPanels.tsx",
+      "src/client/features/subject-tools/plugins/function-grapher/FunctionGrapherPlugin.tsx",
+      "src/client/features/subject-tools/plugins/geometry-function-board/GeometryFunctionBoardPlugin.tsx",
+      "src/client/features/subject-tools/plugins/geography-astronomy-lab/GeographyAstronomyLabPlugin.tsx",
+      "src/client/features/subject-tools/plugins/circuit-lab/CircuitExtendedView.tsx",
     ];
 
-    for (const rel of verticalCoveredFiles) {
+    for (const rel of coveredFeatureFiles) {
       const src = readFileSync(resolve(ROOT, rel), "utf8");
       expect(src, `${rel} 应接入 ScrollCueContainer 或 useScrollCue`).toMatch(
         /ScrollCueContainer|useScrollCue/,
       );
-      expect(src, `${rel} 不应保留裸 overflow-y-auto 容器`).not.toContain("overflow-y-auto");
     }
   });
 });

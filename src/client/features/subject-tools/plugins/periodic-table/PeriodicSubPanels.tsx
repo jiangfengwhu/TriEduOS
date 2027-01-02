@@ -348,7 +348,12 @@ export function CompoundsCombinerPanel({
       </div>
 
       {/* 匹配结果列表 */}
-      <div className="max-h-72 space-y-2 overflow-y-auto scrollbar-none pr-0.5">
+      <ScrollCueContainer
+        direction="vertical"
+        showScrollButtons={false}
+        className="max-h-72"
+        viewportClassName="space-y-2 pr-0.5"
+      >
         {matchedCompounds.length === 0 ? (
           <div className="rounded-sm border border-dashed border-line-soft p-4 text-center text-xs text-ink-muted">
             未匹配到同时包含「{basket.join("、")}」的常见 K12 化合物，可减少篮中元素重试。
@@ -390,7 +395,7 @@ export function CompoundsCombinerPanel({
             </div>
           ))
         )}
-      </div>
+      </ScrollCueContainer>
     </div>
   );
 }

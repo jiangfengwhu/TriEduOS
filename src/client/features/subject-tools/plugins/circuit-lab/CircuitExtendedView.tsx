@@ -14,6 +14,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { SubjectToolWorkspaceLayout } from "../../SubjectToolWorkspaceLayout";
 import type { CircuitSourceMode } from "../../types";
 import {
@@ -1316,7 +1317,12 @@ export function CircuitExtendedView({
                     ))}
                   </div>
 
-                  <div className="max-h-64 space-y-2 overflow-y-auto border-t border-line-soft pt-2">
+                  <ScrollCueContainer
+                    direction="vertical"
+                    showScrollButtons={false}
+                    className="max-h-64 border-t border-line-soft pt-2"
+                    viewportClassName="space-y-2"
+                  >
                     {freeComponents.map((c) => (
                       <div key={c.id} className="space-y-1 rounded-sm border border-line-soft bg-paper/70 p-2">
                         <div className="flex items-center justify-between gap-2 text-xs">
@@ -1492,7 +1498,7 @@ export function CircuitExtendedView({
                         ) : null}
                       </div>
                     ))}
-                  </div>
+                  </ScrollCueContainer>
                 </>
               )}
             </Paper>

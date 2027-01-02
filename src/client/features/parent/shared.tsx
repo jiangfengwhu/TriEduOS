@@ -53,6 +53,7 @@ import {
   IndexCardTitle,
 } from "@/components/ui/index-card";
 import { Input } from "@/components/ui/input";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -950,7 +951,12 @@ export function ParentReadonlyTextbooksDrawer({
             按需核对孩子当前学科教材目录与课本原文，看完关闭即回到伴学手账。
           </DialogDescription>
         </DialogHeader>
-        <div className="flex-1 overflow-y-auto p-4 sm:p-5">
+        <ScrollCueContainer
+          direction="vertical"
+          showScrollButtons={false}
+          className="min-h-0 flex-1"
+          viewportClassName="p-4 sm:p-5"
+        >
           {open ? (
             <Suspense fallback={<WorkbenchSectionSkeleton rows={2} seed="parent-skeleton-sheet" />}>
               <LazyParentTextbooksView
@@ -964,7 +970,7 @@ export function ParentReadonlyTextbooksDrawer({
               />
             </Suspense>
           ) : null}
-        </div>
+        </ScrollCueContainer>
       </DialogContent>
     </Dialog>
   );

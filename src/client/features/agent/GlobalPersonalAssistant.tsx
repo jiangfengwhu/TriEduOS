@@ -1314,7 +1314,12 @@ export const AssistantComposer = memo(function AssistantComposer({
                 {locale === "en" ? "Clear" : "清空队列"}
               </Button>
             </div>
-            <div className="max-h-36 space-y-1.5 overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <ScrollCueContainer
+              direction="vertical"
+              showScrollButtons={false}
+              className="max-h-36"
+              viewportClassName="space-y-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            >
               {queuedFollowUps.map((item, idx) => {
                 const isEditing = editingQueueItemId === item.id;
                 const attachCount = item.images.length + item.documents.length;
@@ -1436,7 +1441,7 @@ export const AssistantComposer = memo(function AssistantComposer({
                   </div>
                 );
               })}
-            </div>
+            </ScrollCueContainer>
           </div>
         ) : null}
 
@@ -7151,14 +7156,19 @@ export function GlobalPersonalAssistant({
             </DialogDescription>
           </DialogHeader>
           {activePreviewDocument ? (
-            <div className="mt-2 max-h-[65vh] overflow-y-auto rounded-sm border border-line-soft bg-paper-shade/40 p-3.5">
+            <ScrollCueContainer
+              direction="vertical"
+              showScrollButtons={false}
+              className="mt-2 max-h-[65vh] rounded-sm border border-line-soft bg-paper-shade/40"
+              viewportClassName="p-3.5"
+            >
               <pre
                 data-testid="assistant-document-preview-text"
                 className="whitespace-pre-wrap break-words font-sans text-xs leading-6 text-ink sm:text-sm"
               >
                 {activePreviewDocument.extractedText}
               </pre>
-            </div>
+            </ScrollCueContainer>
           ) : null}
         </DialogContent>
       </Dialog>

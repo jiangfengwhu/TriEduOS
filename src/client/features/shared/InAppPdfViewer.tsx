@@ -27,6 +27,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { isAbortLikeError } from "@/lib/abort";
 import { reportClientError } from "@/lib/errorReporter";
 import {
@@ -1086,9 +1087,11 @@ export default function InAppPdfViewer({
           className="flex items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-soft px-3 py-1.5"
         >
           {searchSummaryOpen ? (
-            <div
+            <ScrollCueContainer
+              direction="horizontal"
               data-testid="in-app-pdf-search-summary-list"
-              className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto py-0.5"
+              className="min-w-0 flex-1"
+              viewportClassName="flex items-center gap-2 py-0.5"
             >
               {searchMatches.map((match, idx) => {
                 const isSelected = idx === activeMatchIdx;
@@ -1115,7 +1118,7 @@ export default function InAppPdfViewer({
                   </button>
                 );
               })}
-            </div>
+            </ScrollCueContainer>
           ) : (
             <span className="truncate text-xs text-ink-muted">
               共找到 {searchMatches.length} 处「{committedSearchQuery}」命中（当前第{" "}
@@ -1152,9 +1155,9 @@ export default function InAppPdfViewer({
             />
             <div
               data-testid="in-app-pdf-outline-panel"
-              className="absolute inset-y-0 left-0 z-30 max-h-full w-[min(16rem,85%)] overflow-y-auto rounded-sm border border-line-soft bg-paper p-2.5 shadow-lg md:static md:z-auto md:max-h-[65vh] md:w-56 md:shrink-0 md:shadow-none"
+              className="absolute inset-y-0 left-0 z-30 flex max-h-full w-[min(16rem,85%)] flex-col overflow-hidden rounded-sm border border-line-soft bg-paper p-2.5 shadow-lg md:static md:z-auto md:max-h-[65vh] md:w-56 md:shrink-0 md:shadow-none"
             >
-              <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="mb-2 flex shrink-0 items-center justify-between gap-2">
                 <p className="font-hand text-xs font-bold text-ink-muted">文档目录大纲</p>
                 <Button
                   type="button"
@@ -1168,7 +1171,12 @@ export default function InAppPdfViewer({
                   <X className="size-3.5" />
                 </Button>
               </div>
-              <div className="space-y-1">
+              <ScrollCueContainer
+                direction="vertical"
+                showScrollButtons={false}
+                className="min-h-0 flex-1"
+                viewportClassName="space-y-1"
+              >
                 {outlineItems.map((item) => (
                   <button
                     key={item.id}
@@ -1200,7 +1208,7 @@ export default function InAppPdfViewer({
                     ) : null}
                   </button>
                 ))}
-              </div>
+              </ScrollCueContainer>
             </div>
           </>
         ) : null}

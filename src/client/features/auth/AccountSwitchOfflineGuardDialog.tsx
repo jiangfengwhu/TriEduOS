@@ -12,6 +12,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 
 export interface AccountSwitchOfflineGuardDialogProps {
   open: boolean;
@@ -134,8 +135,11 @@ export function AccountSwitchOfflineGuardDialog({
           </Alert>
         ) : null}
 
-        <div
-          className="max-h-52 space-y-2 overflow-y-auto rounded-md border border-line-soft bg-paper-shade p-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        <ScrollCueContainer
+          direction="vertical"
+          showScrollButtons={false}
+          className="max-h-52 rounded-md border border-line-soft bg-paper-shade"
+          viewportClassName="space-y-2 p-3"
           data-testid="account-switch-offline-items"
         >
           {visibleItems.map((item) => (
@@ -159,7 +163,7 @@ export function AccountSwitchOfflineGuardDialog({
               另有 {remainingCount} 条待同步记录
             </p>
           ) : null}
-        </div>
+        </ScrollCueContainer>
 
         <DialogFooter className="flex-col gap-2 sm:flex-row sm:justify-end">
           <Button

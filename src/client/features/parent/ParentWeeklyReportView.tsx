@@ -1819,7 +1819,12 @@ export function ParentWeeklyReportView({
               点击任意期次即可在主工作区切换查看 {activeChild.displayName} 的完整成长周报记录。
             </DialogDescription>
           </DialogHeader>
-          <div className="max-h-[65vh] space-y-2 overflow-y-auto pr-0.5">
+          <ScrollCueContainer
+            direction="vertical"
+            showScrollButtons={false}
+            className="max-h-[65vh]"
+            viewportClassName="space-y-2 pr-0.5"
+          >
             {reports.map((rep, idx) => {
               const isSelected = activeReport?.id === rep.id;
               const repAtt = resolveWeeklyAttendancePct(rep.metricsSnapshot);
@@ -1863,7 +1868,7 @@ export function ParentWeeklyReportView({
                 </button>
               );
             })}
-          </div>
+          </ScrollCueContainer>
         </DialogContent>
       </Dialog>
 

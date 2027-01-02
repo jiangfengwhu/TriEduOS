@@ -4,6 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Paper } from "@/components/ui/paper";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   binomialPmf,
   binomialRangeProbability,
@@ -255,7 +256,11 @@ export function DataTableRegressionPanel({
                   className="h-6 w-20 font-mono text-xs"
                 />
               </div>
-              <div className="max-h-40 overflow-y-auto rounded-sm border border-line-soft bg-paper">
+              <ScrollCueContainer
+                direction="vertical"
+                showScrollButtons={false}
+                className="max-h-40 rounded-sm border border-line-soft bg-paper"
+              >
                 <table className="w-full text-left font-mono text-xs tabular-nums">
                   <thead className="border-b border-line-soft bg-paper-shade/50 text-ink-muted">
                     <tr>
@@ -274,7 +279,7 @@ export function DataTableRegressionPanel({
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </ScrollCueContainer>
             </>
           )}
         </div>
@@ -309,7 +314,12 @@ export function DataTableRegressionPanel({
             ) : null}
           </div>
 
-          <div className="max-h-36 space-y-1 overflow-y-auto">
+          <ScrollCueContainer
+            direction="vertical"
+            showScrollButtons={false}
+            className="max-h-36"
+            viewportClassName="space-y-1"
+          >
             {scatterPoints.map((pt, idx) => (
               <div key={pt.id} className="flex items-center gap-1.5">
                 <span className="w-6 font-mono text-xs text-ink-muted">#{idx + 1}</span>
@@ -359,7 +369,7 @@ export function DataTableRegressionPanel({
                 ) : null}
               </div>
             ))}
-          </div>
+          </ScrollCueContainer>
 
           <div className="flex flex-wrap items-center gap-1.5 pt-1">
             {(

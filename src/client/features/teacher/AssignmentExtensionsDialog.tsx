@@ -42,6 +42,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Paper } from "@/components/ui/paper";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { formatShortMonthDayTime } from "@/lib/datetime";
 import { toast } from "sonner";
 
@@ -412,8 +413,11 @@ export function AssignmentExtensionsPanel({
                 className="h-9 pl-8 text-sm"
               />
             </div>
-            <div
-              className="scrollbar-none grid max-h-48 grid-cols-1 gap-1.5 overflow-y-auto rounded-sm border border-line-soft bg-paper-shade/30 p-2 sm:grid-cols-2"
+            <ScrollCueContainer
+              direction="vertical"
+              showScrollButtons={false}
+              className="max-h-48 rounded-sm border border-line-soft bg-paper-shade/30"
+              viewportClassName="grid grid-cols-1 gap-1.5 p-2 sm:grid-cols-2"
               data-testid="extension-student-list"
             >
               {filteredStudents.length === 0 ? (
@@ -471,7 +475,7 @@ export function AssignmentExtensionsPanel({
                   );
                 })
               )}
-            </div>
+            </ScrollCueContainer>
           </div>
 
           {/* 新的个人截止时间（全宽布局防截断） */}
@@ -648,8 +652,11 @@ export function AssignmentExtensionsPanel({
               当前暂无学生设置个性化延期，全班均按全局截止时间执行。
             </div>
           ) : (
-            <div
-              className="scrollbar-none max-h-[26rem] space-y-2.5 overflow-y-auto pr-0.5"
+            <ScrollCueContainer
+              direction="vertical"
+              showScrollButtons={false}
+              className="max-h-[26rem]"
+              viewportClassName="space-y-2.5 pr-0.5"
               data-testid="extension-active-list"
             >
               {extensions.map((item) => (
@@ -725,7 +732,7 @@ export function AssignmentExtensionsPanel({
                   </div>
                 </div>
               ))}
-            </div>
+            </ScrollCueContainer>
           )}
         </Paper>
       </div>
@@ -786,9 +793,9 @@ export function AssignmentExtensionsDialog({
       <DialogContent
         data-layout-mode="workspace"
         data-testid="assignment-extensions-dialog"
-        className="scrollbar-none max-h-[90vh] w-[96vw] max-w-4xl overflow-y-auto p-6"
+        className="flex max-h-[90vh] w-[96vw] max-w-4xl flex-col overflow-hidden p-6"
       >
-        <DialogHeader>
+        <DialogHeader className="shrink-0">
           <DialogTitle className="font-hand text-xl font-bold text-ink">
             个性化延期管理 · 《{assignment.titleZh}》
           </DialogTitle>
@@ -796,13 +803,20 @@ export function AssignmentExtensionsDialog({
             为个别或多名学生延长个人截止时间，不影响全班统一截止时间与成绩册单列结构。
           </DialogDescription>
         </DialogHeader>
-        <AssignmentExtensionsPanel
-          assignment={assignment}
-          students={students}
-          initialSelectedStudentId={initialSelectedStudentId}
-          readOnly={readOnly}
-          onChanged={onChanged}
-        />
+        <ScrollCueContainer
+          direction="vertical"
+          showScrollButtons={false}
+          className="min-h-0 flex-1"
+          viewportClassName="pr-0.5"
+        >
+          <AssignmentExtensionsPanel
+            assignment={assignment}
+            students={students}
+            initialSelectedStudentId={initialSelectedStudentId}
+            readOnly={readOnly}
+            onChanged={onChanged}
+          />
+        </ScrollCueContainer>
       </DialogContent>
     </Dialog>
   );
