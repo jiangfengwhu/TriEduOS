@@ -101,6 +101,31 @@ function formatPriceYuan(priceCents: number): string {
   return `¥${(priceCents / 100).toFixed(priceCents % 100 === 0 ? 0 : 2)}`;
 }
 
+export type FamilyPackScopeFilter = "all" | "current";
+
+export function resolveFamilyPackChildLabel(
+  pack: Pick<FamilyAIPackRecord, "studentUserId" | "studentName">,
+): string {
+  const sid = (pack.studentUserId ?? "").trim();
+  if (!sid) {
+    return "全家庭共享";
+  }
+  const name = (pack.studentName ?? "").trim();
+  return name || "指定孩子";
+}
+
+export function filterFamilyPacksByScope(
+  packs: ReadonlyArray<FamilyAIPackRecord>,
+  scope: FamilyPackScopeFilter,
+  currentStudentId?: string | null,
+): FamilyAIPackRecord[] {
+  const sid = (currentStudentId ?? "").trim();
+  if (scope !== "current" || !sid) {
+    return [...packs];
+  }
+  return packs.filter((pack) => (pack.studentUserId ?? "").trim() === sid);
+}
+
 export function familyPackStatusLabel(status: FamilyAIPackRecord["status"]): string {
   switch (status) {
     case "pending":
@@ -136,6 +161,7 @@ export function FamilyAIPackPanel({
   const [offers, setOffers] = useState<FamilyAIPackOffer[]>([]);
   const [gatewayMeta, setGatewayMeta] = useState<PaymentGatewayMeta | null>(null);
   const [myPacks, setMyPacks] = useState<FamilyAIPackRecord[]>([]);
+  const [packScopeFilter, setPackScopeFilter] = useState<FamilyPackScopeFilter>("all");
   const [purchasingPackCode, setPurchasingPackCode] = useState<string | null>(null);
   const [busyPackId, setBusyPackId] = useState<string | null>(null);
   const [refreshingPacks, setRefreshingPacks] = useState(false);
@@ -149,6 +175,17 @@ export function FamilyAIPackPanel({
     isSandboxGateway: boolean;
   } | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const normalizedStudentId = (studentId ?? "").trim();
+  const visiblePacks = useMemo(
+    () => filterFamilyPacksByScope(myPacks, packScopeFilter, normalizedStudentId),
+    [myPacks, packScopeFilter, normalizedStudentId],
+  );
+  const showChildScopeFilter = Boolean(normalizedStudentId) && myPacks.length > 0;
+
+  useEffect(() => {
+    setPackScopeFilter("all");
+  }, [normalizedStudentId]);
 
   const stopPolling = useCallback(() => {
     if (pollRef.current) {
@@ -602,9 +639,38 @@ export function FamilyAIPackPanel({
       {myPacks.length > 0 ? (
         <div className="space-y-2 border-t border-line-soft pt-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-ink">
-              <Receipt className="size-3.5 text-ink-you" />
-              <span>已购家庭加量包与电子收据</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-ink">
+                <Receipt className="size-3.5 text-ink-you" />
+                <span>已购家庭加量包与电子收据</span>
+              </div>
+              {showChildScopeFilter ? (
+                <div
+                  className="inline-flex items-center rounded-sm border border-line-soft bg-paper-warm/40 p-0.5"
+                  role="group"
+                  aria-label="按孩子筛选订单"
+                  data-testid="family-packs-scope-filter"
+                >
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant={packScopeFilter === "current" ? "default" : "ghost"}
+                    data-testid="family-packs-filter-current"
+                    onClick={() => setPackScopeFilter("current")}
+                  >
+                    当前孩子
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant={packScopeFilter === "all" ? "default" : "ghost"}
+                    data-testid="family-packs-filter-all"
+                    onClick={() => setPackScopeFilter("all")}
+                  >
+                    全部订单
+                  </Button>
+                </div>
+              ) : null}
             </div>
             <Button
               type="button"
@@ -618,31 +684,49 @@ export function FamilyAIPackPanel({
               <span>{refreshingPacks ? "刷新中..." : "刷新状态"}</span>
             </Button>
           </div>
-          <ScrollCueContainer
-            direction="vertical"
-            showScrollButtons={false}
-            viewportClassName="max-h-44 space-y-1.5"
-          >
-            {myPacks.map((pack) => {
-              const packBusy = busyPackId === pack.id;
-              const { canRefund, expiredWindow } = evaluateFamilyPackRefundEligibility(pack);
-              const isLivePending = pack.status === "pending" && !gatewayMeta?.isSandbox;
-              return (
-                <div
-                  key={pack.id}
-                  data-testid={`family-pack-receipt-${pack.id}`}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/30 px-3 py-2 text-xs"
-                >
-                  <div>
-                    <p className="font-medium text-ink">
-                      {pack.packName} · 单号 {pack.orderNo}
-                    </p>
-                    <p className="font-mono text-ink-muted tabular-nums">
-                      剩余 {pack.remainingTokens.toLocaleString()} /{" "}
-                      {pack.totalTokens.toLocaleString()} Tokens · 实付{" "}
-                      {formatPriceYuan(pack.priceCents)}
-                    </p>
-                  </div>
+          {visiblePacks.length === 0 ? (
+            <div
+              className="rounded-sm border border-dashed border-line-soft bg-paper-shade/20 px-3 py-4 text-center text-xs text-ink-muted"
+              data-testid="family-packs-filtered-empty"
+            >
+              当前孩子暂无专属加量包订单，可切换查看「全部订单」。
+            </div>
+          ) : (
+            <ScrollCueContainer
+              direction="vertical"
+              showScrollButtons={false}
+              viewportClassName="max-h-44 space-y-1.5"
+            >
+              {visiblePacks.map((pack) => {
+                const packBusy = busyPackId === pack.id;
+                const { canRefund, expiredWindow } = evaluateFamilyPackRefundEligibility(pack);
+                const isLivePending = pack.status === "pending" && !gatewayMeta?.isSandbox;
+                const childLabel = resolveFamilyPackChildLabel(pack);
+                return (
+                  <div
+                    key={pack.id}
+                    data-testid={`family-pack-receipt-${pack.id}`}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/30 px-3 py-2 text-xs"
+                  >
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="font-medium text-ink">
+                          {pack.packName} · 单号 {pack.orderNo}
+                        </p>
+                        <Badge
+                          variant={pack.studentUserId ? "secondary" : "outline"}
+                          className="text-xs"
+                          data-testid={`family-pack-child-badge-${pack.id}`}
+                        >
+                          {childLabel}
+                        </Badge>
+                      </div>
+                      <p className="font-mono text-ink-muted tabular-nums">
+                        剩余 {pack.remainingTokens.toLocaleString()} /{" "}
+                        {pack.totalTokens.toLocaleString()} Tokens · 实付{" "}
+                        {formatPriceYuan(pack.priceCents)}
+                      </p>
+                    </div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {pack.status === "pending" && gatewayMeta?.isSandbox ? (
                       <Button
@@ -729,6 +813,7 @@ export function FamilyAIPackPanel({
               );
             })}
           </ScrollCueContainer>
+          )}
         </div>
       ) : null}
 

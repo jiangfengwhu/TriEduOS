@@ -267,7 +267,7 @@ func TestParentWeeklySummaryEmailTemplateAndHelpers(t *testing.T) {
 	}
 
 	link := BuildParentWeeklyReportURL("https://portal.school.edu/", "stu_01", "pwr_99")
-	if link != "https://portal.school.edu/#/parent/weekly-report?reportId=pwr_99&studentId=stu_01" {
+	if link != "https://portal.school.edu/#/parent/weekly-report?childId=stu_01&reportId=pwr_99" {
 		t.Fatalf("unexpected weekly report URL: %q", link)
 	}
 	if strings.Contains(link, "token") || strings.Contains(link, "password") {

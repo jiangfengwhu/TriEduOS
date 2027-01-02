@@ -226,6 +226,7 @@ export interface FamilyAIPackRecord {
   schoolId: string;
   parentUserId: string;
   studentUserId?: string | null;
+  studentName?: string | null;
   orderNo: string;
   packCode: string;
   packName: string;

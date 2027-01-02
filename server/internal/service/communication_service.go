@@ -215,6 +215,7 @@ func (s *CommunicationService) GetNotificationPreferences(ctx context.Context, u
 }
 
 type UpdateNotificationPreferencesInput struct {
+	StudentID                *string `json:"studentId,omitempty"`
 	EnableGradeAlerts        *bool   `json:"enableGradeAlerts"`
 	GradeThreshold           *int    `json:"gradeThreshold"`
 	EnableAssignmentAlerts   *bool   `json:"enableAssignmentAlerts"`
@@ -295,6 +296,68 @@ func (s *CommunicationService) UpdateNotificationPreferences(
 	if in.EnableAgentAlerts != nil {
 		cur.EnableAgentAlerts = *in.EnableAgentAlerts
 	}
+	targetStudentID := ""
+	if in.StudentID != nil {
+		targetStudentID = strings.TrimSpace(*in.StudentID)
+	}
+	hasWeeklyEmailUpdate := in.WeeklyEmailFrequency != nil || in.EnableWeeklyEmailSummary != nil
+	hasAccountFieldUpdate := in.GradeThreshold != nil ||
+		in.QuietHoursStart != nil ||
+		in.QuietHoursEnd != nil ||
+		in.EnableGradeAlerts != nil ||
+		in.EnableAssignmentAlerts != nil ||
+		in.EnableAnnouncementAlerts != nil ||
+		in.EnableAttendanceAlerts != nil ||
+		in.EnableMessageAlerts != nil ||
+		in.EnableAgentAlerts != nil
+
+	if targetStudentID != "" && hasWeeklyEmailUpdate {
+		if err := s.ensureParentLinked(ctx, user, targetStudentID); err != nil {
+			return repository.NotificationPreferences{}, err
+		}
+		childEnabled, childFreq, err := s.repo.GetParentChildWeeklyEmailSubscription(ctx, user.ID, targetStudentID)
+		if err != nil {
+			return repository.NotificationPreferences{}, err
+		}
+		if in.WeeklyEmailFrequency != nil {
+			freq := strings.ToLower(strings.TrimSpace(*in.WeeklyEmailFrequency))
+			if freq != "off" && freq != "weekly" {
+				return repository.NotificationPreferences{}, apierror.BadRequest("VALIDATION_ERROR", "weeklyEmailFrequency must be either 'off' or 'weekly'")
+			}
+			childFreq = freq
+			if in.EnableWeeklyEmailSummary == nil {
+				childEnabled = freq == "weekly"
+			}
+		}
+		if in.EnableWeeklyEmailSummary != nil {
+			childEnabled = *in.EnableWeeklyEmailSummary
+			if in.WeeklyEmailFrequency == nil {
+				if childEnabled {
+					childFreq = "weekly"
+				} else {
+					childFreq = "off"
+				}
+			} else if !childEnabled {
+				childFreq = "off"
+			} else if childFreq == "off" {
+				return repository.NotificationPreferences{}, apierror.BadRequest("VALIDATION_ERROR", "weeklyEmailFrequency must be 'weekly' when enableWeeklyEmailSummary is true")
+			}
+		}
+		savedEnabled, savedFreq, err := s.repo.UpsertParentChildWeeklyEmailSubscription(ctx, user.ID, targetStudentID, childEnabled, childFreq)
+		if err != nil {
+			return repository.NotificationPreferences{}, err
+		}
+		if hasAccountFieldUpdate {
+			cur, err = s.repo.UpsertNotificationPreferences(ctx, cur)
+			if err != nil {
+				return repository.NotificationPreferences{}, err
+			}
+		}
+		cur.EnableWeeklyEmailSummary = savedEnabled
+		cur.WeeklyEmailFrequency = savedFreq
+		return cur, nil
+	}
+
 	if in.WeeklyEmailFrequency != nil {
 		freq := strings.ToLower(strings.TrimSpace(*in.WeeklyEmailFrequency))
 		if freq != "off" && freq != "weekly" {
@@ -319,7 +382,16 @@ func (s *CommunicationService) UpdateNotificationPreferences(
 			return repository.NotificationPreferences{}, apierror.BadRequest("VALIDATION_ERROR", "weeklyEmailFrequency must be 'weekly' when enableWeeklyEmailSummary is true")
 		}
 	}
-	return s.repo.UpsertNotificationPreferences(ctx, cur)
+	saved, err := s.repo.UpsertNotificationPreferences(ctx, cur)
+	if err != nil {
+		return repository.NotificationPreferences{}, err
+	}
+	if hasWeeklyEmailUpdate && user.Role == "parent" {
+		if syncErr := s.repo.SyncParentChildWeeklyEmailSubscriptions(ctx, user.ID, saved.EnableWeeklyEmailSummary, saved.WeeklyEmailFrequency); syncErr != nil {
+			return repository.NotificationPreferences{}, syncErr
+		}
+	}
+	return saved, nil
 }
 
 // ==================== Announcements ====================
@@ -2270,7 +2342,7 @@ func (s *CommunicationService) GetParentWeeklyEmailSummaryPreview(
 	if err := s.ensureParentLinked(ctx, parent, studentID); err != nil {
 		return ParentWeeklyEmailSummaryPreviewResponse{}, err
 	}
-	prefs, err := s.repo.GetNotificationPreferences(ctx, parent.ID)
+	subEnabled, subFreq, err := s.repo.GetParentChildWeeklyEmailSubscription(ctx, parent.ID, studentID)
 	if err != nil {
 		return ParentWeeklyEmailSummaryPreviewResponse{}, err
 	}
@@ -2290,8 +2362,8 @@ func (s *CommunicationService) GetParentWeeklyEmailSummaryPreview(
 		RecipientEmail:      email,
 		MaskedEmail:         masked,
 		HasValidEmail:       hasValid,
-		SubscriptionEnabled: prefs.EnableWeeklyEmailSummary && prefs.WeeklyEmailFrequency == "weekly",
-		Frequency:           prefs.WeeklyEmailFrequency,
+		SubscriptionEnabled: subEnabled && subFreq == "weekly",
+		Frequency:           subFreq,
 		Preview:             preview,
 	}, nil
 }

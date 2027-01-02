@@ -16,8 +16,8 @@ import (
 )
 
 const (
-	expectedMigrationCount = 99
-	latestMigrationFile    = "0099_assignment_due_overrides.sql"
+	expectedMigrationCount = 100
+	latestMigrationFile    = "0100_parent_child_weekly_email_subscriptions.sql"
 )
 
 var forbiddenSQLitePatterns = []struct {

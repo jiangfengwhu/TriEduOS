@@ -190,6 +190,7 @@ export function ParentCompanionAutomationPanel({
     setSavingEmailPref(true);
     try {
       const res = await updateNotificationPreferencesApi({
+        studentId,
         enableWeeklyEmailSummary: nextEnabled,
         weeklyEmailFrequency: nextEnabled ? "weekly" : "off",
       });
@@ -550,6 +551,13 @@ export function ParentCompanionAutomationPanel({
                         ? tn("automation.emailStatusOn", "已开启 · 每周推送")
                         : tn("automation.emailStatusOff", "未开启")}
               </Badge>
+              <Badge
+                variant="outline"
+                className="text-xs"
+                data-testid="parent-weekly-email-child-scope-badge"
+              >
+                {tn("automation.emailChildScopeBadge", "仅作用于当前孩子")}
+              </Badge>
             </div>
             <p className="text-xs leading-relaxed text-ink-soft">
               {tn(
@@ -646,7 +654,7 @@ export function ParentCompanionAutomationPanel({
                     </div>
                   ) : (
                     <div className="space-y-1" data-testid="parent-weekly-email-unbound-notice">
-                      <p className="text-xs font-medium text-amber-800 dark:text-amber-300">
+                      <p className="text-xs font-medium text-marker">
                         {tn("automation.emailUnbound", "当前账号尚未绑定有效邮箱")}
                       </p>
                       <p className="text-xs leading-relaxed text-ink-soft">
@@ -683,11 +691,20 @@ export function ParentCompanionAutomationPanel({
                   >
                     {tn("automation.emailToggleLabel", "开启每周邮件摘要")}
                   </label>
-                  <p className="text-xs leading-relaxed text-ink-soft">
-                    {tn(
-                      "automation.emailToggleHint",
-                      "仅在自动周报生成后每周发送 1 封摘要，不含敏感隐私信息，随时可一键关闭。",
-                    )}
+                  <p
+                    className="text-xs leading-relaxed text-ink-soft"
+                    data-testid="parent-weekly-email-child-scope-hint"
+                  >
+                    {studentName
+                      ? tn(
+                          "automation.emailChildScopeHint",
+                          "该开关仅作用于「{child}」，多孩家庭可分别为每位孩子独立开启或关闭；未配置定时伴学时默认周五 19:00 推送。",
+                          { child: studentName },
+                        )
+                      : tn(
+                          "automation.emailToggleHint",
+                          "仅在自动周报生成后每周发送 1 封摘要，不含敏感隐私信息，随时可一键关闭。",
+                        )}
                   </p>
                 </div>
                 <Switch
@@ -1195,7 +1212,7 @@ export function ParentCompanionAutomationPanel({
 
                 {emailSummary.preview.attentionItems.length > 0 ? (
                   <div className="space-y-1.5">
-                    <h4 className="text-xs font-semibold text-amber-800 dark:text-amber-300">
+                    <h4 className="text-xs font-semibold text-marker">
                       {tn("automation.emailPreviewAttention", "待关注任务与提示")}
                     </h4>
                     <ul className="list-disc space-y-1 pl-5 text-xs leading-relaxed text-ink-soft">
