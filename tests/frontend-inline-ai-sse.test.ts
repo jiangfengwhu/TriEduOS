@@ -107,7 +107,7 @@ describe("内联 AI 助教 SSE 契约、BYOK 透传、结构化错误与遥测�
       });
     });
 
-    it("兼容旧版 context 参数并自动规范化映射为 agentContext", async () => {
+    it("仅传 agentContext 时自动从 agentContext 回填顶层 role 与 studentId", async () => {
       const fetchMock = vi.fn(async () =>
         createSSEStreamResponse(['event: delta\ndata: {"delta":"概念拆解"}\n\n']),
       );
@@ -115,9 +115,11 @@ describe("内联 AI 助教 SSE 契约、BYOK 透传、结构化错误与遥测�
 
       await streamContextualAIChat({
         messages: [{ role: "user", content: "解释这一页" }],
-        context: {
+        agentContext: {
           role: "student",
-          section: "教材页边伴学",
+          activeTab: "textbook",
+          tabLabel: "教材页边伴学",
+          studentId: "stu_009",
           summary: "人教版数学九年级 · 第 12 页",
         },
       });
@@ -126,10 +128,12 @@ describe("内联 AI 助教 SSE 契约、BYOK 透传、结构化错误与遥测�
       const body = JSON.parse(String(init.body)) as Record<string, unknown>;
       expect(body.context).toBeUndefined();
       expect(body.role).toBe("student");
+      expect(body.studentId).toBe("stu_009");
       expect(body.agentContext).toEqual({
         role: "student",
-        activeTab: "教材页边伴学",
+        activeTab: "textbook",
         tabLabel: "教材页边伴学",
+        studentId: "stu_009",
         summary: "人教版数学九年级 · 第 12 页",
       });
     });
