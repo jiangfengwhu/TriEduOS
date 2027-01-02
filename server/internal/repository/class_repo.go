@@ -58,6 +58,7 @@ type SchoolClassSummary struct {
 
 type ClassStudentExportRow struct {
 	StudentID         string
+	StudentNo         string
 	DisplayName       string
 	DisplayNameEn     string
 	Email             string
@@ -2348,10 +2349,11 @@ func (r *ClassRepository) ListClassStudentsForExport(ctx context.Context, classI
 	}
 	rows, err := r.pool.Query(
 		ctx,
-		`SELECT ce.student_user_id, u.display_name, u.display_name_en, u.email, ce.created_at,
+		`SELECT ce.student_user_id, COALESCE(rp.student_no, ''), u.display_name, u.display_name_en, u.email, ce.created_at,
 		        (SELECT COUNT(DISTINCT psl.parent_user_id) FROM parent_student_links psl WHERE psl.student_user_id = ce.student_user_id)
 		 FROM class_enrollments ce
 		 JOIN users u ON u.id = ce.student_user_id
+		 LEFT JOIN role_profiles rp ON rp.user_id = u.id
 		 WHERE ce.class_id = $1
 		 ORDER BY u.display_name ASC`,
 		classID,
@@ -2368,7 +2370,7 @@ func (r *ClassRepository) ListClassStudentsForExport(ctx context.Context, classI
 			enrolledAt time.Time
 		)
 		if err := rows.Scan(
-			&row.StudentID, &row.DisplayName, &row.DisplayNameEn, &row.Email,
+			&row.StudentID, &row.StudentNo, &row.DisplayName, &row.DisplayNameEn, &row.Email,
 			&enrolledAt, &row.ParentLinkedCount,
 		); err != nil {
 			return nil, err

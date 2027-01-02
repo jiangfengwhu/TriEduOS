@@ -46,6 +46,9 @@
 #   SERVICE_NAME=trieduos
 #   HEALTH_URL=http://127.0.0.1:8787/api/health
 #   ONBOARDING_STATUS_URL=（可选，留空自动由 HEALTH_URL 推导 /api/schools/onboarding-status）
+#   RECOVERY_STATUS_URL=（可选，留空自动由 HEALTH_URL 推导 /api/auth/recovery-status）
+#   STRICT_ONBOARDING_GATE=0（设为 1 时，若 initialized=false 且 bootstrapEnabled=false 或状态不可达则阻断发布）
+#   STRICT_MAIL_GATE=0（设为 1 时，若 mailConfigured=false 或 emailResetEnabled=false 或状态不可达则阻断发布）
 #   EXPECTED_RELEASE_VERSION=（可选，设置后核验 /api/health 返回的 releaseVersion 一致性）
 #   HEALTH_RETRIES=20
 #   HEALTH_INTERVAL=1
@@ -100,6 +103,9 @@ ROLLBACK="${ROLLBACK:-0}"
 SERVICE_NAME="${SERVICE_NAME:-trieduos}"
 HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:8787/api/health}"
 ONBOARDING_STATUS_URL="${ONBOARDING_STATUS_URL:-}"
+RECOVERY_STATUS_URL="${RECOVERY_STATUS_URL:-}"
+STRICT_ONBOARDING_GATE="${STRICT_ONBOARDING_GATE:-0}"
+STRICT_MAIL_GATE="${STRICT_MAIL_GATE:-0}"
 EXPECTED_RELEASE_VERSION="${EXPECTED_RELEASE_VERSION:-}"
 HEALTH_RETRIES="${HEALTH_RETRIES:-20}"
 HEALTH_INTERVAL="${HEALTH_INTERVAL:-1}"
@@ -830,6 +836,18 @@ dump_service_logs() {
   fi
 }
 
+extract_json_bool() {
+  local payload="$1"
+  local key="$2"
+  if printf '%s' "${payload}" | grep -Eq "\"${key}\"[[:space:]]*:[[:space:]]*true"; then
+    printf 'true'
+  elif printf '%s' "${payload}" | grep -Eq "\"${key}\"[[:space:]]*:[[:space:]]*false"; then
+    printf 'false'
+  else
+    printf 'unknown'
+  fi
+}
+
 check_onboarding_cold_start_gate() {
   local status_url="${ONBOARDING_STATUS_URL}"
   if [[ -z "${status_url}" ]]; then
@@ -840,19 +858,63 @@ check_onboarding_cold_start_gate() {
     fi
   fi
 
-  local onboarding_resp=""
-  if ! onboarding_resp="$(curl -fsS --max-time 3 "${status_url}" 2>/dev/null)"; then
-    log "提示：未能获取建校冷启动状态（${status_url}），已跳过冷启动门禁告警核验（不阻断发布）"
-    return 0
+  local recovery_url="${RECOVERY_STATUS_URL}"
+  if [[ -z "${recovery_url}" ]]; then
+    if [[ "${HEALTH_URL}" == */api/health ]]; then
+      recovery_url="${HEALTH_URL%/api/health}/api/auth/recovery-status"
+    else
+      recovery_url="http://127.0.0.1:8787/api/auth/recovery-status"
+    fi
   fi
 
-  if printf '%s' "${onboarding_resp}" | grep -Eq '"initialized"[[:space:]]*:[[:space:]]*false' \
-    && printf '%s' "${onboarding_resp}" | grep -Eq '"bootstrapEnabled"[[:space:]]*:[[:space:]]*false'; then
-    log "告警：检测到生产实例尚未初始化正式学校且建校入口已锁定（initialized=false, bootstrapEnabled=false）。请在 /etc/trieduos/trieduos.env 中配置 SCHOOL_BOOTSTRAP_TOKEN 并重启服务以开放首次建校（不阻断本次部署）。"
+  local onboarding_resp=""
+  local recovery_resp=""
+  local initialized="unknown"
+  local bootstrap_enabled="unknown"
+  local mail_configured="unknown"
+  local email_reset_enabled="unknown"
+  local gate_failed=0
+
+  if onboarding_resp="$(curl -fsS --max-time 3 "${status_url}" 2>/dev/null)"; then
+    initialized="$(extract_json_bool "${onboarding_resp}" "initialized")"
+    bootstrap_enabled="$(extract_json_bool "${onboarding_resp}" "bootstrapEnabled")"
+    mail_configured="$(extract_json_bool "${onboarding_resp}" "mailConfigured")"
+  else
+    log "告警：未能获取建校冷启动状态（${status_url}）。"
+    if [[ "${STRICT_ONBOARDING_GATE}" == "1" || "${STRICT_MAIL_GATE}" == "1" ]]; then
+      gate_failed=1
+    fi
   fi
-  if printf '%s' "${onboarding_resp}" | grep -Eq '"initialized"[[:space:]]*:[[:space:]]*false' \
-    && printf '%s' "${onboarding_resp}" | grep -Eq '"mailConfigured"[[:space:]]*:[[:space:]]*false'; then
-    log "提示：当前尚未配置邮件通道（mailConfigured=false），建议在 /etc/trieduos/trieduos.env 中补齐 MAIL_PROVIDER/MAIL_FROM/SMTP_* 以支持密码找回与教师激活邮件。"
+
+  if recovery_resp="$(curl -fsS --max-time 3 "${recovery_url}" 2>/dev/null)"; then
+    email_reset_enabled="$(extract_json_bool "${recovery_resp}" "emailResetEnabled")"
+  else
+    log "告警：未能获取邮件找回密码就绪状态（${recovery_url}）。"
+    if [[ "${STRICT_MAIL_GATE}" == "1" ]]; then
+      gate_failed=1
+    fi
+  fi
+
+  log "冷启动与邮件就绪摘要：initialized=${initialized}, bootstrapEnabled=${bootstrap_enabled}, mailConfigured=${mail_configured}, emailResetEnabled=${email_reset_enabled}"
+
+  if [[ "${initialized}" == "false" && "${bootstrap_enabled}" == "false" ]]; then
+    log "告警：检测到生产实例尚未初始化正式学校且建校入口已锁定（initialized=false, bootstrapEnabled=false）。请在 /etc/trieduos/trieduos.env 中配置 SCHOOL_BOOTSTRAP_TOKEN 并重启服务（systemctl restart ${SERVICE_NAME}）以开放首次建校。"
+    if [[ "${STRICT_ONBOARDING_GATE}" == "1" ]]; then
+      log "错误：已开启 STRICT_ONBOARDING_GATE=1，冷启动建校锁定阻断本次部署。"
+      gate_failed=1
+    fi
+  fi
+
+  if [[ "${mail_configured}" == "false" || "${email_reset_enabled}" == "false" ]]; then
+    log "告警：检测到邮件通道或邮箱找回密码未就绪（mailConfigured=${mail_configured}, emailResetEnabled=${email_reset_enabled}）。请在 /etc/trieduos/trieduos.env 中补齐 MAIL_PROVIDER、MAIL_FROM、MAIL_FROM_NAME、APP_BASE_URL 及 SMTP_*（或 RESEND_API_KEY）并重启服务。"
+    if [[ "${STRICT_MAIL_GATE}" == "1" ]]; then
+      log "错误：已开启 STRICT_MAIL_GATE=1，邮件通道未就绪阻断本次部署。"
+      gate_failed=1
+    fi
+  fi
+
+  if [[ "${gate_failed}" -ne 0 ]]; then
+    return 1
   fi
   return 0
 }
@@ -895,7 +957,9 @@ restart_and_verify_health() {
           fi
         fi
         log "健康检查通过（第 ${attempt} 次）：${response}"
-        check_onboarding_cold_start_gate
+        if ! check_onboarding_cold_start_gate; then
+          return 1
+        fi
         log "${mode_label}完成！（站点域名：https://${APP_DOMAIN}）"
         return 0
       fi

@@ -40,6 +40,7 @@ func TestBuildRosterCSV_IncludesUTF8BOMAndSanitizesCells(t *testing.T) {
 	rows := []repository.ClassStudentExportRow{
 		{
 			StudentID:         "stu_1",
+			StudentNo:         "2026070101",
 			DisplayName:       "林小明",
 			DisplayNameEn:     "Lin Xiaoming",
 			Email:             "lin@school.edu",
@@ -48,11 +49,21 @@ func TestBuildRosterCSV_IncludesUTF8BOMAndSanitizesCells(t *testing.T) {
 		},
 		{
 			StudentID:         "stu_2",
+			StudentNo:         "=2026070102",
 			DisplayName:       "=HYPERLINK(\"http://evil.test\",\"Click\")",
 			DisplayNameEn:     "  +Evil",
 			Email:             "@bad.edu",
 			EnrolledAt:        "2026-09-02T09:30:00Z",
 			ParentLinkedCount: 0,
+		},
+		{
+			StudentID:         "stu_3",
+			StudentNo:         "2026070103",
+			DisplayName:       "王小花",
+			DisplayNameEn:     "",
+			Email:             "",
+			EnrolledAt:        "2026-09-03T10:15:00Z",
+			ParentLinkedCount: 1,
 		},
 	}
 
@@ -70,26 +81,33 @@ func TestBuildRosterCSV_IncludesUTF8BOMAndSanitizesCells(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse CSV failed: %v", err)
 	}
-	if len(records) != 3 {
-		t.Fatalf("expected 3 CSV rows (header + 2 students), got %d", len(records))
+	if len(records) != 4 {
+		t.Fatalf("expected 4 CSV rows (header + 3 students), got %d", len(records))
 	}
-	if records[0][0] != "中文姓名" || records[0][4] != "家长绑定状态" {
+	if records[0][0] != "学号" || records[0][1] != "中文姓名" || records[0][5] != "家长绑定状态" {
 		t.Fatalf("unexpected header row: %v", records[0])
 	}
-	if records[1][0] != "林小明" || records[1][4] != "已绑定" || records[1][5] != "2" {
+	if records[1][0] != "2026070101" || records[1][1] != "林小明" || records[1][5] != "已绑定" || records[1][6] != "2" {
 		t.Fatalf("unexpected row 1: %v", records[1])
 	}
 	if !strings.HasPrefix(records[2][0], "'=") {
-		t.Fatalf("expected formula cell to be escaped with leading apostrophe, got %q", records[2][0])
+		t.Fatalf("expected formula student_no cell to be escaped with leading apostrophe, got %q", records[2][0])
 	}
-	if !strings.HasPrefix(records[2][1], "'  +") {
-		t.Fatalf("expected leading-space plus formula to be escaped, got %q", records[2][1])
+	if !strings.HasPrefix(records[2][1], "'=") {
+		t.Fatalf("expected formula cell to be escaped with leading apostrophe, got %q", records[2][1])
 	}
-	if !strings.HasPrefix(records[2][2], "'@") {
-		t.Fatalf("expected leading @ cell to be escaped, got %q", records[2][2])
+	if !strings.HasPrefix(records[2][2], "'  +") {
+		t.Fatalf("expected leading-space plus formula to be escaped, got %q", records[2][2])
 	}
-	if records[2][4] != "未绑定" || records[2][5] != "0" {
+	if !strings.HasPrefix(records[2][3], "'@") {
+		t.Fatalf("expected leading @ cell to be escaped, got %q", records[2][3])
+	}
+	if records[2][5] != "未绑定" || records[2][6] != "0" {
 		t.Fatalf("unexpected unbound parent columns: %v", records[2])
+	}
+	// 无邮箱学生仍可通过学号唯一标识
+	if records[3][0] != "2026070103" || records[3][1] != "王小花" || records[3][3] != "" || records[3][5] != "已绑定" || records[3][6] != "1" {
+		t.Fatalf("unexpected no-email student row 3: %v", records[3])
 	}
 }
 
