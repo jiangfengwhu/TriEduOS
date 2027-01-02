@@ -249,6 +249,7 @@ type TextbookContextSummary struct {
 	ChapterTitleEn     string
 	LearningObjectives string
 	KeyPoints          []string
+	ContentExcerpts    []string
 }
 
 // ==================== 1. Structured Lesson Plan ====================
@@ -1730,6 +1731,20 @@ func GenerateTargetedPracticeQuestions(ctx context.Context, registry *Registry, 
 	if in.TextbookContext != nil {
 		tb := in.TextbookContext
 		lines = append(lines, fmt.Sprintf("- Textbook: %s %s (%s) %s", tb.RegionNameZh, tb.TitleZh, tb.EditionName, tb.ChapterTitleZh))
+		if obj := strings.TrimSpace(tb.LearningObjectives); obj != "" {
+			lines = append(lines, "- Chapter Learning Objectives: "+obj)
+		}
+		if len(tb.KeyPoints) > 0 {
+			lines = append(lines, "- Chapter Key Points: "+strings.Join(tb.KeyPoints, "; "))
+		}
+		if len(tb.ContentExcerpts) > 0 {
+			lines = append(lines, "- Textbook Original Excerpts:")
+			for _, excerpt := range tb.ContentExcerpts {
+				if trimmed := strings.TrimSpace(excerpt); trimmed != "" {
+					lines = append(lines, "  * "+trimmed)
+				}
+			}
+		}
 	}
 	lines = append(lines, `Schema: {"title":"string","questions":[{"id":"pq_1","type":"multiple-choice"|"short-answer"|"problem-solving","prompt":"string","options":["A. ..."],"hint":"string","referenceAnswer":"string","explanation":"string","points":number}]}`)
 

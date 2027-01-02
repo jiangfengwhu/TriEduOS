@@ -81,6 +81,7 @@ export const studentZhCN: NamespaceDictionary = {
   "kg.correctAttempts": "答对 {count} 次",
   "kg.socraticTutorBtn": "苏格拉底启发辅导",
   "kg.goMistakesBtn": "去错题本巩固",
+  "kg.openTextbookBtn": "翻回教材章节",
   "kg.nodeDescriptionTitle": "知识点说明",
   "kg.prerequisitesTitle": "前置基础知识点",
   "kg.noPrerequisites": "这是本单元的基础起点知识点，可直接开始学习。",
